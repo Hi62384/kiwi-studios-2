@@ -879,7 +879,8 @@ internal static class ModelExtrudedShapeOrigins
                 bool relative=source.BlendShapeMode==Mesh.BlendShapeMode.Relative;
                 if(sourceNormals.Length>0&&(!hasNormals||oldNormals.Length!=oldVertices.Length)||
                    sourceTangents.Length>0&&(!hasTangents||oldTangents.Length!=oldVertices.Length*4)||
-                   relative&&hasNormals&&sourceNormals.Length==0||relative&&hasTangents&&sourceTangents.Length==0)
+                   relative&&hasNormals&&sourceNormals.Length==0&&oldNormals.Length>0||
+                   relative&&hasTangents&&sourceTangents.Length==0&&oldTangents.Length>0)
                 {result.Dispose();return null;}
                 var values=shape[(int)Mesh.ArrayType.Vertex].VariantType==Variant.Type.Nil?Array.Empty<Vector3>():shape[(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 // A malformed imported shape must not index past its vertex
@@ -904,7 +905,18 @@ internal static class ModelExtrudedShapeOrigins
                     Vector3 firstDelta=vertices.Length>0?(relative?vertices[0]:vertices[0]-newVertices[0]):Vector3.Zero;
                     bool translationOnly=true;
                     for(int i=1;i<vertices.Length;i++)if((relative?vertices[i]:vertices[i]-newVertices[i])!=firstDelta){translationOnly=false;break;}
-                    var normals=relative||translationOnly?generated[(int)Mesh.ArrayType.Normal].AsVector3Array():ShapeNormals(vertices,generated);
+                    // Position-only imports have no authored normal/tangent
+                    // targets to preserve. The generated mesh has those
+                    // channels, so construct its matching shape directions.
+                    // Relative vertex targets are offsets, not positions.
+                    Vector3[] shapePositions=vertices;
+                    if(relative&&!translationOnly&&sourceNormals.Length==0)
+                    {
+                        shapePositions=new Vector3[vertices.Length];
+                        for(int i=0;i<vertices.Length;i++)shapePositions[i]=newVertices[i]+vertices[i];
+                    }
+                    var normals=translationOnly||relative&&sourceNormals.Length>0
+                        ?generated[(int)Mesh.ArrayType.Normal].AsVector3Array():ShapeNormals(shapePositions,generated);
                     if(normals==null){result.Dispose();return null;}
                     var targetBaseNormals=generated[(int)Mesh.ArrayType.Normal].AsVector3Array();
                     var baseTangents=hasTangents?generated[(int)Mesh.ArrayType.Tangent].AsFloat32Array():Array.Empty<float>();
@@ -1011,7 +1023,8 @@ internal static class ModelExtrudedShapeOrigins
             // authored scale does not decide whether a face contributes.
             double ux=(double)positions[b].X-positions[a].X,uy=(double)positions[b].Y-positions[a].Y,uz=(double)positions[b].Z-positions[a].Z;
             double vx=(double)positions[c].X-positions[a].X,vy=(double)positions[c].Y-positions[a].Y,vz=(double)positions[c].Z-positions[a].Z;
-            double x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
+            // Godot mesh triangles use clockwise front-face winding.
+            double x=uz*vy-uy*vz,y=ux*vz-uz*vx,z=uy*vx-ux*vy;
             if(!double.IsFinite(x)||!double.IsFinite(y)||!double.IsFinite(z))return null;
             sumX[a]+=x;sumY[a]+=y;sumZ[a]+=z;
             sumX[b]+=x;sumY[b]+=y;sumZ[b]+=z;

@@ -13,10 +13,17 @@ public partial class ModelWorkspaceOperations
     {
         var row = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; parent.AddChild(row); var caption = new Label { Text = label }; caption.AddThemeFontSizeOverride("font_size", 11); row.AddChild(caption);
         var number = new DragNumber(); number.MinValue = minimum; number.MaxValue = maximum; number.Step = step; number.Value = value; row.AddChild(number); var session = Session(workspace); bool began = false, closed = false; double lastValid = value, dragStart = value;
-        bool Current() => !closed && GodotObject.IsInstanceValid(workspace) && workspace.IsInsideTree() && Session(workspace) == session;
+        var nativeSession=session as KiwiModelSession;
+        var displayedDocument=nativeSession?.document;
+        Godot.Collections.Dictionary? ownedGesture=null;
+        bool Current() => !closed && GodotObject.IsInstanceValid(workspace) && workspace.IsInsideTree() &&
+            Session(workspace) == session && (nativeSession==null||nativeSession.document==displayedDocument);
+        bool OwnsGesture()=>began&&nativeSession!=null&&ownedGesture!=null&&
+            ReferenceEquals(nativeSession._gesture,ownedGesture)&&ownedGesture.Count>0;
         bool CanBegin()
         {
             if (!Current()) return false;
+            if(began)return OwnsGesture();
             // A queued asynchronous source operation has its own cancellation
             // callback, invoked by begin(). An ordinary active gesture does
             // not: borrowing it would commit or cancel another tool's work.
@@ -28,19 +35,34 @@ public partial class ModelWorkspaceOperations
         {
             bool owned = began;
             bool rollback = cancel || !Current();
-            if (began && GodotObject.IsInstanceValid(session))
+            if (OwnsGesture() && GodotObject.IsInstanceValid(session))
             {
                 if (rollback) session.Call("cancel");
                 else session.Call("commit", "Change " + label);
             }
-            began = false;
+            began = false;ownedGesture=null;
             if (owned && rollback) lastValid = dragStart;
-            if (owned && Current()) { workspace.Set("_property_gesture", false); workspace.Set("_refresh_pending", true); }
+            if (owned && GodotObject.IsInstanceValid(workspace) && Session(workspace)==session)
+            { workspace.Set("_property_gesture", false); workspace.Set("_refresh_pending", true); }
         }
-        number.Connect("interaction_started", Callable.From(() => { if (!CanBegin()) return; dragStart=lastValid; session.Call("begin"); began = true; workspace.Set("_property_gesture", true); }));
-        number.Connect("preview_changed", Callable.From<double>(next => { if (!Current() || !began) { number.SetValueNoSignal(lastValid); return; } setter(next); lastValid=next; session.EmitSignal("changed"); }));
+        number.Connect("interaction_started", Callable.From(() => {
+            if(began||!CanBegin()){number.SetValueNoSignal(lastValid);return;}
+            dragStart=lastValid;session.Call("begin");
+            if(!Current()||nativeSession==null){number.SetValueNoSignal(lastValid);return;}
+            ownedGesture=nativeSession._gesture;began=ownedGesture.Count>0;
+            if(began)workspace.Set("_property_gesture",true);
+        }));
+        number.Connect("preview_changed", Callable.From<double>(next => { if (!Current() || !OwnsGesture()) { number.SetValueNoSignal(lastValid); return; } setter(next); lastValid=next; session.EmitSignal("changed"); }));
         number.Connect("drag_committed", Callable.From<double>(_ => Finish(false))); number.Connect("drag_cancelled", Callable.From(() => Finish(true)));
-        number.ValueChanged += next => { if (!Current() || workspace.Get("_syncing").AsBool() || number.Get("dragging").AsBool()) return; if (!CanBegin()) { number.SetValueNoSignal(lastValid); return; } Action(session, "Change " + label, () => setter(next)); lastValid=next; };
+        number.ValueChanged += next => {
+            if(!Current()||workspace.Get("_syncing").AsBool())return;
+            if(!CanBegin()){number.SetValueNoSignal(lastValid);return;}
+            if(number.Get("dragging").AsBool()||began)return;
+            session.Call("begin");
+            if(!Current()){number.SetValueNoSignal(lastValid);return;}
+            try{setter(next);session.Call("commit","Change "+label);lastValid=next;}
+            catch{session.Call("cancel");throw;}
+        };
         number.TreeExiting += () => { if (began) Finish(true); closed = true; release?.Invoke(); }; return number;
     }
     public Control number(Control workspace, Node parent, string label, double value, double minimum, double maximum, double step, RefCounted setter)

@@ -159,7 +159,9 @@ public partial class ModelSessionEdits
                 long sourceHash=GD.Hash(new Godot.Collections.Array {mesh.vertices,mesh.faces,mesh.uv,mesh.materials,mesh.corner_colors});
                 if(item.geometry_source_hash!=sourceHash)
                 {
-                    return "The imported mesh source is stale; no faces were separated so its surface attributes remain intact.";
+                    return hasShapes
+                        ?"The imported blend-shape source is stale; no faces were separated."
+                        :"The imported mesh source is stale; no faces were separated so its surface attributes remain intact.";
                 }
                 else
                 {

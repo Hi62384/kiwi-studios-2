@@ -201,7 +201,12 @@ public partial class ModelGeometryOperations
                     source.Faces[face].Any(index => (uint)index >= (uint)source.Vertices.Length))
                 { validSource = false; break; }
         if (!validSource || !normal.IsFinite() || !double.IsFinite(distance) || !double.IsFinite(normalLength) || normalLength <= 1e-12)
-            return mesh.Duplicate(true);
+        {
+            var unchanged=mesh.Duplicate(true);
+            unchanged.SetMeta("clip_plane_cap_complete",false);
+            unchanged.SetMeta("clip_plane_cap_error",validSource?"The cutting plane is invalid.":"The source mesh contains invalid face or UV data.");
+            return unchanged;
+        }
         var result=new Topology(source,true,false){Smooth=source.Smooth};
         // Preserve source topology and share intersections by their source
         // edge. Position snapping can collapse distinct nearby vertices and
@@ -1245,6 +1250,12 @@ public partial class ModelGeometryOperations
         selectedEdges = selectedEdges.Distinct().OrderBy(index => index).ToArray();
         profile = Math.Clamp(profile, 0, 1);
         segments=Math.Clamp(segments,1,16);
+        // Reject malformed or excessive inputs before constructing edge
+        // adjacency or evaluating normals. The source is never mutated.
+        if(mesh is KiwiModelMesh native&&(native.vertices.Length>100000||native.faces.Count>100000||
+            native.faces.Sum(face=>(long)face.Length)>300000))return null;
+        using(var inputValidator=new ModelMeshOperations())
+            if(inputValidator.validate(mesh,false).Length>0)return null;
         var source=new ModelMeshOperations.Snapshot(mesh);var edges=Edges(source.Faces);
         if(selectedEdges.Any(index=>index<0||index>=edges.Count))return null;
         Resource? Validated(Resource? candidate)

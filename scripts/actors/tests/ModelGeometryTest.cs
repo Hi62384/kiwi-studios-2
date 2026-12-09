@@ -1258,6 +1258,10 @@ public partial class ModelGeometryTest : Node
         arrays[(int)Mesh.ArrayType.Normal]=expected;
         arrays[(int)Mesh.ArrayType.Index]=new[]{0,1,2};
         source.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);
+        // Godot stores normals in an octahedral encoding. Compare native
+        // editable data to the decoded source, not pre-quantization floats.
+        using var storedArrays=source.SurfaceGetArrays(0);
+        expected=storedArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
         using var imported=KiwiModelMesh.from_mesh(source);
         using var copy=imported.copy_mesh();
         using var geometry=new ModelGeometryOperations();
@@ -1272,7 +1276,7 @@ public partial class ModelGeometryTest : Node
                 ?rendered.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].AsVector3Array():Array.Empty<Vector3>();
             bool preserved=saved&&reopened!=null&&reopened.validate().Length==0&&reopened.corner_normals.Count==1&&
                 reopened.corner_normals[0].SequenceEqual(expected)&&actual.Length==expected.Length&&
-                expected.All(normal=>actual.Any(value=>value.IsEqualApprox(normal)));
+                expected.All(normal=>actual.Any(value=>value.Dot(normal)>.999999f));
             Check(preserved&&topologyCopy!.corner_normals[0].SequenceEqual(expected),
                 "Imported custom corner normals survive a topology pass, copy, save/reopen and preview rendering");
         }
@@ -2498,8 +2502,8 @@ public partial class ModelGeometryTest : Node
         using var smoothCube = (KiwiModelMesh)geometry.catmull_clark(cube);
         Check(smoothCube.vertices.Length == cube.vertices.Length + 18 && smoothCube.faces.Count == 24 &&
             Enumerable.Range(0, cube.vertices.Length).All(index =>
-                smoothCube.vertices[index].IsEqualApprox(cube.vertices[index] * (2f / 3f))),
-            "Catmull-Clark applies the interior vertex rule on a closed cube and creates six quads per face");
+                smoothCube.vertices[index].IsEqualApprox(cube.vertices[index] * (5f / 9f))),
+            "Catmull-Clark applies the valence-three interior vertex rule on a closed cube and creates four quads per face");
 
         var authored = new ModelGeometryOperations.Topology();
         authored.Points.AddRange(new[]
@@ -2537,6 +2541,9 @@ public partial class ModelGeometryTest : Node
             Vector2.Zero, Vector2.Right, Vector2.One, Vector2.Up
         }, normals: sparseNormals);
         using var sparseMesh = (KiwiModelMesh)partiallyAuthored.Build();
+        // Build fills unauthored normals for serialization; explicitly
+        // exercise the supported sparse imported representation here.
+        sparseMesh.corner_normals[0]=sparseNormals;
         using var smoothSparse = (KiwiModelMesh)geometry.catmull_clark(sparseMesh);
         Check(smoothSparse.corner_normals.Count == 4 &&
             smoothSparse.corner_normals[0][0].IsEqualApprox(customNormals[0]) &&

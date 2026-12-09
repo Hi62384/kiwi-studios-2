@@ -76,7 +76,7 @@ internal static class ModelBlendShapeValues
         if (visual.Mesh is not ArrayMesh mesh) return;
         var weights = values.TryGetValue("model_shape_weights", out var raw) && raw.VariantType == Variant.Type.Dictionary
             ? raw.AsGodotDictionary() : null;
-        var saved = visual.GetMeta(SceneDefaults, default);
+        var saved = visual.HasMeta(SceneDefaults) ? visual.GetMeta(SceneDefaults) : default;
         var defaults = saved.VariantType == Variant.Type.Dictionary ? saved.AsGodotDictionary() : null;
         for (int index = 0; index < mesh.GetBlendShapeCount(); index++)
         {

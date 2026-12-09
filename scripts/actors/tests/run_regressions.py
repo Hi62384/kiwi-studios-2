@@ -121,7 +121,7 @@ def main() -> int:
     environment["KIWI_TEST_VAULT"] = "0"
     results = []
     for case in cases:
-        command = [args.godot, "--path", str(root)]
+        command = [args.godot, "--path", str(root), "--audio-driver", "Dummy"]
         if args.renderer == "headless":
             command.append("--headless")
         else:

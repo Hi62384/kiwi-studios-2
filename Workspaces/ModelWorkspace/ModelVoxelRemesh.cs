@@ -81,7 +81,10 @@ internal sealed class ModelVoxelRemesh
         float longest = Math.Max(bounds.Size.X, Math.Max(bounds.Size.Y, bounds.Size.Z));
         if (!float.IsFinite(longest) || longest <= 0) return new(null!, "The source mesh has invalid or zero-size bounds.");
         float cell = longest / resolution;
-        Vector3 origin = bounds.Position - Vector3.One * cell;
+        // Keep a half-cell of additional clearance on both outer
+        // boundaries. Surface triangles then lie away from exact grid
+        // boundaries, reducing floating-point cracks in the flood fill.
+        Vector3 origin = bounds.Position - Vector3.One * (cell * 1.5f);
         if(!bounds.Position.IsFinite()||!bounds.Size.IsFinite()||!origin.IsFinite()||!float.IsFinite(cell)||cell<=0)
             return new(null!,"The source mesh bounds cannot be represented by the voxel grid.");
         // At very large coordinate offsets a voxel step can round away
@@ -501,7 +504,11 @@ internal sealed class ModelVoxelRemesh
 
     private static bool IntersectsBox(Triangle triangle, Vector3 center, float half)
     {
-        Vector3 a = triangle.A - center, b = triangle.B - center, c = triangle.C - center;
+        // Separating axes operate in voxel units: a micron-sized model
+        // should classify exactly the same way as a meter-sized one.
+        if(!float.IsFinite(half)||half<=0)return false;
+        Vector3 a = (triangle.A-center)/half, b = (triangle.B-center)/half, c = (triangle.C-center)/half;
+        half=1.00001f;
         if (Math.Min(a.X, Math.Min(b.X, c.X)) > half || Math.Max(a.X, Math.Max(b.X, c.X)) < -half ||
             Math.Min(a.Y, Math.Min(b.Y, c.Y)) > half || Math.Max(a.Y, Math.Max(b.Y, c.Y)) < -half ||
             Math.Min(a.Z, Math.Min(b.Z, c.Z)) > half || Math.Max(a.Z, Math.Max(b.Z, c.Z)) < -half) return false;

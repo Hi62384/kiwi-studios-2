@@ -105,7 +105,7 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
                 minX=Math.Min(minX,x);maxX=Math.Max(maxX,x);minY=Math.Min(minY,y);maxY=Math.Max(maxY,y);
             }
             if(maxX<0||Math.Abs(minX-left)>3||Math.Abs(maxX-right)>3||Math.Abs(minY-top)>3||Math.Abs(maxY-bottom)>3)
-                throw new InvalidOperationException("Skinned blend-shape bounds do not match the rendered silhouette.");
+                throw new InvalidOperationException($"Skinned blend-shape bounds do not match the rendered silhouette. Predicted [{left:F2},{top:F2}..{right:F2},{bottom:F2}], rendered [{minX},{minY}..{maxX},{maxY}].");
             // An unadopted skin remains in its mesh instance's space when the
             // separate skeleton node moves; it must remain a snap target.
             skeleton.Position+=Vector3.Right;
