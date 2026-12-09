@@ -6,12 +6,15 @@ public partial class PowderSolverOperations
     private static bool Rotates(Frame frame, int grain) =>
         frame.Inverse[grain] > 0 && frame.Batches[frame.Owners[grain]].Rotating;
 
-    private static Vector3 AngularSurfaceVelocity(Frame frame, int grain, Vector3 arm)
+    private static Vector3 GrainSpin(Frame frame, int grain)
     {
-        if (!Rotates(frame, grain)) return Vector3.Zero;
         var batch = frame.Batches[frame.Owners[grain]];
-        return batch.Spins[frame.Slots[grain]].Cross(arm);
+        int slot = frame.Slots[grain];
+        return (uint)slot < (uint)batch.Spins.Length ? batch.Spins[slot] : Vector3.Zero;
     }
+
+    private static Vector3 AngularSurfaceVelocity(Frame frame, int grain, Vector3 arm) =>
+        GrainSpin(frame, grain).Cross(arm);
 
     private static float RotationalInverseMass(Frame frame, int grain, Vector3 arm, Vector3 direction)
     {

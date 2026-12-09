@@ -80,6 +80,12 @@ public partial class PhysicsDataTest
         using var solver = new KiwiPowderSolver();
         using var definition = KiwiPowderDefinition.create();
         VerifyGrainSampleIdentity(definition);
+        double axialArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Up);
+        double broadsideArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Right);
+        Check(Math.Abs(axialArea - Math.PI * .05 * .05) < 1e-8 &&
+            Math.Abs(broadsideArea - axialArea - .02) < 1e-8 &&
+            PowderGrainContactShape.ClosestPoint(Vector3.Zero, Vector3.Up * .1f, Vector3.Up * .2f).IsEqualApprox(Vector3.Up * .1f),
+            "Capsule aerodynamic area and nearest point use the actual oriented spine");
         Settings Batch(Vector3[] points, Settings? extra = null, double radius = 0.05, double density = 1600)
         {
             using var actor = definition.create_actor();

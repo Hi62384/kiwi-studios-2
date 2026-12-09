@@ -202,7 +202,40 @@ public partial class PowderSolverOperations:RefCounted
         if (deposit.TryGetValue("surface_normal_local", out var surfaceNormal)) hit["surface_normal_local"] = surfaceNormal;
         supports[id] = hit;
     }
-    private static void VelocityContact(Frame f,int pair,Vector3[] incoming){int i=f.Pairs[pair*2],j=f.Pairs[pair*2+1];double w=f.Inverse[i]+f.Inverse[j];if(w<=0)return;var delta=SpineDelta(f,i,j,f.Positions,out _,out _);if(delta.LengthSquared()>Math.Pow((f.Radii[i]+f.Radii[j])*1.04,2))return;var normal=ContactNormal(f,i,j,delta,delta.Length());double speed=(f.Velocities[i]-f.Velocities[j]).Dot(normal);var a=f.Batches[f.Owners[i]];var b=f.Batches[f.Owners[j]];double impact=(incoming[i]-incoming[j]).Dot(normal),restitution=impact<-.3?Math.Sqrt(a.Restitution*b.Restitution):0,damping=Math.Max(a.ContactDamping,b.ContactDamping),target=Math.Max(0,-impact*restitution),change=restitution>0?Math.Max(0,target-speed):Math.Max(0,-speed*damping);var impulse=normal*(float)(change/w);f.Velocities[i]+=impulse*f.Inverse[i];f.Velocities[j]-=impulse*f.Inverse[j];}
+    private static void VelocityContact(Frame f, int pair, Vector3[] incoming, Vector3[]? incomingSpins = null)
+    {
+        int i = f.Pairs[pair * 2], j = f.Pairs[pair * 2 + 1];
+        double inverse = f.Inverse[i] + f.Inverse[j];
+        if (inverse <= 0) return;
+        var delta = SpineDelta(f, i, j, f.Positions, out var offsetI, out var offsetJ);
+        if (delta.LengthSquared() > Math.Pow((f.Radii[i] + f.Radii[j]) * 1.04, 2)) return;
+        var normal = ContactNormal(f, i, j, delta, delta.Length());
+        var armI = offsetI - normal * f.Radii[i];
+        var armJ = offsetJ + normal * f.Radii[j];
+        var relative = f.Velocities[i] + AngularSurfaceVelocity(f, i, armI) -
+            f.Velocities[j] - AngularSurfaceVelocity(f, j, armJ);
+        double speed = relative.Dot(normal);
+        var a = f.Batches[f.Owners[i]];
+        var b = f.Batches[f.Owners[j]];
+        var before = incoming[i] - incoming[j];
+        if (incomingSpins != null)
+            before += incomingSpins[i].Cross(armI) - incomingSpins[j].Cross(armJ);
+        double impact = before.Dot(normal);
+        double restitution = impact < -.3 ? Math.Sqrt(a.Restitution * b.Restitution) : 0;
+        double damping = Math.Max(a.ContactDamping, b.ContactDamping);
+        double target = Math.Max(0, -impact * restitution);
+        double change = restitution > 0 ? Math.Max(0, target - speed) : Math.Max(0, -speed * damping);
+        double effective = inverse + RotationalInverseMass(f, i, armI, normal) +
+            RotationalInverseMass(f, j, armJ, normal);
+        if (!double.IsFinite(effective) || effective <= 0 || !double.IsFinite(change) || change <= 0) return;
+        var impulse = normal * (float)(change / effective);
+        var dvI = impulse * f.Inverse[i];
+        var dvJ = -impulse * f.Inverse[j];
+        f.Velocities[i] += dvI;
+        f.Velocities[j] += dvJ;
+        ApplyTangentialTorque(f, i, armI, dvI);
+        ApplyTangentialTorque(f, j, armJ, dvJ);
+    }
     private static void Prune(Frame f)
     {
         if (!f.Batches.Any(batch => batch.Bonds.Count > 0))
