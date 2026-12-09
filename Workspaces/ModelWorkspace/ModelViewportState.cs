@@ -59,6 +59,7 @@ public partial class ModelViewportState : RefCounted
         ((KiwiModelViewport)canvas).SurfaceCreationToken = "";
         ((KiwiModelViewport)canvas).PrimitiveCreationDocument = null;
         ((KiwiModelViewport)canvas).PrimitiveCreationToken = "";
+        ((KiwiModelViewport)canvas).RetopologyDraftResources.Clear();
         ((KiwiModelViewport)canvas).RetopologyPoints.Clear();
         ((KiwiModelViewport)canvas).RetopologyDragPoint = -1;
         ((KiwiModelViewport)canvas).RetopologyDragInserted = false;

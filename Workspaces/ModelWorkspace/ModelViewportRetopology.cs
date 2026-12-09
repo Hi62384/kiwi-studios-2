@@ -32,7 +32,7 @@ public partial class ModelViewportInput
         return Mathf.Clamp(12f / pixelsPerWorldUnit, 1e-5f, 1000f);
     }
 
-    private static long RetopologySurfaceSignature(KiwiModelViewport canvas,string componentId)
+    private static long RetopologySurfaceSignature(KiwiModelViewport canvas,string componentId,bool trackResources=false)
     {
         if(canvas.session is not { } session||componentId.Length==0)return 0;
         var lookup=ModelDocumentOperations.Lookup(session.document);
@@ -59,19 +59,35 @@ public partial class ModelViewportInput
                     if(connection.Value.VariantType==Variant.Type.Dictionary&&connection.Value.AsGodotDictionary().TryGetValue("target",out var target)&&target.AsString().Length>0)
                         pending.Enqueue(target.AsString());
             }
+            if(ModelRetopologyFit.Active(item)&&item.parameters.TryGetValue(ModelRetopologyFit.Reference,out var fitReference)&&
+                fitReference.AsString().Length>0)pending.Enqueue(fitReference.AsString());
             AddStructureTargets(item.structural);
             if(item.parameters.TryGetValue("_architecture_structure",out var architecture)&&architecture.VariantType==Variant.Type.Dictionary)
                 AddStructureTargets(architecture.AsGodotDictionary());
         }
-        var values=new Godot.Collections.Array();
+        using var values=new Godot.Collections.Array();
         foreach(string id in included.OrderBy(value=>value,StringComparer.Ordinal))
         {
             if(lookup[id] is not KiwiModelComponent item)continue;
             Transform3D visualTransform=Transform3D.Identity;ulong visualMeshId=0;
+            if(trackResources)
+            {
+                canvas.RetopologyDraftResources.Watch(item.mesh);
+                canvas.RetopologyDraftResources.Watch(item.geometry_source);
+                canvas.RetopologyDraftResources.Watch(item.skin_mesh);
+                canvas.RetopologyDraftResources.Watch(item.skin);
+                canvas.RetopologyDraftResources.Watch(item.binding);
+                canvas.RetopologyDraftResources.Watch(item.binding?.source_mesh);
+            }
             if(visuals.TryGetValue(id,out var visualValue)&&visualValue.AsGodotObject() is MeshInstance3D visual)
             {
                 visualTransform=visual.GlobalTransform;
                 visualMeshId=visual.Mesh?.GetInstanceId()??0;
+                if(trackResources)
+                {
+                    canvas.RetopologyDraftResources.Watch(visual.Mesh);
+                    canvas.RetopologyDraftResources.Watch(visual.Skin);
+                }
             }
             values.Add(new Godot.Collections.Array
             {
@@ -96,7 +112,7 @@ public partial class ModelViewportInput
         if(componentId.Length==0)return 0;
         using var visuals=canvas.Get("visuals").AsGodotDictionary();
         if(!visuals.TryGetValue(componentId,out var value)||value.AsGodotObject() is not MeshInstance3D visual)return 0;
-        var state=new Godot.Collections.Array { visual.GlobalTransform,visual.Mesh?.GetInstanceId()??0 };
+        using var state=new Godot.Collections.Array { visual.GlobalTransform,visual.Mesh?.GetInstanceId()??0,visual.Skin?.GetInstanceId()??0 };
         if(visual.Mesh is ArrayMesh mesh)
         {
             var weights=new float[mesh.GetBlendShapeCount()];
@@ -106,9 +122,10 @@ public partial class ModelViewportInput
         if(visual.Skin!=null && visual.GetNodeOrNull<Skeleton3D>(visual.Skeleton) is { } skeleton &&
            GodotObject.IsInstanceValid(skeleton) && skeleton.IsInsideTree())
         {
-            var poses=new Godot.Collections.Array<Transform3D>();
-            for(int i=0;i<skeleton.GetBoneCount();i++)poses.Add(skeleton.GetBoneGlobalPose(i));
-            state.Add(skeleton.GetInstanceId());state.Add(skeleton.GlobalTransform);state.Add(poses);
+            using var poses=new Godot.Collections.Array<Transform3D>();
+            var names=new string[skeleton.GetBoneCount()];
+            for(int i=0;i<names.Length;i++){poses.Add(skeleton.GetBoneGlobalPose(i));names[i]=skeleton.GetBoneName(i).ToString();}
+            state.Add(skeleton.GetInstanceId());state.Add(skeleton.GlobalTransform);state.Add(poses);state.Add(names);
         }
         return GD.Hash(state);
     }
@@ -286,12 +303,17 @@ public partial class ModelViewportInput
         long currentTargetVisual=commitOrPlace?RetopologyVisualSignature(canvas,canvas.RetopologyTarget):canvas.RetopologyTargetVisualSignature;
         bool visualChanged=currentReferenceVisual!=canvas.RetopologyReferenceVisualSignature||
             currentTargetVisual!=canvas.RetopologyTargetVisualSignature;
+        bool confirming=input is InputEventKey {Pressed:true,Echo:false,Keycode:Key.Enter or Key.KpEnter};
+        bool resourceChanged=canvas.RetopologyDraftResources.Dirty;
+        // Native editable arrays may be replaced without emitting Resource.Changed
+        // or committing a session revision. Check their signatures on confirmation,
+        // while using cheap notifications and visual signatures during point placement.
         if (canvas.RetopologyPoints.Count > 0 && commitOrPlace &&
-            (canvas.session?.revision != canvas.RetopologyDraftRevision || visualChanged))
+            (confirming || resourceChanged || canvas.session?.revision != canvas.RetopologyDraftRevision || visualChanged))
         {
             long reference=RetopologySurfaceSignature(canvas,canvas.RetopologyReference);
             long target=RetopologySurfaceSignature(canvas,canvas.RetopologyTarget);
-            if(!visualChanged&&reference!=0&&reference==canvas.RetopologyReferenceSignature&&target==canvas.RetopologyTargetSignature)
+            if(!resourceChanged&&!visualChanged&&reference!=0&&reference==canvas.RetopologyReferenceSignature&&target==canvas.RetopologyTargetSignature)
             {
                 canvas.RetopologyDraftRevision=canvas.session?.revision??0;
                 canvas.RetopologyReferenceVisualSignature=currentReferenceVisual;
@@ -299,7 +321,7 @@ public partial class ModelViewportInput
             }
             else
             {
-                canvas.RetopologyPoints.Clear();canvas.RetopologySketching=false;canvas.RetopologyReference="";
+                canvas.RetopologyDraftResources.Clear();canvas.RetopologyPoints.Clear();canvas.RetopologySketching=false;canvas.RetopologyReference="";
                 canvas.RetopologyDragPoint=-1;canvas.RetopologyDragInserted=false;canvas.RetopologySnapEdges=Array.Empty<Vector2I>();canvas.RetopologySnapVertices=Array.Empty<int>();canvas.RetopologySnapMeshId=0;
                 canvas.RetopologyNormal=Vector3.Zero;canvas.RetopologyReferenceSignature=0;canvas.RetopologyTargetSignature=0;
                 canvas.RetopologyReferenceVisualSignature=0;canvas.RetopologyTargetVisualSignature=0;
@@ -311,6 +333,7 @@ public partial class ModelViewportInput
 
         void Stop()
         {
+            canvas.RetopologyDraftResources.Clear();
             canvas.RetopologyPoints.Clear();
             canvas.RetopologySketching=false;
             canvas.RetopologyDragPoint=-1;
@@ -332,7 +355,7 @@ public partial class ModelViewportInput
             if (key.Keycode == Key.Backspace && canvas.RetopologyPoints.Count > 0)
             {
                 canvas.RetopologyPoints.RemoveAt(canvas.RetopologyPoints.Count - 1);
-                if (canvas.RetopologyPoints.Count == 0) { canvas.RetopologyReference = ""; canvas.RetopologyNormal = Vector3.Zero; }
+                if (canvas.RetopologyPoints.Count == 0) { canvas.RetopologyDraftResources.Clear(); canvas.RetopologyReference = ""; canvas.RetopologyNormal = Vector3.Zero; }
                 canvas.overlay.QueueRedraw();
                 return true;
             }
@@ -340,6 +363,11 @@ public partial class ModelViewportInput
             if (canvas.session is not { } session || canvas.RetopologyPoints.Count is < 3 or > 64)
             {
                 canvas.EmitSignal("notice", "Place 3–64 points on one reference surface.");
+                return true;
+            }
+            if(session._gesture.Count>0||session._pending_source_valid())
+            {
+                canvas.EmitSignal("notice","Finish or cancel the current edit before creating a retopology face.");
                 return true;
             }
             if (session.document.component(canvas.RetopologyReference) == null)
@@ -492,6 +520,7 @@ public partial class ModelViewportInput
                 session.mode = "Object";
                 session.elements = Array.Empty<int>();
             }));
+            canvas.RetopologyDraftResources.Clear();
             canvas.RetopologyPoints.Clear();
             canvas.RetopologySketching=false;
             canvas.RetopologyDragPoint=-1;canvas.RetopologyDragInserted=false;canvas.RetopologySnapEdges=Array.Empty<Vector2I>();canvas.RetopologySnapVertices=Array.Empty<int>();canvas.RetopologySnapMeshId=0;
@@ -576,7 +605,7 @@ public partial class ModelViewportInput
                 if(closest>=0)
                 {
                     canvas.RetopologyPoints.RemoveAt(closest);
-                    if(canvas.RetopologyPoints.Count==0){canvas.RetopologyReference="";canvas.RetopologyNormal=Vector3.Zero;}
+                    if(canvas.RetopologyPoints.Count==0){canvas.RetopologyDraftResources.Clear();canvas.RetopologyReference="";canvas.RetopologyNormal=Vector3.Zero;}
                     else if(closest==0)RefreshRetopologyDraftNormal(canvas);
                     canvas.overlay.QueueRedraw();
                     canvas.EmitSignal("notice","Draft point removed. Continue tracing or press Enter to create the face.");
@@ -621,8 +650,9 @@ public partial class ModelViewportInput
             {
                 canvas.RetopologyNormal = normal;
                 canvas.RetopologyDraftRevision = canvas.session?.revision ?? 0;
-                canvas.RetopologyReferenceSignature=RetopologySurfaceSignature(canvas,reference);
-                canvas.RetopologyTargetSignature=RetopologySurfaceSignature(canvas,canvas.RetopologyTarget);
+                canvas.RetopologyDraftResources.Clear();
+                canvas.RetopologyReferenceSignature=RetopologySurfaceSignature(canvas,reference,true);
+                canvas.RetopologyTargetSignature=RetopologySurfaceSignature(canvas,canvas.RetopologyTarget,true);
                 canvas.RetopologyReferenceVisualSignature=RetopologyVisualSignature(canvas,reference);
                 canvas.RetopologyTargetVisualSignature=RetopologyVisualSignature(canvas,canvas.RetopologyTarget);
             }

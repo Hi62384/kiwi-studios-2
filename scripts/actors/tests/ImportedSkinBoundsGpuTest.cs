@@ -18,7 +18,8 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
             arrays[(int)Mesh.ArrayType.Bones]=new[] { 0,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0, 0,1,0,0,0,0,0,0 };
             arrays[(int)Mesh.ArrayType.Weights]=new[] { 1f,0,0,0,0,0,0,0, 1f,0,0,0,0,0,0,0, .5f,.5f,0,0,0,0,0,0 };
             using var mesh=new ArrayMesh();using var lods=new Godot.Collections.Dictionary();
-            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays,new Godot.Collections.Array<Godot.Collections.Array>(),lods,Mesh.ArrayFormat.FlagUse8BoneWeights);
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays,new Godot.Collections.Array<Godot.Collections.Array>(),lods,
+                Mesh.ArrayFormat.FlagUse8BoneWeights|Mesh.ArrayFormat.FlagUseDynamicUpdate);
             var visual=new MeshInstance3D { Mesh=mesh,Skin=skin,Position=new Vector3(3,0,0) };AddChild(visual);visual.Skeleton=visual.GetPathTo(skeleton);
             var camera=new Camera3D { Position=new Vector3(0,0,8),Current=true };AddChild(camera);
             for(int i=0;i<4;i++)await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
@@ -37,6 +38,37 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
             if(!ModelViewportTransforms.TryImportedSkinSurfaceBounds(canvas,part.id,lookup,lookup,out var world,out var handoff)||
                !world.IsEqualApprox(visual.Transform)||!handoff.Position.IsEqualApprox(calculated.Position)||!handoff.Size.IsEqualApprox(calculated.Size))
                 throw new InvalidOperationException("Imported skin bounds use the wrong instance transform.");
+            // This test must use an actual renderer: the dummy headless
+            // renderer can return stale vertex bytes after a region update.
+            using(var projection=new ModelImportedSkinProjectionCache())
+            using(var draft=new ModelRetopologyDraftResources())
+            {
+                draft.Watch(mesh);draft.Watch(mesh);draft.Watch(skin);
+                var originalTree=projection.Get(visual)??throw new InvalidOperationException("Imported skin picking BVH unavailable.");
+                ulong originalId=originalTree.GetInstanceId();
+                if(projection.Get(visual)?.GetInstanceId()!=originalId)
+                    throw new InvalidOperationException("Unchanged imported skin picking BVH was not reused.");
+                var previousBounds=originalTree.GetMeta("kiwi_deformed_bounds").AsAabb();
+                // Change only the first vertex's X coordinate without
+                // replacing the mesh or touching the model session.
+                mesh.SurfaceUpdateVertexRegion(0,0,BitConverter.GetBytes(3f));
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+                await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+                var updatedTree=projection.Get(visual)??throw new InvalidOperationException("Updated imported skin BVH unavailable.");
+                if(!draft.Dirty||updatedTree.GetInstanceId()==originalId||
+                   updatedTree.GetMeta("kiwi_deformed_bounds").AsAabb().End.X<previousBounds.End.X+2f)
+                    throw new InvalidOperationException("In-place imported vertex edit failed to invalidate the picking BVH and retopology draft.");
+                ulong updatedId=updatedTree.GetInstanceId();
+                draft.Clear();draft.Watch(skin);
+                var bind=skin.GetBindPose(1);
+                skin.SetBindPose(1,new Transform3D(bind.Basis,bind.Origin+Vector3.Up));
+                if(!draft.Dirty||projection.Get(visual)?.GetInstanceId()==updatedId)
+                    throw new InvalidOperationException("In-place inverse bind edit failed to invalidate the picking BVH and retopology draft.");
+                draft.Clear();
+                skin.SetBindPose(1,bind);
+                if(draft.Dirty)throw new InvalidOperationException("Ended retopology draft retained its resource subscription.");
+                GD.Print("PASS In-place mesh and skin updates invalidate real-renderer imported picking and draft state");
+            }
             // Godot's skeleton bake ignores blend shapes, so compare the
             // calculated bounds with the actual rendered silhouette instead.
             GetTree().Root.Size=new Vector2I(256,256);RenderingServer.SetDefaultClearColor(Colors.Black);

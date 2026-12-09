@@ -150,6 +150,7 @@ public partial class KiwiModelViewport : Control
     internal string RetopologyTarget = "";
     internal Vector3 RetopologyNormal = Vector3.Zero;
     internal float RetopologyOffset;
+    internal readonly ModelRetopologyDraftResources RetopologyDraftResources = new();
     internal long RetopologyDraftRevision;
     internal long RetopologyReferenceSignature;
     internal long RetopologyTargetSignature;
@@ -176,6 +177,7 @@ public partial class KiwiModelViewport : Control
             if (_extruding) _transforms_native.finish_extrusion(this,true);
             else if (_drag) _transforms_native.finish_transform(this,true);
         }
+        RetopologyDraftResources.Clear();
         ExtrusionDisplay?.Dispose(); ExtrusionDisplay=null;
         _picking_native.clear_triangle_cache(); _picking_native.clear_shape_display();
     }
