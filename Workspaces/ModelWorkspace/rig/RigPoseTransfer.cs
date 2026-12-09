@@ -9,6 +9,32 @@ internal static class RigPoseTransfer
 {
     internal readonly record struct Pose(int Bone, int SourceBone, Vector3 Rotation, Vector3 Position, Vector3 Scale);
 
+    // Auto-generated numeric suffixes are not anatomical identities. When
+    // both sides have e.g. Twist and Twist 2, preserve parent context even
+    // if the importer happened to enumerate the left/right branches differently.
+    private static string OrdinalFamily(string name)
+    {
+        string raw=name.Trim(), suffix="";
+        if(raw.EndsWith("_L",StringComparison.OrdinalIgnoreCase)||raw.EndsWith("_R",StringComparison.OrdinalIgnoreCase))
+        {suffix=raw[^2..];raw=raw[..^2].TrimEnd();}
+        int start=raw.Length;
+        while(start>0&&char.IsDigit(raw[start-1]))start--;
+        if(start>0&&start<raw.Length&&char.IsWhiteSpace(raw[start-1])&&
+            int.TryParse(raw[start..],out int ordinal)&&ordinal>=2)
+            raw=raw[..start].TrimEnd();
+        return RigBoneNames.Normalized(raw+suffix);
+    }
+
+    private static HashSet<string> AmbiguousOrdinalFamilies(KiwiModelComponent source,KiwiModelComponent target)
+    {
+        var families=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var rig in new[]{source,target})
+            foreach(var group in rig.bones.GroupBy(bone=>OrdinalFamily(bone["name"].AsString()),StringComparer.OrdinalIgnoreCase))
+                if(group.Key.Length>0&&group.Select(bone=>bone["name"].AsString()).Distinct(StringComparer.OrdinalIgnoreCase).Count()>1)
+                    families.Add(group.Key);
+        return families;
+    }
+
     internal static Pose[] Build(KiwiModelComponent source, KiwiModelComponent target, bool rootMotion, bool scale,
         bool normalizeNames = false, bool jointMotion = false, int manualTarget = -1, int manualSource = -1, bool manualBranch = false,
         IReadOnlyDictionary<int,int>? explicitMap = null)
@@ -24,17 +50,19 @@ internal static class RigPoseTransfer
         var assignedSources=explicitMap?.Values.ToHashSet()??new HashSet<int>();
         if(branch==null&&manualTarget>=0&&manualSource>=0&&!assignedTargets.Contains(manualTarget)&&!assignedSources.Contains(manualSource))
         {assignedTargets.Add(manualTarget);assignedSources.Add(manualSource);}
-        var byName = source.bones.GroupBy(bone => bone["name"].AsString().Trim(), StringComparer.OrdinalIgnoreCase)
+        var ambiguousFamilies=AmbiguousOrdinalFamilies(source,target);
+        bool GlobalName(string value)=>!ambiguousFamilies.Contains(OrdinalFamily(value));
+        var byName = source.bones.Where(bone=>GlobalName(bone["name"].AsString())).GroupBy(bone => bone["name"].AsString().Trim(), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Key.Length > 0 && group.Count() == 1).ToDictionary(group => group.Key,
                 group => group.Single(), StringComparer.OrdinalIgnoreCase);
         var result = new List<Pose>();
         string Name(Settings bone) => bone["name"].AsString().Trim();
-        var aliases = normalizeNames ? source.bones.Where((bone,index)=>!assignedSources.Contains(index)).GroupBy(bone => RigBoneNames.Normalized(Name(bone)), StringComparer.OrdinalIgnoreCase)
+        var aliases = normalizeNames ? source.bones.Where((bone,index)=>!assignedSources.Contains(index)&&GlobalName(Name(bone))).GroupBy(bone => RigBoneNames.Normalized(Name(bone)), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Key.Length > 0 && group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), StringComparer.OrdinalIgnoreCase) : null;
-        var uniqueTargets = normalizeNames ? target.bones.Where((bone,index)=>!assignedTargets.Contains(index)).GroupBy(bone => RigBoneNames.Normalized(Name(bone)), StringComparer.OrdinalIgnoreCase)
+        var uniqueTargets = normalizeNames ? target.bones.Where((bone,index)=>!assignedTargets.Contains(index)&&GlobalName(Name(bone))).GroupBy(bone => RigBoneNames.Normalized(Name(bone)), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-        var uniqueExactTargets = target.bones.GroupBy(Name, StringComparer.OrdinalIgnoreCase)
+        var uniqueExactTargets = target.bones.Where(bone=>GlobalName(Name(bone))).GroupBy(Name, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Key.Length > 0 && group.Count() == 1)
             .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // Global name matching intentionally refuses duplicate names. Once a
@@ -94,7 +122,7 @@ internal static class RigPoseTransfer
             if (!manual && !exact && !contextual)
             {
                 string key = RigBoneNames.Normalized(name);
-                if (aliases != null && uniqueTargets?.Contains(key) == true && aliases.TryGetValue(key, out var aliasDonor))
+                if (GlobalName(name) && aliases != null && uniqueTargets?.Contains(key) == true && aliases.TryGetValue(key, out var aliasDonor))
                 {
                     donor = aliasDonor;
                     donorIndex = sourceIndexById.GetValueOrDefault(donor["id"].AsString(),-1);
@@ -223,6 +251,8 @@ internal static class RigPoseTransfer
         bool normalize, Func<Settings, string> name, IReadOnlyDictionary<int,int>? explicitMap,
         int manualTarget, int manualSource)
     {
+        var ambiguousFamilies=AmbiguousOrdinalFamilies(source,target);
+        bool GlobalName(string value)=>!ambiguousFamilies.Contains(OrdinalFamily(value));
         var targetToSource = new Dictionary<int, int>();
         var usedSources = new HashSet<int>();
         if(explicitMap!=null)
@@ -254,13 +284,7 @@ internal static class RigPoseTransfer
             // appending an ordinal ("Twist", "Twist 2"). Treat that suffix as
             // a last-resort alias only inside already matched sibling groups;
             // uniqueness checks below still reject multiple candidates.
-            string trimmed = raw.TrimEnd();
-            int end = trimmed.Length;
-            int start = end;
-            while (start > 0 && char.IsDigit(trimmed[start - 1])) start--;
-            bool generatedOrdinal = start > 0 && start < end && char.IsWhiteSpace(trimmed[start - 1]) &&
-                int.TryParse(trimmed[start..], out int ordinal) && ordinal >= 2;
-            return generatedOrdinal ? RigBoneNames.Normalized(trimmed[..start].TrimEnd()) : normalized;
+            return OrdinalFamily(raw);
         }
 
         string ContextualAnatomyKey(KiwiModelComponent rig,List<int>[] children,int index)
@@ -315,7 +339,8 @@ internal static class RigPoseTransfer
                 Math.Max(fromRelativeLength,toRelativeLength)/Math.Min(fromRelativeLength,toRelativeLength)>maximumProportionRatio)return false;
             Vector3 fromOffset=from.GetValueOrDefault("rest",Transform3D.Identity).AsTransform3D().Origin;
             Vector3 toOffset=to.GetValueOrDefault("rest",Transform3D.Identity).AsTransform3D().Origin;
-            double fromRelative=fromOffset.Length()/fromParentLength,toRelative=toOffset.Length()/toParentLength;
+            double fromRelative=RigMath.PointDistance(fromOffset,Vector3.Zero)/fromParentLength,
+                toRelative=RigMath.PointDistance(toOffset,Vector3.Zero)/toParentLength;
             return fromOffset.IsFinite()&&toOffset.IsFinite()&&double.IsFinite(fromRelative)&&double.IsFinite(toRelative)&&
                 (fromRelative<.02&&toRelative<.02||fromRelative>=.02&&toRelative>=.02&&
                     Math.Max(fromRelative,toRelative)/Math.Min(fromRelative,toRelative)<=maximumProportionRatio);
@@ -435,11 +460,11 @@ internal static class RigPoseTransfer
         // unambiguous exact-name destination.
         var sourceExactNames = Enumerable.Range(0, source.bones.Count).Where(index=>!usedSources.Contains(index))
             .Select(index => (Index: index, Name: name(source.bones[index])))
-            .Where(item => item.Name.Length > 0).GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(item => item.Name.Length > 0 && GlobalName(item.Name)).GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single().Index, StringComparer.OrdinalIgnoreCase);
         var targetExactNames = Enumerable.Range(0, target.bones.Count).Where(index=>!targetToSource.ContainsKey(index))
             .Select(index => (Index: index, Name: name(target.bones[index])))
-            .Where(item => item.Name.Length > 0).GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(item => item.Name.Length > 0 && GlobalName(item.Name)).GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1);
         foreach (var group in targetExactNames)
             if (sourceExactNames.TryGetValue(group.Key, out int sourceIndex) && usedSources.Add(sourceIndex))
@@ -472,7 +497,7 @@ internal static class RigPoseTransfer
             string authoredRole = bone.GetValueOrDefault("semantic_role", "").AsString().Trim();
             if (authoredRole.StartsWith("template:", StringComparison.OrdinalIgnoreCase))
                 return RigBoneNames.Normalized(authoredRole["template:".Length..]);
-            if (authoredRole.Length > 0) return "";
+            if (authoredRole.Length > 0 || !GlobalName(name(bone))) return "";
             return RigBoneNames.Normalized(name(bone));
         }
         var sourceAnatomy = Enumerable.Range(0, source.bones.Count).Where(index=>!usedSources.Contains(index))

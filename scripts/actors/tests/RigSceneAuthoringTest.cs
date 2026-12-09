@@ -362,6 +362,9 @@ public partial class RigSceneAuthoringTest : Node
                     var copiedRotation=copiedValues["bone_poses"].AsGodotDictionary()[targetPath[1]].AsGodotDictionary()["rotation"].AsVector3();
                     Check(copiedMixed.StartsWith("Copied",StringComparison.Ordinal)&&copiedRotation.DistanceTo(combined)<.01f,
                         "Copying rig animation preserves combined legacy and stable bone channels");
+                    // Do not leave this successful retarget on the destination
+                    // of the later atomic-rejection test.
+                    if(copiedMixed.StartsWith("Copied",StringComparison.Ordinal))model.undo();
                     model.actors.Remove(mixedActor);
                     mixedActor.animation_tracks.Clear();
                     mixedActor.animation_tracks.Add(wholeLegacy);
@@ -392,6 +395,7 @@ public partial class RigSceneAuthoringTest : Node
                     var smallPosition=smallValues["bone_poses"].AsGodotDictionary()["t"].AsGodotDictionary()["position"].AsVector3();
                     Check(smallStatus.StartsWith("Copied",StringComparison.Ordinal)&&Math.Abs(smallPosition.X/2e-10f-1)<.0001,
                         "Copying translation between reflected and tiny rigs uses proper axes and relative bone lengths");
+                    if(smallStatus.StartsWith("Copied",StringComparison.Ordinal))model.undo();
                     model.actors.Remove(smallSource);model.actors.Remove(smallTarget);
                 }
                 var hold = new ActorAnimationTrack { path = pathToRotation, component = 0, component_base = Vector3.Zero };
@@ -418,40 +422,50 @@ public partial class RigSceneAuthoringTest : Node
                 rigActor.animation_tracks.Remove(legacy);
                 hold.keys.Add(new ActorKeyframe { id = ActorData.new_id(), time = .500005, value = 30.0 }); hold.sort_keys();
                 eased.keys.Add(new ActorKeyframe { id = ActorData.new_id(), time = .5, value = 15.0 }); eased.sort_keys();
+                var unchangedTracks=targetRig.animation_tracks.ToArray();
                 string overlapping = ActorRigAnimationTransfer.Copy(model, rigActor, targetRig, false, false,
                     new Dictionary<int, int> { [2] = 2 }, samplesPerSecond: 1);
-                Check(overlapping.Contains("less than 0.00001", StringComparison.Ordinal) && targetRig.animation_tracks.Count == 0,
-                    "Retargeting rejects component keys that cannot be represented distinctly");
+                Check(overlapping.Contains("less than 0.00001", StringComparison.Ordinal) &&
+                    unchangedTracks.SequenceEqual(targetRig.animation_tracks),
+                    "Retargeting rejects component keys that cannot be represented distinctly without replacing existing tracks: "+overlapping);
                 rigActor.animation_tracks.Remove(hold); rigActor.animation_tracks.Remove(eased);
             }
             model.actors.Remove(targetRig);
-            var visual = Visual();
-            Check(visual.Skin != null && visual.GetNode(visual.Skeleton) == actorSkeleton, "The imported mesh resolves its corresponding skin and skeleton");
-            Check(visual.GlobalTransform.IsEqualApprox(actorSkeleton.GlobalTransform), "Rig-local vertices avoid double transforms");
-            var gearActor = Named(gear.title);
-            Transform3D bind = Content(gearActor).GlobalTransform;
-            Check(bind.IsEqualApprox(session.document.world_transform(gear)), "The rigid part starts at its original affine pose");
-            model.select(model.clip_for_actor_id(rigActor.id)!.id);
-            await Frames();
-            var original = rigActor.get_value("bone_poses").AsGodotDictionary()["2"].AsGodotDictionary()["rotation"].AsVector3();
-            ActorSkeletonPose.key_pose(model, rigActor, 2);
             async Task Seek(double time)
             {
                 editor.canvas!.playhead = time;
                 editor._evaluate_runtimes();
                 await Frames();
             }
+            // Temporary animation tracks were edited directly for the
+            // retargeting fixture. Evaluate after removing them before
+            // using the rendered attachment as a rest-pose baseline.
+            await Seek(0);
+            var visual = Visual();
+            Check(visual.Skin != null && visual.GetNode(visual.Skeleton) == actorSkeleton, "The imported mesh resolves its corresponding skin and skeleton");
+            Check(visual.GlobalTransform.IsEqualApprox(actorSkeleton.GlobalTransform), "Rig-local vertices avoid double transforms");
+            var gearActor = Named(gear.title);
+            Transform3D bind = Content(gearActor).GlobalTransform;
+            Check(bind.IsEqualApprox(session.document.world_transform(gear)), $"The rigid part starts at its original affine pose: actual {bind}, expected {session.document.world_transform(gear)}");
+            model.select(model.clip_for_actor_id(rigActor.id)!.id);
+            await Frames();
+            using var rigBoneDefinitions=rigActor.get_value("rig_bones").AsGodotArray();
+            var stableRotationPath=ActorRigBoneAddress.Path(rigBoneDefinitions,2,"rotation");
+            var original = rigActor.get_value("bone_poses").AsGodotDictionary()[stableRotationPath[1]].AsGodotDictionary()["rotation"].AsVector3();
+            ActorSkeletonPose.key_pose(model, rigActor, 2);
             await Seek(2);
             ActorSkeletonPose.commit(model, ActorSkeletonPose.capture(model, rigActor), 2,
                 new Settings { ["rotation"] = original + Vector3.Back * 70 }, false);
             await Seek(1);
-            Check(rigActor.animation_tracks.Count == 3 && rigActor.animation_track(ActorSkeletonPose.path(2, "rotation"))?.keys.Count == 2,
+            Check(rigActor.animation_tracks.Count == 3 && rigActor.animation_track(stableRotationPath)?.keys.Count == 2,
                 "Authored rig poses use editable scene keyframes");
             Check(!Content(gearActor).GlobalTransform.IsEqualApprox(bind), "Rigid mechanical parts follow animated bones");
             Transform3D relativeRest = KiwiRigMath.globals((GArray)rig.bones)[2];
             var world = actorSkeleton.GlobalTransform;
-            var expected = world * actorSkeleton.GetBoneGlobalPose(2) * relativeRest.AffineInverse() * world.AffineInverse() * bind;
-            Check(actorSkeleton.GetBoneCount() == 4 && Content(gearActor).GlobalTransform.IsEqualApprox(expected), "Rigid attachments match the exact rest-to-pose delta");
+            var expected = world * actorSkeleton.GetBoneGlobalPose(2) * relativeRest.AffineInverse() *
+                world.AffineInverse() * session.document.world_transform(gear);
+            Check(actorSkeleton.GetBoneCount() == rig.bones.Count && Content(gearActor).GlobalTransform.IsEqualApprox(expected),
+                $"Rigid attachments match the exact rest-to-pose delta: actual {Content(gearActor).GlobalTransform}, expected {expected}");
             using var baked = visual.BakeMeshFromCurrentSkeletonPose();
             Check(baked?.GetSurfaceCount() > 0, "Native skin can bake the current rendered pose");
             await Seek(1);

@@ -33,8 +33,8 @@ public partial class KiwiFluidSolver : RefCounted
 
     internal static void Solve(Settings state, Settings values, Vector3 gravity, Vector3 impulse, double dt,
         FluidSolverOperations.CollisionQuery collide, KiwiFluidCompute? compute,
-        FluidSolverOperations.BodyReaction? react = null) =>
-        Operations.Step(state, values, gravity, impulse, dt, collide, compute, react);
+        FluidSolverOperations.BodyReaction? react = null, FluidContactAbsorption? absorption = null) =>
+        Operations.Step(state, values, gravity, impulse, dt, collide, compute, react, absorption);
 
     public static void _gpu_step(Settings state, Settings values, Vector3 gravity, Vector3 impulse, double dt, Variant collide, KiwiFluidCompute compute) =>
         Operations.gpu_step(state, values, gravity, impulse, dt, collide, compute);

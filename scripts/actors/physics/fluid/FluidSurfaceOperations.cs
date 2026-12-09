@@ -25,7 +25,7 @@ public partial class FluidSurfaceOperations : RefCounted
 
     public Settings build(Vector3[] points, float[] foam, Settings values) => Build(points, foam, values, null);
 
-    internal Settings Build(Vector3[] points, float[] foam, Settings values, float[]? supports, int fieldBudget = 180000, Vector3[]? textureOrigins = null)
+    internal Settings Build(Vector3[] points, float[] foam, Settings values, float[]? supports, int fieldBudget = 180000, Vector3[]? textureOrigins = null, int vertexBudget = 300000)
     {
         ulong started = Time.GetTicksUsec();
         float cell = values["cell"].AsSingle();
@@ -35,6 +35,7 @@ public partial class FluidSurfaceOperations : RefCounted
         var mesh = new ArrayMesh();
         Settings BudgetError() => new() { ["mesh"] = mesh, ["error"] = "Surface budget exceeded. Increase spacing or choose Fast quality.",
             ["microseconds"] = Time.GetTicksUsec() - started };
+        if (vertexBudget < 3) return BudgetError();
         if (!float.IsFinite(cell) || cell <= 0 || fieldBudget <= 0)
             return new Settings { ["mesh"] = mesh, ["error"] = "Surface cell size must be positive and finite.",
                 ["microseconds"] = Time.GetTicksUsec() - started };
@@ -100,6 +101,7 @@ public partial class FluidSurfaceOperations : RefCounted
             {
                 var origin = point - corner;
                 if (!visited.Add(origin)) continue;
+                if (visited.Count > Math.Min(360000L, fieldBudget * 2L)) return BudgetError();
                 for (int i = 0; i < Corners.Length; i++)
                 {
                     var at = origin + Corners[i];
@@ -131,6 +133,7 @@ public partial class FluidSurfaceOperations : RefCounted
                         cuts[count++] = new Vertex(positions[a].Lerp(positions[b], (float)t), normal, froth,
                             firstTexture.Lerp(secondTexture, (float)t));
                     }
+                    if (vertices.Count > vertexBudget - (count == 4 ? 6 : 3)) return BudgetError();
                     Triangle(cuts[0], cuts[1], cuts[2]);
                     if (count == 4) Triangle(cuts[1], cuts[3], cuts[2]);
                 }

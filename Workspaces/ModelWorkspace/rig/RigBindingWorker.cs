@@ -35,7 +35,7 @@ public partial class RigBindingWorker : Node
         if (worker != null || _retiringWorker != null || !Live() || _workspace == null || !GodotObject.IsInstanceValid(editor)) return false;
         if(!RigUiToolbar.BindingMethods.Contains(style))
         {editor.message="Unknown binding method.";Refresh();return false;}
-        string automaticNote=style=="Automatic"?"Automatic uses Smooth, or Heat diffusion for elongated meshes aligned to a deforming bone chain; line, point, and mixed-surface components use rigid attachment.":"";
+        string automaticNote=style=="Automatic"?"Automatic uses rigid links for mechanical templates, Heat diffusion for elongated meshes aligned to a deforming chain, and Smooth for other triangle meshes. Line, point, and mixed-surface components use rigid attachment.":"";
         if (style == "Rigid")
         {
             string result=editor.bind(style,editor.selected_bone);

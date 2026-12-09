@@ -13,6 +13,8 @@ public partial class TimelinePhysicsOperations
         if (left.ContainsKey("powder_ids") || right.ContainsKey("powder_ids")) InterpolatePowder(result, left, right, fraction);
         else if (left.ContainsKey("fluid_ids") || right.ContainsKey("fluid_ids"))
         {
+            try
+            {
             if (fraction >= 1 && right.ContainsKey("fluid_ids"))
             {
                 foreach (string key in new[] { "points", "velocities", "fluid_ids", "fluid_masses", "fluid_foam", "fluid_density", "fluid_texture_origins", "fluid_birth_times", "fluid_birth_velocities", "fluid_time" })
@@ -164,16 +166,79 @@ public partial class TimelinePhysicsOperations
                 initialVelocities = completed;
             }
             result["fluid_birth_velocities"] = AppendPowder(oldInitialVelocities, initialVelocities, added);
+            }
+            finally { FluidContactAbsorption.Sample(result, left, right, fraction); }
         }
-        else{var points=left["points"].AsVector3Array();var next=right["points"].AsVector3Array();if(points.Length==next.Length){for(int i=0;i<points.Length;i++)points[i]=points[i].Lerp(next[i],weight);result["points"]=points;}}
+        else
+        {
+            var points = left["points"].AsVector3Array();
+            var next = right["points"].AsVector3Array();
+            if (points.Length == next.Length)
+            {
+                for (int i = 0; i < points.Length; i++) points[i] = points[i].Lerp(next[i], weight);
+                result["points"] = points;
+            }
+            var velocities = Get(left, "velocities", Array.Empty<Vector3>()).AsVector3Array();
+            var nextVelocities = Get(right, "velocities", Array.Empty<Vector3>()).AsVector3Array();
+            if (velocities.Length == nextVelocities.Length)
+            {
+                for (int i = 0; i < velocities.Length; i++) velocities[i] = velocities[i].Lerp(nextVelocities[i], weight);
+                result["velocities"] = velocities;
+            }
+        }
     }
     private Settings BlendBake(Settings left,Settings right,double fraction,bool duplicateLeft){var result=snapshot(new Settings{["value"]=left})["value"].AsGodotDictionary();result["pose"]=left["pose"].AsTransform3D().InterpolateWith(right["pose"].AsTransform3D(),(float)fraction);interpolate_points(result,duplicateLeft?result.Duplicate(true):left,right,fraction);var bones=result["bones"].AsGodotDictionary();var rightBones=right["bones"].AsGodotDictionary();foreach(var name in bones.Keys)if(rightBones.ContainsKey(name)){var bone=bones[name].AsGodotDictionary();bone["pose"]=bone["pose"].AsTransform3D().InterpolateWith(rightBones[name].AsGodotDictionary()["pose"].AsTransform3D(),(float)fraction);}return result;}
+    internal static (int Frame, double Fraction) BakeFrame(double from, double to, double rate, int count, double time)
+    {
+        if (count <= 1 || time <= from) return (0, 0);
+        if (time >= to) return (count - 1, 0);
+        double exact = Math.Clamp((time - from) * rate, 0, count - 1);
+        double nearest = Math.Round(exact);
+        if (Math.Abs(exact - nearest) < 1e-9) return ((int)nearest, 0);
+        int frame = (int)Math.Floor(exact);
+        if (frame >= count - 1) return (count - 1, 0);
+        double first = from + frame / rate;
+        double last = frame == count - 2 ? to : first + 1 / rate;
+        double duration = last - first;
+        return (frame, duration > 0 ? Math.Clamp((time - first) / duration, 0, 1) : 0);
+    }
+
     public Settings baked(KiwiTimelinePhysics owner,Settings bake,double time)
     {
         if (!double.IsFinite(time)) return new Settings();
         if(Get(bake,"portable",false).AsBool()){var actor=Model(owner)!.Call("actor_for_id",Get(bake,"owner","")).As<ActorData>();var clip=actor!=null?Model(owner)!.Call("clip_for_actor_id",actor.id).As<ActorClip>():null;if(actor==null||clip==null||Get(bake,"portable_authored","").AsString()!=KiwiBakeEditing.portable_signature(actor)){warn(owner,"Reusable bake has physical edits; recalculate the interacting group.");return new Settings();}if(!double.IsFinite(clip.playback_speed)||clip.playback_speed==0)return new Settings();var source=bake.Duplicate();source["portable"]=false;source["signature"]=owner.signature;source["actor"]=bake["source_actor"];var value=baked(owner,source,KiwiBakeEditing.portable_time(bake,clip,time));if(value.Count==0)return value;string root=Get(bake,"portable_root","").AsString();var offset=root.Length>0?animated_world(owner,root,time,true,new Settings()):Transform3D.Identity;return KiwiBakeEditing.portable_state(value,bake,clip,offset);}
         double from=Get(bake,"from",double.NaN).AsDouble(),to=Get(bake,"to",double.NaN).AsDouble(),rate=Get(bake,"rate",double.NaN).AsDouble();
-        if(Get(bake,"signature","").AsString()!=owner.signature||!double.IsFinite(from)||!double.IsFinite(to)||to<from||!double.IsFinite(rate)||rate<=0||time<from||time>to)return new Settings();var cache=Get(bake,"cache").AsGodotObject() as Resource;if(ActorDataOperations.ScriptIs(cache,"res://scripts/actors/physics/destruction/physics_bake_cache.gd")){int count=cache!.Get("count").AsInt32();if(count<=0)return new Settings();double exact=Math.Clamp((time-bake["from"].AsDouble())*bake["rate"].AsDouble(),0,count-1);double nearest=Math.Round(exact);if(Math.Abs(exact-nearest)<1e-9)exact=nearest;int index=(int)Math.Floor(exact);var left=Get(cache.Call("frame",index).AsGodotDictionary(),bake["actor"].AsString(),new Settings()).AsGodotDictionary();string error=cache.Get("error").AsString();var right=Get(cache.Call("frame",Math.Min(index+1,count-1)).AsGodotDictionary(),bake["actor"].AsString(),new Settings()).AsGodotDictionary();if(error.Length>0)warn(owner,error);error=cache.Get("error").AsString();if(error.Length>0)warn(owner,error);if(left.Count==0||right.Count==0)return new Settings();double fraction=exact-index;if(index==count-2){double start=bake["from"].AsDouble()+index/bake["rate"].AsDouble(),end=Math.Min(bake["to"].AsDouble(),start+1/bake["rate"].AsDouble());fraction=Math.Clamp((time-start)/Math.Max(.000001,end-start),0,1);}return BlendBake(left,right,fraction,false);}
-        var frames=Get(bake,"frames",new GArray()).AsGodotArray();if(frames.Count==0)return new Settings();double at=Math.Clamp((time-bake["from"].AsDouble())*bake["rate"].AsDouble(),0,frames.Count-1);double nearestFrame=Math.Round(at);if(Math.Abs(at-nearestFrame)<1e-9)at=nearestFrame;int frame=(int)Math.Floor(at);var nextFrame=frames[Math.Min(frame+1,frames.Count-1)].AsGodotDictionary();if(nextFrame.ContainsKey("powder_ids")&&!nextFrame.ContainsKey("powder_phase"))nextFrame=snapshot(new Settings{["value"]=nextFrame})["value"].AsGodotDictionary();return BlendBake(frames[frame].AsGodotDictionary(),nextFrame,at-frame,true);
+        if(Get(bake,"signature","").AsString()!=owner.signature||!double.IsFinite(from)||!double.IsFinite(to)||to<from||!double.IsFinite(rate)||rate<=0||time<from||time>to)return new Settings();var cache=Get(bake,"cache").AsGodotObject() as Resource;
+        if (ActorDataOperations.ScriptIs(cache,"res://scripts/actors/physics/destruction/physics_bake_cache.gd"))
+        {
+            int count = cache!.Get("count").AsInt32();
+            if (count <= 0) return new Settings();
+            var (index, fraction) = BakeFrame(from, to, rate, count, time);
+            string actorId = bake["actor"].AsString();
+            using var leftFrame = cache.Call("frame", index).AsGodotDictionary();
+            using var left = Get(leftFrame, actorId, new Settings()).AsGodotDictionary();
+            string error = cache.Get("error").AsString();
+            if (error.Length > 0) warn(owner, error);
+            if (left.Count == 0) return new Settings();
+            if (fraction <= 0) return snapshot(new Settings { ["value"] = left })["value"].AsGodotDictionary();
+            using var rightFrame = cache.Call("frame", index + 1).AsGodotDictionary();
+            using var right = Get(rightFrame, actorId, new Settings()).AsGodotDictionary();
+            error = cache.Get("error").AsString();
+            if (error.Length > 0) warn(owner, error);
+            if (right.Count == 0) return new Settings();
+            return BlendBake(left, right, fraction, false);
+        }
+        using var frames = Get(bake,"frames",new GArray()).AsGodotArray();
+        if (frames.Count == 0) return new Settings();
+        var (frame, weight) = BakeFrame(from, to, rate, frames.Count, time);
+        using var firstFrame = frames[frame].AsGodotDictionary();
+        if (weight <= 0) return snapshot(new Settings { ["value"] = firstFrame })["value"].AsGodotDictionary();
+        using var nextFrame = frames[frame + 1].AsGodotDictionary();
+        if (nextFrame.ContainsKey("powder_ids") && !nextFrame.ContainsKey("powder_phase"))
+        {
+            using var normalized = snapshot(new Settings { ["value"] = nextFrame })["value"].AsGodotDictionary();
+            return BlendBake(firstFrame, normalized, weight, true);
+        }
+        return BlendBake(firstFrame, nextFrame, weight, true);
     }
 }

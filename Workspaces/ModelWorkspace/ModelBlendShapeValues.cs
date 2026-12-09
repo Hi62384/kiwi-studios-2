@@ -73,10 +73,10 @@ internal static class ModelBlendShapeValues
 
     internal static void ApplyOverrides(MeshInstance3D visual, Settings values)
     {
-        if (visual.Mesh is not ArrayMesh mesh) return;
+        if (visual.Mesh is not ArrayMesh mesh || mesh.GetBlendShapeCount() == 0) return;
         var weights = values.TryGetValue("model_shape_weights", out var raw) && raw.VariantType == Variant.Type.Dictionary
             ? raw.AsGodotDictionary() : null;
-        var saved = visual.HasMeta(SceneDefaults) ? visual.GetMeta(SceneDefaults) : default;
+        Variant saved = visual.HasMeta(SceneDefaults) ? visual.GetMeta(SceneDefaults) : default;
         var defaults = saved.VariantType == Variant.Type.Dictionary ? saved.AsGodotDictionary() : null;
         for (int index = 0; index < mesh.GetBlendShapeCount(); index++)
         {

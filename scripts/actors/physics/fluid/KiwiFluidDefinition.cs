@@ -228,6 +228,9 @@ public partial class KiwiFluidDefinition : RefCounted
         new GArray { "fluid_mesh_surfaces", "Sample rigid mesh surfaces", false, "Interactions",
             new Settings { ["tooltip"] = "Approximate flow drag and pressure on the captured mesh surface. Dense or unavailable meshes fall back to the collider approximation and show a simulation warning." } },
         new GArray { "fluid_deformable_reaction", "Push soft bodies, cloth and ropes", false, "Interactions" },
+        new GArray { "fluid_absorb_actor", "Absorbing collider", "", "Interactions", new Settings { ["actor_reference"] = true, ["tooltip"] = "Remove whole liquid particles contacting this collider. Enable deformable proxies for cloth or soft bodies." } },
+        new GArray { "fluid_absorption_rate", "Absorption (kg/s)", 0.0, "Interactions", new Settings { ["min"] = 0.0, ["max"] = 10000.0, ["step"] = .1 } },
+        new GArray { "fluid_absorption_capacity", "Absorption capacity (kg)", 100.0, "Interactions", new Settings { ["min"] = 0.0, ["max"] = 1000000.0, ["step"] = 1.0, ["tooltip"] = "Maximum mass stored by the liquid actor; zero disables absorption." } },
         new GArray
         {
             "fluid_boundary_friction",

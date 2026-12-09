@@ -12,6 +12,7 @@ internal static class FluidSurfaceCoupling
         float buoyancy = Math.Clamp(fluid.GetValueOrDefault("fluid_buoyancy", 0f).AsSingle(), 0, 2);
         float density = fluid["fluid_density"].AsSingle();
         float spacing = fluid["spacing"].AsSingle();
+        float maximumSpeed = fluid.GetValueOrDefault("fluid_max_speed", 100f).AsSingle();
         bool samplePrimitives = fluid.GetValueOrDefault("fluid_primitive_surfaces", false).AsBool();
         bool sampleMeshes = fluid.GetValueOrDefault("fluid_mesh_surfaces", false).AsBool();
         if (!(density > 0 && spacing > 0) || !float.IsFinite(density) || !float.IsFinite(spacing) ||
@@ -212,13 +213,13 @@ internal static class FluidSurfaceCoupling
                     float share = weight / coverage;
                     return -impulse * share + dragAngular.Cross(points[index] - dragCenter) * share;
                 }
-                bool safeDrag = true;
+                float dragScale = 1;
                 foreach (var (index, weight) in candidates)
-                    if (!(velocities[index] + DragReaction(index, weight) / masses[index]).IsFinite()) { safeDrag = false; break; }
-                if (!safeDrag) continue;
-                feedback.ApplyNet(id, impulse, dragTorque);
+                    dragScale = Math.Min(dragScale, ReactionScale(velocities[index], DragReaction(index, weight) / masses[index], maximumSpeed));
+                if (dragScale <= 0) continue;
+                feedback.ApplyNet(id, impulse * dragScale, dragTorque * dragScale);
                 foreach (var (index, weight) in candidates)
-                    velocities[index] += DragReaction(index, weight) / masses[index];
+                    velocities[index] += DragReaction(index, weight) / masses[index] * dragScale;
                 changed = true;
             }
             if (pressureWeights.Count == 0 || !pressure.IsFinite() || !torque.IsFinite() ||
@@ -271,19 +272,37 @@ internal static class FluidSurfaceCoupling
                 float share = support / totalSupport;
                 return -pressure * share + angularCorrection.Cross(points[index] - center) * share;
             }
-            bool safePressure = true;
+            float pressureScale = 1;
             foreach (var (index, support) in pressureWeights)
-                if (!(velocities[index] + Reaction(index, support) / masses[index]).IsFinite()) { safePressure = false; break; }
-            if (!safePressure) continue;
-            feedback.ApplyNet(id, pressure, torque);
+                pressureScale = Math.Min(pressureScale, ReactionScale(velocities[index], Reaction(index, support) / masses[index], maximumSpeed));
+            if (pressureScale <= 0) continue;
+            feedback.ApplyNet(id, pressure * pressureScale, torque * pressureScale);
             foreach (var (index, support) in pressureWeights)
-                velocities[index] += Reaction(index, support) / masses[index];
+                velocities[index] += Reaction(index, support) / masses[index] * pressureScale;
             changed = true;
         }
         if (changed) state["velocities"] = velocities;
     }
 
-    private sealed class FluidColumns
+    // Choose the largest common impulse fraction that does not accelerate
+    // any supporting particle past its speed limit. Scaling the body impulse
+    // too avoids a post-reaction clamp silently losing momentum.
+    internal static float ReactionScale(Vector3 velocity, Vector3 delta, float maximumSpeed)
+    {
+        if (!velocity.IsFinite() || !delta.IsFinite() || !float.IsFinite(maximumSpeed) || maximumSpeed <= 0) return 0;
+        static double Dot(Vector3 a, Vector3 b) => (double)a.X * b.X + (double)a.Y * b.Y + (double)a.Z * b.Z;
+        double v2 = Dot(velocity, velocity), d2 = Dot(delta, delta), vd = Dot(velocity, delta);
+        double limit = Math.Max(v2, (double)maximumSpeed * maximumSpeed);
+        if (d2 <= 0 || v2 + 2 * vd + d2 <= limit) return 1;
+        double discriminant = vd * vd + d2 * (limit - v2);
+        if (!double.IsFinite(discriminant) || discriminant < 0) return 0;
+        // Stable form avoids subtracting nearly equal numbers for outward impulses.
+        double root = vd > 0 ? (limit - v2) / (Math.Sqrt(discriminant) + vd)
+            : (Math.Sqrt(discriminant) - vd) / d2;
+        return double.IsFinite(root) ? (float)Math.Clamp(root, 0, 1) : 0;
+    }
+
+    internal sealed class FluidColumns
     {
         private readonly Vector3 _up, _a, _b;
         private readonly float _radius;
@@ -292,6 +311,8 @@ internal static class FluidSurfaceCoupling
         private readonly float[] _heights;
         private readonly float[] _weights;
         private readonly int[] _next;
+        // Reuse bounded scratch across all surface samples in this step.
+        private readonly float[] _depthHeights, _depthWeights;
         private int _count;
 
         internal FluidColumns(Vector3 up, float radius, int capacity)
@@ -304,6 +325,8 @@ internal static class FluidSurfaceCoupling
             _heights = new float[capacity];
             _weights = new float[capacity];
             _next = new int[capacity];
+            _depthHeights = new float[capacity];
+            _depthWeights = new float[capacity];
         }
 
         private Vector2 Project(Vector3 point) => new(_a.Dot(point), _b.Dot(point));
@@ -340,7 +363,8 @@ internal static class FluidSurfaceCoupling
             var horizontal = Project(sample);
             float faceHeight = _up.Dot(face);
             if (!float.IsFinite(faceHeight) || !TryCell(horizontal, out var cell)) return 0;
-            float highest = float.NegativeInfinity, second = highest, highestWeight = 0, totalWeight = 0;
+            if (!float.IsFinite(spacing) || spacing <= 0) return 0;
+            int count = 0;
             for (int y = -1; y <= 1; y++)
             for (int x = -1; x <= 1; x++)
             {
@@ -348,19 +372,30 @@ internal static class FluidSurfaceCoupling
                 for (int index = column.First; index >= 0; index = _next[index])
                 {
                     if (_positions[index].DistanceSquaredTo(horizontal) >= _radius * _radius) continue;
-                    totalWeight += _weights[index];
-                    if (_heights[index] >= highest)
-                    {
-                        second = highest;
-                        highest = _heights[index];
-                        highestWeight = _weights[index];
-                    }
-                    else second = Math.Max(second, _heights[index]);
+                    float height = _heights[index], weight = _weights[index];
+                    if (height < faceHeight - _radius || !float.IsFinite(weight) || weight <= 0) continue;
+                    _depthHeights[count] = height;
+                    _depthWeights[count++] = weight;
                 }
             }
+            if (count < 2) return 0;
+            Array.Sort(_depthHeights, _depthWeights, 0, count);
+            // Only a connected local column contributes hydrostatic depth.
+            // A separate pool or airborne spray above an air gap must not
+            // increase pressure at this surface.
+            if (_depthHeights[0] > faceHeight + _radius) return 0;
+            float highest = _depthHeights[0], second = float.NegativeInfinity;
+            float highestWeight = _depthWeights[0], totalWeight = highestWeight;
+            for (int index = 1; index < count; index++)
+            {
+                if (_depthHeights[index] - highest > _radius) break;
+                second = highest;
+                highest = _depthHeights[index];
+                highestWeight = _depthWeights[index];
+                totalWeight += highestWeight;
+            }
             if (totalWeight < 2 || !float.IsFinite(second)) return 0;
-            // Ignore the single highest point in a dense column so that spray above
-            // the local surface cannot contribute the full weight of a water column.
+            // Ignore the single highest point in a dense connected column.
             float top = totalWeight >= 4 ? second : Mathf.Lerp(second, highest, highestWeight);
             return Math.Max(0, top + spacing * .5f - faceHeight);
         }

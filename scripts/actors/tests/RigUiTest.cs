@@ -25,7 +25,7 @@ public partial class RigUiTest : Node
             var ui=workspace.Get("rig_ui").As<RefCounted>();ui.Call("quick_rig");await Settle();
             var quick=workspace.GetNode<PopupPanel>("QuickRig");Descendants(quick).OfType<Button>().Single(b=>b.Text.StartsWith("✦ Auto Rig",StringComparison.Ordinal)).EmitSignal(BaseButton.SignalName.Pressed);await Settle();
             var editor=ui.Call("editor").As<RefCounted>().Get("_native").As<RigEditor>();
-            if(editor.rig()?.Get("bones").AsGodotArray().Count!=6) throw new Exception("Quick Rig button did not create the fitted native chain.");
+            if(editor.rig()?.Get("bones").AsGodotArray().Count!=6) throw new Exception($"Quick Rig button did not create the fitted native chain: {editor.rig()?.Get("title").AsString()} / {editor.rig()?.Get("bones").AsGodotArray().Count} bones; {editor.message}");
             string chainId = editor.rig()!.Get("id").AsString();
             GD.Print("PASS native Quick Rig button creates an editable fitted chain");
             ui.Call("templates");await Settle();var popup=workspace.GetNode<PopupPanel>("RigTemplates");Descendants(popup).OfType<Button>().Single(b=>b.Text=="Humanoid").EmitSignal(BaseButton.SignalName.Pressed);await Settle();

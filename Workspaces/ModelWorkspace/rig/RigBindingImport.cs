@@ -74,6 +74,51 @@ public partial class RigBindingImport : RefCounted
         }
         return true;
     }
+    // Only explicitly mechanical rigs opt into automatic rigid assignment.
+    // An ordinary character or mixed armature must never be inferred rigid
+    // merely because its meshes happen to be separate components.
+    internal static bool MechanicalTemplate(GArray bones) => bones.Count>0 &&
+        bones.All(value=>value.AsGodotDictionary().TryGetValue("metadata",out var metadata) &&
+            metadata.VariantType==Variant.Type.Dictionary &&
+            metadata.AsGodotDictionary().GetValueOrDefault("automatic_rigid",false).AsBool());
+
+    internal int AutomaticRigidBone(Mesh mesh,GArray bones,Transform3D meshToRig,
+        Godot.Collections.Array<Transform3D> rest)
+    {
+        var bounds=mesh.GetAabb();
+        Vector3 center=meshToRig*bounds.GetCenter();
+        if(!center.IsFinite()||rest.Count!=bones.Count)return -1;
+        double best=double.PositiveInfinity,second=double.PositiveInfinity;
+        int chosen=-1;
+        for(int index=0;index<bones.Count;index++)
+        {
+            if(!RigBindingGeometry.ValidTransform(rest[index]))continue;
+            var bone=bones[index].AsGodotDictionary();
+            if(bone.TryGetValue("metadata",out var metadata)&&
+               metadata.VariantType==Variant.Type.Dictionary&&
+               !metadata.AsGodotDictionary().GetValueOrDefault("deform",true).AsBool())continue;
+            Vector3 a=rest[index].Origin,b=_math.tail(bone,rest[index]);
+            if(!a.IsFinite()||!b.IsFinite())continue;
+            double dx=(double)b.X-a.X,dy=(double)b.Y-a.Y,dz=(double)b.Z-a.Z;
+            double x=(double)center.X-a.X,y=(double)center.Y-a.Y,z=(double)center.Z-a.Z;
+            double length2=dx*dx+dy*dy+dz*dz;
+            if(!double.IsFinite(length2)||length2<=0)continue;
+            double t=Math.Clamp((x*dx+y*dy+z*dz)/length2,0,1);
+            x-=dx*t;y-=dy*t;z-=dz*t;
+            double distance=Math.Sqrt(x*x+y*y+z*z);
+            if(!double.IsFinite(distance))continue;
+            if(distance<best){second=best;best=distance;chosen=index;}
+            else if(distance<second)second=distance;
+        }
+        if(chosen<0)return -1;
+        // A part centered at a joint shared by two links is ambiguous.
+        // Refuse that batch rather than attach to an arbitrary bone index.
+        double extent=RigMath.PointDistance(meshToRig*bounds.Position,meshToRig*bounds.End);
+        if(!double.IsFinite(extent))return -1;
+        double margin=Math.Max(extent*1e-5,best*.10);
+        return second-best<=margin?-1:chosen;
+    }
+
     internal string AutomaticSoftMethod(Mesh mesh,GArray bones,Transform3D meshToRig)
     {
         // Select the long-axis weighting strategy in rig space. A local mesh
@@ -225,6 +270,7 @@ public partial class RigBindingImport : RefCounted
         if(!RigBindingGeometry.ValidTransform(rigTransform))return Failed("The rig transform cannot be inverted. Reset its scale before binding.");
         var inverse=rigTransform.AffineInverse(); var bindings = new Settings(); long totalVertices = 0;
         using var weighting = new RigWeighting(); Godot.Collections.Array<Transform3D>? rest = null;var targetIds=new HashSet<string>();
+        bool mechanicalAutomatic=method=="Automatic"&&MechanicalTemplate(bones);
         foreach (Variant target in targets)
         {
             if(target.VariantType!=Variant.Type.Object||target.AsGodotObject() is not Resource item||!GodotObject.IsInstanceValid(item))return Failed("A selected mesh is unavailable.");
@@ -238,15 +284,19 @@ public partial class RigBindingImport : RefCounted
                 if(RigBindingGeometry.SurfacePrimitive(original,surface)==Mesh.PrimitiveType.Triangles)hasTriangles=true;
                 else hasOtherSurface=true;
             }
-            string itemMethod=method=="Automatic"?(hasOtherSurface||!hasTriangles?"Rigid":AutomaticSoftMethod(original,bones,transform)):method;
+            string itemMethod=method=="Automatic"?(mechanicalAutomatic||hasOtherSurface||!hasTriangles?"Rigid":AutomaticSoftMethod(original,bones,transform)):method;
             if (itemMethod == "Rigid")
             {
-                if(!selectedBoneValid)return Failed("Select a bone to attach line or point components.");
+                rest ??= _math.globals(bones, false);
+                int attachmentBone=mechanicalAutomatic?AutomaticRigidBone(original,bones,transform,rest):selectedBoneValid?selectedBone:-1;
+                if(attachmentBone<0)return Failed(mechanicalAutomatic
+                    ? "Cannot identify a unique mechanical link for "+item.Get("title").AsString()+". Select its bone and use Rigid explicitly."
+                    : "Select a bone to attach line or point components.");
                 data = new KiwiRigBinding(); data.Set("source_mesh", original); data.Set("mesh_to_rig", transform);
                 data.Set("bone_ids", validBoneIds);
-                data.Set("rigid_bone_id", validBoneIds[selectedBone]); rest ??= _math.globals(bones, false);
-                if(!RigBindingGeometry.ValidTransform(rest[selectedBone]))return Failed("The selected bone has an invalid rest transform.");
-                data.Set("attachment_offset", rest[selectedBone].AffineInverse() * transform);
+                data.Set("rigid_bone_id", validBoneIds[attachmentBone]);
+                if(!RigBindingGeometry.ValidTransform(rest[attachmentBone]))return Failed("The selected bone has an invalid rest transform.");
+                data.Set("attachment_offset", rest[attachmentBone].AffineInverse() * transform);
             }
             else
             {
@@ -290,6 +340,7 @@ public partial class RigBindingImport : RefCounted
         selectedBone=Math.Clamp(selectedBone,0,bones.Count-1);
         Godot.Collections.Array<Transform3D>? rest=null;
         var targetIds=new HashSet<string>();
+        bool mechanicalAutomatic=method=="Automatic"&&MechanicalTemplate(bones);
         foreach (Variant target in targets)
         {
             if(target.VariantType!=Variant.Type.Object)return Failed("A selected mesh is unavailable.");
@@ -311,17 +362,20 @@ public partial class RigBindingImport : RefCounted
             if(count<=0)return Failed("A selected mesh has no vertices to bind.");
             var transform=inverse * document.Call("world_transform", item).AsTransform3D();
             if(!RigBindingGeometry.ValidTransform(transform))return Failed("A selected mesh has a singular or invalid transform. Reset its scale before binding.");
-            string itemMethod=method=="Automatic"?(hasOtherSurface||!hasTriangles?"Rigid":AutomaticSoftMethod(mesh,bones,transform)):method;
+            string itemMethod=method=="Automatic"?(mechanicalAutomatic||hasOtherSurface||!hasTriangles?"Rigid":AutomaticSoftMethod(mesh,bones,transform)):method;
             if(itemMethod=="Rigid")
             {
-                if(!selectedBoneValid)return Failed("Select a bone to attach line or point components.");
                 rest??=_math.globals(bones,false);
-                if(!RigBindingGeometry.ValidTransform(rest[selectedBone]))
+                int attachmentBone=mechanicalAutomatic?AutomaticRigidBone(mesh,bones,transform,rest):selectedBoneValid?selectedBone:-1;
+                if(attachmentBone<0)return Failed(mechanicalAutomatic
+                    ? "Cannot identify a unique mechanical link for "+item.Get("title").AsString()+". Select its bone and use Rigid explicitly."
+                    : "Select a bone to attach line or point components.");
+                if(!RigBindingGeometry.ValidTransform(rest[attachmentBone]))
                     return Failed("The selected bone has an invalid rest transform. Fix its scale before binding.");
                 bindings[item.Get("id").AsString()]=new KiwiRigBinding
                 {
                     source_mesh=mesh,mesh_to_rig=transform,bone_ids=(string[])boneIds.Clone(),
-                    rigid_bone_id=boneIds[selectedBone],attachment_offset=rest[selectedBone].AffineInverse()*transform
+                    rigid_bone_id=boneIds[attachmentBone],attachment_offset=rest[attachmentBone].AffineInverse()*transform
                 };
                 continue;
             }

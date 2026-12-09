@@ -45,6 +45,10 @@ public partial class PhysicsDataTest
             KiwiPowderSource.initialize(Grain);
             Grain["powder_time"] = 0.0;
             KiwiPowderSource.append(Grain, new Vector3(0.03f, 0.01f, 0.02f), Vector3.Down * 2, powder.values, Transform3D.Identity, 0, 0);
+            // The fixture invokes the coupling phase after one fixed step;
+            // newly born particles at t=0 must not receive that full step.
+            Grain["powder_time"] = 1.0 / 60;
+            Fluid["fluid_time"] = 1.0 / 60;
             Controller.states[liquid.id] = Fluid;
             Controller.states[powder.id] = Grain;
             Batch = new Settings { ["id"] = powder.id, ["state"] = Grain, ["settings"] = KiwiPowderSettings.effective(powder.values),
@@ -67,8 +71,8 @@ public partial class PhysicsDataTest
             return total;
         }
 
-        internal void Forces() => KiwiPowderFluid.forces(Controller, _batches, 0);
-        internal void Contacts() => KiwiPowderFluid.contacts(Controller, _batches, 0);
+        internal void Forces() => KiwiPowderFluid.forces(Controller, _batches, Grain["powder_time"].AsDouble());
+        internal void Contacts() => KiwiPowderFluid.contacts(Controller, _batches, Grain["powder_time"].AsDouble());
 
         public void Dispose()
         {
@@ -84,6 +88,18 @@ public partial class PhysicsDataTest
 
     private void PowderFluid()
     {
+        using var newborn = new PowderFluidFixture();
+        newborn.Grain["powder_time"] = 0.0;
+        newborn.Fluid["fluid_time"] = 0.0;
+        var initialGrainPoints = newborn.Grain["points"].AsVector3Array();
+        var initialFluidPoints = newborn.Fluid["points"].AsVector3Array();
+        var initialVelocity = newborn.Velocity;
+        newborn.Forces();
+        newborn.Contacts();
+        Check(newborn.Velocity == initialVelocity && newborn.Grain["points"].AsVector3Array().SequenceEqual(initialGrainPoints) &&
+            newborn.Fluid["points"].AsVector3Array().SequenceEqual(initialFluidPoints),
+            "Newborn particles do not receive coupling before their first integration interval");
+
         using var descending = new PowderFluidFixture();
         Vector3 initial = descending.Momentum();
         descending.Batch["gravity"] = Vector3.Zero;
