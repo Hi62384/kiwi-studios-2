@@ -216,8 +216,15 @@ public partial class ActorAnimationOperations:RefCounted
         }
         foreach(var value in actor.Get("animation_previews").AsGodotDictionary().Values)
         {
+            // Preview storage may contain metadata/legacy entries alongside
+            // keyed property previews. A malformed entry must not abort every
+            // animation evaluation, including unrelated rig channels.
+            if(value.VariantType!=Variant.Type.Dictionary)continue;
             var preview=value.AsGodotDictionary();
-            set_path(values,CanonicalBonePath(preview["path"].AsStringArray()),preview["value"],0);
+            if(!preview.TryGetValue("path",out var previewPath)||previewPath.VariantType!=Variant.Type.PackedStringArray||
+                !preview.TryGetValue("value",out var previewValue))continue;
+            var address=previewPath.AsStringArray();
+            if(address.Length>0)set_path(values,CanonicalBonePath(address),previewValue,0);
         }
         return values;
     }

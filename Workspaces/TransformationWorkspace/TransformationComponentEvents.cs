@@ -112,7 +112,7 @@ public partial class TransformationComponentEvents : RefCounted
         if(first==null||last==null||!GodotObject.IsInstanceValid(first)||!GodotObject.IsInstanceValid(last))
             return "The component has no valid state at the playhead.";
         if(first.Get("id").AsString()!=state.Get("id").AsString()||(first!=last&&sample["t"].AsDouble()>0))return "Detach at an exact state key (or the default state), then choose Edit state.";
-        var active=new List<Image>();try
+        var active=new List<Texture2D>();
         {
             if (item is KiwiTransformationComponent localSource)
                 foreach (var local in localSource.local_masks)
@@ -120,9 +120,7 @@ public partial class TransformationComponentEvents : RefCounted
                     if (!local.TryGetValue("mask", out var value) || value.VariantType != Variant.Type.Object ||
                         value.AsGodotObject() is not Texture2D localTexture || !GodotObject.IsInstanceValid(localTexture))
                         return "Existing detach mask is unavailable.";
-                    var pixels = localTexture.GetImage();
-                    if (pixels == null || pixels.IsEmpty()) { pixels?.Dispose(); return "Existing detach mask is unavailable."; }
-                    active.Add(pixels);
+                    active.Add(localTexture);
                 }
             foreach(var raw in Document(session).Get("component_events").AsGodotArray())
             {
@@ -132,9 +130,7 @@ public partial class TransformationComponentEvents : RefCounted
                     return "Existing detach mask is unavailable.";
                 var existingMask=maskValue.As<Texture2D>();
                 if(existingMask==null||!GodotObject.IsInstanceValid(existingMask))return "Existing detach mask is unavailable.";
-                var pixels=existingMask.GetImage();
-                if(pixels==null||pixels.IsEmpty()){pixels?.Dispose();return "Existing detach mask is unavailable.";}
-                active.Add(pixels);
+                active.Add(existingMask);
             }
             if(active.Count>=TransformationTransferMaskArray.MaximumLayers)return "This component has reached the maximum number of detached regions.";
             int packedWidth=mask.GetWidth(),packedHeight=mask.GetHeight();
@@ -161,8 +157,10 @@ public partial class TransformationComponentEvents : RefCounted
             // Most splits are the first on a component; avoid an entire
             // canvas-sized scratch allocation when there is no prior mask.
             byte[]? occupied=active.Count>0?new byte[pixelCount]:null;
-            foreach(var old in active)
+            foreach(var prior in active)
             {
+                using var old=prior.GetImage();
+                if(old==null||old.IsEmpty())return "Existing detach mask is unavailable.";
                 // Transfer masks are sampled with linear filtering by the
                 // renderer. Use the same filtering when checking overlap so
                 // soft edge pixels cannot be detached a second time after a
@@ -229,7 +227,6 @@ public partial class TransformationComponentEvents : RefCounted
             Document(session).Get("component_events").AsGodotArray().Add(new Settings {["id"]=NewId(),["kind"]="Split",["time"]=time,["sources"]=new[]{id},["target"]=child.Get("id"),["mask"]=ImageTexture.CreateFromImage(mask)});
             Select(session,child);session.Call("commit","Detach region at playhead");return "";
         }
-        finally{foreach(var image in active)image.Dispose();}
     }
     public string merge(RefCounted session,string[] ids,Image? image,double at)
     {
@@ -260,9 +257,12 @@ public partial class TransformationComponentEvents : RefCounted
         Vector2I canvas = Document(session).Get("canvas_size").AsVector2I();
         if (frame.GetSize() != canvas || projected.GetSize() != canvas || selection.IsEmpty() ||
             (long)canvas.X * canvas.Y > 16777216) return "The captured split image is invalid.";
-        using var localMask = (Image)selection.Duplicate();
-        localMask.Convert(Image.Format.Rgba8);
-        byte[] selected = localMask.GetData();
+        if((long)selection.GetWidth()*selection.GetHeight()>16777216)return "The selection exceeds the supported image size.";
+        using var convertedMask=selection.GetFormat()==Image.Format.Rgba8?null:(Image)selection.Duplicate();
+        convertedMask?.Convert(Image.Format.Rgba8);
+        var localMask=convertedMask??selection;
+        if(localMask.GetFormat()!=Image.Format.Rgba8)return "The selection mask cannot be converted to RGBA.";
+        byte[] selected=localMask.GetData();
         var transfers = Document(session).Get("component_events").AsGodotArray();
         var oldMasks = new List<Texture2D>();
         if (item is KiwiTransformationComponent localSource)
@@ -297,10 +297,12 @@ public partial class TransformationComponentEvents : RefCounted
             for (int i = 3; i < selected.Length; i += 4)
                 if (selected[i] > 2 && previous[i] > 2) return "Detach regions must not overlap an existing transfer, including one later in the timeline.";
         }
-        using var pixels = (Image)frame.Duplicate();
-        using var coverage = (Image)projected.Duplicate();
-        pixels.Convert(Image.Format.Rgba8); coverage.Convert(Image.Format.Rgba8);
-        byte[] data = pixels.GetData(), mask = coverage.GetData();
+        using var convertedFrame=frame.GetFormat()==Image.Format.Rgba8?null:(Image)frame.Duplicate();
+        using var convertedCoverage=projected.GetFormat()==Image.Format.Rgba8?null:(Image)projected.Duplicate();
+        convertedFrame?.Convert(Image.Format.Rgba8);convertedCoverage?.Convert(Image.Format.Rgba8);
+        var sourceFrame=convertedFrame??frame;var coverage=convertedCoverage??projected;
+        if(sourceFrame.GetFormat()!=Image.Format.Rgba8||coverage.GetFormat()!=Image.Format.Rgba8)return "The captured split image cannot be converted to RGBA.";
+        byte[] data=sourceFrame.GetData(),mask=coverage.GetData();
         if (data.Length != mask.Length) return "The captured split image is invalid.";
         bool visible = false;
         for (int i = 3; i < data.Length; i += 4)
@@ -309,7 +311,7 @@ public partial class TransformationComponentEvents : RefCounted
             visible |= data[i] != 0;
         }
         if (!visible) return "The selection contains no visible artwork at the playhead.";
-        pixels.SetData(canvas.X, canvas.Y, false, Image.Format.Rgba8, data);
+        using var pixels=Image.CreateFromData(canvas.X,canvas.Y,false,Image.Format.Rgba8,data);
         using var resources = new TransformationResourceOperations();
         var child = resources.MakeComponent(canvas, item.Get("title").AsString() + " detached", ImageTexture.CreateFromImage(pixels));
         Born(child, at);

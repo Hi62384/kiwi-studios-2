@@ -1815,12 +1815,12 @@ public partial class RigAuthoringCoreTest : Node
         using(var importer=new RigBindingImport())
         {
             var axis=(Vector3.Right+Vector3.Up).Normalized();
-            var transverse=(Vector3.Right-Vector3.Up).Normalized();
+            var crossAxis=(Vector3.Right-Vector3.Up).Normalized();
             var diagonalVertices=new List<Vector3>();
             for(int station=0;station<100;station++)for(int side=0;side<12;side++)
             {
                 float angle=Mathf.Tau*side/12;
-                diagonalVertices.Add(axis*(station/99f*4-2)+transverse*(.08f*Mathf.Cos(angle))+Vector3.Back*(.08f*Mathf.Sin(angle)));
+                diagonalVertices.Add(axis*(station/99f*4-2)+crossAxis*(.08f*Mathf.Cos(angle))+Vector3.Back*(.08f*Mathf.Sin(angle)));
             }
             arrays.Resize((int)Mesh.ArrayType.Max);arrays[(int)Mesh.ArrayType.Vertex]=diagonalVertices.ToArray();
             diagonalMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);
@@ -2008,12 +2008,12 @@ public partial class RigAuthoringCoreTest : Node
         using(var diagonalSession=new KiwiModelSession())
         {
             var diagonal=(Vector3.Right+Vector3.Up).Normalized();
-            var transverse=(Vector3.Right-Vector3.Up).Normalized();
+            var crossAxis=(Vector3.Right-Vector3.Up).Normalized();
             var points=new List<Vector3>();
             for(int station=0;station<=30;station++)for(int side=0;side<8;side++)
             {
                 float angle=Mathf.Tau*side/8;
-                points.Add(diagonal*(station/30f*4-2)+transverse*(.08f*Mathf.Cos(angle))+Vector3.Back*(.08f*Mathf.Sin(angle)));
+                points.Add(diagonal*(station/30f*4-2)+crossAxis*(.08f*Mathf.Cos(angle))+Vector3.Back*(.08f*Mathf.Sin(angle)));
             }
             var diagonalMesh=new KiwiModelComponent {id=Guid.NewGuid().ToString("N"),title="Diagonal hose",
                 mesh=new KiwiModelMesh {vertices=points.ToArray()}};

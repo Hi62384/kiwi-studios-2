@@ -756,3 +756,54 @@ Manual UV-editor gestures now rebuild current imported surfaces before committin
 UV actions now refuse to join an unrelated active gesture, and cancel their new gesture if beginning it restores a different model. This prevents stale mesh references from being edited after a pending source operation is canceled. A focused Godot canvas fixture checked ordinary seam toggling, the active-gesture guard and document replacement; complete workspace UI interaction remains unverified.
 
 Manual UV editing can now add a first UV channel to a compatible imported skin. The surface rebuild records exact source-corner indices, allowing distinct weights and influence locks on coincident vertices to be transferred even without source UVs. Unidentifiable overlapping faces remain guarded. Focused Godot checks covered UV-free skins, distinct weights and locks; real session undo/redo regressions are added but have not been run.
+
+## Modeling reliability checkpoint — December 9, 2026
+
+Development branch: `dev/model-workspace-reliability`. Application changes are
+C#; CI builds, imports resources and executes regression scenes, without
+exporting the application. See the
+[code comparison](https://github.com/Hi62384/kiwi-studios-2/compare/51e7b8713d50eaac2ab9358e14f5e2a32404a750...21f1ef6f28b87e9399af65dbf77ae8471fd3d243).
+
+- Retopology and viewport picking invalidate cached geometry and drafts when
+  reference meshes, skin resources or bindings change in place. Frozen posed
+  edits refuse to continue through a changed reference pose.
+- Asynchronous Boolean evaluation is guarded by document, revision, selection,
+  mode and gesture ownership; rejected/canceled operations preserve the
+  operands. Closed, consistently oriented manifold operands and bounded input
+  complexity are required.
+- Voxel remeshing uses scale-normalized intersection tests and supports open
+  triangle shells. Bevel and cut inputs are validated before expensive work.
+  Vertex subdivision splits incident edges without changing selection mode
+  before the undo snapshot.
+- Imported surface and shape reconstruction preserves supported source
+  channels and produces appropriate normals when position-only morphs gain
+  generated topology. Unambiguous material/UV/skin associations remain a
+  prerequisite for destructive edits.
+- UV windows and numeric inspector drags guard their own history
+  transactions, rather than canceling or committing another tool's gesture.
+  History accounting includes retained imported mesh allocations; cache and
+  topology budgets bound expensive work. These are memory safeguards, not a
+  measured application RAM benchmark.
+
+The branch-specific regression workflow uses Godot 4.6.1 .NET, Linux Xvfb
+and Mesa GL compatibility with dummy audio. Builds and test scenes are run
+serially. The [third run](https://github.com/Hi62384/kiwi-studios-2/actions/runs/48408237716)
+passed the full C# build, project import, model workspace and scene
+integration suites. Its geometry suite recorded 570 passing checks and
+one failed vertex subdivision check; remaining suites exposed inspector,
+posed extrusion, rig key-addressing and duplicate-move failures, and a
+GPU silhouette coordinate mismatch. The in-place mesh/skin picking and
+draft invalidation checks passed. Subsequent corrections are in
+`21f1ef6f28b87e9399af65dbf77ae8471fd3d243`, with
+[verification run 4](https://github.com/Hi62384/kiwi-studios-2/actions/runs/48410008180).
+Use that run's actual reports for the final code checkpoint; compilation
+alone is not acceptance.
+
+This is not a declaration of full workspace completion. Arbitrary
+non-manifold or ambiguous topology edits, production-quality automatic
+edge-flow retopology, general curved-chart UV parameterization, and
+unsafe imported-channel transfers remain constrained. The requirement
+ledger still includes 49 unaudited modeling requirements (66 total);
+its acceptance statuses have not been promoted based only on these
+regressions. Windows/Forward+ interactive acceptance and measured RAM
+usage are outstanding.

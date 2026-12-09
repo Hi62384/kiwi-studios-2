@@ -48,6 +48,14 @@ public partial class ModelWorkspaceOperationsTest : Node
                     session.Get("_gesture").AsGodotDictionary().Count==0)
                     throw new Exception("A UV operation interfered with a different active gesture.");
                 session.Call("cancel");
+                // A stale UV window must not cancel a gesture it did not open.
+                uvCanvas.owner_session=(KiwiModelSession)session;
+                session.Call("begin");
+                var activeGesture=((KiwiModelSession)session)._gesture;
+                uvCanvas.CancelOwnedEdit();
+                if(!ReferenceEquals(((KiwiModelSession)session)._gesture,activeGesture)||activeGesture.Count==0)
+                    throw new Exception("Closing a UV editor canceled a different edit.");
+                session.Call("cancel");
                 uvCanvas.QueueFree();session.Get("document").As<KiwiModelDocument>().component(id)!.mesh=previousMesh;
             }
             GD.Print("PASS welded UV pins preserve island edits and respect seams");
@@ -106,6 +114,26 @@ public partial class ModelWorkspaceOperationsTest : Node
             for (int frame = 0; frame < 300 && workspace.GetChildren().OfType<ModelWorkspaceBooleanJob>().Any(); frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (workspace.MouseFilter != Control.MouseFilterEnum.Pass) throw new Exception("Boolean job did not restore the workspace mouse filter.");
             var output = session.Get("document").As<Resource>().Call("component", targetId).As<Resource>(); var hidden = session.Get("document").As<Resource>().Call("component", cutterId).As<Resource>(); if (output.Get("mesh").As<Resource>().Get("faces").AsGodotArray().Count <= 6 || hidden.Get("visible").AsBool() || output.Get("generator").AsString().Length > 0) throw new Exception("Native workspace Boolean did not bake editable topology and retain its hidden cutter."); session.Call("undo"); output = session.Get("document").As<Resource>().Call("component", targetId).As<Resource>(); hidden = session.Get("document").As<Resource>().Call("component", cutterId).As<Resource>(); if (output.Get("mesh").As<Resource>().Get("vertices").AsVector3Array().Length != 8 || !hidden.Get("visible").AsBool()) throw new Exception("Workspace Boolean did not undo geometry and cutter visibility together."); GD.Print("PASS native workspace Boolean bakes editable geometry and undoes in one action");
+            // A model gesture can start while the asynchronous CSG operation
+            // waits for its engine update. Its preview must never be restored
+            // over by the Boolean's old input snapshot.
+            workspace.Call("_boolean","Boolean difference");
+            for(int frame=0;frame<30&&!workspace.Get("status").As<Label>().Text.Contains("Evaluating Boolean");frame++)
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            if(!workspace.Get("status").As<Label>().Text.Contains("Evaluating Boolean"))
+                throw new Exception("The asynchronous Boolean did not reach evaluation.");
+            session.Call("begin");
+            var pendingTransform=new Transform3D(Basis.Identity,Vector3.Right*4);
+            output.Set("transform",pendingTransform);
+            for(int frame=0;frame<300&&workspace.GetChildren().OfType<ModelWorkspaceBooleanJob>().Any();frame++)
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            if(session.Get("_gesture").AsGodotDictionary().Count==0||output.Get("transform").AsTransform3D()!=pendingTransform||
+               !hidden.Get("visible").AsBool())
+                throw new Exception("An asynchronous Boolean overwrote an unrelated active edit.");
+            session.Call("cancel");
+            output=session.Get("document").As<Resource>().Call("component",targetId).As<Resource>();
+            hidden=session.Get("document").As<Resource>().Call("component",cutterId).As<Resource>();
+            GD.Print("PASS asynchronous Boolean preserves an unrelated active gesture and both source meshes");
             // A Boolean cannot safely replace a bound mesh without transferring
             // its skin. Reject either bound input before touching the sources.
             foreach (Resource bound in new[] { output, hidden })
@@ -126,14 +154,18 @@ public partial class ModelWorkspaceOperationsTest : Node
             session = workspace.Get("session").As<RefCounted>(); var primitive = session.Call("add", "Box").As<Resource>(); string primitiveId = primitive.Get("id").AsString(); await Settle(); var properties = workspace.Get("properties").As<Control>(); var widthLabel = Descendants(properties).OfType<Label>().Single(label => label.Text == "Width"); var width = widthLabel.GetParent().GetChildren().OfType<SpinBox>().Single();
             session.Call("begin");
             double oldWidth = width.Value;
+            // Godot Range snaps relative to MinValue, so the displayed
+            // value can be rounded differently from authored dimensions.
+            var beforeWidthPoints=primitive.Get("mesh").As<KiwiModelMesh>().vertices;
+            double originalWidth=beforeWidthPoints.Max(point=>point.X)-beforeWidthPoints.Min(point=>point.X);
             width.Value = oldWidth + 1;
             width.EmitSignal("interaction_started");
             width.EmitSignal("preview_changed", oldWidth + 2);
             width.EmitSignal("drag_committed", oldWidth + 2);
             if (session.Get("_gesture").AsGodotDictionary().Count == 0 || width.Value != oldWidth ||
                 Math.Abs(primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point => point.X) -
-                    primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point => point.X) - oldWidth) > .00001)
-                throw new Exception("An inspector value consumed or changed an unrelated modeling gesture.");
+                    primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point => point.X) - originalWidth) > .00001)
+                throw new Exception($"An inspector value consumed or changed an unrelated modeling gesture: gesture={session.Get("_gesture").AsGodotDictionary().Count}, expected field={oldWidth:R}, expected mesh={originalWidth:R}, field={width.Value:R}, mesh width={primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point=>point.X)-primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point=>point.X):R}, status={workspace.Get("status").As<Label>().Text}");
             session.Call("cancel"); await Settle();
             properties = workspace.Get("properties").As<Control>();
             widthLabel = Descendants(properties).OfType<Label>().Single(label => label.Text == "Width");
@@ -150,7 +182,11 @@ public partial class ModelWorkspaceOperationsTest : Node
             // operation begins. Its old inspector controls must not mutate
             // the replaced document or create a misleading history entry.
             var staleToggle = Descendants(modifiers).OfType<CheckButton>().Single(button => button.Text == "Keep half + mirror");
-            bool priorBisect = Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary()["bisect"].AsBool();
+            // Undo restores the original sparse modifier dictionary. Its
+            // effective bisection setting defaults to true, just like the UI.
+            bool priorBisect = Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary().GetValueOrDefault("bisect", true).AsBool();
+            if (!priorBisect || !staleToggle.ButtonPressed)
+                throw new Exception("Mirror bisection undo did not restore the enabled default.");
             session.Call("begin");
             session.Set("pending_source_cancel", Callable.From(() =>
             {
@@ -159,7 +195,7 @@ public partial class ModelWorkspaceOperationsTest : Node
             }));
             staleToggle.ButtonPressed = !priorBisect;
             await Settle();
-            if (Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary()["bisect"].AsBool() != priorBisect ||
+            if (Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary().GetValueOrDefault("bisect", true).AsBool() != priorBisect ||
                 session.Get("_gesture").AsGodotDictionary().Count != 0)
                 throw new Exception("A stale modifier control changed a restored document.");
             GD.Print("PASS modifier controls reject a document replaced by a pending viewport edit");

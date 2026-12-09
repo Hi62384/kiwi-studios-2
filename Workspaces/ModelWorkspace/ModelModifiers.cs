@@ -312,7 +312,10 @@ public partial class ModelModifiers : RefCounted
                     using var target = Evaluate(reference, lookup, int.MaxValue, parents, ref remaining);
                     if (target.HasMeta("boolean_error")) fit.SetMeta("boolean_error", target.GetMeta("boolean_error"));
                     else if (target is KiwiModelMesh sourceMesh)
-                        ModelRetopologyFit.Apply(component, lookup, fit, reference, sourceMesh);
+                    {
+                        string fitError=ModelRetopologyFit.Apply(component,lookup,fit,reference,sourceMesh);
+                        if(fitError.Length>0)fit.SetMeta("boolean_error",fitError);
+                    }
                 }
             }
             return evaluated;
@@ -380,6 +383,8 @@ public partial class ModelModifiers : RefCounted
             }
             var relative = targetPose.AffineInverse() * ModelDocumentOperations.WorldTransform(lookup, cutter);
             var operation = (CsgShape3D.OperationEnum)Math.Clamp(Value(settings, "operation", 2).AsInt32(), 0, 2);
+            string inputError=ModelBooleanOperation.InputError(mesh,operand,relative,_mesh);
+            if(inputError.Length>0){booleanError=inputError;break;}
             var output = ModelBooleanOperation.BakeImmediately(mesh, operand, relative, operation,
                 materialOverride ?? Materials(component, mesh), Materials(cutter, operand), _mesh);
             if (output == null || _mesh.validate(output, true).Length > 0)

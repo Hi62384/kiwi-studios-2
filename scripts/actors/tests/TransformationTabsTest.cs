@@ -93,8 +93,14 @@ public partial class TransformationTabsTest : Node
         await Settle();
         workspace.canvas.zoom = 1.75;
         workspace.canvas.pan = new Vector2(20, -33);
-        workspace.timeline.offset = 27;
-        workspace.timeline.pixels_per_second = 225;
+        // Three seconds at 225 px/s fits a wide desktop timeline, where
+        // nonzero scroll is intentionally clamped. Zoom enough that this
+        // fixture actually has a scrollable horizontal range.
+        workspace.timeline.pixels_per_second=600;
+        workspace.timeline.offset=27;
+        Check(face.document.duration*workspace.timeline.pixels_per_second-
+            (workspace.timeline.Size.X-workspace.timeline.label_width)>=27,
+            "Timeline fixture has room for the saved horizontal offset");
         face.action("Edit mouth position", Callable.From(() => face.active_state()!.artwork!.position += new Vector2(9, 0)));
         string first = folder.PathJoin("Face.tres");
         var firstResult = await Resolve(workspace.save_to(first));
@@ -123,7 +129,7 @@ public partial class TransformationTabsTest : Node
         await Settle();
         Check(workspace.session == face && workspace.canvas.pan == new Vector2(20, -33) && Mathf.IsEqualApprox(workspace.canvas.zoom, 1.75),
             "Returning preserves canvas pan, zoom and the edit session");
-        Check(Mathf.IsEqualApprox(workspace.timeline.pixels_per_second, 225) && Mathf.IsEqualApprox(workspace.timeline.offset, 27),
+        Check(Mathf.IsEqualApprox(workspace.timeline.pixels_per_second, 600) && Mathf.IsEqualApprox(workspace.timeline.offset, 27),
             "Tab switching preserves timeline state");
         string selected = face.active_state()!.id;
         tabs.close_scene(index);
@@ -186,7 +192,7 @@ public partial class TransformationTabsTest : Node
         await Settle();
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         using var image = GetTree().Root.GetTexture().GetImage();
-        if (image.SavePng("res://.godot/verification/transformation_full_application.png") != Error.Ok)
+        if (TransformationTestScreenshots.Save(image,"transformation_full_application.png") != Error.Ok)
             throw new InvalidOperationException("Could not save the rendered workspace screenshot.");
     }
 }

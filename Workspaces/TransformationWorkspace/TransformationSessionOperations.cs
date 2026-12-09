@@ -37,17 +37,23 @@ public partial class TransformationSessionOperations : RefCounted
         selected.Clear();
         selectedKeys.Clear();
         edits.Clear();
-        bool hasSavedSelection=saved.TryGetValue("selected", out var selection)&&
-            selection.VariantType is Variant.Type.PackedStringArray or Variant.Type.Array;
-        if (hasSavedSelection)
+        bool explicitlyEmptySelection=false;
+        if(saved.TryGetValue("selected",out var selection))
         {
-            IEnumerable<string> ids = selection.VariantType == Variant.Type.PackedStringArray
-                ? selection.AsStringArray()
-                : selection.VariantType == Variant.Type.Array
-                    ? Strings(selection.AsGodotArray())
-                    : System.Array.Empty<string>();
-            foreach (string id in ids)
-                if (Component(owner, id) != null && !Contains(selected, id)) selected.Add(id);
+            if(selection.VariantType==Variant.Type.PackedStringArray)
+            {
+                var ids=selection.AsStringArray();
+                explicitlyEmptySelection=ids.Length==0;
+                foreach(string id in ids)
+                    if(Component(owner,id)!=null&&!Contains(selected,id))selected.Add(id);
+            }
+            else if(selection.VariantType==Variant.Type.Array)
+            {
+                using var ids=selection.AsGodotArray();
+                explicitlyEmptySelection=ids.Count==0;
+                foreach(string id in Strings(ids))
+                    if(Component(owner,id)!=null&&!Contains(selected,id))selected.Add(id);
+            }
         }
         if (saved.TryGetValue("states", out var states) && states.VariantType == Variant.Type.Dictionary)
         {
@@ -96,7 +102,7 @@ public partial class TransformationSessionOperations : RefCounted
         owner.Set("playhead", Math.Clamp(time, 0, duration));
         // An explicitly empty selection is meaningful workspace state. Only
         // choose a default for older or malformed data without a selection.
-        if (!hasSavedSelection && selected.Count == 0 && Components(owner).Count > 0)
+        if (!explicitlyEmptySelection && selected.Count == 0 && Components(owner).Count > 0)
             foreach(var raw in Components(owner))
                 if(raw.AsGodotObject() is KiwiTransformationComponent item&&GodotObject.IsInstanceValid(item)&&item.id.Length>0)
                 {selected.Add(item.id);break;}

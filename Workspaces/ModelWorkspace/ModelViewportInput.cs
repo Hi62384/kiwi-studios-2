@@ -99,6 +99,7 @@ public partial class ModelViewportInput : RefCounted
         model.SurfaceSketchDocument = null;
         model.SurfaceCreationToken = "";
         model.PrimitiveCreationDocument = null;model.PrimitiveCreationToken = "";
+        model.RetopologyDraftResources.Clear();
         model.RetopologyPoints.Clear();
         model.RetopologySketching = false;
         model.RetopologyDragPoint = -1;

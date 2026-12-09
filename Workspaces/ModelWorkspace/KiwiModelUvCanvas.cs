@@ -6,6 +6,12 @@ using System.Linq;
 public partial class KiwiModelUvCanvas : Control
 {
     public KiwiModelWorkspace? workspace { get; set; }
+    internal KiwiModelSession? owner_session { get; set; }
+    private KiwiModelSession? _editSession;
+    private KiwiModelDocument? _editDocument;
+    private Godot.Collections.Dictionary? _editGesture;
+    private ulong _editMeshId;
+    private Vector2 _cornerDragOffset;
     public string component_id { get; set; } = "";
     public int selected_face { get; set; } = -1;
     public int selected_corner { get; set; } = -1;
@@ -29,7 +35,8 @@ public partial class KiwiModelUvCanvas : Control
 
     private Resource? current_mesh()
     {
-        if (workspace == null || !GodotObject.IsInstanceValid(workspace.session)) return null;
+        if (workspace == null || !GodotObject.IsInstanceValid(workspace.session) ||
+            (owner_session != null && owner_session != workspace.session)) return null;
         var document = workspace.session.Get("document").As<Resource>();
         if (document == null) return null;
         var component = document.Call("component", component_id).As<Resource>();
@@ -39,7 +46,9 @@ public partial class KiwiModelUvCanvas : Control
 
     private bool BeginEdit(Resource expected)
     {
-        if (workspace?.session is KiwiModelSession session && session._gesture.Count > 0)
+        if (workspace?.session is not KiwiModelSession session || (owner_session != null && owner_session != session))
+        { EmitSignal(SignalName.edit_blocked, "This UV editor belongs to a different model."); return false; }
+        if (session._gesture.Count > 0)
         {
             EmitSignal(SignalName.edit_blocked, "Finish the current edit before changing UVs.");
             return false;
@@ -47,12 +56,44 @@ public partial class KiwiModelUvCanvas : Control
         ulong identity = expected.GetInstanceId();
         EmitSignal(SignalName.edit_started);
         var active = current_mesh();
-        if (active != null && active.GetInstanceId() == identity) return true;
+        if (active != null && active.GetInstanceId() == identity && workspace.session == session)
+        {
+            _editSession=session; _editDocument=session.document; _editMeshId=identity;
+            _editGesture=session._gesture.Count>0?session._gesture:null;
+            return owner_session==null||_editGesture!=null;
+        }
         // Starting an edit can cancel a pending source operation, restoring a
         // different document. Never mutate the stale mesh captured before it.
         EmitSignal(SignalName.edit_cancelled);
         EmitSignal(SignalName.edit_blocked, "The model changed; select the UVs again.");
         return false;
+    }
+
+    private bool OwnsEdit()
+    {
+        return _editSession != null && GodotObject.IsInstanceValid(_editSession) && workspace?.session == _editSession &&
+            _editDocument == _editSession.document && _editGesture != null && _editGesture.Count > 0 &&
+            ReferenceEquals(_editGesture,_editSession._gesture) && current_mesh()?.GetInstanceId() == _editMeshId;
+    }
+
+    private void ResetEdit()
+    {
+        _dragging=false;_editSession=null;_editDocument=null;_editGesture=null;_editMeshId=0;
+        _island_before.Clear();_island_pins=null;
+    }
+
+    private void FinishOwnedEdit()
+    {
+        // Standalone fixture canvases may have no history signal handlers.
+        bool finish=OwnsEdit()||(owner_session==null&&_editGesture==null&&_editSession!=null);
+        ResetEdit();
+        if(finish)EmitSignal(SignalName.edit_finished);
+    }
+
+    internal void CancelOwnedEdit()
+    {
+        bool cancel=OwnsEdit();ResetEdit();
+        if(cancel)EmitSignal(SignalName.edit_cancelled);
     }
 
     private Rect2 uv_rect() => new Rect2(new Vector2(32, 24), (Size - new Vector2(64, 48)).Max(Vector2.One));
@@ -101,7 +142,7 @@ public partial class KiwiModelUvCanvas : Control
         foreach (var edge in edges)
         {
             var neighbors = edge.Value;
-            if (seams.Contains(edge.Key)) continue;
+            if (seams.Contains(edge.Key) || neighbors.Count != 2) continue;
             for (int i = 0; i < neighbors.Count; i++)
                 for (int j = i + 1; j < neighbors.Count; j++)
                     if (neighbors[i].A.DistanceSquaredTo(neighbors[j].A) < 1e-10f && neighbors[i].B.DistanceSquaredTo(neighbors[j].B) < 1e-10f)
@@ -162,7 +203,7 @@ public partial class KiwiModelUvCanvas : Control
         if (!removed) { edges.Add(selected_seam_a); edges.Add(selected_seam_b); }
         if (!BeginEdit(mesh)) return false;
         mesh.Set("uv_seams", edges.ToArray());
-        EmitSignal(SignalName.edit_changed); EmitSignal(SignalName.edit_finished); QueueRedraw(); return true;
+        EmitSignal(SignalName.edit_changed); FinishOwnedEdit(); QueueRedraw(); return true;
     }
 
     private static int corner_offset(Godot.Collections.Array faces, int face, int corner)
@@ -269,7 +310,7 @@ public partial class KiwiModelUvCanvas : Control
         if (!BeginEdit(mesh)) return false;
         foreach (int pin in matches) pins[pin] = anyPinned ? (byte)0 : (byte)1;
         mesh.Set("uv_pins", pins);
-        EmitSignal(SignalName.edit_changed); EmitSignal(SignalName.edit_finished); QueueRedraw();
+        EmitSignal(SignalName.edit_changed); FinishOwnedEdit(); QueueRedraw();
         return true;
     }
 
@@ -308,7 +349,9 @@ public partial class KiwiModelUvCanvas : Control
         for (int face = 0; face < count; face++)
         {
             var uv = uvFaces[face].AsVector2Array();
-            if (uv.Length < 2) { pinOffset += faces[face].AsInt32Array().Length; continue; }
+            var faceVertices = faces[face].AsInt32Array();
+            if (uv.Length < 2 || faceVertices.Length != uv.Length || uv.Any(point=>!point.IsFinite()))
+            { pinOffset += faceVertices.Length; continue; }
             var points = new Vector2[uv.Length + 1];
             for (int corner = 0; corner < uv.Length; corner++) points[corner] = screen_uv(uv[corner]);
             points[^1] = points[0];
@@ -323,7 +366,6 @@ public partial class KiwiModelUvCanvas : Control
             for (int corner = 0; corner < uv.Length; corner++)
             {
                 var position = screen_uv(uv[corner]);
-                var faceVertices = faces[face].AsInt32Array();
                 int next = (corner + 1) % uv.Length;
                 var edge = (Math.Min(faceVertices[corner], faceVertices[next]), Math.Max(faceVertices[corner], faceVertices[next]));
                 bool selectedSeam = edge.Item1 == selected_seam_a && edge.Item2 == selected_seam_b;
@@ -427,6 +469,7 @@ public partial class KiwiModelUvCanvas : Control
 
     public void transform_selected_island(float scale, float radians)
     {
+        if(_dragging||!float.IsFinite(scale)||scale<=0||!float.IsFinite(radians))return;
         var mesh = current_mesh(); if (mesh == null || selected_island < 0) return;
         begin_island_drag(selected_island); if (_island_before.Count == 0) return;
         Vector2 center = Vector2.Zero; int total = 0;
@@ -446,11 +489,12 @@ public partial class KiwiModelUvCanvas : Control
             }
             uvFaces[pair.Key] = transformed;
         }
-        EmitSignal(SignalName.edit_changed); EmitSignal(SignalName.edit_finished); QueueRedraw();
+        EmitSignal(SignalName.edit_changed); FinishOwnedEdit(); QueueRedraw();
     }
 
     public void pack_islands()
     {
+        if(_dragging)return;
         var mesh = current_mesh(); if (mesh == null) return;
         byte[] pins = mesh.Get("uv_pins").VariantType == Variant.Type.PackedByteArray
             ? mesh.Get("uv_pins").AsByteArray() : Array.Empty<byte>();
@@ -473,6 +517,8 @@ public partial class KiwiModelUvCanvas : Control
         var order = Enumerable.Range(0, islandCount).Where(index => hasBounds[index] && !pinned[index])
             .OrderByDescending(index => bounds[index].Size.Y).ThenByDescending(index => bounds[index].Size.X).ToArray();
         if (order.Length == 0) return;
+        if(islandCount>4096){EmitSignal(SignalName.edit_blocked,"Too many UV islands for interactive packing. Pack smaller groups.");return;}
+        long packingBudget=10_000_000;bool packingLimited=false;
         const float gap = .008f;
 
         bool Intersects(Rect2 first, Rect2 second) => first.Position.X < second.End.X && first.End.X > second.Position.X &&
@@ -500,6 +546,8 @@ public partial class KiwiModelUvCanvas : Control
                 if (occupied.End.Y < rect.End.Y) split.Add(new Rect2(new Vector2(rect.Position.X, occupied.End.Y),
                     new Vector2(rect.Size.X, rect.End.Y - occupied.End.Y)));
             }
+            packingBudget-=(long)split.Count*split.Count;
+            if(split.Count>4096||packingBudget<0){packingLimited=true;return new List<Rect2>();}
             var keep = new bool[split.Count]; Array.Fill(keep, true);
             for (int first = 0; first < split.Count; first++)
             for (int second = 0; second < split.Count; second++)
@@ -519,7 +567,8 @@ public partial class KiwiModelUvCanvas : Control
             if (clipped.Size.X > 1e-6f && clipped.Size.Y > 1e-6f) fixedObstacles.Add(clipped);
         }
         var freeBase = new List<Rect2> { atlas };
-        foreach (var obstacle in fixedObstacles) freeBase = Subtract(freeBase, obstacle);
+        foreach (var obstacle in fixedObstacles)
+        { freeBase = Subtract(freeBase, obstacle);if(packingLimited)break; }
         bool TryPack(float scale, out Vector2[] origins)
         {
             origins = new Vector2[islandCount]; var free = new List<Rect2>(freeBase);
@@ -545,14 +594,16 @@ public partial class KiwiModelUvCanvas : Control
             return true;
         }
         float low = 0, high = 1; Vector2[] placements = Array.Empty<Vector2>();
-        if (!TryPack(0, out placements)) return;
+        if (packingLimited || !TryPack(0, out placements))
+        {EmitSignal(SignalName.edit_blocked,packingLimited?"UV packing exceeded its interactive work budget.":"No room for unpinned UV islands.");return;}
         for (int iteration = 0; iteration < 28; iteration++)
         {
             float middle = (low + high) * .5f;
             if (TryPack(middle, out var trial)) { low = middle; placements = trial; }
             else high = middle;
+            if(packingLimited){EmitSignal(SignalName.edit_blocked,"UV packing exceeded its interactive work budget; UVs unchanged.");return;}
         }
-        if (low <= 1e-6f) return;
+        if (low <= 1e-6f) {EmitSignal(SignalName.edit_blocked,"UV islands cannot fit around pinned charts.");return;}
         if (!BeginEdit(mesh)) return;
         for (int face = 0; face < Math.Min(uvFaces.Count, islandIds.Length); face++)
         {
@@ -561,11 +612,12 @@ public partial class KiwiModelUvCanvas : Control
                 uv[corner] = placements[island] + (uv[corner] - bounds[island].Position) * low;
             uvFaces[face] = uv;
         }
-        EmitSignal(SignalName.edit_changed); EmitSignal(SignalName.edit_finished); QueueRedraw();
+        EmitSignal(SignalName.edit_changed); FinishOwnedEdit(); QueueRedraw();
     }
 
     public override void _GuiInput(InputEvent input)
     {
+        if(_dragging&&!OwnsEdit()){ResetEdit();QueueRedraw();}
         if (input is InputEventMouseButton button)
         {
             if (button.ButtonIndex == MouseButton.Middle)
@@ -613,13 +665,15 @@ public partial class KiwiModelUvCanvas : Control
                             selected_face = -1; selected_corner = -1; QueueRedraw(); AcceptEvent(); return;
                         }
                         selected_face = face; selected_corner = corner; _dragging = !corner_pinned(face, corner);
+                        var coordinates=startingMesh.Get("uv").AsGodotArray()[face].AsVector2Array();
+                        _cornerDragOffset=coordinates[corner]-point_uv(button.Position);
                     }
-                    if (_dragging && !BeginEdit(startingMesh)) _dragging = false;
+                    if (_dragging && !BeginEdit(startingMesh)) ResetEdit();
                     GrabFocus(); QueueRedraw(); AcceptEvent(); return;
                 }
                 if (_dragging)
                 {
-                    _dragging = false; EmitSignal(SignalName.edit_finished); AcceptEvent(); return;
+                    FinishOwnedEdit(); AcceptEvent(); return;
                 }
             }
         }
@@ -631,12 +685,12 @@ public partial class KiwiModelUvCanvas : Control
         if (input is InputEventMouseMotion motion && _dragging)
         {
             if (interaction_mode == "Island") move_island(point_uv(motion.Position) - _drag_origin);
-            else set_corner(point_uv(motion.Position));
+            else set_corner(point_uv(motion.Position)+_cornerDragOffset);
             AcceptEvent(); return;
         }
         if (input is InputEventKey key && key.Pressed && key.Keycode == Key.Escape && _dragging)
         {
-            _dragging = false; EmitSignal(SignalName.edit_cancelled); QueueRedraw(); AcceptEvent();
+            CancelOwnedEdit(); QueueRedraw(); AcceptEvent();
         }
     }
 }

@@ -46,7 +46,7 @@ internal sealed class ModelVoxelRemesh
         bool hasSourceColors=data.CornerColors.Any(colors=>colors.Length>0);
         var colorSampler=hasSourceColors?new ModelGeometryOperations.Topology(data):null;
         bool hasSourceCornerNormals=data.CornerNormals.Any(normals=>normals.Any(normal=>normal.IsFinite()&&!normal.IsZeroApprox()));
-        if (data.Vertices.Length < 4 || data.Faces.Length == 0)
+        if (data.Vertices.Length < 3 || data.Faces.Length == 0)
             return new(null!, "The source mesh has no usable surface to remesh.");
         // Triangulation and UV lookup index the source arrays directly.
         // Validate before either operation so malformed native resources fail
@@ -81,9 +81,20 @@ internal sealed class ModelVoxelRemesh
         float longest = Math.Max(bounds.Size.X, Math.Max(bounds.Size.Y, bounds.Size.Z));
         if (!float.IsFinite(longest) || longest <= 0) return new(null!, "The source mesh has invalid or zero-size bounds.");
         float cell = longest / resolution;
-        Vector3 origin = bounds.Position - Vector3.One * cell;
+        // Keep a half-cell of additional clearance on both outer
+        // boundaries. Surface triangles then lie away from exact grid
+        // boundaries, reducing floating-point cracks in the flood fill.
+        Vector3 origin = bounds.Position - Vector3.One * (cell * 1.5f);
         if(!bounds.Position.IsFinite()||!bounds.Size.IsFinite()||!origin.IsFinite()||!float.IsFinite(cell)||cell<=0)
             return new(null!,"The source mesh bounds cannot be represented by the voxel grid.");
+        // At very large coordinate offsets a voxel step can round away
+        // entirely in float space. Reject before allocating the grid.
+        for(int axis=0;axis<3;axis++)
+        {
+            float start=origin[axis],end=bounds.End[axis];
+            if(start+cell==start||end+cell==end)
+                return new(null!,"Voxel resolution is smaller than the mesh coordinate precision. Center the mesh or lower the resolution.");
+        }
         int nx = Mathf.CeilToInt(bounds.Size.X / cell) + 3;
         int ny = Mathf.CeilToInt(bounds.Size.Y / cell) + 3;
         int nz = Mathf.CeilToInt(bounds.Size.Z / cell) + 3;
@@ -493,7 +504,11 @@ internal sealed class ModelVoxelRemesh
 
     private static bool IntersectsBox(Triangle triangle, Vector3 center, float half)
     {
-        Vector3 a = triangle.A - center, b = triangle.B - center, c = triangle.C - center;
+        // Separating axes operate in voxel units: a micron-sized model
+        // should classify exactly the same way as a meter-sized one.
+        if(!float.IsFinite(half)||half<=0)return false;
+        Vector3 a = (triangle.A-center)/half, b = (triangle.B-center)/half, c = (triangle.C-center)/half;
+        half=1.00001f;
         if (Math.Min(a.X, Math.Min(b.X, c.X)) > half || Math.Max(a.X, Math.Max(b.X, c.X)) < -half ||
             Math.Min(a.Y, Math.Min(b.Y, c.Y)) > half || Math.Max(a.Y, Math.Max(b.Y, c.Y)) < -half ||
             Math.Min(a.Z, Math.Min(b.Z, c.Z)) > half || Math.Max(a.Z, Math.Max(b.Z, c.Z)) < -half) return false;

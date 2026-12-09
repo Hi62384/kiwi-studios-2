@@ -645,6 +645,13 @@ public partial class ModelGeometryTest : Node
 
     private void TestVoxelRemeshScale()
     {
+        using(var sheet=new KiwiModelMesh { vertices=new[]{Vector3.Zero,Vector3.Right,Vector3.Up} })
+        {
+            sheet.add_face(new[]{0,1,2});
+            var result=new ModelVoxelRemesh().Build(sheet,16);
+            using var shell=result.Mesh as KiwiModelMesh;
+            Check(shell!=null&&Valid(shell)&&Closed(shell),"Voxel Remesh thickens a single open triangle into a closed shell: "+result.Error);
+        }
         foreach (float size in new[] { 1f, 1e-9f })
         {
             using var mesh=KiwiModelPrimitives.box(Vector3.One*size);
@@ -961,14 +968,14 @@ public partial class ModelGeometryTest : Node
             item.modifiers.Clear();
             item.modifiers.Add(new Settings { ["type"] = "Mirror", ["axis"] = 0, ["plane_offset"] = -1.0,
                 ["bisect"] = false, ["enabled"] = true });
-            using var mirroredSource = importer.source(item) as ArrayMesh;
-            bool mirrorPreserved = mirroredSource != null && mirroredSource.GetBlendShapeCount() == 1;
+            using var mirrorResult = importer.source(item) as ArrayMesh;
+            bool mirrorPreserved = mirrorResult != null && mirrorResult.GetBlendShapeCount() == 1;
             if (mirrorPreserved)
             {
-                using var mirrorArrays = mirroredSource!.SurfaceGetArrays(0);
+                using var mirrorArrays = mirrorResult!.SurfaceGetArrays(0);
                 var baseVertices = mirrorArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 var indices = mirrorArrays[(int)Mesh.ArrayType.Index].AsInt32Array();
-                var target = mirroredSource.SurfaceGetBlendShapeArrays(0)[0][(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                var target = mirrorResult.SurfaceGetBlendShapeArrays(0)[0][(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 mirrorPreserved = baseVertices.Length == 6 && target.Length == 6 && indices.SequenceEqual(new[] { 0, 1, 2, 3, 5, 4 });
                 for (int vertex = 0; mirrorPreserved && vertex < 3; vertex++)
                 {
@@ -1251,6 +1258,10 @@ public partial class ModelGeometryTest : Node
         arrays[(int)Mesh.ArrayType.Normal]=expected;
         arrays[(int)Mesh.ArrayType.Index]=new[]{0,1,2};
         source.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);
+        // Godot stores normals in an octahedral encoding. Compare native
+        // editable data to the decoded source, not pre-quantization floats.
+        using var storedArrays=source.SurfaceGetArrays(0);
+        expected=storedArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
         using var imported=KiwiModelMesh.from_mesh(source);
         using var copy=imported.copy_mesh();
         using var geometry=new ModelGeometryOperations();
@@ -1265,7 +1276,7 @@ public partial class ModelGeometryTest : Node
                 ?rendered.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].AsVector3Array():Array.Empty<Vector3>();
             bool preserved=saved&&reopened!=null&&reopened.validate().Length==0&&reopened.corner_normals.Count==1&&
                 reopened.corner_normals[0].SequenceEqual(expected)&&actual.Length==expected.Length&&
-                expected.All(normal=>actual.Any(value=>value.IsEqualApprox(normal)));
+                expected.All(normal=>actual.Any(value=>value.Dot(normal)>.999999f));
             Check(preserved&&topologyCopy!.corner_normals[0].SequenceEqual(expected),
                 "Imported custom corner normals survive a topology pass, copy, save/reopen and preview rendering");
         }
@@ -1458,6 +1469,15 @@ public partial class ModelGeometryTest : Node
                             surfaceArrays[(int)Mesh.ArrayType.Color].AsColorArray().Length==vertexCount;
                     }
                 Check(surfaceData,$"{subdivisionMode} subdivision retains plain imported secondary UVs and colors: "+subdivisionError);
+                if(subdivisionMode=="Vertex"&&surfaceData)
+                {
+                    bool preserved=plainSubdivision.mode=="Vertex"&&subdividedItem!.mesh!.vertices.Length>sourceTopology.vertices.Length;
+                    plainSubdivision.undo();
+                    preserved&=plainSubdivision.mode=="Vertex"&&plainSubdivision.elements.SequenceEqual(new[]{0})&&plainSubdivision.document.component(subdivisionItem.id)!.mesh!.vertices.Length==sourceTopology.vertices.Length;
+                    plainSubdivision.redo();
+                    preserved&=plainSubdivision.document.component(subdivisionItem.id)!.mesh!.vertices.Length>sourceTopology.vertices.Length;
+                    Check(preserved,"Vertex subdivision preserves mode and round-trips topology and selection");
+                }
             }
         }
         using var concave = new KiwiModelMesh
@@ -2491,8 +2511,8 @@ public partial class ModelGeometryTest : Node
         using var smoothCube = (KiwiModelMesh)geometry.catmull_clark(cube);
         Check(smoothCube.vertices.Length == cube.vertices.Length + 18 && smoothCube.faces.Count == 24 &&
             Enumerable.Range(0, cube.vertices.Length).All(index =>
-                smoothCube.vertices[index].IsEqualApprox(cube.vertices[index] * (2f / 3f))),
-            "Catmull-Clark applies the interior vertex rule on a closed cube and creates six quads per face");
+                smoothCube.vertices[index].IsEqualApprox(cube.vertices[index] * (5f / 9f))),
+            "Catmull-Clark applies the valence-three interior vertex rule on a closed cube and creates four quads per face");
 
         var authored = new ModelGeometryOperations.Topology();
         authored.Points.AddRange(new[]
@@ -2530,6 +2550,9 @@ public partial class ModelGeometryTest : Node
             Vector2.Zero, Vector2.Right, Vector2.One, Vector2.Up
         }, normals: sparseNormals);
         using var sparseMesh = (KiwiModelMesh)partiallyAuthored.Build();
+        // Build fills unauthored normals for serialization; explicitly
+        // exercise the supported sparse imported representation here.
+        sparseMesh.corner_normals[0]=sparseNormals;
         using var smoothSparse = (KiwiModelMesh)geometry.catmull_clark(sparseMesh);
         Check(smoothSparse.corner_normals.Count == 4 &&
             smoothSparse.corner_normals[0][0].IsEqualApprox(customNormals[0]) &&
@@ -3618,6 +3641,16 @@ public partial class ModelGeometryTest : Node
         {
             ["radius"] = .3, ["height"] = 3.0, ["segments"] = 12
         });
+        using(var sheet=new KiwiModelMesh { vertices=new[]{Vector3.Zero,Vector3.Right,Vector3.Up} })
+        {
+            sheet.add_face(new[]{0,1,2});
+            Check(ModelBooleanOperation.InputError(target,sheet,Transform3D.Identity,engine).Length>0,
+                "Boolean rejects an open operand before invoking CSG");
+            using var rejected=ModelBooleanOperation.BakeImmediately(target,sheet,Transform3D.Identity,
+                CsgShape3D.OperationEnum.Subtraction,new(),new(),engine);
+            Check(rejected==null&&target.faces.Count==6&&sheet.faces.Count==1,
+                "A rejected Boolean preserves both editable operands");
+        }
         using var targetMaterial = new StandardMaterial3D { AlbedoColor = Colors.Blue };
         using var cutterMaterial = new StandardMaterial3D { AlbedoColor = Colors.Red };
         using var result = ModelBooleanOperation.BakeImmediately(target, cutter, Transform3D.Identity,

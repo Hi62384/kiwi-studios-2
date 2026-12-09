@@ -197,21 +197,21 @@ public partial class AdvancedMorphTest : Node
             ["point"]=point,["color"]=new Vector3(red,0,0),["mass"]=.5
         };
         var sourcePalette=new Godot.Collections.Array<Settings>
-        { Feature(new Vector2(.1f,.1f),.05f),Feature(new Vector2(.9f,.9f),0) };
+        { Feature(new Vector2(.45f,.45f),.05f),Feature(new Vector2(.55f,.55f),0) };
         var targetPalette=new Godot.Collections.Array<Settings>
-        { Feature(new Vector2(.1f,.1f),.025f),Feature(new Vector2(.9f,.9f),.15f) };
+        { Feature(new Vector2(.45f,.45f),.025f),Feature(new Vector2(.55f,.55f),.11f) };
         var bounds=new Rect2(Vector2.Zero,Vector2.One);
         var first=new Settings { ["palette"]=sourcePalette,["bounds"]=bounds };
         var last=new Settings { ["palette"]=targetPalette,["bounds"]=bounds };
         var pairs=KiwiMorphAnalysis.landmarks(first,last);
         bool globallyMatched=pairs.Count==2&&
-            pairs[0]["a"].AsVector2().IsEqualApprox(new Vector2(.1f,.1f))&&
-            pairs[0]["b"].AsVector2().IsEqualApprox(new Vector2(.9f,.9f))&&
-            pairs[1]["a"].AsVector2().IsEqualApprox(new Vector2(.9f,.9f))&&
-            pairs[1]["b"].AsVector2().IsEqualApprox(new Vector2(.1f,.1f));
+            pairs[0]["a"].AsVector2().IsEqualApprox(new Vector2(.45f,.45f))&&
+            pairs[0]["b"].AsVector2().IsEqualApprox(new Vector2(.55f,.55f))&&
+            pairs[1]["a"].AsVector2().IsEqualApprox(new Vector2(.55f,.55f))&&
+            pairs[1]["b"].AsVector2().IsEqualApprox(new Vector2(.45f,.45f));
         Check(globallyMatched,"Morph landmarks choose the minimum-total-cost one-to-one feature pairing");
 
-        using var detailedSource=new Godot.Collections.Array();
+        var detailedSource=new Godot.Collections.Array<Settings>();
         var detailedTarget=new Godot.Collections.Array<Settings>();
         for(int index=0;index<96;index++)
         {
@@ -268,7 +268,9 @@ public partial class AdvancedMorphTest : Node
                   reduced.GetSize()==new Vector2I(8,8),
                 "Morph analysis normalizes full-size and reduced images without modifying the source");
         }
-        using var detailedField=KiwiMorphDistanceField.build(tinyDetails,tinyAnalysis,detailedSource);
+        using var detailedPalette=new Godot.Collections.Array();
+        foreach(var feature in detailedSource)detailedPalette.Add(feature);
+        using var detailedField=KiwiMorphDistanceField.build(tinyDetails,tinyAnalysis,detailedPalette);
         Check(detailedField.GetWidth()==16&&detailedField.GetHeight()==16,
             "Distance-field generation accepts the expanded feature palette limit");
 
@@ -277,15 +279,15 @@ public partial class AdvancedMorphTest : Node
         Color sampledColor=colorSample.GetPixel(0,0);
         Vector3 sampledRgb=new(sampledColor.R,sampledColor.G,sampledColor.B);
         using var closePalette=new Godot.Collections.Array
-        { new Settings { ["color"]=sampledRgb+Vector3.Right*.15f } };
+        { new Settings() { ["color"]=sampledRgb+Vector3.Right*.15f } };
         using var noveltyField=KiwiMorphDistanceField.build(colorSample,new Settings { ["mask"]=new byte[] { 1 } },closePalette);
         float exactNovelty=Mathf.SmoothStep(.015f,.08f,sampledRgb.DistanceSquaredTo(sampledRgb+Vector3.Right*.15f));
         Check(Math.Abs(noveltyField.GetPixel(0,0).A-exactNovelty)<.005f,
-            "Quantized distance-field novelty stays close to exact color-distance classification");
+            "Distance-field novelty preserves exact color-distance classification");
         using var wide=Image.CreateEmpty(7,3,false,Image.Format.Rgb8);
         wide.Fill(new Color(.1f,.1f,.1f));wide.SetPixel(5,1,Colors.Red);
         var wideMask=new byte[21];wideMask[12]=255;
-        using var greenPalette=new Godot.Collections.Array { new Settings { ["color"]=new Vector3(0,1,0) } };
+        using var greenPalette=new Godot.Collections.Array { new Settings() { ["color"]=new Vector3(0,1,0) } };
         using var wideField=KiwiMorphDistanceField.build(wide,new Settings { ["mask"]=wideMask },greenPalette);
         var inside=wideField.GetPixel(5,1);var outside=wideField.GetPixel(0,0);
         Check(inside.A>.9f&&inside.R>0&&outside.R<0&&
@@ -353,6 +355,48 @@ public partial class AdvancedMorphTest : Node
         Check(!invalid["valid"].AsBool() && invalid["reason"].AsString().Contains("Conflicting"), "Contradictory manual pairs are diagnosed");
     }
 
+    private void RegionAnalysis()
+    {
+        using var source=Image.CreateEmpty(11,11,false,Image.Format.Rgba8);
+        source.SetPixel(2,3,Colors.Red);source.SetPixel(8,3,Colors.Blue);
+        using var operations=new TransformationMorphOperations();
+        using var reduced=operations.bounded(source,4);
+        using var data=KiwiMorphAnalysis.analyze(reduced);
+        Check(data["regions"].AsInt32()==2,"Nonoverlapping analysis footprints do not join separate thin details");
+        using var first=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        using var last=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        first.FillRect(new Rect2I(16,20,12,14),Colors.Red);
+        first.FillRect(new Rect2I(70,55,14,18),Colors.Blue);
+        first.FillRect(new Rect2I(100,96,8,8),Colors.Green);
+        last.FillRect(new Rect2I(16,20,12,14),Colors.Red);
+        last.FillRect(new Rect2I(70,68,14,18),Colors.Blue);
+        last.FillRect(new Rect2I(100,96,8,8),Colors.Green);
+        using var prepared=KiwiTransformationMorph.prepare(first,last);
+        Check(prepared["topology"].AsBool()&&prepared["regions_a"].AsInt32()==3&&
+            prepared["regions_b"].AsInt32()==3&&prepared.GetValueOrDefault("region_guides",0).AsInt32()>=3,
+            "Independent islands receive bounded geometric correspondence anchors");
+        using var validation=KiwiMorphDeformation.validate(prepared["uv_a"].AsVector2Array(),
+            prepared["uv_b"].AsVector2Array(),prepared["indices"].AsInt32Array());
+        Check(validation["valid"].AsBool(),"Island correspondence remains nonfolding throughout the transition");
+        last.FillRect(new Rect2I(113,12,5,5),Colors.Yellow);
+        using var changed=KiwiTransformationMorph.prepare(first,last);
+        Check(changed["regions_b"].AsInt32()==4&&changed.GetValueOrDefault("region_guides",0).AsInt32()>=3,
+            "New islands do not prevent persistent region correspondence");
+        using var holeA=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        using var holeB=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        holeA.FillRect(new Rect2I(12,12,104,104),Colors.White);
+        holeB.FillRect(new Rect2I(12,12,104,104),Colors.White);
+        holeA.FillRect(new Rect2I(41,52,24,24),Colors.Transparent);
+        holeB.FillRect(new Rect2I(55,52,24,24),Colors.Transparent);
+        using var holeAnalysis=KiwiMorphAnalysis.analyze(holeA);
+        using var holes=holeAnalysis["hole_data"].AsGodotArray();
+        Check(holes.Count==1&&holes[0].AsGodotDictionary()["bounds"].AsRect2().Size.IsEqualApprox(new Vector2(24f/128,24f/128)),
+            "Interior holes have bounded independent geometric descriptors");
+        using var holeMorph=KiwiTransformationMorph.prepare(holeA,holeB);
+        Check(holeMorph["topology"].AsBool()&&holeMorph.GetValueOrDefault("region_guides",0).AsInt32()>0,
+            "Moving enclosed holes receive geometry guides rather than only silhouette blending");
+    }
+
     private async Task Topology()
     {
         using var solid = Drawing("solid");
@@ -370,9 +414,9 @@ public partial class AdvancedMorphTest : Node
         Check(prepared["topology"].AsBool() && prepared["holes_b"].AsInt32() == 1, "Appearing holes use topology-aware distance fields");
         var highQuality = KiwiTransformationMorph.prepare(solid, hole, Array.Empty<Vector2>(), Array.Empty<Vector2>(),
             new Settings { ["quality"] = "High" });
-        Check(highQuality["topology"].AsBool() && highQuality["uv_a"].AsVector2Array().Length == 121 * 121 &&
-            highQuality["indices"].AsInt32Array().Length == 120 * 120 * 6,
-            "High-quality topology prepares a bounded 120-by-120 correspondence mesh");
+        Check(highQuality["topology"].AsBool() && highQuality["uv_a"].AsVector2Array().Length == 161 * 161 &&
+            highQuality["indices"].AsInt32Array().Length == 160 * 160 * 6,
+            "High-quality topology prepares a bounded 160-by-160 correspondence mesh");
         using var field = prepared["field_b"].As<Texture2D>().GetImage();
         Check(field.GetPixel(64, 64).R < 0 && field.GetPixel(64, 30).R > 0, "Signed distances distinguish open and occupied regions");
         using var ring = await Capture(0.9);
@@ -390,6 +434,14 @@ public partial class AdvancedMorphTest : Node
         using var back = await Capture(0.2);
         using var forward = await Capture(0.9);
         Check(EqualPixels(forward, split), "Topology changes scrub deterministically");
+        item = Pair(islands, solid);
+        item.keys[0].alignment = "Local";
+        await Prepare();
+        using var beforeMerge = await Capture(0.1);
+        using var afterMerge = await Capture(0.9);
+        Check(beforeMerge.GetPixel(32,64).A>.8f&&beforeMerge.GetPixel(96,64).A>.8f&&
+            beforeMerge.GetPixel(64,64).A<.2f&&afterMerge.GetPixel(64,64).A>.8f,
+            "Two islands merge into a single solid region without losing either input island");
         using var empty = Image.CreateEmpty(128, 128, false, Image.Format.Rgba8);
         item = Pair(empty, solid);
         var key = item.keys[0];
@@ -535,6 +587,7 @@ public partial class AdvancedMorphTest : Node
             OppositeContourWinding();
             GlobalLandmarkAssignment();
             await MorphGeometry();
+            RegionAnalysis();
             await Topology();
             await Presets(path);
         }

@@ -8,6 +8,32 @@ public partial class ModelSessionEdits
     private readonly ModelImportedShading _importedShading = new();
     internal static bool HasActiveModifiers(KiwiModelComponent item) =>
         item.modifiers.Any(modifier => modifier.GetValueOrDefault("enabled", true).AsBool());
+    // In vertex mode split the edges incident to the selected vertices.
+    // Resolve their indices in the same first-seen order as Edges(), without
+    // changing the session selection before the undo snapshot is captured.
+    private static int[] VertexSubdivisionEdges(Resource mesh,int[] selected)
+    {
+        using var rawFaces=mesh.Get("faces").AsGodotArray();
+        if(mesh.Get("vertices").AsVector3Array().Length>200000)return Array.Empty<int>();
+        long corners=0;
+        foreach(var raw in rawFaces){corners+=raw.AsInt32Array().Length;if(corners>500000)return Array.Empty<int>();}
+        var wanted=selected.ToHashSet();
+        var seen=new HashSet<(int,int)>();var result=new List<int>();
+        int edgeIndex=0;
+        foreach(var raw in rawFaces)
+        {
+            var face=raw.AsInt32Array();
+            for(int i=0;i<face.Length;i++)
+            {
+                int a=face[i],b=face[(i+1)%face.Length];
+                if(!seen.Add((Math.Min(a,b),Math.Max(a,b))))continue;
+                if(wanted.Contains(a)||wanted.Contains(b))result.Add(edgeIndex);
+                edgeIndex++;
+            }
+        }
+        return result.ToArray();
+    }
+
     private string SubdivideBudgetError(Resource mesh, string mode, int[] selected)
     {
         const long MaxGeneratedCorners = 500_000;
@@ -159,7 +185,9 @@ public partial class ModelSessionEdits
                 long sourceHash=GD.Hash(new Godot.Collections.Array {mesh.vertices,mesh.faces,mesh.uv,mesh.materials,mesh.corner_colors});
                 if(item.geometry_source_hash!=sourceHash)
                 {
-                    return "The imported mesh source is stale; no faces were separated so its surface attributes remain intact.";
+                    return hasShapes
+                        ?"The imported blend-shape source is stale; no faces were separated."
+                        :"The imported mesh source is stale; no faces were separated so its surface attributes remain intact.";
                 }
                 else
                 {
@@ -704,10 +732,13 @@ public partial class ModelSessionEdits
         int[] sourceSurfaces = targetMaterials.Select(material => Array.IndexOf(donorMaterials, material)).ToArray();
         var sourceCornerUvs=ModelExtrudedShapeOrigins.SourceCornerUvs(original.mesh,edited,source,faceOrigins,targetMaterials,sourcePositions);
         Godot.Collections.Array<Material>? importedMaterials=null;
+        int[][]? exactCorners=null;
         if(imported)
         {
             if(sourceSurfaces.Any(index=>index<0)){source.Dispose();return "Could not remap the imported material surfaces.";}
-            var rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,source,sourcePositions,sourceSurfaces,sourceCornerUvs);
+            exactCorners=sourceCornerUvs!=null
+                ?ModelExtrudedShapeOrigins.DuplicateCornerIndices(original.mesh,edited,donorMesh,source,faceOrigins,sourceSurfaces,sourceCornerUvs,item.surface_materials,sourcePositions,donor):null;
+            var rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,source,sourcePositions,sourceSurfaces,sourceCornerUvs,sourceCornerIndices:exactCorners);
             if(rebuilt==null){source.Dispose();return "The extrusion could not preserve this imported mesh's blend shapes or surface channels.";}
             source.Dispose();source=rebuilt;
             if(!RigBindingGeometry.PreservesRelativeDirections(source,donor.mesh_to_rig))
@@ -718,7 +749,7 @@ public partial class ModelSessionEdits
         }
         var transfer = RigWeightTransfer.Create(donor, static () => false);
         var binding = transfer?.Transfer(source, donor.mesh_to_rig, static () => false, preserveCorners: true,
-            sourcePositions: sourcePositions, sourceSurfaces: sourceSurfaces,sourceCornerUvs:sourceCornerUvs);
+            sourcePositions: sourcePositions, sourceSurfaces: sourceSurfaces,sourceCornerUvs:sourceCornerUvs,sourceCornerIndices:exactCorners);
         if (binding == null && !string.IsNullOrEmpty(transfer?.LastError)) { source.Dispose(); return transfer.LastError; }
         if (binding == null) { source.Dispose(); return donor.vertex_influence_locks.Count > 0
             ? "The extrusion could not retain locked influences. The edit was canceled."
@@ -774,12 +805,21 @@ public partial class ModelSessionEdits
         if(rigidBinding?.rigid_bone_id.Length==0)rigidBinding=null;
         if(rigidBinding!=null&&item is KiwiModelComponent rigidItem&&HasActiveModifiers(rigidItem))
             return "Apply the component's modifiers before editing its rigidly attached mesh.";
+        int[]? vertexSubdivision=null;
         if (kind == "Subdivide")
         {
             string subdivisionMode=owner.Get("mode").AsString();
-            if(subdivisionMode!="Object" && (subdivisionMode is not ("Edge" or "Face") || owner.Get("elements").AsInt32Array().Length==0))
-                return "Select edges or faces to subdivide, or use Object mode for the entire mesh.";
-            string budgetError = SubdivideBudgetError(mesh, owner.Get("mode").AsString(), owner.Get("elements").AsInt32Array());
+            int[] subdivisionSelection=owner.Get("elements").AsInt32Array();
+            if(subdivisionMode=="Vertex")
+            {
+                if(subdivisionSelection.Length==0)return "Select vertices to subdivide their incident edges.";
+                vertexSubdivision=VertexSubdivisionEdges(mesh,subdivisionSelection);
+                if(vertexSubdivision.Length==0)return "No incident edges can be subdivided within the interactive topology budget.";
+                subdivisionMode="Edge";subdivisionSelection=vertexSubdivision;
+            }
+            if(subdivisionMode!="Object" && (subdivisionMode is not ("Edge" or "Face") || subdivisionSelection.Length==0))
+                return "Select vertices, edges or faces to subdivide, or use Object mode for the entire mesh.";
+            string budgetError = SubdivideBudgetError(mesh, subdivisionMode, subdivisionSelection);
             if (budgetError.Length > 0) return budgetError;
         }
         if(kind=="Delete")
@@ -874,6 +914,8 @@ public partial class ModelSessionEdits
             if (owner is KiwiModelSession session && session.mode == "Object" &&
                 kind is "Subdivide" or "Weld" or "Smooth" or "Bevel" or "Triangles to Quads" or "Quadrangulate" or "Flip normals" or "Make winding consistent" or "Unwrap UV (face atlas)" or "Unwrap UV (seams)")
                 return EditWeightedMesh(session, model, kind, amount, bevelSegments, bevelProfile, preview);
+            if (owner is KiwiModelSession vertexSession && vertexSubdivision!=null)
+                return EditWeightedMesh(vertexSession,model,kind,amount,preview:preview,subdivisionEdges:vertexSubdivision);
             if (owner is KiwiModelSession edgeSession && edgeSession.mode == "Edge" &&
                 kind is "Mark hard edges" or "Mark smooth edges" or "Subdivide" or "Collapse edges" or "Bridge edges" or "Slide edge" or "Extrude" or "Bevel")
                 return EditWeightedMesh(edgeSession, model, kind, amount, bevelSegments, bevelProfile, preview);
@@ -927,7 +969,7 @@ public partial class ModelSessionEdits
             importedMorphMesh.GetBlendShapeCount() > 0 &&
             kind is not ("Mark hard edges" or "Mark smooth edges" or "Shade smooth" or "Shade flat" or "Flip normals" or "Make winding consistent" or "Unwrap UV (face atlas)" or "Unwrap UV (seams)" or "Triangles to Quads" or "Quadrangulate" or "Connect vertices" or "Connect edges" or "Bridge edges" or "Weld" or "Delete" or "Smooth" or "Slide edge" or "Subdivide"))
             return "This edit changes imported blend-shape topology in a way that cannot be transferred safely yet. Smooth, slide, shading, winding, and UV edits remain available.";
-        string mode=owner.Get("mode").AsString();int[] elements=owner.Get("elements").AsInt32Array(),chosen=(int[])elements.Clone();var selectedSet=new HashSet<int>(elements);Resource? result=null;
+        string mode=vertexSubdivision!=null?"Edge":owner.Get("mode").AsString();int[] elements=vertexSubdivision??owner.Get("elements").AsInt32Array(),chosen=(int[])elements.Clone();var selectedSet=new HashSet<int>(elements);Resource? result=null;
         switch(kind)
         {
             case "Unwrap UV (seams)":
@@ -1220,7 +1262,7 @@ public partial class ModelSessionEdits
         if(preview){Apply();Changed(owner);}else Action(owner,kind,Apply);return "";
     }
 
-    private string EditWeightedMesh(KiwiModelSession session, KiwiModelComponent item, string edit, double amount, int bevelSegments=1,double bevelProfile=.5,bool preview=false)
+    private string EditWeightedMesh(KiwiModelSession session, KiwiModelComponent item, string edit, double amount, int bevelSegments=1,double bevelProfile=.5,bool preview=false,int[]? subdivisionEdges=null)
     {
         if (item.binding is not { rigid_bone_id.Length: 0, source_mesh: ArrayMesh donorMesh } donor ||
             item.mesh == null || HasActiveModifiers(item))
@@ -1261,6 +1303,7 @@ public partial class ModelSessionEdits
         {
             "Unwrap UV (face atlas)" => UnwrapFaceAtlas(mesh),
             "Unwrap UV (seams)" => UnwrapSeamCharts(mesh),
+            "Subdivide" when subdivisionEdges!=null => (KiwiModelMesh)_geometry.subdivide_edges(mesh,subdivisionEdges),
             "Subdivide" when session.mode == "Object" => (KiwiModelMesh)_geometry.subdivide(mesh, Array.Empty<int>()),
             "Subdivide" when session.mode == "Face" && session.elements.Length > 0 => (KiwiModelMesh)_geometry.subdivide(mesh, session.elements),
             "Subdivide" when session.mode == "Face" => (KiwiModelMesh)_geometry.subdivide(mesh, Array.Empty<int>()),
@@ -1342,7 +1385,7 @@ public partial class ModelSessionEdits
             if(importedSubdivision||importedEdgeConnect)
             {
                 using var provenance=importedEdgeConnect?_geometry.ConnectEdgesProvenance(mesh,edited,session.elements[0],session.elements[1]):
-                    _geometry.SubdivisionProvenance(mesh,edited,session.mode=="Object"?Array.Empty<int>():session.elements,session.mode=="Edge"&&session.elements.Length>0);
+                    _geometry.SubdivisionProvenance(mesh,edited,subdivisionEdges??(session.mode=="Object"?Array.Empty<int>():session.elements),subdivisionEdges!=null||session.mode=="Edge"&&session.elements.Length>0);
                 if(provenance.Count==0)return "The edit could not identify the original skin corners.";
                 using var generated=edited.render_mesh(item.surface_materials);
                 importedSurfaces=RenderedMaterialOrder(edited);
@@ -1382,8 +1425,8 @@ public partial class ModelSessionEdits
                 importedSurfaces=RenderedMaterialOrder(edited);
                 var origins=sourcePositions??new Dictionary<Vector3,Vector3>();
                 sourceCornerUvs=ModelExtrudedShapeOrigins.SourceCornerUvs(mesh,edited,generated,faceOrigins,importedSurfaces,origins);
-                if(importedDuplicate&&sourceCornerUvs!=null)
-                    sourceCornerIndices=ModelExtrudedShapeOrigins.DuplicateCornerIndices(mesh,edited,donorMesh,generated,faceOrigins,importedSurfaces,sourceCornerUvs,item.surface_materials);
+                if(sourceCornerUvs!=null)
+                    sourceCornerIndices=ModelExtrudedShapeOrigins.DuplicateCornerIndices(mesh,edited,donorMesh,generated,faceOrigins,importedSurfaces,sourceCornerUvs,item.surface_materials,importedExtrusion?origins:null,donor);
                 rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,generated,origins,importedSurfaces,sourceCornerUvs,
                     sourceCornerIndices:sourceCornerIndices);
             }

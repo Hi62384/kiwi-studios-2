@@ -49,6 +49,12 @@ vec4 sample_pm(sampler2D source,vec2 uv){
  vec2 p=uv*vec2(textureSize(source,0))-.5;ivec2 cell=ivec2(floor(p));vec2 f=fract(p);
  return mix(mix(premul_fetch(source,cell),premul_fetch(source,cell+ivec2(1,0)),f.x),mix(premul_fetch(source,cell+ivec2(0,1)),premul_fetch(source,cell+ivec2(1,1)),f.x),f.y);
 }
+// Signed distance is continuous; nearest-ink coordinates are not. Never
+// interpolate seed UVs across a Voronoi boundary (the midpoint may be empty).
+vec2 nearest_ink(sampler2D field,vec2 uv){
+ ivec2 n=textureSize(field,0);
+ return texelFetch(field,clamp(ivec2(floor(uv*vec2(n))),ivec2(0),n-1),0).gb;
+}
 void vertex(){
  vec2 packed=floor(COLOR.rg*255.0+0.5)*256.0+floor(COLOR.ba*255.0+0.5);
  target_uv=clamp(UV+(packed-vec2(32768.0))*(morph_delta_scale/32767.0),vec2(0.0),vec2(1.0));
@@ -76,8 +82,10 @@ void fragment(){
  if(implicit_shape && has_fields){
   float d=mix(fa.r,fb.r,progress)+topology_bias*sin(progress*3.14159265);
   float edge=max(.0008,fwidth(d));float coverage=smoothstep(-edge,edge,d);
-  vec4 near_a=has_image_a?sample_pm(image_a,fa.gb):vec4(0.0);
-  vec4 near_b=has_image_b?sample_pm(image_b,fb.gb):vec4(0.0);
+  // Keep actual interior texture samples, including fine painted detail.
+  // Extend color from a discrete nearest occupied seed only where needed.
+  vec4 near_a=has_image_a?(fa.r>=0.0&&a.a>0.00001?a:sample_pm(image_a,nearest_ink(field_a,source_uv))):vec4(0.0);
+  vec4 near_b=has_image_b?(fb.r>=0.0&&b.a>0.00001?b:sample_pm(image_b,nearest_ink(field_b,destination_uv))):vec4(0.0);
   // Blend premultiplied samples before recovering color. A transparent
   // source has no meaningful RGB and must not darken the visible source.
   vec4 near_mix=mix(near_a,near_b,appearance);

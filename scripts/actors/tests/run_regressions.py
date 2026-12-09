@@ -121,11 +121,7 @@ def main() -> int:
     environment["KIWI_TEST_VAULT"] = "0"
     results = []
     for case in cases:
-        command = [args.godot, "--path", str(root)]
-        # The CI runner has no physical sound device. Use the actual dummy
-        # audio backend rather than hiding Godot runtime errors in the logs.
-        if environment.get("CI", "").lower() == "true":
-            command += ["--audio-driver", "Dummy"]
+        command = [args.godot, "--path", str(root), "--audio-driver", "Dummy"]
         if args.renderer == "headless":
             command.append("--headless")
         else:

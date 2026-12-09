@@ -1,0 +1,97 @@
+name: Transformation 2D verification
+on:
+  push:
+    branches:
+      - main
+      - dev/transformation-morph-topology-20261209
+    paths:
+      - 'Workspaces/TransformationWorkspace/**'
+      - 'Workspaces/ImageWorkspace/**'
+      - 'scripts/actors/tests/AdvancedMorphTest.cs'
+      - 'scripts/actors/tests/MorphWorkflowTest.cs'
+      - 'scripts/actors/tests/Transformation*'
+      - 'scripts/actors/tests/TransformImageActorTest.cs'
+      - 'scripts/actors/tests/*morph*_test.tscn'
+      - 'scripts/actors/tests/transformation*_test.tscn'
+      - 'scripts/actors/tests/transform_image_actor_test.tscn'
+      - 'scripts/actors/core/**'
+      - '.github/workflows/transformation-2d-verification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transformation-2d-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Godot 4.6.1 .NET and software graphics
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers libxcursor1 libxi6 libxinerama1 libxrandr2 libasound2t64
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/godot.zip" https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          godot="$(find "$RUNNER_TEMP/godot" -type f -name 'Godot_v4.6.1-stable_mono_linux.x86_64' -print -quit)"
+          packages="$(find "$RUNNER_TEMP/godot" -type d -name nupkgs -print -quit)"
+          test -n "$godot" && test -n "$packages"
+          chmod +x "$godot"
+          echo "GODOT_BIN=$godot" >> "$GITHUB_ENV"
+          # The checked-in NuGet.Config points to the Windows bundled SDK.
+          # Only the disposable checkout is changed; no dependency change is committed.
+          printf '<configuration><packageSources><clear/><add key="GodotBundled" value="%s"/></packageSources></configuration>\n' "$packages" > NuGet.Config
+          "$godot" --version
+      - name: Compile C# sequentially
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore KiwiStudios2.csproj --disable-parallel
+          dotnet build KiwiStudios2.csproj --no-restore -m:1 -p:BuildInParallel=false -p:UseSharedCompilation=false
+      - name: Import project without exporting
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 300s "$GODOT_BIN" --headless --editor --import --path . --rendering-method gl_compatibility
+      - name: Run morph and workspace regressions sequentially
+        shell: bash
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p verification .godot/verification
+          failed=0
+          for suite in advanced_morph transformation_document transformation_render morph_transfer morph_editor transformation_workspace transformation_interaction transformation_tabs transform_image_actor; do
+            echo "::group::$suite"
+            timeout 240s xvfb-run -a -s '-screen 0 1280x1024x24' "$GODOT_BIN" --path . --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy "res://scripts/actors/tests/${suite}_test.tscn" 2>&1 | tee "verification/$suite.log"
+            status=${PIPESTATUS[0]}
+            if [ "$status" -ne 0 ] || grep -Eq '(^FAIL |failures=[1-9][0-9]*|System\.ObjectDisposedException|RIDs? (of type|allocations of type).*leaked|shaders of type.*never freed|GL ID.*leaked [0-9]+ bytes|ObjectDB instances leaked at exit)' "verification/$suite.log"; then
+              failed=1
+              echo "::error::$suite failed (exit $status)"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Retain verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: transformation-2d-verification
+          path: |
+            verification/
+            .godot/verification/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

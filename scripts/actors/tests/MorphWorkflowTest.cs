@@ -275,10 +275,25 @@ public partial class MorphWorkflowTest : Node
         Drag(previous, new Vector2(0.52f, 0.54f));
         await Frames();
         Check(Key().points_b[0] != previous && session.undo_stack.Count == count + 2, "Dragging a correspondence commits once");
+        Vector2 savedSource=Key().points_a[0],savedDestination=Key().points_b[0];
         Click(matcher, "Unpair");
-        Check(Key().points_a.Length == 0 && surface.pending.VariantType == Variant.Type.Vector2, "Unpair keeps the source ready for a new destination");
-        Point(1, center, true);
-        Point(1, center, false);
+        Check(Key().points_a.Length==1&&Key().points_a[0]==savedSource&&
+            Key().points_b[0]==savedDestination&&Key().points_paired.Length==1&&Key().points_paired[0]==0&&
+            Key().paired_points_a().Length==0&&Key().paired_points_b().Length==0&&session.undo_stack.Count==count+3,
+            "Unpair retains editable markers but removes their influence in one undo action");
+        Drag(savedDestination,center);
+        await Frames();
+        Check(Key().points_b[0].DistanceTo(center)<.0001f&&Key().paired_points_b().Length==0,
+            "Muted destination markers remain editable without steering the morph");
+        Click(matcher,"Pair");
+        Check(Key().paired_points_a().Length==1&&Key().paired_points_b().Length==1&&
+            Key().paired_points_b()[0].DistanceTo(center)<.0001f,
+            "Pair reactivates the edited correspondence");
+        var beforeClick=session.document;
+        count=session.undo_stack.Count;
+        Point(1,center,true);Point(1,center,false);
+        Check(session.document==beforeClick&&session.undo_stack.Count==count&&session.pending.Count==0,
+            "Selecting an existing marker without moving it does not replace the document or add history");
         Find(matcher, "Overlays").ButtonPressed = false;
         await Frames();
         Check(!matcher.overlays, "Comparison overlays can hide while retaining authoring data");
@@ -286,7 +301,7 @@ public partial class MorphWorkflowTest : Node
         Check(Key().points_a.Length == 0 && Key().mode == "Auto Morph", "Reset removes corrections and restores automatic evaluation");
         session.undo();
         await Frames();
-        Check(Key().points_a.Length == 1, "Undo restores the manual correction");
+        Check(Key().points_a.Length==1&&Key().paired_points_a().Length==1,"Undo restores the active manual correction");
         Find(matcher, "Overlays").ButtonPressed = true;
         Pair(new Vector2(0.3f, 0.5f), new Vector2(0.35f, 0.5f));
         Vector2 retained = Key().points_b[1];
@@ -295,6 +310,16 @@ public partial class MorphWorkflowTest : Node
         await Frames();
         Check(Key().points_b[1] == retained && session.document.validate().Length == 0 && session.undo_stack.Count == count,
             "Conflicting marker movement rejects the edit without creating history");
+        Point(1,retained,true);Point(1,retained,false);
+        Click(matcher,"Unpair");
+        Drag(retained,Key().points_b[0]);
+        await Frames();
+        count=session.undo_stack.Count;
+        Check(Key().points_paired[1]==0&&Key().points_b[1].DistanceTo(Key().points_b[0])<.0001f&&
+            session.document.validate().Length==0,"Muted markers may overlap without invalidating a transition");
+        Click(matcher,"Pair");
+        Check(Key().points_paired[1]==0&&session.undo_stack.Count==count&&session.pending.Count==0&&
+            session.document.validate().Length==0,"Re-pairing conflicting muted markers rejects the edit without history");
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         using var capture = GetTree().Root.GetTexture().GetImage();
         capture.SavePng("user://advanced_morph_editor.png");

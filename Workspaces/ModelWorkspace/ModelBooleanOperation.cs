@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 public partial class ModelBooleanOperation : Node
@@ -10,13 +11,53 @@ public partial class ModelBooleanOperation : Node
     private CsgCombiner3D? _root;
     private bool _running;
     internal static bool CanBakeImmediately => ClassDB.ClassHasMethod("CSGShape3D", "_update_shape");
+
+    internal static string InputError(Resource first,Resource second,Transform3D transform,ModelMeshOperations meshes)
+    {
+        if(!RigBindingGeometry.ValidTransform(transform))return "The cutter transform is invalid relative to the target.";
+        if(first is not KiwiModelMesh a||second is not KiwiModelMesh b)return "Boolean requires editable polygon operands.";
+        if(a.faces.Count==0||b.faces.Count==0)return "Boolean requires two nonempty closed meshes.";
+        if((long)a.faces.Count+b.faces.Count>2500)return "Boolean is limited to 2,500 evaluated input faces.";
+        // A few enormous n-gons can bypass a face-count budget and make
+        // triangulation/CSG allocate far more than intended.
+        long corners=0;
+        foreach(var operand in new[]{a,b})
+        {
+            foreach(int[] face in operand.faces)
+            {
+                corners+=face.Length;
+                if(face.Length>256||corners>20000)
+                    return "Boolean exceeds the interactive polygon-corner budget. Triangulate or simplify the operands first.";
+            }
+            if(operand.vertices.Length>100000)return "Boolean exceeds the interactive vertex budget. Compact or simplify the operands first.";
+            string[] errors=meshes.validate(operand,true);
+            if(errors.Length>0)return "Boolean needs valid operand geometry: "+errors[0];
+            // CSG requires an oriented closed shell, not just valid faces.
+            // Counting signed edge uses catches boundaries, overused edges
+            // and neighboring faces with inconsistent winding.
+            var edges=new Dictionary<(int,int),(int Count,int Direction)>();
+            foreach(int[] face in operand.faces)
+            for(int corner=0;corner<face.Length;corner++)
+            {
+                int x=face[corner],y=face[(corner+1)%face.Length];
+                var key=x<y?(x,y):(y,x);
+                edges.TryGetValue(key,out var use);
+                if(use.Count>=2)return "Boolean requires manifold operands; an edge has more than two faces.";
+                edges[key]=(use.Count+1,use.Direction+(x<y?1:-1));
+            }
+            foreach(var use in edges.Values)
+                if(use.Count!=2||use.Direction!=0)
+                    return "Boolean requires closed, consistently wound meshes. Fill boundary holes or repair normals first.";
+        }
+        return "";
+    }
     private bool Live()=>GodotObject.IsInstanceValid(this)&&IsInsideTree()&&!IsQueuedForDeletion();
     private void Finish(Resource? value)
     {if(!_running)return;_running=false;result=value;if(GodotObject.IsInstanceValid(this))EmitSignal(SignalName.completed);}
     public override void _ExitTree(){Finish(null);_mesh.Dispose();}
     public bool start(Resource a,Resource b,Transform3D transform,int operation,Godot.Collections.Array<Material> aMaterials,Godot.Collections.Array<Material> bMaterials)
     {
-        if(_running||!Live())return false;Resource? first=null;Resource? second=null;
+        if(_running||!Live()||InputError(a,b,transform,_mesh).Length>0)return false;Resource? first=null;Resource? second=null;
         try{first=_mesh.copy_mesh(a);second=_mesh.copy_mesh(b);_running=true;_ = Run(first,second,transform,operation,new Godot.Collections.Array<Material>(aMaterials),new Godot.Collections.Array<Material>(bMaterials),GetTree());return true;}
         catch(Exception error){first?.Dispose();second?.Dispose();GD.PushError(error.ToString());return false;}
     }
@@ -43,7 +84,7 @@ public partial class ModelBooleanOperation : Node
         // Test invertibility relative to the basis scale. An absolute
         // determinant cutoff rejects perfectly valid small cutters (for
         // example a uniformly scaled 1 cm shape has determinant 1e-6).
-        if (!CanBakeImmediately || !RigBindingGeometry.ValidTransform(transform))
+        if (!CanBakeImmediately || InputError(first,second,transform,meshes).Length>0)
             return null;
 
         // Bake synchronously off-tree so the evaluated mesh never requires a permanent CSG node.

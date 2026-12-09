@@ -91,8 +91,8 @@ public partial class ModelInteractionTest : Node
 
     private void RetopologyDeformationSignature()
     {
-        using var visual = new MeshInstance3D();
-        using var skeleton = new Skeleton3D { Name = "RetopologySkeleton" };
+        var visual = new MeshInstance3D();
+        var skeleton = new Skeleton3D { Name = "RetopologySkeleton" };
         using var skin = new Skin();
         using var mesh = new ArrayMesh();
         using var arrays = new Godot.Collections.Array(); arrays.Resize((int)Godot.Mesh.ArrayType.Max);
@@ -111,7 +111,7 @@ public partial class ModelInteractionTest : Node
         long posed = ModelViewportInput.RetopologyVisualSignature(Canvas, id);
         Check(initial != shaped && shaped != posed,
             "Retopology detects changes to reference blend shapes and bone poses");
-        Canvas.visuals.Remove(id); visual.RemoveChild(skeleton); RemoveChild(visual);
+        Canvas.visuals.Remove(id); visual.Skeleton=new NodePath();visual.Skin=null;visual.Mesh=null;visual.Free();
     }
 
     private async Task ShapeAwareObjectSelection()
@@ -317,7 +317,7 @@ public partial class ModelInteractionTest : Node
                             Check(committed?.binding is { rigid_bone_id.Length: 0 } && committed.skin_mesh!=null &&
                                   committed.mesh!.vertices.Length>originalCount && committed.geometry_source is ArrayMesh extrudedSource &&
                                   extrudedSource.GetBlendShapeCount()==1,
-                                "Posed soft-skin extrusion preserves the skin and shape target");
+                                "Posed soft-skin extrusion preserves the skin and shape target: "+_workspace.Get("status").As<Label>().Text);
                             if(committed?.mesh!=null)
                             {
                                 Session.mode="Face"; Session.elements=new[]{0}; Canvas.sync();
@@ -775,6 +775,13 @@ public partial class ModelInteractionTest : Node
     {
         var geometry = Canvas.geometry();
         int history = Session._undo.Count;
+        bool initialGroup=Session.primary()!.is_group;
+        Session.begin();Session.primary()!.is_group=!initialGroup;Session.commit("Group flag change");
+        Check(Session._undo.Count==history+1,"Group-only edits are recorded in undo history");
+        Session.undo();Check(Session.primary()!.is_group==initialGroup,"Undo restores the group flag");
+        Session.redo();Check(Session.primary()!.is_group!=initialGroup,"Redo restores the changed group flag");
+        Session.undo();
+        geometry=Canvas.geometry();
         Session.begin();
         Session.primary()!.title = "Unrelated pending edit";
         int originalCount = Session.document.components.Count;

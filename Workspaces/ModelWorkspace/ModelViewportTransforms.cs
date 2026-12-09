@@ -395,13 +395,20 @@ public partial class ModelViewportTransforms : RefCounted
         float closest = SnapRadiusPixels * SnapRadiusPixels;
         Vector3 best = hit["point"].AsVector3();
         bool foundFeature = false;
+        float bestDepth = float.PositiveInfinity;
         var camera = canvas.Get("camera").As<Camera3D>();
         var inverseCamera = camera.GlobalTransform.AffineInverse();
         void Consider(Vector3 p)
         {
             if(!p.IsFinite()||-(inverseCamera*p).Z<Math.Max(camera.Near,.0001f)*.9999f)return;
             float distance=picking.project(canvas,p).DistanceSquaredTo(point);
-            if(float.IsFinite(distance)&&distance<closest){closest=distance;best=p;foundFeature=true;}
+            float depth=-(inverseCamera*p).Z;
+            // Orthographic front/back vertices can project to the same
+            // pixel. Pick the nearest depth rather than whichever index
+            // happens to be encountered first.
+            if(float.IsFinite(distance)&&(distance<closest||
+                foundFeature&&Math.Abs(distance-closest)<=.0001f&&depth<bestDepth))
+            {closest=distance;best=p;bestDepth=depth;foundFeature=true;}
         }
         if (kind == "Vertex") for(int index=0;index<data.Vertices.Length;index++)
         {
@@ -446,10 +453,16 @@ public partial class ModelViewportTransforms : RefCounted
         }
         if (!foundFeature) return new Settings();
         var featureScreen = picking.project(canvas, best);
-        var visibleHit = canvas.Call("pick", featureScreen, excluded).AsGodotDictionary();
-        if (!visibleHit.TryGetValue("id", out var visibleId) || visibleId.AsString() != hit["id"].AsString())
+        using var visibleHit = canvas.Call("pick", featureScreen, excluded).AsGodotDictionary();
+        // A ray exactly through a boundary vertex can miss a triangle
+        // due to floating-point edge tests. Use a tiny inward nudge toward
+        // the already hit face; never accept a hit on a different object.
+        using var inwardHit = visibleHit.Count==0&&featureScreen.DistanceSquaredTo(point)>.0001f
+            ?canvas.Call("pick",featureScreen.MoveToward(point,.25f),excluded).AsGodotDictionary():new Settings();
+        var visibility=visibleHit.Count>0?visibleHit:inwardHit;
+        if (!visibility.TryGetValue("id", out var visibleId) || visibleId.AsString() != hit["id"].AsString())
             return new Settings();
-        Vector3 frontPoint = visibleHit["point"].AsVector3();
+        Vector3 frontPoint = visibility["point"].AsVector3();
         float featureDepth = -(inverseCamera * best).Z;
         float frontDepth = -(inverseCamera * frontPoint).Z;
         if (!float.IsFinite(featureDepth) || !float.IsFinite(frontDepth) ||

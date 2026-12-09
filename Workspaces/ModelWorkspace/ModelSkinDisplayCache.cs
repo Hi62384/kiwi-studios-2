@@ -15,6 +15,7 @@ internal sealed class ModelSkinDisplayCache : IDisposable
     private Skin? _skin;
     private Mesh? _source, _visualMesh;
     private ModelSkinEditProjection? _projection;
+    private readonly ModelRetopologyDraftResources _changes = new();
     private Transform3D _componentWorld, _skeletonWorld;
     private Transform3D[] _poses=Array.Empty<Transform3D>(), _bindPoses=Array.Empty<Transform3D>(), _rigRests=Array.Empty<Transform3D>();
     private int[] _bindBones=Array.Empty<int>(), _rigParents=Array.Empty<int>();
@@ -24,18 +25,18 @@ internal sealed class ModelSkinDisplayCache : IDisposable
 
     private static long TopologyHash(KiwiModelMesh mesh)
     {
-        using var values=new Godot.Collections.Array { mesh.vertices, mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors };
+        using var values=new Godot.Collections.Array { mesh.vertices, mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors, mesh.hard_edges, mesh.uv_seams, mesh.uv_pins };
         return GD.Hash(values);
     }
     private static long StructureHash(KiwiModelMesh mesh)
     {
-        using var values=new Godot.Collections.Array { mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors };
+        using var values=new Godot.Collections.Array { mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors, mesh.hard_edges, mesh.uv_seams, mesh.uv_pins };
         return GD.Hash(values);
     }
     private static bool Same(Transform3D a,Transform3D b) => a.IsEqualApprox(b);
     private bool Valid(KiwiModelViewport canvas, KiwiModelComponent item, bool dragging, bool topologyReplacement=false)
     {
-        if (_component != item || (!topologyReplacement && _mesh != item.mesh) || _binding != item.binding ||
+        if (_changes.Dirty || _component != item || (!topologyReplacement && _mesh != item.mesh) || _binding != item.binding ||
             !GodotObject.IsInstanceValid(_mesh) || !GodotObject.IsInstanceValid(_binding) || !GodotObject.IsInstanceValid(_source) ||
             _binding!.revision != _bindingRevision || _binding.source_mesh != _source ||
             !GodotObject.IsInstanceValid(_skeleton) || !_skeleton!.IsInsideTree() ||
@@ -95,6 +96,7 @@ internal sealed class ModelSkinDisplayCache : IDisposable
             for(int index=0;index<_rigIds.Length;index++)
             { var bone=rig.bones[index];_rigIds[index]=bone.GetValueOrDefault("id",bone.GetValueOrDefault("name","")).AsString();
               _rigParents[index]=bone["parent"].AsInt32();_rigRests[index]=bone["rest"].AsTransform3D(); }
+            _changes.Watch(source);_changes.Watch(skin);_changes.Watch(binding);
             _projection=prepared;_weights=shapeWeights;_bindingRevision=binding.revision;
             _componentWorld=world;_skeletonWorld=skeleton.GlobalTransform;_topologyHash=TopologyHash(mesh);_structureHash=StructureHash(mesh);_pointHash=long.MinValue;
             _poses=new Transform3D[skeleton.GetBoneCount()];
@@ -121,6 +123,7 @@ internal sealed class ModelSkinDisplayCache : IDisposable
     public void Dispose()=>Clear();
     internal void Clear()
     {
+        _changes.Clear();
         _display?.Dispose();_display=null;_component=null;_mesh=null;_binding=null;_skeleton=null;_skin=null;_visual=null;_visualMesh=null;_rig=null;_source=null;_projection=null;
         _poses=Array.Empty<Transform3D>();_bindPoses=Array.Empty<Transform3D>();_rigRests=Array.Empty<Transform3D>();_bindBones=Array.Empty<int>();_rigParents=Array.Empty<int>();_rigIds=Array.Empty<string>();_weights=Array.Empty<float>();_pointHash=long.MinValue;
     }

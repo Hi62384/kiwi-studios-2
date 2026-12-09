@@ -692,7 +692,8 @@ internal static class ModelExtrudedShapeOrigins
             Enumerable.Range(0,sourceSurfaces.Length).ToArray(),sourceCornerIndices:exact);
     }
     internal static int[][]? DuplicateCornerIndices(KiwiModelMesh original,KiwiModelMesh edited,ArrayMesh donor,
-        ArrayMesh rendered,int[] faceOrigins,int[] materialOrder,Vector2[][] sourceUvs,Godot.Collections.Array<Material> materials)
+        ArrayMesh rendered,int[] faceOrigins,int[] materialOrder,Vector2[][] sourceUvs,Godot.Collections.Array<Material> materials,
+        IReadOnlyDictionary<Vector3,Vector3>? generatedOrigins=null,KiwiRigBinding? binding=null)
     {
         if(original.materials.Length<original.faces.Count||edited.materials.Length<edited.faces.Count||
            faceOrigins.Length!=edited.faces.Count||materialOrder.Length!=rendered.GetSurfaceCount()||
@@ -719,33 +720,179 @@ internal static class ModelExtrudedShapeOrigins
             var sourcePoints=originalArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
             var sourceUv=originalArrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
             var targetPoints=targetArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var donorNormals=donorArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+            var originalNormals=originalArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+            if(generatedOrigins!=null&&donorNormals.Length>0&&
+               (donorNormals.Length!=donorPoints.Length||originalNormals.Length!=sourcePoints.Length))return null;
+            CornerComparison? comparison=generatedOrigins!=null
+                ?new CornerComparison(donorArrays,donor.SurfaceGetBlendShapeArrays(surface),donorPoints.Length,binding,surface):null;
             if(originalArrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length>0||
                targetArrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length>0||sourceUv.Length!=sourcePoints.Length||
                sourceUvs[outputSurface].Length!=targetPoints.Length||donorUvs.Length!=0&&donorUvs.Length!=donorPoints.Length||
                (donorIndices.Length==0?donorPoints.Length:donorIndices.Length)!=sourcePoints.Length)return null;
+            // Imported vertex edits may rebuild hard normals per triangle,
+            // whereas the editable polygon renderer uses one normal for the
+            // whole polygon. A normal mismatch is not a topology mismatch.
+            // Match complete triangles by their positions and source UVs;
+            // use normals only to distinguish coincident, otherwise ambiguous
+            // triangles, then compare every retained channel and skin lock.
+            int DonorIndex(int corner)=>donorIndices.Length==0?corner:donorIndices[corner];
+            static int ComparePoint(Vector3 a,Vector3 b)
+            {
+                int x=a.X.CompareTo(b.X);if(x!=0)return x;
+                int y=a.Y.CompareTo(b.Y);return y!=0?y:a.Z.CompareTo(b.Z);
+            }
+            static (Vector3,Vector3,Vector3) TriangleKey(Vector3 a,Vector3 b,Vector3 c)
+            {
+                if(ComparePoint(a,b)>0)(a,b)=(b,a);
+                if(ComparePoint(b,c)>0)(b,c)=(c,b);
+                if(ComparePoint(a,b)>0)(a,b)=(b,a);
+                return (a,b,c);
+            }
+            Dictionary<(Vector3,Vector3,Vector3),List<int>>? donorTrianglesByGeometry=null;
+            bool[]? consumed=null;
+            if(generatedOrigins!=null)
+            {
+                if(sourcePoints.Length%3!=0)return null;
+                donorTrianglesByGeometry=new();
+                consumed=new bool[sourcePoints.Length/3];
+                for(int start=0;start<sourcePoints.Length;start+=3)
+                {
+                    int a=DonorIndex(start),b=DonorIndex(start+1),c=DonorIndex(start+2);
+                    if((uint)a>=(uint)donorPoints.Length||(uint)b>=(uint)donorPoints.Length||
+                       (uint)c>=(uint)donorPoints.Length)return null;
+                    var key=TriangleKey(donorPoints[a],donorPoints[b],donorPoints[c]);
+                    if(!donorTrianglesByGeometry.TryGetValue(key,out var candidates))
+                        donorTrianglesByGeometry[key]=candidates=new List<int>();
+                    // Bound matching costs on malformed coincident imports.
+                    if(candidates.Count>=256)return null;
+                    candidates.Add(start);
+                }
+            }
             var corners=new Dictionary<int,List<(int Index,Vector3 Point,Vector2 Uv)>>();
             int at=0;
             for(int face=0;face<original.faces.Count;face++)
             {
                 if(original.materials[face]!=surface)continue;
                 var faceCorners=new List<(int Index,Vector3 Point,Vector2 Uv)>();
-                foreach(int corner in originalSnapshot.Triangles(face))
+                var triangles=originalSnapshot.Triangles(face);
+                if(triangles.Length%3!=0)return null;
+                for(int triangle=0;triangle<triangles.Length;triangle+=3)
                 {
-                    if(at>=sourcePoints.Length)return null;
-                    int donorIndex=donorIndices.Length==0?at:donorIndices[at];
-                    if((uint)donorIndex>=(uint)donorPoints.Length||donorPoints[donorIndex]!=sourcePoints[at]||
-                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[at])return null;
-                    faceCorners.Add((donorIndex,sourcePoints[at],sourceUv[at]));at++;
+                    if(at+3>sourcePoints.Length)return null;
+                    if(donorTrianglesByGeometry==null)
+                    {
+                        for(int corner=0;corner<3;corner++)
+                        {
+                            int index=at+corner,donorIndex=DonorIndex(index);
+                            if((uint)donorIndex>=(uint)donorPoints.Length||donorPoints[donorIndex]!=sourcePoints[index]||
+                               donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[index])return null;
+                            faceCorners.Add((donorIndex,sourcePoints[index],sourceUv[index]));
+                        }
+                    }
+                    else
+                    {
+                        var key=TriangleKey(sourcePoints[at],sourcePoints[at+1],sourcePoints[at+2]);
+                        if(!donorTrianglesByGeometry.TryGetValue(key,out var candidates))return null;
+                        var matches=new List<(int Start,int[] Indices,bool NormalsMatch)>();
+                        foreach(int start in candidates)
+                        {
+                            if(consumed![start/3])continue;
+                            var match=new int[3];int used=0;bool valid=true,normalsMatch=donorNormals.Length>0;
+                            for(int corner=0;corner<3;corner++)
+                            {
+                                int index=at+corner,found=-1;
+                                for(int candidate=0;candidate<3;candidate++)
+                                {
+                                    int donorIndex=DonorIndex(start+candidate);
+                                    if((used&(1<<candidate))!=0||donorPoints[donorIndex]!=sourcePoints[index]||
+                                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[index])continue;
+                                    if(found>=0){valid=false;break;}
+                                    found=candidate;
+                                }
+                                if(!valid||found<0){valid=false;break;}
+                                used|=1<<found;match[corner]=DonorIndex(start+found);
+                                if(normalsMatch&&donorNormals[match[corner]].Dot(originalNormals[index])<.9999f)
+                                    normalsMatch=false;
+                            }
+                            if(valid)matches.Add((start,match,normalsMatch));
+                        }
+                        if(matches.Count==0)return null;
+                        bool preferNormals=matches.Any(match=>match.NormalsMatch);
+                        var selected=matches.First(match=>!preferNormals||match.NormalsMatch);
+                        foreach(var match in matches)
+                        {
+                            if(preferNormals&&!match.NormalsMatch||match.Start==selected.Start)continue;
+                            for(int corner=0;corner<3;corner++)
+                                if(selected.Indices[corner]!=match.Indices[corner]&&
+                                   !comparison!.Same(selected.Indices[corner],match.Indices[corner]))return null;
+                        }
+                        consumed![selected.Start/3]=true;
+                        for(int corner=0;corner<3;corner++)
+                            faceCorners.Add((selected.Indices[corner],sourcePoints[at+corner],sourceUv[at+corner]));
+                    }
+                    at+=3;
                 }
                 corners[face]=faceCorners;
             }
-            if(at!=sourcePoints.Length)return null;
+            if(at!=sourcePoints.Length||consumed!=null&&consumed.Any(used=>!used))return null;
             var mapped=new List<int>(targetPoints.Length);at=0;
             for(int face=0;face<edited.faces.Count;face++)
             {
                 if(edited.materials[face]!=surface)continue;
                 int sourceFace=faceOrigins[face];
                 if(!corners.TryGetValue(sourceFace,out var faceCorners))return null;
+                if(generatedOrigins!=null)
+                {
+                    // Every generated side/cap retains its source polygon.
+                    // Match a whole target triangle to the original triangle
+                    // touching its boundary edge before resolving corners.
+                    // Position/UV alone cannot distinguish hard-face normals.
+                    int[] triangles=editedSnapshot.Triangles(face).ToArray();
+                    if(triangles.Length%3!=0||faceCorners.Count%3!=0)return null;
+                    for(int start=0;start<triangles.Length;start+=3)
+                    {
+                        if(at+3>targetPoints.Length)return null;
+                        var origins=new (Vector3 Point,Vector2 Uv)[3];
+                        for(int c=0;c<3;c++)
+                        {
+                            int corner=triangles[start+c];if((uint)corner>=(uint)edited.faces[face].Length)return null;
+                            int vertex=edited.faces[face][corner];
+                            if((uint)vertex>=(uint)edited.vertices.Length||edited.vertices[vertex]!=targetPoints[at+c])return null;
+                            var point=targetPoints[at+c];
+                            origins[c]=(generatedOrigins.TryGetValue(point,out var old)?old:point,sourceUvs[outputSurface][at+c]);
+                        }
+                        var donorTriangles=new List<int>();
+                        for(int t=0;t<faceCorners.Count;t+=3)
+                        {
+                            bool all=true;
+                            for(int c=0;c<3&&all;c++)
+                            {
+                                bool match=false;
+                                for(int k=t;k<t+3;k++)
+                                    if(faceCorners[k].Point==origins[c].Point&&faceCorners[k].Uv==origins[c].Uv){match=true;break;}
+                                all=match;
+                            }
+                            if(all)donorTriangles.Add(t);
+                        }
+                        for(int c=0;c<3;c++)
+                        {
+                            int match=-1;
+                            for(int k=0;k<faceCorners.Count;k++)
+                            {
+                                var candidate=faceCorners[k];
+                                if(candidate.Point!=origins[c].Point||candidate.Uv!=origins[c].Uv||
+                                   donorTriangles.Count>0&&!donorTriangles.Contains(k-k%3))continue;
+                                if(match>=0&&match!=candidate.Index&&!comparison!.Same(match,candidate.Index))return null;
+                                match=candidate.Index;
+                            }
+                            if(match<0)return null;
+                            mapped.Add(match);
+                        }
+                        at+=3;
+                    }
+                    continue;
+                }
                 int occurrence=0;
                 foreach(int corner in editedSnapshot.Triangles(face))
                 {
@@ -879,7 +1026,8 @@ internal static class ModelExtrudedShapeOrigins
                 bool relative=source.BlendShapeMode==Mesh.BlendShapeMode.Relative;
                 if(sourceNormals.Length>0&&(!hasNormals||oldNormals.Length!=oldVertices.Length)||
                    sourceTangents.Length>0&&(!hasTangents||oldTangents.Length!=oldVertices.Length*4)||
-                   relative&&hasNormals&&sourceNormals.Length==0||relative&&hasTangents&&sourceTangents.Length==0)
+                   relative&&hasNormals&&sourceNormals.Length==0&&oldNormals.Length>0||
+                   relative&&hasTangents&&sourceTangents.Length==0&&oldTangents.Length>0)
                 {result.Dispose();return null;}
                 var values=shape[(int)Mesh.ArrayType.Vertex].VariantType==Variant.Type.Nil?Array.Empty<Vector3>():shape[(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 // A malformed imported shape must not index past its vertex
@@ -904,7 +1052,18 @@ internal static class ModelExtrudedShapeOrigins
                     Vector3 firstDelta=vertices.Length>0?(relative?vertices[0]:vertices[0]-newVertices[0]):Vector3.Zero;
                     bool translationOnly=true;
                     for(int i=1;i<vertices.Length;i++)if((relative?vertices[i]:vertices[i]-newVertices[i])!=firstDelta){translationOnly=false;break;}
-                    var normals=relative||translationOnly?generated[(int)Mesh.ArrayType.Normal].AsVector3Array():ShapeNormals(vertices,generated);
+                    // Position-only imports have no authored normal/tangent
+                    // targets to preserve. The generated mesh has those
+                    // channels, so construct its matching shape directions.
+                    // Relative vertex targets are offsets, not positions.
+                    Vector3[] shapePositions=vertices;
+                    if(relative&&!translationOnly&&sourceNormals.Length==0)
+                    {
+                        shapePositions=new Vector3[vertices.Length];
+                        for(int i=0;i<vertices.Length;i++)shapePositions[i]=newVertices[i]+vertices[i];
+                    }
+                    var normals=translationOnly||relative&&sourceNormals.Length>0
+                        ?generated[(int)Mesh.ArrayType.Normal].AsVector3Array():ShapeNormals(shapePositions,generated);
                     if(normals==null){result.Dispose();return null;}
                     var targetBaseNormals=generated[(int)Mesh.ArrayType.Normal].AsVector3Array();
                     var baseTangents=hasTangents?generated[(int)Mesh.ArrayType.Tangent].AsFloat32Array():Array.Empty<float>();
@@ -1011,7 +1170,8 @@ internal static class ModelExtrudedShapeOrigins
             // authored scale does not decide whether a face contributes.
             double ux=(double)positions[b].X-positions[a].X,uy=(double)positions[b].Y-positions[a].Y,uz=(double)positions[b].Z-positions[a].Z;
             double vx=(double)positions[c].X-positions[a].X,vy=(double)positions[c].Y-positions[a].Y,vz=(double)positions[c].Z-positions[a].Z;
-            double x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
+            // Godot mesh triangles use clockwise front-face winding.
+            double x=uz*vy-uy*vz,y=ux*vz-uz*vx,z=uy*vx-ux*vy;
             if(!double.IsFinite(x)||!double.IsFinite(y)||!double.IsFinite(z))return null;
             sumX[a]+=x;sumY[a]+=y;sumZ[a]+=z;
             sumX[b]+=x;sumY[b]+=y;sumZ[b]+=z;

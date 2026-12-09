@@ -33,26 +33,31 @@ internal static class TransformationSplitProjection
             float y=Mathf.Round(colors[i].G*255)*256+Mathf.Round(colors[i].A*255)-32768;
             target[i]=(source[i]+new Vector2(x*deltaScale.X,y*deltaScale.Y)/32767f).Clamp(Vector2.Zero,Vector2.One);
         }
+        var yawValue=material.GetShaderParameter("yaw");
+        Vector2 yaw=yawValue.VariantType==Variant.Type.Vector2?yawValue.AsVector2():Vector2.Zero;
         return Project(selection, source, target, arrays[(int)Mesh.ArrayType.Index].AsInt32Array(), node.Transform,
             material.GetShaderParameter("dimensions").AsVector2(), material.GetShaderParameter("morph").AsSingle(),
-            material.GetShaderParameter("progress").AsSingle(), renderer.viewport.Size);
+            material.GetShaderParameter("progress").AsSingle(), renderer.viewport.Size, yaw);
     }
 
     internal static Image? Project(Image selection, Vector2[] source, Vector2[] target, int[] triangles,
-        Transform2D transform, Vector2 dimensions, float geometryProgress, float maskProgress, Vector2I canvas)
+        Transform2D transform, Vector2 dimensions, float geometryProgress, float maskProgress, Vector2I canvas, Vector2 yaw=default)
     {
         if (selection == null || selection.IsEmpty() || source.Length < 3 || source.Length != target.Length ||
             triangles.Length < 3 || triangles.Length % 3 != 0 || canvas.X < 1 || canvas.Y < 1 ||
             (long)canvas.X * canvas.Y > 16777216 || !dimensions.IsFinite() || dimensions.X <= 0 || dimensions.Y <= 0 ||
-            !transform.IsFinite() || !float.IsFinite(geometryProgress) || !float.IsFinite(maskProgress)) return null;
+            !transform.IsFinite() || !yaw.IsFinite() || !float.IsFinite(geometryProgress) || !float.IsFinite(maskProgress) ||
+            source.Length>65536 || triangles.Length>393216) return null;
         foreach (int index in triangles) if ((uint)index >= (uint)source.Length) return null;
         static bool ValidUv(Vector2 point) => point.IsFinite() && point.X >= 0 && point.X <= 1 && point.Y >= 0 && point.Y <= 1;
         foreach (var point in source) if (!ValidUv(point)) return null;
         foreach (var point in target) if (!ValidUv(point)) return null;
         geometryProgress = Math.Clamp(geometryProgress, 0, 1);
         maskProgress = Math.Clamp(maskProgress, 0, 1);
-        using var rgba = (Image)selection.Duplicate();
-        if (rgba.GetFormat() != Image.Format.Rgba8) rgba.Convert(Image.Format.Rgba8);
+        if((long)selection.GetWidth()*selection.GetHeight()>16777216)return null;
+        using var converted=selection.GetFormat()==Image.Format.Rgba8?null:(Image)selection.Duplicate();
+        converted?.Convert(Image.Format.Rgba8);
+        var rgba=converted??selection;
         if (rgba.GetFormat() != Image.Format.Rgba8) return null;
         int width = rgba.GetWidth(), height = rgba.GetHeight();
         byte[] input = rgba.GetData();
@@ -72,12 +77,29 @@ internal static class TransformationSplitProjection
             return Mathf.Lerp(top, bottom, fy);
         }
 
+        // Mirror the shader's yaw projection and perspective-correct
+        // interpolation. Plain screen barycentrics select the wrong region
+        // on a rotated drawing, especially near the foreshortened edge.
+        var vertices=new Vector2[source.Length];
+        var weights=new float[source.Length];
+        double cy=Math.Cos(yaw.Y),sy=Math.Sin(yaw.Y),cx=Math.Cos(yaw.X),sx=Math.Sin(yaw.X);
+        double dx=-sy*.5,dy=cy*sx*.5,fit=1+(Math.Abs(dx)+Math.Abs(dy))*.5;
+        for(int i=0;i<vertices.Length;i++)
+        {
+            var p=source[i].Lerp(target[i],geometryProgress)-Vector2.One*.5f;
+            double w=1+dx*p.X+dy*p.Y;
+            if(!double.IsFinite(w)||w<=0)return null;
+            weights[i]=(float)(1/w);
+            var projected=new Vector2((float)((cy*p.X+sy*sx*p.Y)/w/fit+.5),
+                (float)(cx*p.Y/w/fit+.5))*dimensions;
+            vertices[i]=transform*projected;
+            if(!vertices[i].IsFinite())return null;
+        }
+
         for (int triangle = 0; triangle < triangles.Length; triangle += 3)
         {
             int ia = triangles[triangle], ib = triangles[triangle + 1], ic = triangles[triangle + 2];
-            Vector2 a = transform * (source[ia].Lerp(target[ia], geometryProgress) * dimensions);
-            Vector2 b = transform * (source[ib].Lerp(target[ib], geometryProgress) * dimensions);
-            Vector2 c = transform * (source[ic].Lerp(target[ic], geometryProgress) * dimensions);
+            Vector2 a=vertices[ia],b=vertices[ib],c=vertices[ic];
             if (!a.IsFinite() || !b.IsFinite() || !c.IsFinite()) return null;
             float denominator = (b - a).Cross(c - a);
             if (!float.IsFinite(denominator) || Math.Abs(denominator) < 1e-12f) continue;
@@ -108,8 +130,11 @@ internal static class TransformationSplitProjection
                 float wc = (b - a).Cross(p - a) / denominator;
                 float wa = 1 - wb - wc;
                 if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) continue;
-                Vector2 uvA = source[ia] * wa + source[ib] * wb + source[ic] * wc;
-                Vector2 uvB = target[ia] * wa + target[ib] * wb + target[ic] * wc;
+                wa*=weights[ia];wb*=weights[ib];wc*=weights[ic];
+                float total=wa+wb+wc;
+                if(total<=0||!float.IsFinite(total))continue;
+                Vector2 uvA = (source[ia] * wa + source[ib] * wb + source[ic] * wc)/total;
+                Vector2 uvB = (target[ia] * wa + target[ib] * wb + target[ic] * wc)/total;
                 int offset = (y * canvas.X + x) * 4;
                 output[offset] = output[offset + 1] = output[offset + 2] = 255;
                 output[offset + 3] = (byte)Math.Clamp((int)Math.Round(Mathf.Lerp(Coverage(uvA), Coverage(uvB), maskProgress)), 0, 255);
