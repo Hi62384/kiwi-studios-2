@@ -645,6 +645,13 @@ public partial class ModelGeometryTest : Node
 
     private void TestVoxelRemeshScale()
     {
+        using(var sheet=new KiwiModelMesh { vertices=new[]{Vector3.Zero,Vector3.Right,Vector3.Up} })
+        {
+            sheet.add_face(new[]{0,1,2});
+            var result=new ModelVoxelRemesh().Build(sheet,16);
+            using var shell=result.Mesh as KiwiModelMesh;
+            Check(shell!=null&&Valid(shell)&&Closed(shell),"Voxel Remesh thickens a single open triangle into a closed shell: "+result.Error);
+        }
         foreach (float size in new[] { 1f, 1e-9f })
         {
             using var mesh=KiwiModelPrimitives.box(Vector3.One*size);
@@ -3618,6 +3625,16 @@ public partial class ModelGeometryTest : Node
         {
             ["radius"] = .3, ["height"] = 3.0, ["segments"] = 12
         });
+        using(var sheet=new KiwiModelMesh { vertices=new[]{Vector3.Zero,Vector3.Right,Vector3.Up} })
+        {
+            sheet.add_face(new[]{0,1,2});
+            Check(ModelBooleanOperation.InputError(target,sheet,Transform3D.Identity,engine).Length>0,
+                "Boolean rejects an open operand before invoking CSG");
+            using var rejected=ModelBooleanOperation.BakeImmediately(target,sheet,Transform3D.Identity,
+                CsgShape3D.OperationEnum.Subtraction,new(),new(),engine);
+            Check(rejected==null&&target.faces.Count==6&&sheet.faces.Count==1,
+                "A rejected Boolean preserves both editable operands");
+        }
         using var targetMaterial = new StandardMaterial3D { AlbedoColor = Colors.Blue };
         using var cutterMaterial = new StandardMaterial3D { AlbedoColor = Colors.Red };
         using var result = ModelBooleanOperation.BakeImmediately(target, cutter, Transform3D.Identity,

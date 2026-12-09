@@ -106,6 +106,26 @@ public partial class ModelWorkspaceOperationsTest : Node
             for (int frame = 0; frame < 300 && workspace.GetChildren().OfType<ModelWorkspaceBooleanJob>().Any(); frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (workspace.MouseFilter != Control.MouseFilterEnum.Pass) throw new Exception("Boolean job did not restore the workspace mouse filter.");
             var output = session.Get("document").As<Resource>().Call("component", targetId).As<Resource>(); var hidden = session.Get("document").As<Resource>().Call("component", cutterId).As<Resource>(); if (output.Get("mesh").As<Resource>().Get("faces").AsGodotArray().Count <= 6 || hidden.Get("visible").AsBool() || output.Get("generator").AsString().Length > 0) throw new Exception("Native workspace Boolean did not bake editable topology and retain its hidden cutter."); session.Call("undo"); output = session.Get("document").As<Resource>().Call("component", targetId).As<Resource>(); hidden = session.Get("document").As<Resource>().Call("component", cutterId).As<Resource>(); if (output.Get("mesh").As<Resource>().Get("vertices").AsVector3Array().Length != 8 || !hidden.Get("visible").AsBool()) throw new Exception("Workspace Boolean did not undo geometry and cutter visibility together."); GD.Print("PASS native workspace Boolean bakes editable geometry and undoes in one action");
+            // A model gesture can start while the asynchronous CSG operation
+            // waits for its engine update. Its preview must never be restored
+            // over by the Boolean's old input snapshot.
+            workspace.Call("_boolean","Boolean difference");
+            for(int frame=0;frame<30&&!workspace.Get("status").As<Label>().Text.Contains("Evaluating Boolean");frame++)
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            if(!workspace.Get("status").As<Label>().Text.Contains("Evaluating Boolean"))
+                throw new Exception("The asynchronous Boolean did not reach evaluation.");
+            session.Call("begin");
+            var pendingTransform=new Transform3D(Basis.Identity,Vector3.Right*4);
+            output.Set("transform",pendingTransform);
+            for(int frame=0;frame<300&&workspace.GetChildren().OfType<ModelWorkspaceBooleanJob>().Any();frame++)
+                await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+            if(session.Get("_gesture").AsGodotDictionary().Count==0||output.Get("transform").AsTransform3D()!=pendingTransform||
+               !hidden.Get("visible").AsBool())
+                throw new Exception("An asynchronous Boolean overwrote an unrelated active edit.");
+            session.Call("cancel");
+            output=session.Get("document").As<Resource>().Call("component",targetId).As<Resource>();
+            hidden=session.Get("document").As<Resource>().Call("component",cutterId).As<Resource>();
+            GD.Print("PASS asynchronous Boolean preserves an unrelated active gesture and both source meshes");
             // A Boolean cannot safely replace a bound mesh without transferring
             // its skin. Reject either bound input before touching the sources.
             foreach (Resource bound in new[] { output, hidden })

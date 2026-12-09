@@ -46,7 +46,7 @@ internal sealed class ModelVoxelRemesh
         bool hasSourceColors=data.CornerColors.Any(colors=>colors.Length>0);
         var colorSampler=hasSourceColors?new ModelGeometryOperations.Topology(data):null;
         bool hasSourceCornerNormals=data.CornerNormals.Any(normals=>normals.Any(normal=>normal.IsFinite()&&!normal.IsZeroApprox()));
-        if (data.Vertices.Length < 4 || data.Faces.Length == 0)
+        if (data.Vertices.Length < 3 || data.Faces.Length == 0)
             return new(null!, "The source mesh has no usable surface to remesh.");
         // Triangulation and UV lookup index the source arrays directly.
         // Validate before either operation so malformed native resources fail
@@ -84,6 +84,14 @@ internal sealed class ModelVoxelRemesh
         Vector3 origin = bounds.Position - Vector3.One * cell;
         if(!bounds.Position.IsFinite()||!bounds.Size.IsFinite()||!origin.IsFinite()||!float.IsFinite(cell)||cell<=0)
             return new(null!,"The source mesh bounds cannot be represented by the voxel grid.");
+        // At very large coordinate offsets a voxel step can round away
+        // entirely in float space. Reject before allocating the grid.
+        for(int axis=0;axis<3;axis++)
+        {
+            float start=origin[axis],end=bounds.End[axis];
+            if(start+cell==start||end+cell==end)
+                return new(null!,"Voxel resolution is smaller than the mesh coordinate precision. Center the mesh or lower the resolution.");
+        }
         int nx = Mathf.CeilToInt(bounds.Size.X / cell) + 3;
         int ny = Mathf.CeilToInt(bounds.Size.Y / cell) + 3;
         int nz = Mathf.CeilToInt(bounds.Size.Z / cell) + 3;
