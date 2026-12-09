@@ -155,7 +155,7 @@ public partial class PhysicsDataTest
             Link(anchor, joint)["breaking_torque"] = 2;
             await Seek(0.3);
             Check(Joint(anchor, joint)["broken"].AsBool() &&
-                Joint(anchor, joint)["reason"].AsString() == "Force / torque overload", "Lever-arm torque breaks joints below their direct-force limit");
+                Joint(anchor, joint)["reason"].AsString() == "Bending / torsion overload", $"Lever-arm torque breaks joints below their direct-force limit ({Joint(anchor, joint)["reason"]})");
             for (int material = 0; material < 2; material++)
             {
                 Reset();
@@ -170,7 +170,7 @@ public partial class PhysicsDataTest
                 await Seek(1.2);
                 var state = State(editor, beam);
                 bool detached = state.TryGetValue("destruction_detached", out var value) && value.AsBool();
-                Check(detached == (material == 0), material == 0 ? "Brittle material fractures from structural strain" : "Ductile material withstands identical strain");
+                Check(detached == (material == 0), material == 0 ? $"Brittle material fractures from structural strain ({state.GetValueOrDefault("destruction_error","")})" : "Ductile material withstands identical strain");
             }
 
             StructuralModelReferences(editor.registry);

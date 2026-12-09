@@ -164,7 +164,7 @@ public partial class PhysicsDataTest
             await Seek(0.8);
             var skeleton = ((ActorSkeletonRigRuntime)Runtime(rig)).skeleton!;
             Settings Bones() => Data(rig)["bones"].AsGodotDictionary();
-            Check(Bones().Count == 2 && skeleton.GetBonePoseRotation(0).IsEqualApprox(Quaternion.Identity), "Partial ragdoll simulates only checked bones");
+            Check(Bones().Count == 2 && skeleton.GetBonePoseRotation(0).IsEqualApprox(Quaternion.Identity), $"Partial ragdoll simulates only checked bones (count={Bones().Count}, root={skeleton.GetBonePoseRotation(0)})");
             var physical = skeleton.GetBonePoseRotation(1);
             Edit(rig, "influence", 0.0);
             await Seek(0.8);
@@ -222,7 +222,7 @@ public partial class PhysicsDataTest
             await Seek(0.9);
             var rid = ((KiwiPhysicsCollisionWorld)physics.world).bodies[platform.id].AsGodotDictionary()["rid"].AsRid();
             Check(PhysicsServer3D.BodyGetState(rid, PhysicsServer3D.BodyState.Transform).AsTransform3D().IsEqualApprox(Transform(platform)), "Inactive native query collider uses the current timeline transform");
-            Check(Transform(carried).Origin.Y > 1.35 && Velocity(carried).Y > 0.2, "Animated platform pushes the body with its surface velocity");
+            Check(Transform(carried).Origin.Y > 1.35 && Velocity(carried).Y > 0.2, $"Animated platform pushes the body with its surface velocity (position={Transform(carried).Origin}, velocity={Velocity(carried)}, platform velocity={Velocity(platform)})");
         }
         finally
         {
