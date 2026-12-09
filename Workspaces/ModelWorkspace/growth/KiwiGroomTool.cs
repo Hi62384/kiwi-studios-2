@@ -45,6 +45,23 @@ public partial class KiwiGroomTool : RefCounted
     private KiwiSurfaceGrowthData? _maskData;
     private HashSet<long>? _maskRoots;
     public Basis distance_metric { get; set; } = Basis.Identity;
+    private KiwiSurfaceGrowthData? _posedBrushData;
+    private long _posedBrushHitKey, _posedBrushGeneration;
+    private Vector3[] _posedBrushAnchors = Array.Empty<Vector3>();
+
+    internal Vector3[] PosedBrushAnchors(KiwiSurfaceGrowthData data, Vector3[] points)
+    {
+        if (_posedBrushData == data && _posedBrushHitKey == hit_key &&
+            _posedBrushGeneration == data.generation_key && _posedBrushAnchors.Length == data.roots.Count)
+            return _posedBrushAnchors;
+        _posedBrushData = data;
+        _posedBrushHitKey = hit_key;
+        _posedBrushGeneration = data.generation_key;
+        _posedBrushAnchors = new Vector3[data.roots.Count];
+        for (int i = 0; i < data.roots.Count; i++)
+            _posedBrushAnchors[i] = _operations.point_frame(data, data.roots[i], points).Origin;
+        return _posedBrushAnchors;
+    }
     public int selected_root { get; set; } = -1;
     public string selected_guide { get; set; } = "";
     public int guide_point { get; set; } = -1;

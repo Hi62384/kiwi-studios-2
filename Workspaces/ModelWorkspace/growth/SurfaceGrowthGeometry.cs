@@ -49,7 +49,7 @@ public partial class SurfaceGrowthGeometry : RefCounted
         var source = data.source_points;
         var skin = data.source_skin;
         var weights = data.source_weights;
-        if (skeleton == null || skin == null || weights.Count == 0) return source;
+        if (!GodotObject.IsInstanceValid(skeleton) || skin == null || weights.Count == 0 || data.rigid_bone >= 0) return source;
         var matrices = new Transform3D[skin.GetBindCount()];
         for (int i = 0; i < matrices.Length; i++)
         {
