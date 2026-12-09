@@ -36,6 +36,11 @@ public partial class RigTemplates : RefCounted
                 var bone=bones[index].AsGodotDictionary();
                 string role=title.Trim().ToLowerInvariant().Replace(' ','_');
                 if(role.Length>0)bone["semantic_role"]="template:"+role;
+                // A mechanical template expresses intent: separate components
+                // should stay rigid, not bend between nearby links. Store the
+                // hint on the bone so presets and duplicated links retain it.
+                if(kind is "Hinged arm" or "Robot arm" or "Rotating shaft" or "Slider" or "Rigid assembly")
+                    bone["metadata"].AsGodotDictionary()["automatic_rigid"]=true;
             }
             return index;
         }
