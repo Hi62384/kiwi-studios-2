@@ -762,6 +762,13 @@ public partial class TransformationDocumentTest : Node
                 packedProjection.GetPixel(7,4).A<.1f,"Split selection decodes the rendered morph displacement");
             renderer.views.Clear();renderer.viewport.Free();renderer.cache.Free();renderer.shader.Dispose();
         }
+        Vector2 yaw=new(.3f,.8f),size=new(64,64);
+        using var perspective=TransformationSplitProjection.Project(mask,source,source,triangles,
+            Transform2D.Identity,size,.5f,.5f,new Vector2I(64,64),yaw);
+        Vector2I At(Vector2 uv)=>(Vector2I)TransformationRendererOperations.ProjectPivot(uv,size,yaw);
+        Check(perspective!=null&&perspective.GetPixelv(At(new Vector2(.2f,.5f))).A>.95f&&
+            perspective.GetPixelv(At(new Vector2(.8f,.5f))).A<.05f&&perspective.GetPixel(0,0).A<.05f,
+            "Split projection follows the same perspective and source coverage as morph playback");
         using var invalid = TransformationSplitProjection.Project(mask, source, source, new[] { 0, 1, 10 },
             Transform2D.Identity, new Vector2(8, 8), 0, 0, new Vector2I(16, 16));
         Check(invalid == null, "Invalid split correspondence is rejected safely");
