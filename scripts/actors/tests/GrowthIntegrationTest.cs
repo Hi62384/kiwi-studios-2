@@ -511,6 +511,13 @@ public partial class GrowthIntegrationTest : Node
             await Seek(editor, 0.8);
             visual.update_growth();
             Check(visual.Mesh == cached, "Paused skeletal playback reuses the groom geometry");
+            live.growth_style = new KiwiGrowthStyle { values = new Settings { ["length"] = .7 } };
+            var longer = Vertices();
+            Check(!longer.SequenceEqual(deformed), "A shared style refreshes geometry at a paused skeletal pose");
+            live.growth_style.values["length"] = .15;
+            var shorter = Vertices();
+            Check(!shorter.SequenceEqual(longer) && live.roots.Count == roots.Length,
+                "Editing a shared style in place refreshes posed strands without moving roots");
             using var snapshot = editor.capture_scene_data();
             Error saved = ResourceSaver.Save(snapshot, scenePath);
             using var reopened = ResourceLoader.Load<ActorSceneData>(scenePath, cacheMode: ResourceLoader.CacheMode.Ignore);

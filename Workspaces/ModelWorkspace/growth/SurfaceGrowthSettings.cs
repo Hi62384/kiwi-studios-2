@@ -29,15 +29,28 @@ public partial class SurfaceGrowthSettings : RefCounted
         // Refresh the style signature before testing the region cache: editing a
         // shared style must invalidate regions even without a geometry revision.
         var basis = base_settings(data);
-        if (data.region_revision == data.revision && data.region_base == data.base_signature) return;
+        // Local style resources can be shared and edited without a revision
+        // on this particular groom. Fingerprint the bounded region inputs
+        // before returning from the cache.
+        using var signatures = new GArray();
+        var regions = data.regions;
+        for (int index = 0; index < System.Math.Min(16, regions.Count); index++)
+        {
+            var region = regions[index];
+            if (!Get(region, "enabled", true).AsBool()) continue;
+            var style = Get(region, "style").As<KiwiGrowthStyle>()?.values;
+            using var signature = new GArray { index, Get(region, "roots"), Get(region, "faces"), Get(region, "all", false),
+                style == null ? default(Variant) : Variant.From(style) };
+            signatures.Add(signature);
+        }
+        long regionSignature = Hash(signatures);
+        if (data.region_revision == data.revision && data.region_base == data.base_signature && data.region_signature == regionSignature) return;
         data.region_revision = data.revision;
         data.region_base = data.base_signature;
         var roots = data.root_regions;
         roots.Clear();
         var regionSettings = data.region_settings;
         regionSettings.Clear();
-        var regions = data.regions;
-        using var signatures = new GArray();
         for (int index = 0; index < System.Math.Min(16, regions.Count); index++)
         {
             var region = regions[index];
@@ -58,10 +71,8 @@ public partial class SurfaceGrowthSettings : RefCounted
                     if (all || faceSet.Contains(root["face"].AsInt32())) roots[root["id"]] = index;
                 }
             }
-            using var signature = new GArray { index, ids, faces, all, style == null ? default(Variant) : Variant.From(style) };
-            signatures.Add(signature);
         }
-        data.region_signature = Hash(signatures);
+        data.region_signature = regionSignature;
     }
     public Settings root_settings(GodotObject source, Settings root)
     {

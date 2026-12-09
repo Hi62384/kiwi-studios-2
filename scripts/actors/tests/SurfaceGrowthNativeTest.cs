@@ -23,6 +23,8 @@ public partial class SurfaceGrowthNativeTest : Node
             var local = new KiwiGrowthStyle(); local.Set("values", new Settings { ["length"] = .2 });
             data.Get("regions").AsGodotArray().Add(new Settings { ["enabled"] = true, ["roots"] = new[] { 3 }, ["style"] = local }); data.Set("revision", 1);
             Check(settings.root_settings(data, root)["length"].AsDouble() == .2, "Regional style overrides shared style for explicit strand IDs");
+            local.values["length"] = .35;
+            Check(settings.root_settings(data, root)["length"].AsDouble() == .35, "Shared regional style changes invalidate the cache without a geometry revision");
             data.Set("groom", new Settings { ["3"] = new Settings { ["length"] = .4, ["curl"] = .2 } });
             data.Get("groom_layers").AsGodotArray().Add(new Settings { ["changes"] = new Settings { ["3"] = new Settings { ["length"] = .6 } } });
             data.Set("pending", new Settings { ["3"] = new Settings { ["length"] = .8 } }); data.Set("individual", new Settings { ["3"] = new Settings { ["length"] = 1.2 } });

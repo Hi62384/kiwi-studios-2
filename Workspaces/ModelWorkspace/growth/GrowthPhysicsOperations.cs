@@ -30,7 +30,7 @@ public partial class GrowthPhysicsOperations : RefCounted
     {
         var actor = Actor(controller, id); var growth = data(actor)!; string rigId = Get(Dict(actor, "values"), "model_skeleton_actor", "").AsString();
         var source = growth.Get("source_points").AsVector3Array(); var weights = growth.Get("source_weights").AsGodotArray(); var skin = growth.Get("source_skin").As<Skin>();
-        if (skin == null || weights.Count == 0 || rigId.Length == 0) return source;
+        if (skin == null || weights.Count == 0 || rigId.Length == 0 || growth.Get("rigid_bone").AsInt32() >= 0) return source;
         var rig = RigFor(controller, rigId); if (rig == null) return source;
         var rigWorld = controller.Call("animated_world", rigId, time, true).AsTransform3D();
         if (!rigWorld.IsFinite() || Math.Abs(rigWorld.Basis.Determinant()) < 1e-8f) return source;

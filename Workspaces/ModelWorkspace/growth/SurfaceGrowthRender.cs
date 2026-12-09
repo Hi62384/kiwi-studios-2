@@ -53,6 +53,9 @@ public partial class SurfaceGrowthGeometry
             var shaftSides = shaftWidth > 0 ? new Vector3[points.Length] : Array.Empty<Vector3>();
             var shaftNormals = shaftWidth > 0 ? new Vector3[points.Length] : Array.Empty<Vector3>();
             float asymmetry = S("feather_asymmetry", 0);
+            asymmetry = float.IsFinite(asymmetry) ? Math.Clamp(asymmetry, -.95f, .95f) : 0;
+            float flatten = S("flatten", .6);
+            flatten = float.IsFinite(flatten) ? Math.Clamp(flatten, .05f, 4f) : .6f;
             Vector3 sideDirection = Vector3.Right; Color color = Get(edit, "color", Colors.White).AsColor(); Vector3 rootPosition = root["position"].AsVector3(), bary = root["bary"].AsVector3();
             for (int i = 0; i < points.Length; i++)
             {
@@ -65,10 +68,14 @@ public partial class SurfaceGrowthGeometry
                 Vector3 tangent = GrowthUnit((double)next.X-previous.X,(double)next.Y-previous.Y,(double)next.Z-previous.Z);
                 if (tangent.IsZeroApprox()) tangent = Vector3.Up;
                 sideDirection -= tangent * sideDirection.Dot(tangent);
-                if (sideDirection.LengthSquared() < .00001f) sideDirection = Vector3.Forward - tangent * tangent.Z;
+                if (sideDirection.LengthSquared() < .00001f)
+                {
+                    Vector3 axis = Math.Abs(tangent.Y) < .9f ? Vector3.Up : Vector3.Right;
+                    sideDirection = axis - tangent * axis.Dot(tangent);
+                }
                 sideDirection = sideDirection.Normalized();
                 Vector3 rotatedSide = sideDirection.Rotated(tangent, S("twist", 0) * t + Mathf.DegToRad(E("roll", 0))), binormal = rotatedSide.Cross(tangent).Normalized();
-                Vector3 side = rotatedSide * width * Math.Max(.01f, profile), worldTangent = (frame.Basis * tangent).Normalized(), normal = (frame.Basis * sideDirection.Cross(tangent)).Normalized(), center = frame * points[i];
+                Vector3 side = rotatedSide * width * Math.Max(.01f, profile), worldTangent = (frame.Basis * tangent).Normalized(), normal = (frame.Basis * binormal).Normalized(), center = frame * points[i];
                 if (shaftWidth > 0) { shaftSides[i] = rotatedSide; shaftNormals[i] = binormal; }
                 for (int edge = 0; edge < sides; edge++)
                 {
@@ -83,10 +90,14 @@ public partial class SurfaceGrowthGeometry
                     }
                     else
                     {
-                        Vector3 radial = rotatedSide * Mathf.Cos((float)edge / sides * Mathf.Tau) +
-                            binormal * Mathf.Sin((float)edge / sides * Mathf.Tau) * S("flatten", .6);
+                        float angle = (float)edge / sides * Mathf.Tau;
+                        float cosine = Mathf.Cos(angle), sine = Mathf.Sin(angle);
+                        Vector3 radial = rotatedSide * cosine + binormal * sine * flatten;
                         displacement = sides == 2 ? side * across * (1 + across * asymmetry) : radial * width * Math.Max(.01f, profile);
-                        surfaceNormal = sides == 2 ? normal : (frame.Basis * radial).Normalized();
+                        // An elliptical tube's normal is inverse-scaled;
+                        // ribbons must follow their authored twist as well.
+                        surfaceNormal = sides == 2 ? normal :
+                            (frame.Basis * (rotatedSide * cosine + binormal * (sine / flatten))).Normalized();
                     }
                     vertices.Add(frame * (points[i] + displacement)); normals.Add(surfaceNormal); uv.Add(new Vector2(u, t)); colors.Add(color);
                     Four(tangents, worldTangent, 1); Four(attributes, rootPosition, random.Z + (feather ? 1 : 0)); Four(centers, center, 1); Four(attachments, bary, index);
@@ -172,12 +183,14 @@ public partial class SurfaceGrowthGeometry
         var geometrySettings = _settings.base_settings(data).Duplicate(); geometrySettings.Remove("color");
         var motion = data.gpu_motion ? new Settings() : data.motion_guides;
         using var keyInputs = new GArray { data.generation_key, geometrySettings, data.region_signature, data.revision,
-            data.groom_enabled, data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final };
+            data.groom_enabled, data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final,
+            data.gpu_motion ? 0 : data.motion_binding, data.gpu_motion ? 0 : data.motion_influence };
         long key = unchecked((uint)GD.Hash(keyInputs));
         if (positions.Length == 0 && cached != null && data.render_key == key) return cached;
         bool deformed = positions.Length != 0; Vector3[] source = data.source_points; if (!deformed) positions = source;
         using var baseInputs = new GArray { data.generation_key, geometrySettings, data.region_signature, data.groom_enabled,
-            data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final, positions };
+            data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final, positions,
+            data.gpu_motion ? 0 : data.motion_binding, data.gpu_motion ? 0 : data.motion_influence };
         long signature = unchecked((uint)GD.Hash(baseInputs));
         var dirty = data.dirty_chunks; var chunks = data.chunks; var surfaceChunks = data.surface_chunks;
         bool rebuild = deformed || cached == null || data.chunk_signature != signature || (data.chunk_revision != data.revision && dirty.Count == 0);
@@ -217,6 +230,15 @@ public partial class SurfaceGrowthGeometry
                 }
             }
         }
-        dirty.Clear(); data.chunk_revision = data.revision; if (!deformed) { data.render_cache = result; data.render_key = key; } return result;
+        dirty.Clear(); data.chunk_revision = data.revision;
+        if (!deformed) { data.render_cache = result; data.render_key = key; }
+        else
+        {
+            // A CPU-posed frame is rebuilt when its pose changes. Keeping
+            // all intermediate chunk meshes and the old rest mesh doubles
+            // native geometry memory without a reusable cache.
+            chunks.Clear(); surfaceChunks.Clear(); data.render_cache = null;
+        }
+        return result;
     }
 }

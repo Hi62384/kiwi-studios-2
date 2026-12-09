@@ -30,7 +30,7 @@ public partial class PhysicsInspectorOperations
         {
             C("growth_segment_collision", "Check collisions between guide points", collision, false);
             N("friction", "Guide contact friction", collision, 0, 2);
-            C("growth_self_collision","Guide self-collision",collision,true);if(settings["growth_self_collision"].AsBool())N("growth_contact_distance","Minimum guide separation (m)",collision,.002,10,.001);}C("collision","Collision enabled",collision);
+            C("growth_self_collision","Guide self-collision (points and strands)",collision,true);if(settings["growth_self_collision"].AsBool())N("growth_contact_distance","Minimum guide separation (m)",collision,.002,10,.001);}C("collision","Collision enabled",collision);
         if (kind == 4)
         {
             C("cloth_rigid_feedback", "Cloth pushes rigid bodies", collision);

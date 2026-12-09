@@ -26,7 +26,7 @@ public partial class SurfaceGrowthGeometry
         double x = (double)a.X - b.X, y = (double)a.Y - b.Y, z = (double)a.Z - b.Z;
         return x * x + y * y + z * z;
     }
-    private static (KiwiModelMesh Mesh, Godot.Collections.Array<Settings> Weights) GrowthSkinMesh(Mesh source)
+    internal static (KiwiModelMesh Mesh, Godot.Collections.Array<Settings> Weights) GrowthSkinMesh(Mesh source)
     {
         // Keep each imported vertex identity, including coincident vertices
         // across skin seams, so a root follows the weights of its own face.

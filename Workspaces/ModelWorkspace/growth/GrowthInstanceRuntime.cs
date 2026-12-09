@@ -41,6 +41,9 @@ public partial class GrowthInstanceRuntime : RefCounted
         if (mesh is not KiwiSurfaceGrowthInstance instance || component is not KiwiModelComponent { growth: { } growth }) return;
         var data = independent ? growth.copy_data() : growth;
         instance.data = data;
+        instance.pose_signature = 0;
+        instance.gpu_bones_key = 0;
+        instance.gpu_points = Array.Empty<Vector3>();
         instance.Mesh = _geometry.render(data, Array.Empty<Vector3>());
         instance.Layers = 1;
     }
@@ -87,6 +90,7 @@ public partial class GrowthInstanceRuntime : RefCounted
             _gpu.supports(data) && (skinning || data.motion_guides.Count > 0);
         if (data.gpu_motion && !useGpu && instance.Mesh != null)
             for (int surface = 0; surface < instance.Mesh.GetSurfaceCount(); surface++) instance.SetSurfaceOverrideMaterial(surface, null);
+        if (data.gpu_motion != useGpu) instance.pose_signature = 0;
         data.gpu_motion = useGpu;
         int rigidBone = (int)data.rigid_bone;
         GArray Poses(Skeleton3D rig) { var poses = new GArray(); for (int i = 0; i < rig.GetBoneCount(); i++) poses.Add(rig.GetBoneGlobalPose(i)); return poses; }
@@ -124,6 +128,13 @@ public partial class GrowthInstanceRuntime : RefCounted
         using var sample = Poses(skeleton);
         using var keyInput = new GArray { sample, data.revision, skinKey, data.settings, data.groom_enabled, data.motion_guides,
             data.lod_upper, data.lod_detail, data.render_final };
+        // Paused poses still need to reflect authored styles and directed
+        // simulation influence changes. Hash only the bounded style signatures,
+        // not a copy of the entire root dictionary.
+        _settings.prepare_regions(data);
+        keyInput.Add(data.base_signature); keyInput.Add(data.region_signature);
+        keyInput.Add(data.generation_key); keyInput.Add(data.motion_binding); keyInput.Add(data.motion_influence);
+        keyInput.Add(data.gpu_motion);
         long poseKey = Hash(keyInput); instance.GlobalTransform = skeleton.GlobalTransform;
         if (poseKey == instance.pose_signature) { Bind(); return; }
         instance.pose_signature = poseKey; instance.Mesh = _geometry.render(data, _geometry.posed_points(data, skeleton)); Bind();

@@ -98,6 +98,13 @@ public partial class SurfaceGrowthGeometry
                     var mapped = source[ids.X] * (1 - y - z) + source[ids.Y] * y + source[ids.Z] * z;
                     if (!mapped.IsFinite()) return;
                     local = mapped; normal = triangle["normal"].AsVector3();
+                    // The ray intersection normal may face the camera. The
+                    // groom frame uses the source winding instead.
+                    posedNormal = GrowthUnit(
+                        (double)v.Y * u.Z - (double)v.Z * u.Y,
+                        (double)v.Z * u.X - (double)v.X * u.Z,
+                        (double)v.X * u.Y - (double)v.Y * u.X);
+                    if (posedNormal.IsZeroApprox()) return;
                 }
                 else return;
             }
