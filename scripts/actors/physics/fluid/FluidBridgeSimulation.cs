@@ -381,8 +381,10 @@ public partial class FluidBridgeOperations
         var externalImpulse = impulses["impulse"].AsVector3();
         if (!externalImpulse.IsFinite()) externalImpulse = Vector3.Zero;
         TimelinePhysicsOperations.ApplyPendingFluidWaves(controller, id, state, config, at, dt);
-        KiwiFluidSolver.Solve(state, settings, acceleration, externalImpulse, dt, Collide, compute, reaction);
+        var absorption = collision ? FluidContactAbsorption.Create(state, settings) : null;
+        KiwiFluidSolver.Solve(state, settings, acceleration, externalImpulse, dt, Collide, compute, reaction, absorption);
         deformables?.Commit();
+        absorption?.Apply(dt);
         if (surfaceCoupling && feedback != null)
             FluidSurfaceCoupling.Apply(controller, id, state, settings, config, feedback, time, dt, gravity);
         var velocities = state["velocities"].AsVector3Array();

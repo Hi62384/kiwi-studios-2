@@ -46,18 +46,18 @@ public partial class FluidSolverOperations
         var result = new float[count];
         var births = Get(state, "fluid_birth_times", Array.Empty<double>()).AsFloat64Array();
         double end = Get(state, "fluid_time", double.NaN).AsDouble(), tick = dt / substeps;
-        if (births.Length != count || !double.IsFinite(end) || !double.IsFinite(tick) || tick <= 0)
+        if (!double.IsFinite(end) || !double.IsFinite(tick) || tick <= 0)
         { Array.Fill(result, 1); return result; }
         double stepEnd = end - dt + tick * (substep + 1);
         for (int i = 0; i < count; i++)
         {
-            result[i] = double.IsFinite(births[i]) ? (float)Math.Clamp((stepEnd - births[i]) / tick, 0, 1) : 1;
+            result[i] = i < births.Length && double.IsFinite(births[i]) ? (float)Math.Clamp((stepEnd - births[i]) / tick, 0, 1) : 1;
             if (tick * result[i] <= 1e-8) result[i] = 0;
         }
         return result;
     }
     private static Vector3 Contact(Settings values, GArray contacts, Settings result, Vector3 velocity, Vector3 original,
-        float mass, int particle, ref float foam, double tick, BodyReaction? react)
+        float mass, int particle, ref float foam, double tick, BodyReaction? react, FluidContactAbsorption? absorption)
     {
         foam *= (float)Math.Exp(-tick / Math.Max(.05, values["fluid_foam_duration"].AsDouble()));
         float friction = (float)Math.Clamp(values["fluid_boundary_friction"].AsDouble() * tick * 40, 0, 1);
@@ -67,7 +67,11 @@ public partial class FluidSolverOperations
         {
             using var hit = value.AsGodotDictionary();
             var normal = hit["normal"].AsVector3();
+            if (!normal.IsFinite() || normal.LengthSquared() < 1e-12f) continue;
+            normal = normal.Normalized();
+            absorption?.Record(particle, Get(hit, "actor", "").AsString());
             var surface = Get(hit, "velocity", Vector3.Zero).AsVector3();
+            if (!surface.IsFinite()) surface = Vector3.Zero;
             var relative = velocity - surface;
             float impact = Math.Max(0, -relative.Dot(normal));
             var initial = velocity;
@@ -142,9 +146,9 @@ public partial class FluidSolverOperations
     }
 
     internal void Step(Settings state, Settings values, Vector3 gravity, Vector3 impulse, double dt,
-        CollisionQuery collide, KiwiFluidCompute? compute, BodyReaction? react = null)
+        CollisionQuery collide, KiwiFluidCompute? compute, BodyReaction? react = null, FluidContactAbsorption? absorption = null)
     {
-        var points=state["points"].AsVector3Array();if(points.Length==0)return;if(compute?.available()==true){StepGpu(state,values,gravity,impulse,dt,collide,compute,react);return;}double spacing=values["spacing"].AsDouble(),h=spacing*2.05,volume=spacing*spacing*spacing;int n=points.Length;var velocities=state["velocities"].AsVector3Array();var masses=state["fluid_masses"].AsFloat32Array();var foam=state["fluid_foam"].AsFloat32Array();var densityValues=state["fluid_density"].AsFloat32Array();var ids=state["fluid_ids"].AsInt32Array();double speed=0;foreach(var velocity in velocities)speed=Math.Max(speed,velocity.Length());var waveKicks = new WaveKicks(state);speed += waveKicks.Peak;int substeps=Math.Clamp(Math.Max(values["substeps"].AsInt32(),(int)Math.Ceiling(speed*dt/(spacing*.45))),1,8);double tick=dt/substeps;float tickF=(float)tick;var contacts=new GArray();state["fluid_contacts"]=contacts;long checks=0;state["fluid_checks"]=0;
+        var points=state["points"].AsVector3Array();if(points.Length==0){state["fluid_contacts"]=new GArray();state["fluid_checks"]=0;return;}if(compute?.available()==true){StepGpu(state,values,gravity,impulse,dt,collide,compute,react,absorption);return;}double spacing=values["spacing"].AsDouble(),h=spacing*2.05,volume=spacing*spacing*spacing;int n=points.Length;var velocities=state["velocities"].AsVector3Array();var masses=state["fluid_masses"].AsFloat32Array();var foam=state["fluid_foam"].AsFloat32Array();var densityValues=state["fluid_density"].AsFloat32Array();var ids=state["fluid_ids"].AsInt32Array();double speed=0;foreach(var velocity in velocities)speed=Math.Max(speed,velocity.Length());var waveKicks = new WaveKicks(state);speed += waveKicks.Peak;int substeps=Math.Clamp(Math.Max(values["substeps"].AsInt32(),(int)Math.Ceiling(speed*dt/(spacing*.45))),1,8);double tick=dt/substeps;float tickF=(float)tick;var contacts=new GArray();state["fluid_contacts"]=contacts;long checks=0;state["fluid_checks"]=0;
         double fluidEnd = Get(state, "fluid_time", double.NaN).AsDouble();
         for(int substep=0;substep<substeps;substep++)
         {
@@ -180,7 +184,7 @@ public partial class FluidSolverOperations
                     attraction * particleTick + (vortices?[i] ?? Vector3.Zero) * active[i];
                 using var result = collide(previous[i], points[i], (float)(spacing * .32), velocity);
                 points[i] = result["position"].AsVector3();
-                velocities[i] = Contact(values, contacts, result, velocity, projected[i], masses[i], ids[i], ref foam[i], tick * active[i], react);
+                velocities[i] = Contact(values, contacts, result, velocity, projected[i], masses[i], ids[i], ref foam[i], tick * active[i], react, absorption);
                 if (!points[i].IsFinite() || !velocities[i].IsFinite())
                 {
                     points[i] = previous[i];
@@ -200,7 +204,7 @@ public partial class FluidSolverOperations
             (from, to, radius, velocity) => Collide(collide, from, to, radius, velocity), (KiwiFluidCompute)compute);
 
     private static void StepGpu(Settings state, Settings values, Vector3 gravity, Vector3 impulse, double dt,
-        CollisionQuery collide, KiwiFluidCompute compute, BodyReaction? react = null)
+        CollisionQuery collide, KiwiFluidCompute compute, BodyReaction? react = null, FluidContactAbsorption? absorption = null)
     {
         var points = state["points"].AsVector3Array();
         var velocities = state["velocities"].AsVector3Array();
@@ -248,7 +252,7 @@ public partial class FluidSolverOperations
                 var velocity = original + (vortices?[i] ?? Vector3.Zero) * active[i];
                 using var result = collide(previous[i], points[i], (float)(spacing * .32), velocity);
                 points[i] = result["position"].AsVector3();
-                velocities[i] = Contact(values, contacts, result, velocity, original, masses[i], ids[i], ref foam[i], tick * active[i], react);
+                velocities[i] = Contact(values, contacts, result, velocity, original, masses[i], ids[i], ref foam[i], tick * active[i], react, absorption);
                 if (!points[i].IsFinite() || !velocities[i].IsFinite())
                 {
                     points[i] = previous[i];

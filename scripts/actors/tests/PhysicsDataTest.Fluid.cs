@@ -84,6 +84,37 @@ public partial class PhysicsDataTest
                 Check(SampleVortex(settings, constant, backend).Zip(SampleVortex(vortexSettings, constant, backend),
                     (a, b) => a.DistanceTo(b)).Max() < .0001f, "Vortex confinement leaves uniform flow alone on " + label);
             }
+            void CheckAbsorption(KiwiFluidCompute? backend, string label)
+            {
+                using var config = settings.Duplicate();
+                using var state = new Settings { ["v"] = Vector3.Zero, ["fluid_time"] = 0.0 };
+                KiwiFluidSolver.initialize(state, config, new[] { Vector3.Zero, Vector3.Right * 3, Vector3.Right * 6 });
+                double mass = state["fluid_masses"].AsFloat32Array()[0];
+                config["fluid_absorb_actor"] = "sponge";
+                config["fluid_absorption_rate"] = mass * 60 * 1.01;
+                config["fluid_absorption_capacity"] = mass * 2;
+                for (int tick = 1; tick <= 3; tick++)
+                {
+                    state["fluid_time"] = tick / 60.0;
+                    var absorber = FluidContactAbsorption.Create(state, config)!;
+                    KiwiFluidSolver.Solve(state, config, Vector3.Zero, Vector3.Zero, 1.0 / 60,
+                        (_, to, _, _) => new Settings { ["position"] = to, ["hits"] = new GArray {
+                            new Settings { ["normal"] = Vector3.Up, ["actor"] = "sponge" } } }, backend, null, absorber);
+                    absorber.Record(2, "unrelated");
+                    absorber.Apply(1.0 / 60);
+                }
+                Check(state["fluid_ids"].AsInt32Array().SequenceEqual(new[] { 2 }) &&
+                    Math.Abs(state["fluid_absorbed_mass"].AsDouble() - 2 * mass) < 1e-5 &&
+                    state["fluid_birth_times"].AsFloat64Array().Length == 1 &&
+                    state["fluid_texture_origins"].AsVector3Array().Length == 1 &&
+                    state["fluid_next_id"].AsInt64() == 3,
+                    "Contact absorption preserves stable particle arrays and capacity on " + label);
+            }
+            CheckAbsorption(null, "CPU");
+            if (gpuActive) CheckAbsorption(compute, "GPU");
+            using var surfaceOps = new FluidSurfaceOperations();
+            using var limited = surfaceOps.Build(new[] { Vector3.Zero }, new[] { 0f }, settings, null, vertexBudget: 3);
+            Check(limited["error"].AsString().Length > 0, "Surface reconstruction stops at a strict vertex budget");
             CheckVortex(null, "the CPU solver");
             if (gpuActive) CheckVortex(compute, "the GPU projection path");
             using var reports = new GArray();

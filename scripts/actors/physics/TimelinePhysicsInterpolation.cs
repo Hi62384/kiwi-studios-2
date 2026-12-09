@@ -13,6 +13,8 @@ public partial class TimelinePhysicsOperations
         if (left.ContainsKey("powder_ids") || right.ContainsKey("powder_ids")) InterpolatePowder(result, left, right, fraction);
         else if (left.ContainsKey("fluid_ids") || right.ContainsKey("fluid_ids"))
         {
+            try
+            {
             if (fraction >= 1 && right.ContainsKey("fluid_ids"))
             {
                 foreach (string key in new[] { "points", "velocities", "fluid_ids", "fluid_masses", "fluid_foam", "fluid_density", "fluid_texture_origins", "fluid_birth_times", "fluid_birth_velocities", "fluid_time" })
@@ -164,6 +166,8 @@ public partial class TimelinePhysicsOperations
                 initialVelocities = completed;
             }
             result["fluid_birth_velocities"] = AppendPowder(oldInitialVelocities, initialVelocities, added);
+            }
+            finally { FluidContactAbsorption.Sample(result, left, right, fraction); }
         }
         else{var points=left["points"].AsVector3Array();var next=right["points"].AsVector3Array();if(points.Length==next.Length){for(int i=0;i<points.Length;i++)points[i]=points[i].Lerp(next[i],weight);result["points"]=points;}}
     }
