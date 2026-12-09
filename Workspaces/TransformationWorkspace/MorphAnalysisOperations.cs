@@ -185,7 +185,7 @@ public partial class MorphAnalysisOperations : RefCounted
             ["empty"] = false, ["valid"] = contour.Length >= 3, ["contour"] = contour,
             ["contours"] = contours, ["bounds"] = bounds, ["center"] = center,
             ["palette"] = palette, ["mask"] = mask, ["size"] = size,
-            ["regions"] = topology["regions"], ["holes"] = topology["holes"]
+            ["regions"] = topology["regions"], ["holes"] = topology["holes"], ["region_data"] = topology["region_data"]
         };
     }
     public double signed_area(Vector2[] points)
@@ -207,9 +207,65 @@ public partial class MorphAnalysisOperations : RefCounted
     {
         if(size.X<=0||size.Y<=0||(long)size.X*size.Y!=mask.Length||mask.Length>4_194_304)throw new ArgumentException("Morph topology mask dimensions do not match its samples.");return RegionsWithBuffers(mask,size,new byte[mask.Length],new int[mask.Length]);
     }
+    // Descriptors are deliberately bounded; the exact region/hole counts still
+    // cover the entire mask even for noisy art with thousands of islands.
+    internal const int MaximumTopologyRegions = 16;
     private static Settings RegionsWithBuffers(byte[] mask,Vector2I size,byte[] visited,int[] queue)
     {
-        int regions=0,holes=0;for(int start=0;start<mask.Length;start++){if(visited[start]!=0)continue;byte ink=mask[start];queue[0]=start;int tail=1,cursor=0;visited[start]=1;bool border=false;while(cursor<tail){int index=queue[cursor++],x=index%size.X,y=index/size.X;border|=x==0||y==0||x==size.X-1||y==size.Y-1;void Visit(int next){if(next>=0&&visited[next]==0&&(mask[next]!=0)==(ink!=0)){visited[next]=1;queue[tail++]=next;}}Visit(x>0?index-1:-1);Visit(x<size.X-1?index+1:-1);Visit(y>0?index-size.X:-1);Visit(y<size.Y-1?index+size.X:-1);if(ink!=0){Visit(x>0&&y>0?index-size.X-1:-1);Visit(x<size.X-1&&y>0?index-size.X+1:-1);Visit(x>0&&y<size.Y-1?index+size.X-1:-1);Visit(x<size.X-1&&y<size.Y-1?index+size.X+1:-1);}}if(ink!=0)regions++;else if(!border)holes++;}return new Settings {["regions"]=regions,["holes"]=holes};
+        int regions=0,holes=0;
+        using var descriptors=new GArray();
+        for(int start=0;start<mask.Length;start++)
+        {
+            if(visited[start]!=0)continue;
+            bool ink=mask[start]!=0,border=false;
+            queue[0]=start;int tail=1,cursor=0;visited[start]=1;
+            int minX=size.X,minY=size.Y,maxX=-1,maxY=-1;
+            long sumX=0,sumY=0;
+            while(cursor<tail)
+            {
+                int index=queue[cursor++],x=index%size.X,y=index/size.X;
+                border|=x==0||y==0||x==size.X-1||y==size.Y-1;
+                if(ink&&regions<MaximumTopologyRegions)
+                {
+                    minX=Math.Min(minX,x);minY=Math.Min(minY,y);
+                    maxX=Math.Max(maxX,x);maxY=Math.Max(maxY,y);
+                    sumX+=x;sumY+=y;
+                }
+                void Visit(int next)
+                {
+                    if(next>=0&&visited[next]==0&&(mask[next]!=0)==ink)
+                    {visited[next]=1;queue[tail++]=next;}
+                }
+                Visit(x>0?index-1:-1);Visit(x<size.X-1?index+1:-1);
+                Visit(y>0?index-size.X:-1);Visit(y<size.Y-1?index+size.X:-1);
+                // Use complementary connectivity for ink and background.
+                // Otherwise diagonally touching ink can create a false hole.
+                if(ink)
+                {
+                    Visit(x>0&&y>0?index-size.X-1:-1);Visit(x<size.X-1&&y>0?index-size.X+1:-1);
+                    Visit(x>0&&y<size.Y-1?index+size.X-1:-1);Visit(x<size.X-1&&y<size.Y-1?index+size.X+1:-1);
+                }
+            }
+            if(ink)
+            {
+                regions++;
+                if(regions<=MaximumTopologyRegions)
+                {
+                    using var descriptor=new Settings
+                    {
+                        ["center"]=new Vector2((float)((sumX/(double)tail+.5)/size.X),
+                            (float)((sumY/(double)tail+.5)/size.Y)),
+                        ["bounds"]=new Rect2(new Vector2(minX/(float)size.X,minY/(float)size.Y),
+                            new Vector2((maxX+1-minX)/(float)size.X,(maxY+1-minY)/(float)size.Y)),
+                        ["area"]=tail/(double)mask.Length
+                    };
+                    descriptors.Add(descriptor);
+                }
+                else if(regions==MaximumTopologyRegions+1)descriptors.Clear();
+            }
+            else if(!border)holes++;
+        }
+        return new Settings {["regions"]=regions,["holes"]=holes,["region_data"]=descriptors};
     }
     public Vector2[] resample(Vector2[] points,int count)
     {
@@ -318,7 +374,7 @@ public partial class MorphAnalysisOperations : RefCounted
         var paired=new Vector2[count];for(int i=0;i<count;i++)paired[i]=target[reversed?(phase-i+count)%count:(i+phase)%count];
         return new Settings {["a"]=source,["b"]=paired,["cost"]=best/count,["phase"]=phase,["reversed"]=reversed};
     }
-    private static int[] MinimumCostAssignment(double[,] costs)
+    internal static int[] MinimumCostAssignment(double[,] costs)
     {
         int rows=costs.GetLength(0),columns=costs.GetLength(1);
         if(rows==0||columns<rows)return Array.Empty<int>();

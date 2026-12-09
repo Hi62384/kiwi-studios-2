@@ -353,6 +353,31 @@ public partial class AdvancedMorphTest : Node
         Check(!invalid["valid"].AsBool() && invalid["reason"].AsString().Contains("Conflicting"), "Contradictory manual pairs are diagnosed");
     }
 
+    private void RegionAnalysis()
+    {
+        using var source=Image.CreateEmpty(11,11,false,Image.Format.Rgba8);
+        source.SetPixel(2,3,Colors.Red);source.SetPixel(8,3,Colors.Blue);
+        using var operations=new TransformationMorphOperations();
+        using var reduced=operations.bounded(source,4);
+        using var data=KiwiMorphAnalysis.analyze(reduced);
+        Check(data["regions"].AsInt32()==2,"Nonoverlapping analysis footprints do not join separate thin details");
+        using var first=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        using var last=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        first.FillRect(new Rect2I(16,20,12,14),Colors.Red);
+        first.FillRect(new Rect2I(70,55,14,18),Colors.Blue);
+        first.FillRect(new Rect2I(100,96,8,8),Colors.Green);
+        last.FillRect(new Rect2I(16,20,12,14),Colors.Red);
+        last.FillRect(new Rect2I(70,68,14,18),Colors.Blue);
+        last.FillRect(new Rect2I(100,96,8,8),Colors.Green);
+        using var prepared=KiwiTransformationMorph.prepare(first,last);
+        Check(prepared["topology"].AsBool()&&prepared["regions_a"].AsInt32()==3&&
+            prepared["regions_b"].AsInt32()==3&&prepared.GetValueOrDefault("region_guides",0).AsInt32()>=3,
+            "Independent islands receive bounded geometric correspondence anchors");
+        using var validation=KiwiMorphDeformation.validate(prepared["uv_a"].AsVector2Array(),
+            prepared["uv_b"].AsVector2Array(),prepared["indices"].AsInt32Array());
+        Check(validation["valid"].AsBool(),"Island correspondence remains nonfolding throughout the transition");
+    }
+
     private async Task Topology()
     {
         using var solid = Drawing("solid");
@@ -390,6 +415,14 @@ public partial class AdvancedMorphTest : Node
         using var back = await Capture(0.2);
         using var forward = await Capture(0.9);
         Check(EqualPixels(forward, split), "Topology changes scrub deterministically");
+        item = Pair(islands, solid);
+        item.keys[0].alignment = "Local";
+        await Prepare();
+        using var beforeMerge = await Capture(0.1);
+        using var afterMerge = await Capture(0.9);
+        Check(beforeMerge.GetPixel(32,64).A>.8f&&beforeMerge.GetPixel(96,64).A>.8f&&
+            beforeMerge.GetPixel(64,64).A<.2f&&afterMerge.GetPixel(64,64).A>.8f,
+            "Two islands merge into a single solid region without losing either input island");
         using var empty = Image.CreateEmpty(128, 128, false, Image.Format.Rgba8);
         item = Pair(empty, solid);
         var key = item.keys[0];
@@ -535,6 +568,7 @@ public partial class AdvancedMorphTest : Node
             OppositeContourWinding();
             GlobalLandmarkAssignment();
             await MorphGeometry();
+            RegionAnalysis();
             await Topology();
             await Presets(path);
         }

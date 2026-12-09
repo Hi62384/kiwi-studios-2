@@ -61,18 +61,81 @@ public partial class TransformationMorphOperations : RefCounted
         return result.IsFinite()?result:point;
     }
     public Settings identity()=>new() {["valid"]=false,["empty_a"]=false,["empty_b"]=false,["reason"]="Crossfade",["uv_a"]=new[]{Vector2.Zero,Vector2.Right,Vector2.One,Vector2.Down},["uv_b"]=new[]{Vector2.Zero,Vector2.Right,Vector2.One,Vector2.Down},["indices"]=new[]{0,1,2,0,2,3}};
-    private static (Vector2[] First,Vector2[] Last,int AutomaticCount) TopologyGuides(
+    private static (Vector2[] First,Vector2[] Last,int AutomaticCount,int RegionCount) TopologyGuides(
         MorphAnalysisOperations analysis,Settings first,Settings last,Settings settings,
         Vector2[] manualA,Vector2[] manualB,Rect2 boundsA,Rect2 boundsB,bool alignBounds)
     {
         var from=new List<Vector2>(manualA);var to=new List<Vector2>(manualB);
         string strategy=settings.TryGetValue("strategy",out var rawStrategy)?rawStrategy.AsString():"Auto Morph";
         float strength=settings.TryGetValue("preservation",out var rawStrength)?rawStrength.AsSingle():.8f;
-        if(strategy!="Auto Morph"||!float.IsFinite(strength)||strength<=0)return(from.ToArray(),to.ToArray(),0);
+        if(strategy!="Auto Morph"||!float.IsFinite(strength)||strength<=0)return(from.ToArray(),to.ToArray(),0,0);
         strength=Math.Clamp(strength,0,1);
         using var mapper=new TransformationMorphOperations();
+        Vector2 Baseline(Vector2 p)=>alignBounds?new Vector2(
+            (float)mapper.axis_map(p.X,boundsA.Position.X,boundsA.End.X,boundsB.Position.X,boundsB.End.X),
+            (float)mapper.axis_map(p.Y,boundsA.Position.Y,boundsA.End.Y,boundsB.Position.Y,boundsB.End.Y)):p;
+        int automatic=0,regionCount=0;
+        bool AddGuide(Vector2 a,Vector2 b,float separation)
+        {
+            if(automatic>=24||from.Count>=MorphDeformationOperations.MaximumCorrectionPairs||
+                !a.IsFinite()||!b.IsFinite()||a.X<0||a.X>1||a.Y<0||a.Y>1||b.X<0||b.X>1||b.Y<0||b.Y>1)return false;
+            for(int i=0;i<from.Count;i++)
+                if(from[i].DistanceSquaredTo(a)<separation||to[i].DistanceSquaredTo(b)<separation)return false;
+            from.Add(a);to.Add(b);automatic++;return true;
+        }
+        // A single largest contour is not a reliable coordinate frame for
+        // multiple islands: its identity can change between states. Match
+        // each occupied region globally before considering color landmarks.
+        int countA=first.GetValueOrDefault("regions",0).AsInt32();
+        int countB=last.GetValueOrDefault("regions",0).AsInt32();
+        if(countA==countB&&countA>1&&countA<=MorphAnalysisOperations.MaximumTopologyRegions&&
+            first.TryGetValue("region_data",out var rawA)&&last.TryGetValue("region_data",out var rawB))
+        {
+            using var regionsA=rawA.AsGodotArray();using var regionsB=rawB.AsGodotArray();
+            if(regionsA.Count==countA&&regionsB.Count==countB)
+            {
+                var centersA=new Vector2[countA];var centersB=new Vector2[countB];
+                var boxesA=new Rect2[countA];var boxesB=new Rect2[countB];
+                var areasA=new double[countA];var areasB=new double[countB];
+                void Read(GArray regions,Vector2[] centers,Rect2[] boxes,double[] areas,Rect2 bounds)
+                {
+                    for(int i=0;i<centers.Length;i++)
+                    {
+                        using var item=regions[i].AsGodotDictionary();
+                        centers[i]=item["center"].AsVector2();boxes[i]=item["bounds"].AsRect2();
+                        areas[i]=item["area"].AsDouble()/Math.Max(1e-12,(double)bounds.Size.X*bounds.Size.Y);
+                    }
+                }
+                Read(regionsA,centersA,boxesA,areasA,boundsA);Read(regionsB,centersB,boxesB,areasB,boundsB);
+                var costs=new double[countA,countB];
+                for(int i=0;i<countA;i++)for(int j=0;j<countB;j++)
+                {
+                    double areaDifference=Math.Abs(Math.Log(Math.Max(1e-12,areasA[i]))-Math.Log(Math.Max(1e-12,areasB[j])));
+                    costs[i,j]=Baseline(centersA[i]).DistanceSquaredTo(centersB[j])+.025*Math.Min(areaDifference,4);
+                }
+                var assignment=MorphAnalysisOperations.MinimumCostAssignment(costs);
+                for(int i=0;i<assignment.Length;i++)
+                {
+                    int j=assignment[i];
+                    if(j<0||costs[i,j]>.25)continue;
+                    if(AddGuide(centersA[i],centersB[j],.000025f))regionCount++;
+                }
+                // Center anchors take priority over extents. Add up to four
+                // silhouette constraints per island only while budget remains.
+                Vector2[] directions={Vector2.Left,Vector2.Right,Vector2.Up,Vector2.Down};
+                foreach(var direction in directions)
+                    for(int i=0;i<assignment.Length&&automatic<24;i++)
+                    {
+                        int j=assignment[i];
+                        if(j<0||costs[i,j]>.25)continue;
+                        var p=boxesA[i].GetCenter()+direction*boxesA[i].Size*.5f;
+                        var q=boxesB[j].GetCenter()+direction*boxesB[j].Size*.5f;
+                        if(AddGuide(p,q,.000025f))regionCount++;
+                    }
+            }
+        }
         Godot.Collections.Array<Settings>? orientedMatches=null;
-        if(first.GetValueOrDefault("valid",false).AsBool()&&last.GetValueOrDefault("valid",false).AsBool())
+        if(countA==1&&countB==1&&first.GetValueOrDefault("valid",false).AsBool()&&last.GetValueOrDefault("valid",false).AsBool())
         {
             // A reliable largest-contour match gives the interior matcher a
             // rotation estimate even when holes or disconnected regions send
@@ -88,41 +151,54 @@ public partial class TransformationMorphOperations : RefCounted
             catch(ArgumentException){ }
         }
         var matches=orientedMatches??analysis.landmarks(first,last);
-        int automatic=0;
         foreach(var match in matches)
         {
             if(automatic>=24||from.Count>=MorphDeformationOperations.MaximumCorrectionPairs)break;
             Vector2 a=match["a"].AsVector2(),b=match["b"].AsVector2();
             if(!a.IsFinite()||!b.IsFinite()||a.X<0||a.X>1||a.Y<0||a.Y>1||b.X<0||b.X>1||b.Y<0||b.Y>1)continue;
-            // Give authored guides priority and avoid clusters of near-equal
-            // landmarks that could pull the grid in competing directions.
-            bool near=false;
-            for(int i=0;i<from.Count;i++)if(from[i].DistanceSquaredTo(a)<.0025f||to[i].DistanceSquaredTo(b)<.0025f){near=true;break;}
-            if(near)continue;
-            Vector2 baseline=alignBounds?new Vector2(
-                (float)mapper.axis_map(a.X,boundsA.Position.X,boundsA.End.X,boundsB.Position.X,boundsB.End.X),
-                (float)mapper.axis_map(a.Y,boundsA.Position.Y,boundsA.End.Y,boundsB.Position.Y,boundsB.End.Y)):a;
-            from.Add(a);to.Add(baseline.Lerp(b,strength));automatic++;
+            // Authored and region guides take priority over nearby palette
+            // features; preserve appearance only where the mapping can agree.
+            AddGuide(a,Baseline(a).Lerp(b,strength),.0025f);
         }
-        return(from.ToArray(),to.ToArray(),automatic);
+        return(from.ToArray(),to.ToArray(),automatic,regionCount);
     }
-    private static float ApplyGuidedTopology(List<Vector2> first,List<Vector2> last,List<int> indices,Vector2[] pinsA,Vector2[] pinsB,Rect2 boundsA,Rect2 boundsB,bool alignBounds,double radius,Vector2[]? protectedPins=null)
+    // Evaluate the current triangular grid at a normalized guide point. A
+    // second pass must correct the *already manually warped* mapping rather
+    // than adding the entire original displacement again.
+    private static Vector2 SampleGrid(Vector2 point,Vector2[] mapped,int grid)
     {
-        using var mapper=new TransformationMorphOperations();
-        Vector2 MapBounds(Vector2 point)=>!alignBounds?point:new Vector2(
-            (float)mapper.axis_map(point.X,boundsA.Position.X,boundsA.End.X,boundsB.Position.X,boundsB.End.X),
-            (float)mapper.axis_map(point.Y,boundsA.Position.Y,boundsA.End.Y,boundsB.Position.Y,boundsB.End.Y));
-        // A stale or partially edited pair must not break playback.
-        if(pinsA.Length!=pinsB.Length||Array.Exists(pinsA,p=>!p.IsFinite())||Array.Exists(pinsB,p=>!p.IsFinite()))
+        float x=Math.Clamp(point.X*grid,0,grid),y=Math.Clamp(point.Y*grid,0,grid);
+        int ix=Math.Min((int)x,grid-1),iy=Math.Min((int)y,grid-1);
+        float u=x-ix,v=y-iy;
+        int i=iy*(grid+1)+ix;
+        var a=mapped[i];var b=mapped[i+1];var c=mapped[i+grid+2];var d=mapped[i+grid+1];
+        return u>=v?a*(1-u)+b*(u-v)+c*v:a*(1-v)+c*u+d*(v-u);
+    }
+
+    private static float ApplyGuidedTopology(List<Vector2> first,List<Vector2> last,List<int> indices,
+        Vector2[] pinsA,Vector2[] pinsB,int grid,double radius,Vector2[]? protectedPins=null)
+    {
+        using var validator=new MorphDeformationOperations();
+        var original=last.ToArray();
+        var basePoints=first.ToArray();
+        var triangles=indices.ToArray();
+        using(var quality=validator.validate(basePoints,original,triangles))
         {
-            for(int i=0;i<last.Count;i++)last[i]=first[i];
-            return 0;
+            // Bounds touching a canvas edge can collapse an outside interval.
+            // Start from a safe grid and still attempt the actual guides.
+            if(!quality.GetValueOrDefault("valid",false).AsBool())
+            {
+                for(int i=0;i<last.Count;i++)last[i]=original[i]=first[i];
+            }
         }
+        if(pinsA.Length!=pinsB.Length||Array.Exists(pinsA,p=>!p.IsFinite())||Array.Exists(pinsB,p=>!p.IsFinite()))
+            return 0;
+        if(pinsA.Length==0)return 1;
         var residuals=new Vector2[pinsA.Length];
-        for(int i=0;i<pinsA.Length;i++)residuals[i]=pinsB[i]-MapBounds(pinsA[i]);
-        var candidate=last.ToArray();
+        for(int i=0;i<pinsA.Length;i++)residuals[i]=pinsB[i]-SampleGrid(pinsA[i],original,grid);
+        var candidate=(Vector2[])original.Clone();
         double identityWeight=1/Math.Pow(radius,4);
-        for(int i=0;i<candidate.Length&&pinsA.Length>0;i++)
+        for(int i=0;i<candidate.Length;i++)
         {
             var correction=Vector2.Zero;double total=0;
             for(int j=0;j<pinsA.Length;j++)
@@ -131,8 +207,6 @@ public partial class TransformationMorphOperations : RefCounted
                 double weight=1/Math.Max(1e-8,distance*distance);
                 correction+=residuals[j]*(float)weight;total+=weight;
             }
-            // Keep the domain boundary in its original correspondence so a
-            // guide cannot move the mesh edge across and clip the artwork.
             float edge=Math.Min(Math.Min(first[i].X,1-first[i].X),Math.Min(first[i].Y,1-first[i].Y));
             float fade=Mathf.SmoothStep(0,.12f,Math.Max(0,edge));
             if(protectedPins is { Length: > 0 })
@@ -141,16 +215,8 @@ public partial class TransformationMorphOperations : RefCounted
                 foreach(var pin in protectedPins)nearest=Math.Min(nearest,first[i].DistanceSquaredTo(pin));
                 fade*=Mathf.SmoothStep(0,Math.Max(.01f,(float)radius*.25f),Mathf.Sqrt(nearest));
             }
-            // An identity anchor keeps each guide local. Without it, a single
-            // marker translates the entire interior of the correspondence grid.
-            // At the guide itself the inverse-distance term dominates; its
-            // influence tapers away with distance and at the domain boundary.
-            if(total>0)candidate[i]+=correction/(float)(total+identityWeight)*fade;
+            if(total>0)candidate[i]=(candidate[i]+correction/(float)(total+identityWeight)*fade).Clamp(Vector2.Zero,Vector2.One);
         }
-        using var validator=new MorphDeformationOperations();
-        var original=last.ToArray();
-        var basePoints=first.ToArray();
-        var triangles=indices.ToArray();
         var trial=new Vector2[candidate.Length];
         bool Valid(float amount)
         {
@@ -159,14 +225,6 @@ public partial class TransformationMorphOperations : RefCounted
             return quality.GetValueOrDefault("valid",false).AsBool();
         }
         float influence=1;
-        // A safe endpoint does not prove every smaller correction is safe.
-        // Check the original grid independently before considering guides.
-        if(!Valid(0))
-        {
-            for(int i=0;i<last.Count;i++)last[i]=first[i];
-            return 0;
-        }
-        if(pinsA.Length==0)return 1;
         if(!Valid(1))
         {
             float low=0,high=1;
@@ -220,11 +278,14 @@ public partial class TransformationMorphOperations : RefCounted
         for (int y = 0; y < height; y++)
         {
             int y0 = Math.Clamp((int)((long)y * sourceHeight / height), 0, sourceHeight - 1);
-            int y1 = Math.Clamp((int)(((long)(y + 1) * sourceHeight + height - 1) / height), y0 + 1, sourceHeight);
+            // Partition source pixels instead of sharing the boundary pixel
+            // between neighboring bins. Overlapping max-alpha footprints can
+            // close a narrow hole or join two independently moving islands.
+            int y1 = Math.Clamp((int)((long)(y + 1) * sourceHeight / height), y0 + 1, sourceHeight);
             for (int x = 0; x < width; x++)
             {
                 int x0 = Math.Clamp((int)((long)x * sourceWidth / width), 0, sourceWidth - 1);
-                int x1 = Math.Clamp((int)(((long)(x + 1) * sourceWidth + width - 1) / width), x0 + 1, sourceWidth);
+                int x1 = Math.Clamp((int)((long)(x + 1) * sourceWidth / width), x0 + 1, sourceWidth);
                 int best = -1;
                 double centerX=((double)x+.5)*sourceWidth/width-.5,centerY=((double)y+.5)*sourceHeight/height-.5;
                 double bestCenterDistance=double.PositiveInfinity;
@@ -318,14 +379,16 @@ public partial class TransformationMorphOperations : RefCounted
             if(!emptyA&&!emptyB){bool validA=a["valid"].AsBool(),validB=b["valid"].AsBool();if(a["regions"].AsInt32()==1&&b["regions"].AsInt32()==1&&a["holes"].AsInt32()==0&&b["holes"].AsInt32()==0&&validA&&validB){using var deformation=new MorphDeformationOperations();var mesh=deformation.prepare(a,b,pinsA,pinsB,settings);if(mesh["valid"].AsBool())result.Merge(mesh,true);else result["reason"]=mesh["reason"];}
                 if(!result["valid"].AsBool()){result["topology"]=true;result["method"]="Implicit topology";result["valid"]=true;if(result["reason"].AsString()=="Crossfade")result["reason"]="Signed-distance topology: splitting, merging or holes.";string alignment=settings.TryGetValue("alignment",out var value)?value.AsString():"Bounds";bool alignBounds=alignment=="Bounds"&&validA&&validB;var first=a["bounds"].AsRect2();var last=b["bounds"].AsRect2();var guides=TopologyGuides(analysis,a,b,settings,pinsA,pinsB,first,last,alignBounds);if(alignBounds||guides.First.Length>0){bool highQuality=settings.TryGetValue("quality",out var qualityValue)&&qualityValue.AsString()=="High";int grid=ImplicitTopologyGridSize(limit,highQuality);var uvA=new List<Vector2>((grid+1)*(grid+1));var uvB=new List<Vector2>((grid+1)*(grid+1));var indices=new List<int>(grid*grid*6);for(int y=0;y<=grid;y++)for(int x=0;x<=grid;x++){var uv=new Vector2(x,y)/grid;uvA.Add(uv);uvB.Add(alignBounds?new Vector2((float)axis_map(uv.X,first.Position.X,first.End.X,last.Position.X,last.End.X),(float)axis_map(uv.Y,first.Position.Y,first.End.Y,last.Position.Y,last.End.Y)):uv);}for(int y=0;y<grid;y++)for(int x=0;x<grid;x++){int index=y*(grid+1)+x;indices.Add(index);indices.Add(index+1);indices.Add(index+grid+2);indices.Add(index);indices.Add(index+grid+2);indices.Add(index+grid+1);}double guideRadius=settings.TryGetValue("guide_radius",out var radiusValue)?radiusValue.AsDouble():.25;if(!double.IsFinite(guideRadius))guideRadius=.25;guideRadius=Math.Clamp(guideRadius,.05,1);float guideInfluence=1,automaticInfluence=1;
                     if(pinsA.Length>0||guides.AutomaticCount==0)
-                        guideInfluence=ApplyGuidedTopology(uvA,uvB,indices,pinsA,pinsB,first,last,alignBounds,guideRadius);
+                        guideInfluence=ApplyGuidedTopology(uvA,uvB,indices,pinsA,pinsB,grid,guideRadius);
                     if(guides.AutomaticCount>0)
                     {
                         var autoA=guides.First[pinsA.Length..];var autoB=guides.Last[pinsB.Length..];
-                        automaticInfluence=ApplyGuidedTopology(uvA,uvB,indices,autoA,autoB,first,last,alignBounds,guideRadius,pinsA);
+                        automaticInfluence=ApplyGuidedTopology(uvA,uvB,indices,autoA,autoB,grid,guideRadius,pinsA);
                     }
                     result["guide_influence"]=pinsA.Length>0?guideInfluence:automaticInfluence;
-                    if(guides.AutomaticCount>0)result["reason"]=result["reason"].AsString()+$" · {guides.AutomaticCount} matched feature guides.";
+                    result["region_guides"]=guides.RegionCount;
+                    if(guides.RegionCount>0)result["reason"]=result["reason"].AsString()+$" · {guides.RegionCount} region anchors.";
+                    if(guides.AutomaticCount>guides.RegionCount)result["reason"]=result["reason"].AsString()+$" · {guides.AutomaticCount-guides.RegionCount} matched feature guides.";
                     if(pinsA.Length>0&&guideInfluence<.995f)result["reason"]=result["reason"].AsString()+$" · Manual guide influence limited to {Mathf.RoundToInt(guideInfluence*100)}% to prevent folding or severe distortion.";
                     if(guides.AutomaticCount>0&&automaticInfluence<.995f)result["reason"]=result["reason"].AsString()+$" · Automatic guide influence limited to {Mathf.RoundToInt(automaticInfluence*100)}% to prevent folding or severe distortion.";result["uv_a"]=uvA.ToArray();result["uv_b"]=uvB.ToArray();result["indices"]=indices.ToArray();}}}else result["reason"]="Empty state: geometric growth / reveal.";
             using var field=new MorphDistanceFieldOperations();
