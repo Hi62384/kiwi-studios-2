@@ -223,6 +223,24 @@ public partial class PhysicsDataTest
             model.undo();
             await Seek(0.7);
             Check(KiwiPhysicsSettings.authored(rope)["pins"].AsGodotArray().Count == 0, "Point pin creation is undoable");
+            // Verify actual contact-area centroids independently of the native
+            // engine's choice of representative point.
+            var unitBox = Transform3D.Identity;
+            var upperBox = new Transform3D(Basis.Identity, Vector3.Up);
+            Check(RigidBoxContactPatch.TryCenter(upperBox, Vector3.One, unitBox, Vector3.One, Vector3.Up, out var centeredPatch) &&
+                centeredPatch.DistanceTo(Vector3.Up * .5f) < .0001f, "Centered box faces use their common contact centroid");
+            var offsetBox = new Transform3D(Basis.Identity, Vector3.Up + Vector3.Right * .6f);
+            Check(RigidBoxContactPatch.TryCenter(offsetBox, Vector3.One, unitBox, Vector3.One, Vector3.Up, out var offsetPatch) &&
+                offsetPatch.DistanceTo(new Vector3(.3f, .5f, 0)) < .0001f, "Partial box-face overlap retains a genuine off-center lever arm");
+            var twistedBox = new Transform3D(new Basis(Vector3.Up, Mathf.Pi / 4), Vector3.Up);
+            Check(RigidBoxContactPatch.TryCenter(twistedBox, Vector3.One, unitBox, Vector3.One, Vector3.Up, out var twistedPatch) &&
+                twistedPatch.DistanceTo(Vector3.Up * .5f) < .0001f, "Coplanar rotated box faces retain a centered contact patch");
+            var edgeBox = new Transform3D(Basis.Identity, Vector3.Up + Vector3.Right);
+            var tippedBox = new Transform3D(new Basis(Vector3.Right, .3f), Vector3.Up);
+            Check(!RigidBoxContactPatch.TryCenter(edgeBox, Vector3.One, unitBox, Vector3.One, Vector3.Up, out _) &&
+                !RigidBoxContactPatch.TryCenter(tippedBox, Vector3.One, unitBox, Vector3.One, Vector3.Up, out _),
+                "Edge and tilted contacts retain their native contact points");
+
             var platform = Add(new Vector3(24, -0.5f, 0), new Settings { ["body_mode"] = 2 });
             MoveKey(platform, 0, new Vector3(24, -0.5f, 0));
             MoveKey(platform, 1, new Vector3(24, 0.5f, 0));
@@ -232,6 +250,16 @@ public partial class PhysicsDataTest
             Check(PhysicsServer3D.BodyGetState(rid, PhysicsServer3D.BodyState.Transform).AsTransform3D().IsEqualApprox(Transform(platform)), "Inactive native query collider uses the current timeline transform");
             Check(Transform(carried).Origin.Y > 1.35 && Velocity(carried).Y > 0.2,
                 $"Animated platform pushes the body with its surface velocity (body y={Transform(carried).Origin.Y:F4}, vy={Velocity(carried).Y:F4}, platform vy={Velocity(platform).Y:F4})");
+            var carriedPose = Transform(carried);
+            var carriedVelocity = Velocity(carried);
+            using (var carriedState = Data(carried))
+                Check(carriedState["w"].AsVector3().Length() < .05f &&
+                    carriedPose.Basis.GetRotationQuaternion().AngleTo(Quaternion.Identity) < .03f,
+                    "A centered moving platform does not inject artificial spin");
+            await Seek(.5);
+            await Seek(.9);
+            Check(Transform(carried).IsEqualApprox(carriedPose) && Velocity(carried).IsEqualApprox(carriedVelocity),
+                "Moving-platform contacts replay deterministically after seeking backward");
         }
         finally
         {
