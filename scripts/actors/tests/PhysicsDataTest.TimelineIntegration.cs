@@ -168,10 +168,10 @@ public partial class PhysicsDataTest
             Settings Bones() => Data(rig)["bones"].AsGodotDictionary();
             using (var selected = Bones())
             {
-                var root = skeleton.GetBonePoseRotation(0);
+                var simulatedRootRotation = skeleton.GetBonePoseRotation(0);
                 Check(selected.Count == 2 && selected.ContainsKey(BoneName(1)) && selected.ContainsKey(BoneName(2)) &&
-                    Math.Abs(root.Dot(animatedRoot)) > .99999f,
-                    $"Partial ragdoll simulates only checked bones (count {selected.Count}, root alignment {Math.Abs(root.Dot(animatedRoot)):F6})");
+                    Math.Abs(simulatedRootRotation.Dot(animatedRoot)) > .99999f,
+                    $"Partial ragdoll simulates only checked bones (count {selected.Count}, root alignment {Math.Abs(simulatedRootRotation.Dot(animatedRoot)):F6})");
             }
             var physical = skeleton.GetBonePoseRotation(1);
             Edit(rig, "influence", 0.0);
