@@ -371,7 +371,10 @@ public partial class PhysicsDataTest
         var moved = Points(editor, rope);
         using var ropeState = State(editor, rope);
         using var fluidState = State(editor, nozzle);
-        float total = ropeState["velocities"].AsVector3Array().Sum(value => value.X * 4) +
+        var ropeVelocities = ropeState["velocities"].AsVector3Array();
+        // The authored mass belongs to the entire rope, not each proxy point.
+        float ropePointMass = 4f / ropeVelocities.Length;
+        float total = ropeVelocities.Sum(value => value.X * ropePointMass) +
             fluidState["velocities"].AsVector3Array().Single().X * mass;
         Check(moved[^1].X > baseline[^1].X + .025f && moved[0].IsEqualApprox(origin),
             "Liquid pushes the free rope points while the fixed point stays in place");

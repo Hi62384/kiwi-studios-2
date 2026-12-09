@@ -155,6 +155,8 @@ public partial class PhysicsDataTest
             Edit(garment, "enabled", false);
             await Seek(1.3);
             Check(visual.Mesh == mesh && visual.Skin == skin, "Disabling cloth restores mesh and skin binding");
+            await Seek(0.8);
+            var animatedRoot = ((ActorSkeletonRigRuntime)Runtime(rig)).skeleton!.GetBonePoseRotation(0);
             Edit(rig, "enabled", true);
             Edit(rig, "type", 3);
             string BoneName(int index) => armature.bones[index]["name"].AsString();
@@ -164,7 +166,13 @@ public partial class PhysicsDataTest
             await Seek(0.8);
             var skeleton = ((ActorSkeletonRigRuntime)Runtime(rig)).skeleton!;
             Settings Bones() => Data(rig)["bones"].AsGodotDictionary();
-            Check(Bones().Count == 2 && skeleton.GetBonePoseRotation(0).IsEqualApprox(Quaternion.Identity), "Partial ragdoll simulates only checked bones");
+            using (var selected = Bones())
+            {
+                var root = skeleton.GetBonePoseRotation(0);
+                Check(selected.Count == 2 && selected.ContainsKey(BoneName(1)) && selected.ContainsKey(BoneName(2)) &&
+                    Math.Abs(root.Dot(animatedRoot)) > .99999f,
+                    $"Partial ragdoll simulates only checked bones (count {selected.Count}, root alignment {Math.Abs(root.Dot(animatedRoot)):F6})");
+            }
             var physical = skeleton.GetBonePoseRotation(1);
             Edit(rig, "influence", 0.0);
             await Seek(0.8);
@@ -222,7 +230,8 @@ public partial class PhysicsDataTest
             await Seek(0.9);
             var rid = ((KiwiPhysicsCollisionWorld)physics.world).bodies[platform.id].AsGodotDictionary()["rid"].AsRid();
             Check(PhysicsServer3D.BodyGetState(rid, PhysicsServer3D.BodyState.Transform).AsTransform3D().IsEqualApprox(Transform(platform)), "Inactive native query collider uses the current timeline transform");
-            Check(Transform(carried).Origin.Y > 1.35 && Velocity(carried).Y > 0.2, "Animated platform pushes the body with its surface velocity");
+            Check(Transform(carried).Origin.Y > 1.35 && Velocity(carried).Y > 0.2,
+                $"Animated platform pushes the body with its surface velocity (body y={Transform(carried).Origin.Y:F4}, vy={Velocity(carried).Y:F4}, platform vy={Velocity(platform).Y:F4})");
         }
         finally
         {
