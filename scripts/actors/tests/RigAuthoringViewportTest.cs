@@ -358,7 +358,10 @@ public partial class RigAuthoringViewportTest : Node
                 await Settle();
             }
             ui.set_mode("Pose");
-            editor.selected_bone = 1;
+            // Setting the primary bone is not a single-selection operation.
+            // Retained ancestor selections cause a group rotation to leave
+            // a child's local orientation unchanged. Select only this bone.
+            editor._native.select_only(1);
             canvas.tool = "Rotate";
             await Settle();
             var visual = canvas.visuals[bodyId].As<MeshInstance3D>();
@@ -377,16 +380,23 @@ public partial class RigAuthoringViewportTest : Node
             using var bakedBefore = visual.BakeMeshFromCurrentSkeletonPose();
             var before = Vertices(bakedBefore);
             var beforeRotation=Quaternion.FromEuler(Rotation()*(Mathf.Pi/180));
+            var beforeWorldRotation=tool.world_bones()[1].Basis.Orthonormalized();
             var handles = tool.handles();
             var ring = handles["rings"].AsGodotArray()[2].AsVector2Array();
-            tool.begin_pose(2, ring[0]);
+            bool rotationStarted=tool.begin_pose(2, ring[0]);
             tool.update_drag(ring[10]);
             tool.finish();
             await Settle();
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var bakedAfter = visual.BakeMeshFromCurrentSkeletonPose();
             var after = Vertices(bakedAfter);
-            Check(beforeRotation.AngleTo(Quaternion.FromEuler(Rotation()*(Mathf.Pi/180)))>Mathf.DegToRad(20), "Pose rotation handle rotates the selected bone relative to its fitted rest orientation");
+            var rotationDelta=tool.world_bones()[1].Basis.Orthonormalized()*beforeWorldRotation.Inverse();
+            float rotatedDegrees=Mathf.RadToDeg(rotationDelta.GetRotationQuaternion().GetAngle());
+            if(rotatedDegrees>180)rotatedDegrees=360-rotatedDegrees;
+            Check(rotationStarted&&Math.Abs(rotatedDegrees-56.25f)<.5f&&
+                (rotationDelta*Vector3.Back).DistanceTo(Vector3.Back)<.001f&&
+                beforeRotation.AngleTo(Quaternion.FromEuler(Rotation()*(Mathf.Pi/180)))>Mathf.DegToRad(20),
+                $"Pose rotation handle rotates only the selected bone about the world Z axis by the dragged angle: {rotatedDegrees:F3} degrees");
             Check(!before.SequenceEqual(after) && Body().skin_mesh == originalMesh, "GPU skinning deforms actual mesh without rebuilding it");
             var expected = Body().binding!.deformed_points(ActiveRig(), 0);
             Check(expected.Length == after.Length && expected.Zip(after).All(pair => pair.First.DistanceTo(pair.Second) < 0.0002),

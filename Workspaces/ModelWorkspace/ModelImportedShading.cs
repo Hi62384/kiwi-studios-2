@@ -75,12 +75,25 @@ public partial class ModelImportedShading : RefCounted
             }
         }
         var accum=new Vector3[output.Length];
+        // Godot uses clockwise front faces. Reuse the editable geometry
+        // normal routine so rebuilding an imported surface never reverses
+        // its shading relative to the ordinary mesh renderer. Normalize
+        // corner directions in double precision to avoid scale-dependent
+        // smoothing on very small or very large imported meshes.
+        static Vector3 Direction(Vector3 from,Vector3 to)
+        {
+            double x=(double)to.X-from.X,y=(double)to.Y-from.Y,z=(double)to.Z-from.Z;
+            double length=Math.Sqrt(x*x+y*y+z*z);
+            return length>0&&double.IsFinite(length)
+                ?new Vector3((float)(x/length),(float)(y/length),(float)(z/length)):Vector3.Zero;
+        }
         for(int face=0;face<faces.Length;face++)
         {
-            var p=faces[face].Points;Vector3 normal=(p[1]-p[0]).Cross(p[2]-p[0]).Normalized();
+            var p=faces[face].Points;Vector3 normal=ModelMeshOperations.PolygonNormal(p);
             for(int corner=0;corner<3;corner++)
             {
-                Vector3 center=p[corner],left=(p[(corner+2)%3]-center).Normalized(),right=(p[(corner+1)%3]-center).Normalized();
+                Vector3 center=p[corner],left=Direction(center,p[(corner+2)%3]),right=Direction(center,p[(corner+1)%3]);
+                if(left.IsZeroApprox()||right.IsZeroApprox())continue;
                 float angle=Mathf.Acos(Mathf.Clamp(left.Dot(right),-1,1));accum[Root(face*3+corner)]+=normal*angle;
             }
         }

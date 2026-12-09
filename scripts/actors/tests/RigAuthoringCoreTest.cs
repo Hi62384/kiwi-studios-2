@@ -27,7 +27,7 @@ public partial class RigAuthoringCoreTest : Node
 
     private void ImportedSkinPlacementBounds()
     {
-        using var skeleton=new Skeleton3D();AddChild(skeleton);skeleton.AddBone("A");skeleton.AddBone("B");
+        var skeleton=new Skeleton3D();AddChild(skeleton);skeleton.AddBone("A");skeleton.AddBone("B");
         skeleton.SetBonePosePosition(1,Vector3.Up*2);
         using var skin=new Skin();skin.AddBind(0,Transform3D.Identity);
         skin.AddBind(1,new Transform3D(Basis.Identity,Vector3.Left));
@@ -64,9 +64,16 @@ public partial class RigAuthoringCoreTest : Node
         bool eight=ModelImportedSkinBounds.TryCalculate(eightMesh,skin,skeleton,new[] { .5f },out var eightBounds);
         Check(eight&&eightBounds.Position.IsEqualApprox(bounds.Position)&&eightBounds.Size.IsEqualApprox(bounds.Size),
             "Imported skin placement supports eight influence slots per vertex");
-        using var visual=new MeshInstance3D { Mesh=mesh,Skin=skin,Transform=new Transform3D(Basis.Identity,new Vector3(3,0,0)) };
+        var visual=new MeshInstance3D { Mesh=mesh,Skin=skin,Transform=new Transform3D(Basis.Identity,new Vector3(3,0,0)) };
         AddChild(visual);visual.Skeleton=visual.GetPathTo(skeleton);visual.SetBlendShapeValue(0,.5f);
-        using var canvas=new KiwiModelViewport();AddChild(canvas);canvas.visuals["imported-part"]=visual;
+        // This fixture only needs the visual lookup. Do not create a second
+        // rendered editor world, but parent the eagerly allocated nodes so
+        // explicitly freeing the canvas releases all native renderer RIDs.
+        var canvas=new KiwiModelViewport();
+        canvas.AddChild(canvas.viewport);canvas.viewport.AddChild(canvas.world);
+        canvas.world.AddChild(canvas.camera);canvas.world.AddChild(canvas.grid);
+        canvas.AddChild(canvas.display);canvas.AddChild(canvas.overlay);
+        canvas.visuals["imported-part"]=visual;
         using var rig=new KiwiModelComponent { id="imported-rig",is_skeleton=true,transform=new Transform3D(Basis.Identity,new Vector3(2,1,0)) };
         using var part=new KiwiModelComponent { id="imported-part",skeleton_id=rig.id,skin=skin,skin_mesh=mesh,transform=visual.Transform };
         ModelBlendShapeValues.Write(part,"Lower",.5);
@@ -85,8 +92,9 @@ public partial class RigAuthoringCoreTest : Node
             Check(reused&&shapeId!=0&&shapeId!=firstId&&poseId!=0&&poseId!=shapeId&&bindId!=0&&bindId!=poseId&&meshId!=0&&meshId!=bindId,
                 "Imported skin projection cache follows shape, pose, bind and mesh changes");
         }
-        canvas.visuals.Clear();RemoveChild(canvas);visual.Skin=null;visual.Mesh=null;RemoveChild(visual);
-        RemoveChild(skeleton);
+        canvas.visuals.Clear();canvas.Free();
+        visual.Skeleton=new NodePath();visual.Skin=null;visual.Mesh=null;visual.Free();
+        skeleton.Free();
     }
 
     private void AlignBoundHierarchy()
@@ -2032,6 +2040,14 @@ public partial class RigAuthoringCoreTest : Node
                 KiwiRigMath.validate(Bones(chain)).Length==0,
                 "Flexible quick rigs align their chain to diagonal selected geometry");
         }
+        using(var primitiveSession=new KiwiModelSession())
+        {
+            using var primitiveEditor=KiwiRigEditor.for_session(primitiveSession);
+            var cube=primitiveSession.add("Box");
+            Check(primitiveEditor._native.suggest_template()=="","Quick Rig does not invent anatomy for an ordinary cube");
+            cube.transform=new Transform3D(new Basis(new Vector3(.3f,.7f,.2f).Normalized(),.8f),new Vector3(3,2,-4));
+            Check(primitiveEditor._native.suggest_template()=="","Quick Rig does not invent anatomy for a rotated and translated cube");
+        }
         using var session = new KiwiModelSession();
         var vertices = new List<Vector3> { new(-.5f, 0, -.1f), new(.5f, 1, .1f) };
         var random = new Random(19);
@@ -2909,9 +2925,10 @@ public partial class RigAuthoringCoreTest : Node
             proposed.Clear();proposed[bodyId]=default(Variant);
             Check(installer.prepare_install(session.document,editor.rig()!,proposed).Contains("no longer available") && Body().binding==lockedBinding,
                 "A missing generated binding is rejected without altering the mesh");
-            using var invalidBinding=new Node();proposed[bodyId]=invalidBinding;
+            var invalidBinding=new Node();proposed[bodyId]=invalidBinding;
             Check(installer.prepare_install(session.document,editor.rig()!,proposed).Contains("no longer available") && Body().binding==lockedBinding,
                 "An object that is not a binding is rejected without altering the mesh");
+            proposed.Clear();invalidBinding.Free();
             var untouched=lockedBinding.copy_binding();untouched.locked_bones=Array.Empty<string>();
             proposed.Clear();proposed[bodyId]=untouched;proposed["missing-mesh"]=rigid;
             Check(installer.prepare_install(session.document,editor.rig()!,proposed).Contains("no longer available") && untouched.locked_bones.Length==0,
@@ -2923,7 +2940,15 @@ public partial class RigAuthoringCoreTest : Node
             "Deleting an armature with dependent meshes is refused without an undo entry");
         session.select(bodyId);
         long signature = Body().binding!.signature();
-        Check(session.edit_mesh("Subdivide").Length > 0 && Body().binding!.signature() == signature, "Unsafe topology edits preserve weighted geometry");
+        // Weighted subdivision is now supported. Deleting every face would
+        // destroy the entire skin (including its locked weights) and is not.
+        int originalFaces=Body().mesh!.faces.Count;
+        session.mode="Face";session.elements=Enumerable.Range(0,originalFaces).ToArray();
+        int protectedHistory=session._undo.Count;
+        string deletion=session.edit_mesh("Delete");
+        Check(deletion.Length>0&&Body().mesh!.faces.Count==originalFaces&&Body().binding!.signature()==signature&&session._undo.Count==protectedHistory,
+            "Unsafe topology edits preserve weighted geometry: "+deletion);
+        session.mode="Object";session.elements=Array.Empty<int>();
         string name = editor.rig()!.bones[editor.selected_bone]["name"].AsString();
         editor.rename("Invalid/bone");
         Check(editor.rig()!.bones[editor.selected_bone]["name"].AsString() == name, "Invalid bone names are refused");

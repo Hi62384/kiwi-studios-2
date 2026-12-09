@@ -480,6 +480,10 @@ public partial class RigEditor : RefCounted
             if(depth.IsZeroApprox()||!depth.IsFinite())continue;
             var projected=ProjectedBounds(points,center,lateral,up,depth);
             if(projected.Size.X<=0||projected.Size.Y<=0||projected.Size.Z<=0)continue;
+            // A conventional upright humanoid has a distinct lateral and
+            // depth dimension. Thick rectangular solids provide samples in
+            // every nominal body region but are not anatomical evidence.
+            if(projected.Size.Z>.82f*Math.Min(projected.Size.X,projected.Size.Y))continue;
             int torso=0,head=0,headOutside=0,leftArm=0,rightArm=0,leftLeg=0,rightLeg=0,legGap=0;
             foreach(Vector3 point in points)
             {
@@ -688,8 +692,28 @@ public partial class RigEditor : RefCounted
         var points = sample_selected_geometry();
         Vector3 center = box.GetCenter();
         var principal=PrincipalAxes(points,box);
-        var humanoidFrame=DetectHumanoidFrame(points,principal,center);
         int sampled=points.Length;
+        if(sampled<100)return "";
+        // Principal directions are unstable on nearly isotropic geometry
+        // (cubes, spheres and dense round objects). Their arbitrarily rotated
+        // bounding box can look like a head and limbs in a few sample bins.
+        // The covariance spectrum, unlike its chosen axis directions, is
+        // rotation-invariant; defer to the generic chain for these shapes.
+        var axes=new[]{principal.Major,principal.Middle,principal.Minor};
+        var sum=new double[3];var squares=new double[3];
+        foreach(var point in points)
+        {
+            var delta=point-center;
+            for(int axis=0;axis<3;axis++)
+            {
+                double value=(double)delta.X*axes[axis].X+(double)delta.Y*axes[axis].Y+(double)delta.Z*axes[axis].Z;
+                sum[axis]+=value;squares[axis]+=value*value;
+            }
+        }
+        var variances=Enumerable.Range(0,3).Select(axis=>Math.Max(0,squares[axis]/sampled-Math.Pow(sum[axis]/sampled,2))).ToArray();
+        double spread=variances.Max();
+        if(!double.IsFinite(spread)||spread<=0||variances.Min()>=spread*.68)return "";
+        var humanoidFrame=DetectHumanoidFrame(points,principal,center);
         int body = 0, forwardHead = 0, rearHead = 0, arthropodBody = 0;
         int fishBody = 0, fishCore = 0, fishEnds = 0;
         int birdTorso = 0, birdLeftWing = 0, birdRightWing = 0, birdLegs = 0;
