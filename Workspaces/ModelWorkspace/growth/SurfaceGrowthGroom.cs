@@ -71,7 +71,7 @@ public partial class SurfaceGrowthGeometry
         if (!center.IsFinite() || !movement.IsFinite() || !normal.IsFinite() || !float.IsFinite(radius) || radius <= 0) return 0;
         var roots = data.Get("roots").AsGodotArray();
         if (brushPoints != null && (posedAnchors == null || posedAnchors.Length != roots.Count)) return 0;
-        using var indices = brushPoints == null ? query(data, center, radius) : new Godot.Collections.Array<int>();
+        var indices = brushPoints == null ? query(data, center, radius) : new Godot.Collections.Array<int>();
         if (brushPoints != null)
             for (int i = 0; i < posedAnchors!.Length; i++)
                 if (GrowthDistance(posedAnchors[i], center) <= radius) indices.Add(i);
