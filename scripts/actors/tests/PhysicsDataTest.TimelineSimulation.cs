@@ -66,6 +66,16 @@ public partial class PhysicsDataTest
             steps = physics.steps_taken;
             await Seek(3);
             Check(physics.steps_taken == steps, "Repeated sampling uses the cache");
+            double interval = 1.0 / physics.rate;
+            await Seek(3 + interval * .25);
+            steps = physics.steps_taken;
+            var early = Transform(ball);
+            await Seek(3 + interval * .75);
+            Check(physics.steps_taken == steps, "Fractional seeks reuse the enclosing fixed-step bracket");
+            await Seek(3 + interval * .25);
+            Check(physics.steps_taken == steps && Transform(ball).IsEqualApprox(early), "Reverse fractional seeks reuse the bracket and reproduce poses");
+            await Seek(3);
+            Check(Transform(ball).IsEqualApprox(atThree), "Exact lower endpoint restores the fixed step");
             int generation = physics.generation;
             model.rename_actor(ball, "Renamed ball");
             await Seek(3);
@@ -112,6 +122,19 @@ public partial class PhysicsDataTest
             Check(editor._runtime_for_clip(model.clip_for_actor_id(cloth.id)!.id)?.Get("content").AsGodotObject() is MeshInstance3D { Mesh: ArrayMesh },
                 "Cloth drives the rendered mesh");
             await VerifyClothSelfCollision(editor);
+            var triangle = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+            using var fixedPoint = new Settings { [0] = Vector3.Zero };
+            var pressureVelocities = new Vector3[3];
+            Check(TimelinePhysicsOperations.ApplyClothAirPressure(triangle, pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Back * 5, 1, 1f / 60, 1) &&
+                pressureVelocities[0] == Vector3.Zero && pressureVelocities[1].Z > 0,
+                "Cloth pressure pushes along face normal and leaves pins fixed");
+            Array.Clear(pressureVelocities);
+            Check(TimelinePhysicsOperations.ApplyClothAirPressure(triangle, pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Right * 5, 1, 1f / 60, 1) && pressureVelocities.All(v => v == Vector3.Zero),
+                "Tangential airflow produces no normal pressure");
+            Check(!TimelinePhysicsOperations.ApplyClothAirPressure(new Vector3[3], pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Back * 5, 1, 1f / 60, 1), "Degenerate pressure faces fall back to wind");
 
             var attachment = new Vector3(4, 4, 3);
             var rope = Create(attachment, new Settings
@@ -228,6 +251,29 @@ public partial class PhysicsDataTest
         pairs.Project(points, original, new[] { true, true, false });
         Check(points[0] == original[0] && points[1] == original[1] && points[2].DistanceTo(points[0]) >= .079f,
             "Self-contact respects pins and separates an unconnected point");
+
+        var triangle = new ClothSurfaceCollision(4, new[] { 0, 1, 2 },
+            new[] { (0, 1), (1, 2), (0, 2) }, .08f);
+        var stationary = new[] { Vector3.Zero, Vector3.Right, Vector3.Up, new Vector3(.25f, .25f, 2) };
+        var crossing = (Vector3[])stationary.Clone();
+        crossing[3].Z = -2;
+        var pins = new[] { true, true, true, false };
+        triangle.Project(crossing, stationary, pins);
+        Check(crossing[3].Z >= .079f && crossing.Take(3).SequenceEqual(stationary.Take(3)),
+            "Swept cloth face prevents a fast point tunneling through a pinned triangle");
+
+        var moving = new[] { Vector3.Back * 2, Vector3.Right + Vector3.Back * 2,
+            Vector3.Up + Vector3.Back * 2, new Vector3(.25f, .25f, 0) };
+        triangle.Project(moving, new[] { Vector3.Forward * 2, Vector3.Right + Vector3.Forward * 2,
+            Vector3.Up + Vector3.Forward * 2, moving[3] }, pins);
+        Check(moving[3].Z >= 2.079f, "Moving cloth faces cannot sweep through stationary points");
+
+        var missStart = (Vector3[])stationary.Clone();
+        missStart[3] = new Vector3(.9f, .9f, 2);
+        var miss = (Vector3[])missStart.Clone();
+        miss[3].Z = -2;
+        triangle.Project(miss, missStart, pins);
+        Check(miss[3].Z == -2, "Swept cloth does not collide with empty space outside a triangle");
 
         var topology = new ModelGeometryOperations.Topology();
         foreach (float z in new[] { 0f, .015f })

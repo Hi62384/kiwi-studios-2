@@ -28,14 +28,16 @@ internal sealed class ClothSurfaceCollision
     public void Project(Vector3[] points, Vector3[] previous, bool[] pinned)
     {
         var margin = Vector3.One * _thickness;
-        for (int face = 0; face < _faces.Length; face += 3)
+        for (int face = 0; face + 2 < _faces.Length; face += 3)
         {
             int a = _faces[face], b = _faces[face + 1], c = _faces[face + 2];
+            if ((uint)a >= (uint)_pointCount || (uint)b >= (uint)_pointCount || (uint)c >= (uint)_pointCount ||
+                a == b || b == c || a == c || !points[a].IsFinite() || !points[b].IsFinite() || !points[c].IsFinite() ||
+                !previous[a].IsFinite() || !previous[b].IsFinite() || !previous[c].IsFinite()) continue;
             var low = points[a].Min(points[b]).Min(points[c])
                 .Min(previous[a]).Min(previous[b]).Min(previous[c]) - margin;
             var high = points[a].Max(points[b]).Max(points[c])
                 .Max(previous[a]).Max(previous[b]).Max(previous[c]) + margin;
-            var oldNormal = (previous[b] - previous[a]).Cross(previous[c] - previous[a]).Normalized();
             float wa = pinned[a] ? 0f : 1f, wb = pinned[b] ? 0f : 1f, wc = pinned[c] ? 0f : 1f;
             for (int index = 0; index < _pointCount; index++)
             {
@@ -45,53 +47,25 @@ internal sealed class ClothSurfaceCollision
                     continue;
                 var current = points[index];
                 var start = previous[index];
+                if (!current.IsFinite() || !start.IsFinite()) continue;
                 var pointLow = current.Min(start);
                 var pointHigh = current.Max(start);
                 if (pointHigh.X < low.X || pointHigh.Y < low.Y || pointHigh.Z < low.Z ||
                     pointLow.X > high.X || pointLow.Y > high.Y || pointLow.Z > high.Z)
                     continue;
 
-                var origin = points[a];
-                var ab = points[b] - origin;
-                var ac = points[c] - origin;
-                var normal = ab.Cross(ac).Normalized();
-                if (!normal.IsFinite() || normal.IsZeroApprox())
-                    continue;
-                float distance = (current - origin).Dot(normal);
-                // A triangle can be temporarily degenerate in the previous
-                // frame. Use its current orientation rather than treating its
-                // old signed distance as zero for every point.
-                var previousNormal = oldNormal.IsFinite() && !oldNormal.IsZeroApprox() ? oldNormal : normal;
-                float oldDistance = (start - previous[a]).Dot(previousNormal);
-                if (!float.IsFinite(distance) || !float.IsFinite(oldDistance)) continue;
-                bool crossed = oldDistance * distance < 0;
-                if (!crossed && Math.Abs(distance) >= _thickness)
+                if (!SweptContact(start, current, previous[a], previous[b], previous[c],
+                    points[a], points[b], points[c], _thickness, out var weights, out var normal))
                     continue;
 
-                Vector3 weights;
-                if (crossed)
-                {
-                    // Estimate the crossing against the moving triangle, so a point that
-                    // crossed its plane far from the triangle does not get pulled back.
-                    float t = oldDistance / (oldDistance - distance);
-                    var at = previous[a].Lerp(points[a], t);
-                    var bt = previous[b].Lerp(points[b], t);
-                    var ct = previous[c].Lerp(points[c], t);
-                    if (!Barycentric(start.Lerp(current, t) - at, bt - at, ct - at, out weights))
-                        continue;
-                }
-                else if (!Barycentric(current - origin, ab, ac, out weights))
-                    continue;
-
-                float side = crossed ? Math.Sign(oldDistance) : Math.Sign(distance);
-                if (side == 0)
-                    side = oldDistance < 0 ? -1 : 1;
+                var separation = current - points[a] - (points[b] - points[a]) * weights.Y - (points[c] - points[a]) * weights.Z;
+                float penetration = _thickness - separation.Dot(normal);
+                if (!float.IsFinite(penetration) || penetration <= 0) continue;
                 float pointWeight = pinned[index] ? 0 : 1;
                 float denominator = pointWeight + wa * weights.X * weights.X
                     + wb * weights.Y * weights.Y + wc * weights.Z * weights.Z;
-                if (denominator <= 0)
-                    continue;
-                var correction = normal * ((_thickness * side - distance) / denominator);
+                if (denominator <= .000001f) continue;
+                var correction = normal * (penetration / denominator);
                 points[index] += correction * pointWeight;
                 points[a] -= correction * (wa * weights.X);
                 points[b] -= correction * (wb * weights.Y);
@@ -100,18 +74,99 @@ internal sealed class ClothSurfaceCollision
         }
     }
 
-    private static bool Barycentric(Vector3 offset, Vector3 ab, Vector3 ac, out Vector3 weights)
+    // The distance to a moving triangle is Lipschitz bounded by the largest
+    // relative vertex displacement. Advancing by gap / speed avoids missing
+    // contact just because the triangle rotates or its endpoint planes agree.
+    // Bounded iterations, no temporal sample buffers.
+    private static bool SweptContact(Vector3 p0, Vector3 p1, Vector3 a0, Vector3 b0, Vector3 c0,
+        Vector3 a1, Vector3 b1, Vector3 c1, float thickness, out Vector3 weights, out Vector3 normal)
     {
-        float aa = ab.LengthSquared(), bb = ac.LengthSquared(), cross = ab.Dot(ac);
-        float determinant = aa * bb - cross * cross;
         weights = default;
-        if (determinant <= aa * bb * .000001f || determinant <= 0)
-            return false;
-        float alongAb = offset.Dot(ab), alongAc = offset.Dot(ac);
-        float b = (bb * alongAb - cross * alongAc) / determinant;
-        float c = (aa * alongAc - cross * alongAb) / determinant;
-        float a = 1 - b - c;
-        weights = new Vector3(a, b, c);
-        return a >= 0 && b >= 0 && c >= 0;
+        normal = default;
+        var dp = p1 - p0;
+        var da = a1 - a0;
+        var db = b1 - b0;
+        var dc = c1 - c0;
+        float speed = Math.Max((dp - da).Length(), Math.Max((dp - db).Length(), (dp - dc).Length()));
+        if (!float.IsFinite(speed)) return false;
+        float t = 0;
+        float tolerance = Math.Max(1e-7f, thickness * .001f);
+        for (int iteration = 0; iteration < 32; iteration++)
+        {
+            var p = p0 + dp * t;
+            var a = a0 + da * t;
+            var b = b0 + db * t;
+            var c = c0 + dc * t;
+            weights = ClosestWeights(p, a, b, c);
+            var delta = p - a - (b - a) * weights.Y - (c - a) * weights.Z;
+            float distance = delta.Length();
+            if (!float.IsFinite(distance)) return false;
+            if (distance <= thickness + tolerance)
+            {
+                normal = distance > 1e-7f ? delta / distance : (b - a).Cross(c - a).Normalized();
+                if (distance <= 1e-7f)
+                {
+                    var relative = dp - (da * weights.X + db * weights.Y + dc * weights.Z);
+                    if (relative.Dot(normal) > 0) normal = -normal;
+                }
+                return normal.IsFinite() && !normal.IsZeroApprox();
+            }
+            if (speed <= 1e-7f || t >= 1) return false;
+            float next = t + (distance - thickness) / speed;
+            if (next <= t) break;
+            t = Math.Min(1, next);
+        }
+        // Bounded fallback for slowly converging grazing contacts.
+        weights = ClosestWeights(p1, a1, b1, c1);
+        var endDelta = p1 - a1 - (b1 - a1) * weights.Y - (c1 - a1) * weights.Z;
+        float endDistance = endDelta.Length();
+        if (!float.IsFinite(endDistance) || endDistance >= thickness) return false;
+        normal = endDistance > 1e-7f ? endDelta / endDistance : (b1 - a1).Cross(c1 - a1).Normalized();
+        return normal.IsFinite() && !normal.IsZeroApprox();
+    }
+
+    private static double Dot(Vector3 a, Vector3 b) =>
+        (double)a.X * b.X + (double)a.Y * b.Y + (double)a.Z * b.Z;
+
+    private static Vector3 ClosestWeights(Vector3 point, Vector3 a, Vector3 b, Vector3 c)
+    {
+        var ab = b - a;
+        var ac = c - a;
+        var offset = point - a;
+        double aa = Dot(ab, ab), cc = Dot(ac, ac), cross = Dot(ab, ac);
+        double determinant = aa * cc - cross * cross;
+        if (determinant > aa * cc * 1e-12 && determinant > 0)
+        {
+            double d = Dot(offset, ab), e = Dot(offset, ac);
+            double y = (cc * d - cross * e) / determinant;
+            double z = (aa * e - cross * d) / determinant;
+            if (y >= 0 && z >= 0 && y + z <= 1)
+                return new Vector3((float)(1 - y - z), (float)y, (float)z);
+        }
+
+        // Degenerate or outside the face: use the closest boundary segment.
+        Vector3 best = Vector3.Right;
+        double bestDistance = double.PositiveInfinity;
+        void Segment(Vector3 from, Vector3 to, Vector3 fromWeight, Vector3 toWeight)
+        {
+            var direction = to - from;
+            double length = Dot(direction, direction);
+            float t = length > 0 ? (float)Math.Clamp(Dot(point - from, direction) / length, 0, 1) : 0;
+            var difference = point - from - direction * t;
+            double distance = Dot(difference, difference);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = fromWeight.Lerp(toWeight, t);
+            }
+        }
+
+        var wa = new Vector3(1, 0, 0);
+        var wb = new Vector3(0, 1, 0);
+        var wc = new Vector3(0, 0, 1);
+        Segment(a, b, wa, wb);
+        Segment(b, c, wb, wc);
+        Segment(c, a, wc, wa);
+        return best;
     }
 }

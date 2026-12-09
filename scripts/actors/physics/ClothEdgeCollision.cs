@@ -40,24 +40,26 @@ internal sealed class ClothEdgeCollision
 
     internal void Project(Vector3[] points, Vector3[] previous, bool[] pinned)
     {
+        int count = 0;
         for (int index = 0; index < _edges.Length; index++)
         {
             var (a, b) = _edges[index];
-            _sweep[index] = new SweptEdge(index,
+            if (!points[a].IsFinite() || !points[b].IsFinite() || !previous[a].IsFinite() || !previous[b].IsFinite()) continue;
+            _sweep[count++] = new SweptEdge(index,
                 points[a].Min(points[b]).Min(previous[a]).Min(previous[b]),
                 points[a].Max(points[b]).Max(previous[a]).Max(previous[b]));
         }
-        Array.Sort(_sweep, static (a, b) =>
+        Array.Sort(_sweep, 0, count, Comparer<SweptEdge>.Create(static (a, b) =>
         {
             int order = a.Low.X.CompareTo(b.Low.X);
             return order == 0 ? a.Index.CompareTo(b.Index) : order;
-        });
+        }));
         int tested = 0;
-        for (int left = 0; left < _sweep.Length; left++)
+        for (int left = 0; left < count; left++)
         {
             var first = _sweep[left];
             var (a, b) = _edges[first.Index];
-            for (int right = left + 1; right < _sweep.Length; right++)
+            for (int right = left + 1; right < count; right++)
             {
                 var second = _sweep[right];
                 if (second.Low.X > first.High.X + _thickness) break;
@@ -102,7 +104,7 @@ internal sealed class ClothEdgeCollision
         if (speed > .000001f && startDistance >= _thickness)
         {
             // Relative endpoint motion bounds how fast segment separation can shrink.
-            for (int step = 0; step < 12 && time < 1; step++)
+            for (int step = 0; step < 24 && time < 1; step++)
             {
                 float gap = hit.Delta.Length() - _thickness;
                 if (gap <= _thickness * .001f)
