@@ -39,20 +39,9 @@ public partial class PowderSolverOperations
         return (direction - axis * axis.Dot(direction)).Normalized();
     }
 
-    private static Vector3 AngularResponse(Frame frame, int grain, Vector3 torquePerMass)
-    {
-        float radius = frame.Radii[grain];
-        var batch = frame.Batches[frame.Owners[grain]];
-        if (batch.Aspect <= 1) return torquePerMass * (2.5f / (radius * radius));
-        float half = batch.Aspect - 1;
-        float cylinder = 2 * half / (4f / 3 + 2 * half), caps = 1 - cylinder;
-        float axial = .5f * cylinder + .4f * caps;
-        float perpendicular = cylinder * (3 + 4 * half * half) / 12 +
-            caps * (.4f + half * half + .75f * half);
-        var axis = HalfSpine(frame, grain).Normalized();
-        var parallel = axis * axis.Dot(torquePerMass);
-        return (parallel / axial + (torquePerMass - parallel) / perpendicular) / (radius * radius);
-    }
+    private static Vector3 AngularResponse(Frame frame, int grain, Vector3 torquePerMass) =>
+        PowderGrainContactShape.AngularResponse(frame.Radii[grain], frame.Batches[frame.Owners[grain]].Aspect,
+            HalfSpine(frame, grain), torquePerMass);
 
     private static void ApplyContactRotation(Frame frame, int grain, Vector3 arm, Vector3 normal,
         double correction, double step)

@@ -63,6 +63,7 @@ public partial class KiwiPowderMaterial : RefCounted
         "powder_metallic",
         "powder_specular",
         "powder_opacity",
+        "powder_airborne_opacity",
         "powder_grain_shape",
         "powder_shape_variation",
         "powder_rotation_variation",
@@ -99,6 +100,7 @@ public partial class KiwiPowderMaterial : RefCounted
         new GArray { "powder_metallic", "Metallic", 0.0, new Settings { ["min"] = 0.0, ["max"] = 1.0 } },
         new GArray { "powder_specular", "Specular", .4, new Settings { ["min"] = 0.0, ["max"] = 1.0 } },
         new GArray { "powder_opacity", "Opacity", 1.0, new Settings { ["min"] = 0.0, ["max"] = 1.0 } },
+        new GArray { "powder_airborne_opacity", "Airborne visual density", .7, new Settings { ["min"] = 0.0, ["max"] = 1.0, ["tooltip"] = "Opacity of airborne grains; does not change physical mass or collisions." } },
         new GArray
         {
             "powder_grain_shape",

@@ -45,7 +45,7 @@ internal sealed class PowderBulkSurface
         SetGrainsVisible(owner, true);
     }
 
-    internal void Update(KiwiPowderRuntime owner, Vector3[] points, float[] radii, Settings visual, long state)
+    internal void Update(KiwiPowderRuntime owner, Vector3[] points, float[] radii, Settings visual, long state, byte[]? phase = null)
     {
         int mode = visual.TryGetValue("powder_bulk_mode", out var selected) ? selected.AsInt32() : 0;
         if (mode is not (1 or 2) || points.Length == 0)
@@ -60,9 +60,35 @@ internal sealed class PowderBulkSurface
         {
             _key = key;
             _warning = "";
-            Rebuild(owner, points, radii, (float)reach, level);
+            int airborne = 0;
+            if (phase != null) foreach (byte value in phase) if (value == 2) airborne++;
+            if (airborne > 0 && phase!.Length == points.Length && radii.Length == points.Length)
+            {
+                int solidCount = points.Length - airborne;
+                // Airborne particles should not become a floating liquid-like surface.
+                if (solidCount == 0)
+                {
+                    if (GodotObject.IsInstanceValid(_view)) _view!.Hide();
+                }
+                else if (solidCount <= MaximumGrains)
+                {
+                    var settledPoints = new Vector3[solidCount];
+                    var settledRadii = new float[solidCount];
+                    for (int i = 0, next = 0; i < points.Length; i++)
+                    {
+                        if (phase[i] == 2) continue;
+                        settledPoints[next] = points[i];
+                        settledRadii[next++] = radii[i];
+                    }
+                    Rebuild(owner, settledPoints, settledRadii, (float)reach, level);
+                }
+                else Rebuild(owner, points, radii, (float)reach, level);
+            }
+            else Rebuild(owner, points, radii, (float)reach, level);
         }
-        SetGrainsVisible(owner, mode != 1 || _view?.Visible != true);
+        // Retain particle instances while a dust plume is present, including
+        // in surface-only mode. The bulk mesh contains only supported grains.
+        SetGrainsVisible(owner, mode != 1 || _view?.Visible != true || phase != null && Array.IndexOf(phase, (byte)2) >= 0);
     }
 
     private void Rebuild(KiwiPowderRuntime owner, Vector3[] points, float[] radii, float reach, double level)

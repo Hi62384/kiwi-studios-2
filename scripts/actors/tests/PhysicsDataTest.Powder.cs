@@ -20,13 +20,13 @@ public partial class PhysicsDataTest
         internal Settings Batch { get; }
         private readonly GArray _batches;
 
-        internal PowderFluidFixture(double density = 1800)
+        internal PowderFluidFixture(double density = 1800, float aspect = 1)
         {
             Controller = new KiwiTimelinePhysics { _model = Model };
             using var liquidDefinition = KiwiFluidDefinition.create();
             using var powderDefinition = KiwiPowderDefinition.create();
             var liquid = liquidDefinition.create_actor(new Settings { [new StringName("fluid_spacing")] = 0.2, [new StringName("fluid_quality")] = 1 });
-            var powder = powderDefinition.create_actor(new Settings { [new StringName("powder_density")] = density, [new StringName("powder_radius")] = 0.05 });
+            var powder = powderDefinition.create_actor(new Settings { [new StringName("powder_density")] = density, [new StringName("powder_radius")] = 0.05, [new StringName(PowderGrainContactShape.AspectProperty)] = aspect });
             Model.actors.Add(liquid);
             Model.actors.Add(powder);
             foreach (var actor in Model.actors)
@@ -131,6 +131,28 @@ public partial class PhysicsDataTest
         moving.Batch["config"].AsGodotDictionary()["mask"] = 2;
         moving.Forces();
         Check(moving.Velocity == velocity, "Coupling respects collision layer filtering");
+
+        using var sphere = new PowderFluidFixture();
+        using var capsule = new PowderFluidFixture(aspect: 3);
+        foreach (var fixture in new[] { sphere, capsule })
+        {
+            fixture.Grain["points"] = new[] { Vector3.Zero };
+            fixture.Velocity = Vector3.Zero;
+            var separated = fixture.Fluid["points"].AsVector3Array();
+            for (int i = 1; i < separated.Length; i++) separated[i] = Vector3.Right * (10 + i);
+            separated[0] = Vector3.Up * .18f;
+            fixture.Fluid["points"] = separated;
+            fixture.Contacts();
+        }
+        Check(sphere.Grain["points"].AsVector3Array()[0] == Vector3.Zero &&
+            capsule.Grain["points"].AsVector3Array()[0].Y < -.0001f,
+            "Fluid particles contact elongated grains at their actual endcaps");
+
+        Check(PowderTransportOperations.AirbornePhase(0, true, false, 1, .2) == 2 &&
+            PowderTransportOperations.AirbornePhase(2, true, false, 0, .2) == 2 &&
+            PowderTransportOperations.AirbornePhase(2, true, true, 1, .2) == 0 &&
+            PowderTransportOperations.AirbornePhase(2, false, false, 1, .2) == 0,
+            "Airborne grains retain their phase at a ballistic apex and settle on contact");
     }
 
     private async Task PowderMaterialFiles()

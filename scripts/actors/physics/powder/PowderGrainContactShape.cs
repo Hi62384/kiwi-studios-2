@@ -32,6 +32,20 @@ internal static class PowderGrainContactShape
         return center + halfSpine * Math.Clamp((point - center).Dot(halfSpine) / lengthSquared, -1, 1);
     }
 
+    // Principal moments of a uniform solid capsule, divided by mass.
+    internal static Vector3 AngularResponse(float radius, float aspect, Vector3 axis, Vector3 torquePerMass)
+    {
+        if (aspect <= 1) return torquePerMass * (2.5f / (radius * radius));
+        float half = aspect - 1;
+        float cylinder = 2 * half / (4f / 3 + 2 * half), caps = 1 - cylinder;
+        float axial = .5f * cylinder + .4f * caps;
+        float perpendicular = cylinder * (3 + 4 * half * half) / 12 +
+            caps * (.4f + half * half + .75f * half);
+        axis = axis.Normalized();
+        var parallel = axis * axis.Dot(torquePerMass);
+        return (parallel / axial + (torquePerMass - parallel) / perpendicular) / (radius * radius);
+    }
+
     internal static void ClosestSpines(Vector3 centerA, Vector3 halfA, Vector3 centerB, Vector3 halfB,
         out Vector3 offsetA, out Vector3 offsetB)
     {
