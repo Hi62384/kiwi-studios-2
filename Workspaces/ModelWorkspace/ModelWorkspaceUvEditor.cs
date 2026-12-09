@@ -33,8 +33,8 @@ public partial class ModelWorkspaceOperations
         {
             workspace = (KiwiModelWorkspace)workspace,
             component_id = component.Get("id").AsString(),
-            FocusMode = FocusModeEnum.All,
-            MouseFilter = MouseFilterEnum.Stop,
+            FocusMode = Control.FocusModeEnum.All,
+            MouseFilter = Control.MouseFilterEnum.Stop,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill
         };

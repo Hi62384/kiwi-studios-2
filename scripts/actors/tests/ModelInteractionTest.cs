@@ -120,18 +120,18 @@ public partial class ModelInteractionTest : Node
         var item = Session.add("Box");
         var topology = item.mesh!;
         using var rendered = topology.render_mesh(item.surface_materials);
-        var shaped = new ArrayMesh { BlendShapeMode = Mesh.BlendShapeMode.Relative };
+        var shaped = new ArrayMesh { BlendShapeMode = Godot.Mesh.BlendShapeMode.Relative };
         shaped.AddBlendShape("Move");
         for (int surface = 0; surface < rendered.GetSurfaceCount(); surface++)
         {
             using var arrays = rendered.SurfaceGetArrays(surface);
-            var shape = new Godot.Collections.Array(); shape.Resize((int)Mesh.ArrayType.Max);
-            int count = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length;
-            shape[(int)Mesh.ArrayType.Vertex] = Enumerable.Repeat(Vector3.Right * 1.5f, count).ToArray();
-            if (arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
-                shape[(int)Mesh.ArrayType.Normal] = arrays[(int)Mesh.ArrayType.Normal];
-            if (arrays[(int)Mesh.ArrayType.Tangent].VariantType != Variant.Type.Nil)
-                shape[(int)Mesh.ArrayType.Tangent] = arrays[(int)Mesh.ArrayType.Tangent];
+            var shape = new Godot.Collections.Array(); shape.Resize((int)Godot.Mesh.ArrayType.Max);
+            int count = arrays[(int)Godot.Mesh.ArrayType.Vertex].AsVector3Array().Length;
+            shape[(int)Godot.Mesh.ArrayType.Vertex] = Enumerable.Repeat(Vector3.Right * 1.5f, count).ToArray();
+            if (arrays[(int)Godot.Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
+                shape[(int)Godot.Mesh.ArrayType.Normal] = arrays[(int)Godot.Mesh.ArrayType.Normal];
+            if (arrays[(int)Godot.Mesh.ArrayType.Tangent].VariantType != Variant.Type.Nil)
+                shape[(int)Godot.Mesh.ArrayType.Tangent] = arrays[(int)Godot.Mesh.ArrayType.Tangent];
             shaped.AddSurfaceFromArrays(rendered.SurfaceGetPrimitiveType(surface), arrays,
                 new Godot.Collections.Array<Godot.Collections.Array> { shape }, flags: rendered.SurfaceGetFormat(surface));
         }

@@ -397,14 +397,14 @@ public partial class RigAuthoringViewportTest : Node
             var groupBefore=tool.world_bones().ToArray();var groupHandles=tool.handles();
             var groupOrigin=groupHandles["origin"].AsVector3();var groupHandle=groupHandles["ends"].AsVector2Array()[0];
             var groupTarget=groupHandle+canvas.project(groupOrigin+Vector3.Right*.25f)-canvas.project(groupOrigin);
-            bool groupStarted=tool.begin_pose(0,groupHandle);
-            Check(groupStarted&&tool._native.drag_bones.Count==2,"A multi-bone gesture retains the complete selection");
-            if(groupStarted){tool.update_drag(groupTarget);tool.finish();await Settle();}
+            bool groupMoveStarted=tool.begin_pose(0,groupHandle);
+            Check(groupMoveStarted&&tool._native.drag_bones.Count==2,"A multi-bone gesture retains the complete selection");
+            if(groupMoveStarted){tool.update_drag(groupTarget);tool.finish();await Settle();}
             var groupAfter=tool.world_bones().ToArray();
-            Check(groupStarted&&groupAfter[0].Origin.DistanceTo(groupBefore[0].Origin+Vector3.Right*.25f)<.003f&&
+            Check(groupMoveStarted&&groupAfter[0].Origin.DistanceTo(groupBefore[0].Origin+Vector3.Right*.25f)<.003f&&
                 groupAfter[1].Origin.DistanceTo(groupBefore[1].Origin+Vector3.Right*.25f)<.003f&&tool._native.drag_bones.Count==0,
                 "A group move transforms both bones once and clears gesture state");
-            if(groupStarted)session.undo();editor._native.select_only(1);canvas.tool="Rotate";await Settle();
+            if(groupMoveStarted)session.undo();editor._native.select_only(1);canvas.tool="Rotate";await Settle();
             handles = tool.handles();
             var viewRing = handles["view_ring"].AsVector2Array();
             var beforeViewRotation = tool.world_bones()[1].Basis.Orthonormalized();

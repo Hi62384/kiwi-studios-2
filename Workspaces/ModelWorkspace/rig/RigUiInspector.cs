@@ -113,10 +113,10 @@ public partial class RigUiInspector : RefCounted
                 {
                     int[] sourceIndices=Enumerable.Range(0,bones.Count).Where(index=>index!=editor.selected_bone).ToArray();
                     string[] sourceNames=sourceIndices.Select(index=>$"{index}: {bones[index].AsGodotDictionary()["name"].AsString()}").ToArray();
-                    int sourceIndex=bone.GetValueOrDefault("driver_source",-1).AsInt32();
+                    int driverSourceIndex=bone.GetValueOrDefault("driver_source",-1).AsInt32();
                     if(sourceNames.Length>0)
                     {
-                        int sourcePosition=Array.IndexOf(sourceIndices,sourceIndex);
+                        int sourcePosition=Array.IndexOf(sourceIndices,driverSourceIndex);
                         string selectedSource=sourceNames[sourcePosition>=0?sourcePosition:0];
                         Choice(parent,sourceNames,selectedSource,name=>{int position=Array.IndexOf(sourceNames,name);if(position>=0)editor.set_driver_property("driver_source",sourceIndices[position]);Refresh();});
                     }

@@ -332,8 +332,8 @@ public partial class RigSceneAuthoringTest : Node
                     using(var wholeValues=ActorAnimation.sampled_values(mixedActor,0))
                     {
                         var sampled=wholeValues["bone_poses"].AsGodotDictionary()[pathToRotation[1]].AsGodotDictionary()["rotation"].AsVector3();
-                        var inspector=ActorAnimation.sampled_value(mixedActor,pathToRotation,0,Vector3.Zero).AsVector3();
-                        Check(sampled==new Vector3(4,9,12)&&inspector==sampled,
+                        var inspectorSample=ActorAnimation.sampled_value(mixedActor,pathToRotation,0,Vector3.Zero).AsVector3();
+                        Check(sampled==new Vector3(4,9,12)&&inspectorSample==sampled,
                             "A whole stable bone track overrides stale separated tracks regardless of track order");
                     }
                     mixedActor.animation_tracks.Clear();

@@ -961,14 +961,14 @@ public partial class ModelGeometryTest : Node
             item.modifiers.Clear();
             item.modifiers.Add(new Settings { ["type"] = "Mirror", ["axis"] = 0, ["plane_offset"] = -1.0,
                 ["bisect"] = false, ["enabled"] = true });
-            using var mirror = importer.source(item) as ArrayMesh;
-            bool mirrorPreserved = mirror != null && mirror.GetBlendShapeCount() == 1;
+            using var mirroredSource = importer.source(item) as ArrayMesh;
+            bool mirrorPreserved = mirroredSource != null && mirroredSource.GetBlendShapeCount() == 1;
             if (mirrorPreserved)
             {
-                using var mirrorArrays = mirror!.SurfaceGetArrays(0);
+                using var mirrorArrays = mirroredSource!.SurfaceGetArrays(0);
                 var baseVertices = mirrorArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 var indices = mirrorArrays[(int)Mesh.ArrayType.Index].AsInt32Array();
-                var target = mirror.SurfaceGetBlendShapeArrays(0)[0][(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                var target = mirroredSource.SurfaceGetBlendShapeArrays(0)[0][(int)Mesh.ArrayType.Vertex].AsVector3Array();
                 mirrorPreserved = baseVertices.Length == 6 && target.Length == 6 && indices.SequenceEqual(new[] { 0, 1, 2, 3, 5, 4 });
                 for (int vertex = 0; mirrorPreserved && vertex < 3; vertex++)
                 {
@@ -4347,13 +4347,13 @@ public partial class ModelGeometryTest : Node
         }
         using(var surfaceItem=new KiwiModelComponent())using(var importedSurface=new ArrayMesh())using(var surfaceBinding=new KiwiRigBinding())
         {
-            Check(!ModelWorkspaceModifierUi.FaceMaterialChangeNeedsRebuild(surfaceItem),"Native face material assignment remains editable");
+            Check(!ModelWorkspaceOperations.FaceMaterialChangeNeedsRebuild(surfaceItem),"Native face material assignment remains editable");
             surfaceItem.geometry_source=importedSurface;
-            Check(ModelWorkspaceModifierUi.FaceMaterialChangeNeedsRebuild(surfaceItem),"Imported source surfaces are protected from unsafe material remapping");
+            Check(ModelWorkspaceOperations.FaceMaterialChangeNeedsRebuild(surfaceItem),"Imported source surfaces are protected from unsafe material remapping");
             surfaceItem.geometry_source=null;surfaceItem.binding=surfaceBinding;
-            Check(ModelWorkspaceModifierUi.FaceMaterialChangeNeedsRebuild(surfaceItem),"Bound surfaces are protected from unsafe material remapping");
+            Check(ModelWorkspaceOperations.FaceMaterialChangeNeedsRebuild(surfaceItem),"Bound surfaces are protected from unsafe material remapping");
             surfaceItem.binding=null;surfaceItem.skin_mesh=importedSurface;
-            Check(ModelWorkspaceModifierUi.FaceMaterialChangeNeedsRebuild(surfaceItem),"Imported skin surfaces are protected from unsafe material remapping");
+            Check(ModelWorkspaceOperations.FaceMaterialChangeNeedsRebuild(surfaceItem),"Imported skin surfaces are protected from unsafe material remapping");
         }
         using var sphere = new SphereMesh();
         Vector3[] original = sphere.GetFaces();
