@@ -29,9 +29,8 @@ public partial class PowderSolverOperations
         internal void Apply(Frame frame, Batch batch, double time, float[] inverse)
         {
             int count = Math.Min(_indices.Length, Math.Min(_times.Length, _values.Length));
-            Settings? deposits = null;
-            float[]? settle = null;
-            long releases = 0;
+            // Release through the same path as grain impacts so cached phase,
+            // settling time and inverse mass cannot disagree.
             while (_next < count && _times[_next] <= time)
             {
                 int slot = _indices[_next]; Vector3 delta = _values[_next++];
@@ -43,24 +42,7 @@ public partial class PowderSolverOperations
                 frame.Velocities[index] = velocity.LimitLength(batch.Settings["max_speed"].AsSingle());
                 if ((uint)slot < (uint)batch.Sleep.Length) batch.Sleep[slot] = 0;
                 if ((uint)slot < (uint)batch.Phase.Length && batch.Phase[slot] == 1)
-                {
-                    batch.Phase[slot] = 0;
-                    deposits ??= Get(batch.State, "powder_deposits", new Settings()).AsGodotDictionary();
-                    if ((uint)slot < (uint)batch.Ids.Length) deposits.Remove(batch.Ids[slot]);
-                    settle ??= Get(batch.State, "powder_settle", Array.Empty<float>()).AsFloat32Array();
-                    if ((uint)slot < (uint)settle.Length) settle[slot] = 0;
-                    releases++;
-                    inverse[index] = batch.Moving && frame.Masses[index] > 0 ? 1 / frame.Masses[index] : 0;
-                    if (frame.Active.Length > index && frame.Active[index]) frame.Inverse[index] = inverse[index];
-                }
-            }
-            if (releases > 0)
-            {
-                batch.State["powder_phase"] = batch.Phase;
-                batch.State["powder_deposits"] = deposits!;
-                batch.State["powder_settle"] = settle!;
-                batch.State["powder_releases"] = Get(batch.State, "powder_releases", 0).AsInt64() + releases;
-                deposits!.Dispose();
+                    ReleaseDeposit(frame, index, inverse);
             }
         }
     }
@@ -175,7 +157,7 @@ public partial class PowderSolverOperations
             }
             var waveKicks = new WaveKicks[f.Batches.Length]; int waveOffset = 0; double peakWave = 0; for (int b = 0; b < f.Batches.Length; b++) { waveKicks[b] = new WaveKicks(f.Batches[b], waveOffset); waveOffset += f.Batches[b].Points.Length; peakWave = Math.Max(peakWave, waveKicks[b].Peak); }
             int substeps=1,iterations=2;double maximumRadius=.001,minimumRadius=double.PositiveInfinity,maximumH=0,maximumSpeed=0;var positions=new List<Vector3>();var velocities=new List<Vector3>();var radii=new List<float>();var masses=new List<float>();var inverse=new List<float>();var owners=new List<int>();var slots=new List<int>();for(int b=0;b<f.Batches.Length;b++){var batch=f.Batches[b];var settings=batch.Settings;batch.State["powder_supports"]=new Settings();substeps=Math.Max(substeps,settings["substeps"].AsInt32());iterations=Math.Max(iterations,settings["iterations"].AsInt32());maximumH=Math.Max(maximumH,batch.Step);var grainRadii=batch.Radii;for(int i=0;i<batch.Points.Length;i++){double radius=Math.Max(.0001,grainRadii[i]),mass=settings["density"].AsDouble()*PowderGrainContactShape.Volume(radius,batch.Aspect);batch.Masses[i]=(float)mass;positions.Add(batch.Points[i]);velocities.Add(batch.Velocities[i]);radii.Add((float)radius);masses.Add((float)mass);bool deposited=batch.Phase.Length>0&&batch.Phase[i]==1;inverse.Add(batch.Moving&&!deposited?(float)(1/Math.Max(1e-9,mass)):0);owners.Add(b);slots.Add(i);maximumRadius=Math.Max(maximumRadius,radius*batch.Aspect);minimumRadius=Math.Min(minimumRadius,radius);maximumSpeed=Math.Max(maximumSpeed,batch.Velocities[i].Length());}}f.Positions=positions.ToArray();f.Velocities=velocities.ToArray();f.Radii=radii.ToArray();f.Masses=masses.ToArray();f.Inverse=inverse.ToArray();f.Owners=owners.ToArray();f.Slots=slots.ToArray();if(f.Positions.Length==0)return;maximumSpeed+=peakWave;double neededSteps=(maximumSpeed+20*maximumH)*maximumH/Math.Max(.001,minimumRadius*.6);int adaptiveSteps=!double.IsFinite(neededSteps)||neededSteps>=16?16:Math.Max(1,(int)Math.Ceiling(neededSteps));substeps=Math.Clamp(Math.Max(substeps,adaptiveSteps),1,16);var boundaries=new GArray?[f.Positions.Length];f.Contacts=new int[f.Positions.Length];
-            var authoredInverse = (float[])f.Inverse.Clone();
+            var authoredInverse = f.AuthoredInverse = (float[])f.Inverse.Clone();
             f.Active = new bool[f.Positions.Length];
             f.ActiveFraction = new float[f.Positions.Length];
             for(int substep=0;substep<substeps;substep++)

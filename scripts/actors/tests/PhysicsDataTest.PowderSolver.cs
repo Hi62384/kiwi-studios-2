@@ -297,6 +297,30 @@ public partial class PhysicsDataTest
         GrainState(impact)["velocities"] = new[] { Vector3.Right, Vector3.Left };
         Advance(1, empty, impact);
         Check(GrainVelocities(impact)[0].X < -0.2 && GrainVelocities(impact)[1].X > 0.2, "Grain impact preserves pre-projection speed for rebound");
+        // A deposited grain may be dislodged by another grain, not only by
+        // rigid bodies or wind. Its stable identity and mass must survive.
+        foreach (bool canMove in new[] { true, false })
+        {
+            using var coating = Batch(new[] { Vector3.Zero }, new Settings
+            {
+                ["powder_deposition"] = true, ["powder_displacement"] = canMove,
+                ["powder_displacement_resistance"] = .05
+            });
+            using var striker = Batch(new[] { Vector3.Right * .103f });
+            coating["gravity"] = striker["gravity"] = Vector3.Zero;
+            using var coatingState = GrainState(coating);
+            int id = coatingState["powder_ids"].AsInt32Array()[0];
+            coatingState["powder_phase"] = new byte[] { 1 };
+            coatingState["powder_deposits"] = new Settings { [id] = new Settings { ["actor"] = "floor" } };
+            GrainState(striker)["velocities"] = new[] { Vector3.Left * 2 };
+            float mass = coatingState["powder_masses"].AsFloat32Array()[0];
+            Advance(1, empty, coating, striker);
+            Check(coatingState["powder_ids"].AsInt32Array()[0] == id &&
+                Math.Abs(coatingState["powder_masses"].AsFloat32Array()[0] - mass) < 1e-6 &&
+                coatingState["powder_phase"].AsByteArray()[0] == (canMove ? 0 : 1) &&
+                coatingState["powder_deposits"].AsGodotDictionary().Count == (canMove ? 0 : 1),
+                $"Grain impacts respect deposit displacement and preserve grain mass/identity ({canMove})");
+        }
         using var first = Batch(new[] { Vector3.Zero });
         using var other = Batch(new[] { Vector3.Right * 0.05f });
         first["gravity"] = other["gravity"] = Vector3.Zero;
