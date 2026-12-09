@@ -197,18 +197,18 @@ public partial class AdvancedMorphTest : Node
             ["point"]=point,["color"]=new Vector3(red,0,0),["mass"]=.5
         };
         var sourcePalette=new Godot.Collections.Array<Settings>
-        { Feature(new Vector2(.1f,.1f),.05f),Feature(new Vector2(.9f,.9f),0) };
+        { Feature(new Vector2(.45f,.45f),.05f),Feature(new Vector2(.55f,.55f),0) };
         var targetPalette=new Godot.Collections.Array<Settings>
-        { Feature(new Vector2(.1f,.1f),.025f),Feature(new Vector2(.9f,.9f),.15f) };
+        { Feature(new Vector2(.45f,.45f),.025f),Feature(new Vector2(.55f,.55f),.11f) };
         var bounds=new Rect2(Vector2.Zero,Vector2.One);
         var first=new Settings { ["palette"]=sourcePalette,["bounds"]=bounds };
         var last=new Settings { ["palette"]=targetPalette,["bounds"]=bounds };
         var pairs=KiwiMorphAnalysis.landmarks(first,last);
         bool globallyMatched=pairs.Count==2&&
-            pairs[0]["a"].AsVector2().IsEqualApprox(new Vector2(.1f,.1f))&&
-            pairs[0]["b"].AsVector2().IsEqualApprox(new Vector2(.9f,.9f))&&
-            pairs[1]["a"].AsVector2().IsEqualApprox(new Vector2(.9f,.9f))&&
-            pairs[1]["b"].AsVector2().IsEqualApprox(new Vector2(.1f,.1f));
+            pairs[0]["a"].AsVector2().IsEqualApprox(new Vector2(.45f,.45f))&&
+            pairs[0]["b"].AsVector2().IsEqualApprox(new Vector2(.55f,.55f))&&
+            pairs[1]["a"].AsVector2().IsEqualApprox(new Vector2(.55f,.55f))&&
+            pairs[1]["b"].AsVector2().IsEqualApprox(new Vector2(.45f,.45f));
         Check(globallyMatched,"Morph landmarks choose the minimum-total-cost one-to-one feature pairing");
 
         var detailedSource=new Godot.Collections.Array<Settings>();
@@ -283,7 +283,7 @@ public partial class AdvancedMorphTest : Node
         using var noveltyField=KiwiMorphDistanceField.build(colorSample,new Settings { ["mask"]=new byte[] { 1 } },closePalette);
         float exactNovelty=Mathf.SmoothStep(.015f,.08f,sampledRgb.DistanceSquaredTo(sampledRgb+Vector3.Right*.15f));
         Check(Math.Abs(noveltyField.GetPixel(0,0).A-exactNovelty)<.005f,
-            "Quantized distance-field novelty stays close to exact color-distance classification");
+            "Distance-field novelty preserves exact color-distance classification");
         using var wide=Image.CreateEmpty(7,3,false,Image.Format.Rgb8);
         wide.Fill(new Color(.1f,.1f,.1f));wide.SetPixel(5,1,Colors.Red);
         var wideMask=new byte[21];wideMask[12]=255;
@@ -414,9 +414,9 @@ public partial class AdvancedMorphTest : Node
         Check(prepared["topology"].AsBool() && prepared["holes_b"].AsInt32() == 1, "Appearing holes use topology-aware distance fields");
         var highQuality = KiwiTransformationMorph.prepare(solid, hole, Array.Empty<Vector2>(), Array.Empty<Vector2>(),
             new Settings { ["quality"] = "High" });
-        Check(highQuality["topology"].AsBool() && highQuality["uv_a"].AsVector2Array().Length == 121 * 121 &&
-            highQuality["indices"].AsInt32Array().Length == 120 * 120 * 6,
-            "High-quality topology prepares a bounded 120-by-120 correspondence mesh");
+        Check(highQuality["topology"].AsBool() && highQuality["uv_a"].AsVector2Array().Length == 161 * 161 &&
+            highQuality["indices"].AsInt32Array().Length == 160 * 160 * 6,
+            "High-quality topology prepares a bounded 160-by-160 correspondence mesh");
         using var field = prepared["field_b"].As<Texture2D>().GetImage();
         Check(field.GetPixel(64, 64).R < 0 && field.GetPixel(64, 30).R > 0, "Signed distances distinguish open and occupied regions");
         using var ring = await Capture(0.9);

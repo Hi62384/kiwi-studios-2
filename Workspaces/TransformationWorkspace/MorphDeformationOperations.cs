@@ -190,6 +190,74 @@ public partial class MorphDeformationOperations : RefCounted
         }
         return new Settings {["valid"]=true,["distortion"]=distortion/Math.Max(1,indices.Length/3)};
     }
+    // Once a safe base cage exists, refine it locally rather than discarding
+    // every interior feature when the full automatic landmark set conflicts.
+    // Each insertion subdivides one triangle and validates its interpolation.
+    private Settings RefineFeatures(Settings mesh,Godot.Collections.Array<Settings> landmarks,float strength,float separation)
+    {
+        var accepted=new GArray();
+        mesh["landmarks"]=accepted;
+        if(strength<=0||landmarks.Count==0)return mesh;
+        var source=new List<Vector2>(mesh["uv_a"].AsVector2Array());
+        var target=new List<Vector2>(mesh["uv_b"].AsVector2Array());
+        var indices=new List<int>(mesh["indices"].AsInt32Array());
+        var localA=new Vector2[4];var localB=new Vector2[4];
+        int[] localIndices={0,1,3,1,2,3,2,0,3};
+        foreach(var feature in landmarks)
+        {
+            if(accepted.Count>=24)break;
+            var point=feature["a"].AsVector2();var desired=feature["b"].AsVector2();
+            if(!Unit(point)||!Unit(desired)||source.Exists(p=>p.DistanceSquaredTo(point)<separation*separation))continue;
+            int triangle=-1;Vector3 weights=Vector3.Zero;
+            for(int j=0;j<indices.Count;j+=3)
+            {
+                var p=source[indices[j]];var q=source[indices[j+1]];var r=source[indices[j+2]];
+                double d=(double)(q.X-p.X)*(r.Y-p.Y)-(double)(q.Y-p.Y)*(r.X-p.X);
+                if(Math.Abs(d)<1e-15)continue;
+                double v=((double)(point.X-p.X)*(r.Y-p.Y)-(double)(point.Y-p.Y)*(r.X-p.X))/d;
+                double w=((double)(q.X-p.X)*(point.Y-p.Y)-(double)(q.Y-p.Y)*(point.X-p.X))/d;
+                double u=1-v-w;
+                if(Math.Min(u,Math.Min(v,w))<=.001)continue;
+                triangle=j;weights=new Vector3((float)u,(float)v,(float)w);break;
+            }
+            if(triangle<0)continue;
+            int a=indices[triangle],b=indices[triangle+1],c=indices[triangle+2];
+            var baseline=target[a]*weights.X+target[b]*weights.Y+target[c]*weights.Z;
+            localA[0]=source[a];localA[1]=source[b];localA[2]=source[c];localA[3]=point;
+            localB[0]=target[a];localB[1]=target[b];localB[2]=target[c];
+            bool Valid(float amount)
+            {
+                localB[3]=baseline.Lerp(desired,amount);
+                using var check=validate(localA,localB,localIndices);
+                return check["valid"].AsBool();
+            }
+            float influence=strength;
+            if(!Valid(influence))
+            {
+                float low=0,high=influence;
+                if(!Valid(0))continue;
+                for(int i=0;i<8;i++){float middle=(low+high)*.5f;if(Valid(middle))low=middle;else high=middle;}
+                influence=low;
+            }
+            if(influence<.01f)continue;
+            var mapped=baseline.Lerp(desired,influence);
+            if(!Unit(mapped)||target.Exists(p=>p.DistanceSquaredTo(mapped)<separation*separation))continue;
+            int added=source.Count;source.Add(point);target.Add(mapped);
+            indices[triangle]=a;indices[triangle+1]=b;indices[triangle+2]=added;
+            indices.Add(b);indices.Add(c);indices.Add(added);
+            indices.Add(c);indices.Add(a);indices.Add(added);
+            accepted.Add(new Settings {["a"]=point,["b"]=mapped,["color"]=feature["color"],["influence"]=influence});
+        }
+        if(accepted.Count>0)
+        {
+            var a=source.ToArray();var b=target.ToArray();var triangles=indices.ToArray();
+            using var quality=validate(a,b,triangles);
+            if(quality["valid"].AsBool())
+            {mesh["uv_a"]=a;mesh["uv_b"]=b;mesh["indices"]=triangles;mesh["distortion"]=quality["distortion"];}
+            else accepted.Clear();
+        }
+        return mesh;
+    }
     public Settings prepare(Settings first,Settings last,Vector2[] pinsA,Vector2[] pinsB,Settings settings)
     {
         if(pinsA.Length!=pinsB.Length||pinsA.Length>MaximumCorrectionPairs||Array.Exists(pinsA,p=>!Unit(p))||Array.Exists(pinsB,p=>!Unit(p)))
@@ -285,7 +353,7 @@ public partial class MorphDeformationOperations : RefCounted
                 if(attempt==0)foreach(var feature in landmarks){var point=feature["a"].AsVector2();var normalized=(point-boundsA.Position)/boundsA.Size.Max(Vector2.One*1e-12f);var basis=boundsB.Position+normalized*boundsB.Size;AddPair(source,target,point,basis.Lerp(feature["b"].AsVector2(),strength));}
                 foreach(var point in new[]{Vector2.Zero,Vector2.Right,Vector2.One,Vector2.Down})AddPair(source,target,point,point);
                 var result=triangulate(source.ToArray(),target.ToArray());
-                if(result.Count>0){result["method"]=pinsA.Length>0?"Guided mesh":"Contour + feature mesh";result["landmarks"]=attempt==0?Variant.From(landmarks):Variant.From(new GArray());result["contour_a"]=sampledA;result["contour_b"]=sampledB;return result;}
+                if(result.Count>0){result["method"]=pinsA.Length>0?"Guided mesh":"Contour + feature mesh";if(attempt==0)result["landmarks"]=Variant.From(landmarks);else RefineFeatures(result,landmarks,strength,separation);result["contour_a"]=sampledA;result["contour_b"]=sampledB;return result;}
             }
         }
         return new Settings {["valid"]=false,["reason"]="Correspondence would invert, collapse, or severely distort triangles; using stable implicit topology."};

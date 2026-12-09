@@ -369,8 +369,69 @@ public partial class MorphAnalysisOperations : RefCounted
             score+=count*.002*(1-cosine);
             if(double.IsFinite(score)&&score<best){best=score;phase=shift;reversed=candidateReversed;}
         }
-        var paired=new Vector2[count];for(int i=0;i<count;i++)paired[i]=target[reversed?(phase-i+count)%count:(i+phase)%count];
-        return new Settings {["a"]=source,["b"]=paired,["cost"]=best/count,["phase"]=phase,["reversed"]=reversed};
+        // Integer shifts can only align vertices whose start offsets happen
+        // to be multiples of the resampling step. Refine the best cyclic
+        // candidate against the original closed contour at fractional phase.
+        // Scratch storage is reused for every trial.
+        var path=alignment=="Bounds"?contourB.Select(point=>(point-lastBounds.Position)/lastBounds.Size).ToArray():contourB;
+        var cumulative=new double[path.Length+1];
+        for(int i=0;i<path.Length;i++)cumulative[i+1]=cumulative[i]+path[i].DistanceTo(path[(i+1)%path.Length]);
+        double perimeter=cumulative[^1];
+        var trial=new Vector2[count];var pairedNormalized=new Vector2[count];
+        void Sample(double offset)
+        {
+            for(int i=0;i<count;i++)
+            {
+                double distance=(offset+(reversed?-i:i))/count;
+                distance=(distance-Math.Floor(distance))*perimeter;
+                int edge=Array.BinarySearch(cumulative,distance);
+                if(edge<0)edge=~edge-1;
+                edge=Math.Clamp(edge,0,path.Length-1);
+                while(edge+1<path.Length&&cumulative[edge+1]<=distance)edge++;
+                double length=cumulative[edge+1]-cumulative[edge];
+                trial[i]=path[edge].Lerp(path[(edge+1)%path.Length],length>0?(float)Math.Clamp((distance-cumulative[edge])/length,0,1):0);
+            }
+        }
+        double Evaluate(double offset)
+        {
+            Sample(offset);
+            Vector2 center=Vector2.Zero;foreach(var p in trial)center+=p/count;
+            double dot=0,cross=0,energy=0;
+            for(int i=0;i<count;i++)
+            {
+                var p=a[i]-centerA;var q=trial[i]-center;
+                dot+=q.Dot(p);cross+=(double)q.X*p.Y-(double)q.Y*p.X;energy+=q.LengthSquared();
+            }
+            double angle=Math.Atan2(cross,dot),cos=Math.Cos(angle),sin=Math.Sin(angle);
+            double scale=energy>1e-12?Math.Sqrt(dot*dot+cross*cross)/energy:1;
+            if(!double.IsFinite(scale)||scale<1e-8)scale=1;
+            double score=0;
+            for(int i=0;i<count;i++)
+            {
+                var q=trial[i]-center;
+                var fitted=new Vector2((float)((q.X*cos-q.Y*sin)*scale+centerA.X),(float)((q.X*sin+q.Y*cos)*scale+centerA.Y));
+                var curve=(trial[(i+count-2)%count]-trial[i]).Normalized().Dot((trial[(i+2)%count]-trial[i]).Normalized());
+                score+=a[i].DistanceSquaredTo(fitted)+.06*Math.Abs(curvatureA[i]-curve);
+            }
+            return score;
+        }
+        double refinedPhase=phase,refinedCost=Evaluate(phase);
+        Array.Copy(trial,pairedNormalized,count);
+        // The coarse search establishes the winding and nearby minimum;
+        // bounded ternary refinement only optimizes sub-sample alignment.
+        double left=phase-1,right=phase+1;
+        for(int iteration=0;iteration<24;iteration++)
+        {
+            double x=left+(right-left)/3,y=right-(right-left)/3;
+            double sx=Evaluate(x);
+            if(sx<refinedCost){refinedCost=sx;refinedPhase=x;Array.Copy(trial,pairedNormalized,count);}
+            double sy=Evaluate(y);
+            if(sy<refinedCost){refinedCost=sy;refinedPhase=y;Array.Copy(trial,pairedNormalized,count);}
+            if(sx<sy)right=y;else left=x;
+        }
+        var paired=new Vector2[count];
+        for(int i=0;i<count;i++)paired[i]=alignment=="Bounds"?lastBounds.Position+pairedNormalized[i]*lastBounds.Size:pairedNormalized[i];
+        return new Settings {["a"]=source,["b"]=paired,["cost"]=refinedCost/count,["phase"]=phase,["phase_fraction"]=refinedPhase,["reversed"]=reversed};
     }
     internal static int[] MinimumCostAssignment(double[,] costs)
     {
@@ -504,6 +565,7 @@ public partial class MorphAnalysisOperations : RefCounted
         for(int i=0;i<sourceCount;i++)
         {
             var a=source[i].AsGodotDictionary();var aPoint=a["point"].AsVector2();var aColor=a["color"].AsVector3();double aMass=a["mass"].AsDouble();
+            for(int dummy=0;dummy<sourceCount;dummy++)costs[i,targetCount+dummy]=Unmatched;
             if(!aPoint.IsFinite()||!aColor.IsFinite()||!double.IsFinite(aMass)||aMass<=0)continue;
             localA[i]=(aPoint-spaceA.Center)/spaceA.Scale;
             Vector3 perceptualColor=ToOklab(aColor);
@@ -525,7 +587,6 @@ public partial class MorphAnalysisOperations : RefCounted
                 if(!double.IsFinite(cost))continue;
                 costs[i,j]=cost;admissible[i,j]=true;
             }
-            for(int dummy=0;dummy<sourceCount;dummy++)costs[i,targetCount+dummy]=Unmatched;
         }
         for(int i=0;i<sourceCount;i++)for(int j=0;j<targetCount;j++)if(!admissible[i,j])costs[i,j]=Invalid;
         // Keep the original feature costs so each spatial-refinement pass is
