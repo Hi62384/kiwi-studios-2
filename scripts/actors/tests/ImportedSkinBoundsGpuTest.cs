@@ -41,6 +41,7 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
             // This test must use an actual renderer: the dummy headless
             // renderer can return stale vertex bytes after a region update.
             using(var projection=new ModelImportedSkinProjectionCache())
+            using(var picking=new ModelViewportPicking())
             using(var draft=new ModelRetopologyDraftResources())
             {
                 draft.Watch(mesh);draft.Watch(mesh);draft.Watch(skin);
@@ -48,6 +49,8 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
                 ulong originalId=originalTree.GetInstanceId();
                 if(projection.Get(visual)?.GetInstanceId()!=originalId)
                     throw new InvalidOperationException("Unchanged imported skin picking BVH was not reused.");
+                var rawTree=picking.TriangleMeshFor(mesh,null,out _)??throw new InvalidOperationException("Raw mesh picking BVH unavailable.");
+                ulong rawId=rawTree.GetInstanceId();
                 var previousBounds=originalTree.GetMeta("kiwi_deformed_bounds").AsAabb();
                 // Change only the first vertex's X coordinate without
                 // replacing the mesh or touching the model session.
@@ -58,6 +61,10 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
                 if(!draft.Dirty||updatedTree.GetInstanceId()==originalId||
                    updatedTree.GetMeta("kiwi_deformed_bounds").AsAabb().End.X<previousBounds.End.X+2f)
                     throw new InvalidOperationException("In-place imported vertex edit failed to invalidate the picking BVH and retopology draft.");
+                var newRawTree=picking.TriangleMeshFor(mesh,null,out _);
+                if(newRawTree==null||newRawTree.GetInstanceId()==rawId)
+                    throw new InvalidOperationException("In-place vertex edit did not invalidate the ordinary picking BVH.");
+                picking.clear_triangle_cache();
                 ulong updatedId=updatedTree.GetInstanceId();
                 draft.Clear();draft.Watch(skin);
                 var bind=skin.GetBindPose(1);

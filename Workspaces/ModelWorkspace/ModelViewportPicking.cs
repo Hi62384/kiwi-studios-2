@@ -7,14 +7,17 @@ using Settings = Godot.Collections.Dictionary;
 public partial class ModelViewportPicking : RefCounted
 {
     private const int TriangleCacheCapacity = 8;
-    private sealed class TriangleCacheEntry
+    private sealed class TriangleCacheEntry : IDisposable
     {
         public Mesh Source;
         public TriangleMesh Triangles;
         public long Used;
         public float[] ShapeWeights;
+        private readonly ModelRetopologyDraftResources _changes = new();
+        public bool Dirty => _changes.Dirty;
         public TriangleCacheEntry(Mesh source, TriangleMesh triangles, long used, float[] shapeWeights)
-        { Source = source; Triangles = triangles; Used = used; ShapeWeights = shapeWeights; }
+        { Source = source; Triangles = triangles; Used = used; ShapeWeights = shapeWeights; _changes.Watch(source); }
+        public void Dispose() { _changes.Dispose(); Triangles.Dispose(); }
     }
     private readonly Dictionary<ulong, TriangleCacheEntry> _triangleCache = new();
     private readonly HashSet<ulong> _liveMeshIds = new();
@@ -24,6 +27,7 @@ public partial class ModelViewportPicking : RefCounted
     private readonly ModelImportedSkinProjectionCache _importedSkinProjection = new();
     internal TriangleMesh? ImportedSkinTriangles(MeshInstance3D visual) => _importedSkinProjection.Get(visual);
     private KiwiModelMesh? _shapeDisplay;
+    private readonly ModelRetopologyDraftResources _shapeChanges = new();
     private ulong _shapeComponentId, _shapeMeshId, _shapeSourceId;
     private float[] _shapeWeights = Array.Empty<float>();
     private Vector3[] _shapeOffsets = Array.Empty<Vector3>();
@@ -161,7 +165,7 @@ public partial class ModelViewportPicking : RefCounted
             item.HasMeta("imported_morph_transform_preview");
         using var hashData = new Godot.Collections.Array { mesh.vertices, mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors };
         long actualHash = GD.Hash(hashData);
-        bool same = _shapeDisplay != null && _shapeComponentId == item.GetInstanceId() &&
+        bool same = !_shapeChanges.Dirty && _shapeDisplay != null && _shapeComponentId == item.GetInstanceId() &&
             _shapeMeshId == mesh.GetInstanceId() && _shapeSourceId == source.GetInstanceId() &&
             _shapeWeights.AsSpan().SequenceEqual(weights) && _shapeOffsets.Length == mesh.vertices.Length;
         if (!dragging && item.geometry_source_hash != actualHash) return null;
@@ -174,6 +178,8 @@ public partial class ModelViewportPicking : RefCounted
                 !ModelViewportInput.ProjectionBlendOffsets(source, mesh.vertices,
                     Enumerable.Range(0, mesh.vertices.Length), weights, out var offsets)) return null;
             using var operations = new ModelMeshOperations();
+            _shapeChanges.Clear();
+            _shapeChanges.Watch(source);
             _shapeDisplay?.Dispose();
             _shapeDisplay = (KiwiModelMesh)operations.copy_mesh(mesh);
             _shapeDisplay.SetMeta("kiwi_shape_display", true);
@@ -226,6 +232,7 @@ public partial class ModelViewportPicking : RefCounted
     internal void clear_shape_display()
     {
         _skinDisplay.Clear();
+        _shapeChanges.Clear();
         _shapeDisplay?.Dispose(); _shapeDisplay = null;
         _shapeComponentId = _shapeMeshId = _shapeSourceId = 0;
         _shapeWeights = Array.Empty<float>(); _shapeOffsets = Array.Empty<Vector3>();
@@ -235,7 +242,7 @@ public partial class ModelViewportPicking : RefCounted
 
     public void clear_triangle_cache()
     {
-        foreach (var entry in _triangleCache.Values) entry.Triangles.Dispose();
+        foreach (var entry in _triangleCache.Values) entry.Dispose();
         _triangleCache.Clear();
         _importedSkinProjection.Dispose();
     }
@@ -252,7 +259,7 @@ public partial class ModelViewportPicking : RefCounted
         foreach (var pair in _triangleCache)
             if (!_liveMeshIds.Contains(pair.Key)) _staleMeshIds.Add(pair.Key);
         foreach (ulong id in _staleMeshIds)
-            if (_triangleCache.Remove(id, out var entry)) entry.Triangles.Dispose();
+            if (_triangleCache.Remove(id, out var entry)) entry.Dispose();
     }
 
     internal static TriangleMesh? BuildShapeTriangles(ArrayMesh mesh, float[] weights)
@@ -311,7 +318,7 @@ public partial class ModelViewportPicking : RefCounted
         return weights.Any(value => value != 0) ? BuildShapeTriangles(array, weights) : mesh.GenerateTriangleMesh();
     }
 
-    private TriangleMesh? TriangleMeshFor(Mesh mesh, MeshInstance3D? visual, out bool shaped)
+    internal TriangleMesh? TriangleMeshFor(Mesh mesh, MeshInstance3D? visual, out bool shaped)
     {
         float[] weights = Array.Empty<float>();
         if (visual != null && mesh is ArrayMesh shapedMesh && shapedMesh.GetBlendShapeCount() > 0)
@@ -322,14 +329,20 @@ public partial class ModelViewportPicking : RefCounted
         shaped = weights.Any(value => value != 0);
         if (!shaped) weights = Array.Empty<float>();
         ulong id = mesh.GetInstanceId();
-        if (_triangleCache.TryGetValue(id, out var cached) && cached.Source == mesh &&
+        if (_triangleCache.TryGetValue(id, out var cached) && cached.Source == mesh && !cached.Dirty &&
             cached.ShapeWeights.AsSpan().SequenceEqual(weights) && GodotObject.IsInstanceValid(cached.Triangles))
         {
             cached.Used = ++_triangleClock;
             return cached.Triangles;
         }
-        if (_triangleCache.Remove(id, out cached)) cached.Triangles.Dispose();
-        var triangles = shaped && mesh is ArrayMesh array ? BuildShapeTriangles(array, weights) : mesh.GenerateTriangleMesh();
+        if (_triangleCache.Remove(id, out cached)) cached.Dispose();
+        // Dynamic array meshes may retain an engine-generated triangle cache after
+        // a vertex-region update. Read fresh surface arrays for these meshes.
+        bool dynamic = mesh is ArrayMesh dynamicArray && Enumerable.Range(0,dynamicArray.GetSurfaceCount())
+            .Any(surface => (dynamicArray.SurfaceGetFormat(surface) & Mesh.ArrayFormat.FlagUseDynamicUpdate) != 0);
+        var triangles = mesh is ArrayMesh array && (shaped || dynamic)
+            ? BuildShapeTriangles(array, shaped ? weights : new float[array.GetBlendShapeCount()])
+            : mesh.GenerateTriangleMesh();
         if (triangles == null) return null;
         if (_triangleCache.Count >= TriangleCacheCapacity)
         {
@@ -337,7 +350,7 @@ public partial class ModelViewportPicking : RefCounted
             long leastUsed = long.MaxValue;
             foreach (var pair in _triangleCache)
                 if (pair.Value.Used < leastUsed) { oldest = pair.Key; leastUsed = pair.Value.Used; }
-            if (_triangleCache.Remove(oldest, out var evicted)) evicted.Triangles.Dispose();
+            if (_triangleCache.Remove(oldest, out var evicted)) evicted.Dispose();
         }
         _triangleCache[id] = new TriangleCacheEntry(mesh, triangles, ++_triangleClock, weights);
         return triangles;

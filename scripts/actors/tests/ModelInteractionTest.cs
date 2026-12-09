@@ -775,6 +775,13 @@ public partial class ModelInteractionTest : Node
     {
         var geometry = Canvas.geometry();
         int history = Session._undo.Count;
+        bool initialGroup=Session.primary()!.is_group;
+        Session.begin();Session.primary()!.is_group=!initialGroup;Session.commit("Group flag change");
+        Check(Session._undo.Count==history+1,"Group-only edits are recorded in undo history");
+        Session.undo();Check(Session.primary()!.is_group==initialGroup,"Undo restores the group flag");
+        Session.redo();Check(Session.primary()!.is_group!=initialGroup,"Redo restores the changed group flag");
+        Session.undo();
+        geometry=Canvas.geometry();
         Session.begin();
         Session.primary()!.title = "Unrelated pending edit";
         int originalCount = Session.document.components.Count;

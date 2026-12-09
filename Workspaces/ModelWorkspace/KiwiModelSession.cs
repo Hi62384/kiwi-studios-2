@@ -43,17 +43,25 @@ public partial class KiwiModelSession : RefCounted
     public long _history_entry_cost(Settings entry)
     {
         long cost = 0;
+        // Imported render meshes are shared between snapshots until an edit replaces
+        // them. Charge only resources unique to either side, without GPU readback.
+        var beforeMeshes=new System.Collections.Generic.Dictionary<ulong,ArrayMesh>();
+        var afterMeshes=new System.Collections.Generic.Dictionary<ulong,ArrayMesh>();
         void CountDocument(string side)
         {
             var document=entry[side].AsGodotDictionary()["document"].As<KiwiModelDocument>();
             foreach(var component in document.components)
             {
+                var retained=side=="before"?beforeMeshes:afterMeshes;
+                void Track(Mesh? candidate)
+                { if(candidate is ArrayMesh array)retained.TryAdd(array.GetInstanceId(),array); }
+                Track(component.geometry_source);Track(component.skin_mesh);Track(component.binding?.source_mesh);
                 var mesh=component.mesh;
                 // Units approximate one Vector3 (12 bytes). Both snapshots own
                 // their mesh arrays; face corners and UVs can outnumber vertices.
                 if(mesh!=null)
                 {
-                    cost+=mesh.vertices.Length+(mesh.hard_edges.Length+2L)/3L+
+                    cost+=mesh.vertices.Length+(mesh.materials.Length+2L)/3L+(mesh.hard_edges.Length+2L)/3L+
                         (mesh.uv_pins.Length+11L)/12L+(mesh.uv_seams.Length+2L)/3L;
                     foreach(var face in mesh.faces)cost+=(face.Length+2L)/3L;
                     foreach(var uv in mesh.uv)cost+=(uv.Length*2L+2L)/3L;
@@ -69,6 +77,23 @@ public partial class KiwiModelSession : RefCounted
             }
         }
         CountDocument("before");CountDocument("after");
+        void Charge(System.Collections.Generic.Dictionary<ulong,ArrayMesh> own,System.Collections.Generic.Dictionary<ulong,ArrayMesh> other)
+        {
+            foreach(var pair in own)
+            {
+                if(other.ContainsKey(pair.Key))continue;
+                var array=pair.Value;
+                for(int surface=0;surface<array.GetSurfaceCount();surface++)
+                {
+                    // Conservative estimate for vertex channels, skin data, morph
+                    // targets and index data; measured in 12-byte history units.
+                    long bytes=(long)array.SurfaceGetArrayLen(surface)*(96L+36L*array.GetBlendShapeCount())+
+                        4L*array.SurfaceGetArrayIndexLen(surface);
+                    cost+=(bytes+11L)/12L;
+                }
+            }
+        }
+        Charge(beforeMeshes,afterMeshes);Charge(afterMeshes,beforeMeshes);
         return cost;
     }
 
