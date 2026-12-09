@@ -76,8 +76,9 @@ Extra turns adds full rotations; the normal rotation path is shortest-angle.
 Curve opens Kiwi's editable timing curve, with Linear, Smooth, Ease in, Ease out
 and reset tangents. Auto defaults to smooth timing; explicit Linear overrides it.
 Match points opens both drawings: click a feature on the left, then its partner
-on the right; drag numbered points or right-click to remove pairs. Unpair keeps
-the source point ready for a new partner. Reset automatic clears corrections;
+on the right; drag numbered points or right-click to remove pairs. Unpair
+mutes the selected pair without discarding either editable marker. Move either
+marker, then Pair to reactivate it; overlapping active pairs are rejected. Reset automatic clears corrections;
 all these actions support undo. Overlays can be hidden for clean comparison.
 Correction anchors must stay at least 0.0005 canvas-normalized units apart on
 each drawing. The same spacing rule is used by morph preparation and document

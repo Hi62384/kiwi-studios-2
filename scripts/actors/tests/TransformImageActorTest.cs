@@ -419,7 +419,7 @@ public partial class TransformImageActorTest : Node
             await Settle();
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var snapshot = root.GetTexture().GetImage();
-            Check(snapshot.SavePng("res://.godot/verification/transform_image_actor_full_application.png") == Error.Ok, "Full application morph preview renders");
+            Check(TransformationTestScreenshots.Save(snapshot,"transform_image_actor_full_application.png") == Error.Ok, "Full application morph preview renders");
         }
         catch (Exception error)
         {

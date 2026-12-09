@@ -58,13 +58,13 @@ jobs:
         run: |
           set +e
           set -uo pipefail
-          mkdir -p verification
+          mkdir -p verification .godot/verification
           failed=0
           for suite in advanced_morph transformation_document transformation_render morph_transfer morph_editor transformation_workspace transformation_interaction transformation_tabs transform_image_actor; do
             echo "::group::$suite"
             timeout 240s xvfb-run -a -s '-screen 0 1280x1024x24' "$GODOT_BIN" --path . --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy "res://scripts/actors/tests/${suite}_test.tscn" 2>&1 | tee "verification/$suite.log"
             status=${PIPESTATUS[0]}
-            if [ "$status" -ne 0 ] || grep -Eq '(^FAIL |failures=[1-9][0-9]*)' "verification/$suite.log"; then
+            if [ "$status" -ne 0 ] || grep -Eq '(^FAIL |failures=[1-9][0-9]*|System\.ObjectDisposedException)' "verification/$suite.log"; then
               failed=1
               echo "::error::$suite failed (exit $status)"
             fi
@@ -76,6 +76,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: transformation-2d-verification
-          path: verification/
+          path: |
+            verification/
+            .godot/verification/*.png
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

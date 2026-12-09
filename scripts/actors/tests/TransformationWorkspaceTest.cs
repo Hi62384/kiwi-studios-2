@@ -211,7 +211,7 @@ public partial class TransformationWorkspaceTest : Node
             "Reopening retains drawings and animation");
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         using var screenshot = GetTree().Root.GetTexture().GetImage();
-        if (screenshot.SavePng("res://.godot/verification/transformation_workspace.png") != Error.Ok)
+        if (TransformationTestScreenshots.Save(screenshot,"transformation_workspace.png") != Error.Ok)
             throw new InvalidOperationException("Could not save the workspace screenshot.");
         var malformed = KiwiTransformationImage2D.blank(new Vector2I(80, 60));
         malformed.workspace_state = new Settings

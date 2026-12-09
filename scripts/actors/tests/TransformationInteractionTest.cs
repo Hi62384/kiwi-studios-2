@@ -588,7 +588,10 @@ public partial class TransformationInteractionTest : Node
         using(var insert=new InputEventMouseButton {ButtonIndex=MouseButton.Left,Pressed=true,ShiftPressed=true,Position=midpoint})canvas._input_canvas(insert);
         Check(inserted==1&&Screen(insertedUv).DistanceTo(midpoint)<.01f,
             "Reveal-path insertion follows the displayed segment under perspective and a transformed parent");
+        // Finish deferred drawing before the using-owned document is disposed.
+        canvas.document=null;
         canvas.QueueFree();
+        await Settle();
     }
 
     private async Task ShapesAndPivots()
@@ -646,6 +649,16 @@ public partial class TransformationInteractionTest : Node
 
     private async Task PixelSelection()
     {
+        // The previous perspective fixture deliberately ends with two layers.
+        // Use independent visible artwork so this test actually exercises an
+        // extraction, rather than mistaking that preexisting layer for a cut.
+        _workspace.open_source(KiwiTransformationImage2D.blank(new Vector2I(320,240)));
+        await Settle();
+        Canvas.fit();
+        Canvas.color=Colors.Red;
+        _workspace.shape_kind="rectangle";
+        _workspace._shape_created("shape",new Rect2(100,80,100,100),Array.Empty<Vector2>());
+        await Settle();
         await Tool("pixel_select");
         var selector = _workspace.tool_context.GetChildren().OfType<OptionButton>().First();
         selector.EmitSignal(OptionButton.SignalName.ItemSelected, 2L);
@@ -697,13 +710,36 @@ public partial class TransformationInteractionTest : Node
             "Shape drawing and extraction do not consume or modify an unrelated edit");
         Session.cancel();
         await Settle();
+        string sourceId=Session.primary()!.id;
+        using var originalPixels=State.artwork!.texture!.GetImage();
+        int undoCount=Session.undo_stack.Count;
         _workspace.extract_selection();
         await Settle();
+        var extracted=Session.primary()!;
         using (var image = State.artwork!.texture!.GetImage())
-            Check(Session.document.components.Count == 2 && image.GetUsedRect().HasArea(), "Extraction creates an editable component");
+        using (var remainder=Session.document.component(sourceId)!.states[0].artwork!.texture!.GetImage())
+            Check(Session.document.components.Count==componentCount+1&&extracted.id!=sourceId&&
+                image.GetPixel(150,110).A>.9f&&remainder.GetPixel(150,110).A<.1f&&
+                remainder.GetPixel(105,85).A>.9f&&Session.undo_stack.Count==undoCount+1,
+                "Extraction creates one editable component and transfers only selected pixels in one history action");
         Session.undo();
         await Settle();
-        Check(Session.document.components.Count == 1, "Extraction undo restores the source component");
+        using(var restored=Session.document.component(sourceId)!.states[0].artwork!.texture!.GetImage())
+            Check(Session.document.components.Count==componentCount&&Session.primary()!.id==sourceId&&
+                restored.GetData().SequenceEqual(originalPixels.GetData())&&Canvas.selection!=null,
+                "Extraction undo restores the source component, original artwork and selection");
+        Session.redo();
+        await Settle();
+        Check(Session.document.components.Count==componentCount+1&&Session.primary()!.id==extracted.id&&Canvas.selection==null,
+            "Extraction redo restores the same independently editable component");
+        // An empty selection must never be confused with a successful extraction.
+        using var emptyMask=Image.CreateEmpty(320,240,false,Image.Format.Rgba8);
+        Canvas.selection=emptyMask;
+        int beforeEmpty=Session.undo_stack.Count;
+        _workspace.extract_selection();
+        Check(Session.document.components.Count==componentCount+1&&Session.undo_stack.Count==beforeEmpty&&Session.pending.Count==0,
+            "Empty extraction neither creates components nor changes undo history");
+        Canvas.clear_selection();
     }
 
     private async Task PerspectiveShapeDrawing()
