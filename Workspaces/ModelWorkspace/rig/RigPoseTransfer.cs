@@ -315,7 +315,8 @@ internal static class RigPoseTransfer
                 Math.Max(fromRelativeLength,toRelativeLength)/Math.Min(fromRelativeLength,toRelativeLength)>maximumProportionRatio)return false;
             Vector3 fromOffset=from.GetValueOrDefault("rest",Transform3D.Identity).AsTransform3D().Origin;
             Vector3 toOffset=to.GetValueOrDefault("rest",Transform3D.Identity).AsTransform3D().Origin;
-            double fromRelative=fromOffset.Length()/fromParentLength,toRelative=toOffset.Length()/toParentLength;
+            double fromRelative=RigMath.PointDistance(fromOffset,Vector3.Zero)/fromParentLength,
+                toRelative=RigMath.PointDistance(toOffset,Vector3.Zero)/toParentLength;
             return fromOffset.IsFinite()&&toOffset.IsFinite()&&double.IsFinite(fromRelative)&&double.IsFinite(toRelative)&&
                 (fromRelative<.02&&toRelative<.02||fromRelative>=.02&&toRelative>=.02&&
                     Math.Max(fromRelative,toRelative)/Math.Min(fromRelative,toRelative)<=maximumProportionRatio);

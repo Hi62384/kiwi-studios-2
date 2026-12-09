@@ -393,12 +393,79 @@ public partial class RigEditor : RefCounted
     internal readonly record struct RigPrincipalAxes(Vector3 Major,Vector3 Middle,Vector3 Minor,
         float MajorExtent,float MiddleExtent,float MinorExtent);
     private readonly record struct RigHumanoidFrame(Vector3 Up,Vector3 Lateral,Vector3 Depth,
-        float UpExtent,float LateralExtent,float DepthExtent,double Score,bool Valid);
+        Vector3 Center,float UpExtent,float LateralExtent,float DepthExtent,double Score,bool Valid);
+    private readonly record struct RigQuadrupedFrame(Vector3 Forward,Vector3 Up,Vector3 Right,
+        Vector3 Center,Vector3 Size,double Score,bool Valid);
+
+    // World-axis AABB centers do not generally coincide with the center of
+    // a rotated asymmetric body in its principal frame. Compute the actual
+    // projected bounds, using a nearby origin for numerical stability.
+    private static (Vector3 Center,Vector3 Size) ProjectedBounds(Vector3[] points,Vector3 origin,
+        Vector3 right,Vector3 up,Vector3 forward)
+    {
+        Vector3 minimum=Vector3.One*float.PositiveInfinity,maximum=Vector3.One*float.NegativeInfinity;
+        foreach(var point in points)
+        {
+            if(!point.IsFinite())continue;
+            var delta=point-origin;
+            var projected=new Vector3(delta.Dot(right),delta.Dot(up),delta.Dot(forward));
+            if(!projected.IsFinite())continue;
+            minimum=minimum.Min(projected);maximum=maximum.Max(projected);
+        }
+        if(!minimum.IsFinite()||!maximum.IsFinite())return (origin,Vector3.Zero);
+        var middle=minimum*.5f+maximum*.5f;
+        return (origin+right*middle.X+up*middle.Y+forward*middle.Z,maximum-minimum);
+    }
+
+    private static RigQuadrupedFrame DetectQuadrupedFrame(Vector3[] points,RigPrincipalAxes axes,Vector3 center)
+    {
+        var best=new RigQuadrupedFrame(Vector3.Zero,Vector3.Zero,Vector3.Zero,center,Vector3.Zero,double.NegativeInfinity,false);
+        if(points.Length<100)return best;
+        int minimum=Math.Max(3,points.Length/350);
+        Vector3 forward=axes.Major;
+        // PCA gives axis lines, not their anatomical signs. The thinner
+        // transverse axis can be height or width; evaluate both, and both
+        // upright directions, using the torso and four separated feet.
+        foreach(var upright in new[]{axes.Middle,axes.Minor})
+        foreach(float sign in new[]{1f,-1f})
+        {
+            Vector3 up=upright*sign,right=forward.Cross(up).Normalized();
+            if(right.IsZeroApprox()||!right.IsFinite())continue;
+            var frame=ProjectedBounds(points,center,right,up,forward);
+            var size=frame.Size;
+            if(!size.IsFinite()||size.X<=0||size.Y<=0||size.Z<1.2f*size.Y||size.Z<1.2f*size.X)continue;
+            int body=0,front=0,rear=0,lowerCenter=0;
+            var legs=new int[4];
+            foreach(var point in points)
+            {
+                var delta=point-frame.Center;
+                double x=2.0*delta.Dot(right)/size.X,y=(double)delta.Dot(up)/size.Y+.5;
+                double z=2.0*delta.Dot(forward)/size.Z;
+                if(Math.Abs(z)<.38&&y>.38&&y<.80&&Math.Abs(x)<.55)body++;
+                if(z>.38&&y>.48&&Math.Abs(x)<.55)front++;
+                if(z<-.38&&y>.48&&Math.Abs(x)<.55)rear++;
+                if(y<.34&&Math.Abs(z)<.20)lowerCenter++;
+                if(y<.43&&Math.Abs(z)>.18&&Math.Abs(x)>.10)
+                    legs[(z>0?2:0)+(x>0?1:0)]++;
+            }
+            int smallest=legs.Min(),largest=legs.Max(),head=Math.Max(front,rear);
+            if(smallest<minimum||largest>4*smallest||body<minimum*2||head<minimum||
+               lowerCenter>smallest*.65)continue;
+            double score=(body*2.0+smallest*4.0+head-lowerCenter*3.0)/points.Length;
+            if(score<=best.Score)continue;
+            // Only reverse the canonical axis with positive head evidence.
+            // Similar masses at both ends cannot establish a facing.
+            bool reverse=rear>front*1.20;
+            var facing=reverse?-forward:forward;
+            best=new RigQuadrupedFrame(facing,up,facing.Cross(up).Normalized(),frame.Center,size,score,true);
+        }
+        return best;
+    }
     private static RigHumanoidFrame DetectHumanoidFrame(Vector3[] points,RigPrincipalAxes axes,Vector3 center)
     {
         Vector3[] directions={axes.Major,axes.Middle,axes.Minor};
         float[] extents={axes.MajorExtent,axes.MiddleExtent,axes.MinorExtent};
-        var best=new RigHumanoidFrame(Vector3.Zero,Vector3.Zero,Vector3.Zero,0,0,0,double.NegativeInfinity,false);
+        var best=new RigHumanoidFrame(Vector3.Zero,Vector3.Zero,Vector3.Zero,center,0,0,0,double.NegativeInfinity,false);
         if(points.Length<100)return best;
         int minimum=Math.Max(3,points.Length/200);
         bool Balanced(int first,int second)=>Math.Min(first,second)>=minimum&&Math.Max(first,second)<=4*Math.Min(first,second);
@@ -411,23 +478,30 @@ public partial class RigEditor : RefCounted
             Vector3 up=directions[upIndex]*(signIndex==0?1:-1),lateral=directions[lateralIndex];
             Vector3 depth=lateral.Cross(up).Normalized();
             if(depth.IsZeroApprox()||!depth.IsFinite())continue;
-            int torso=0,head=0,leftArm=0,rightArm=0,leftLeg=0,rightLeg=0;
+            var projected=ProjectedBounds(points,center,lateral,up,depth);
+            if(projected.Size.X<=0||projected.Size.Y<=0||projected.Size.Z<=0)continue;
+            int torso=0,head=0,headOutside=0,leftArm=0,rightArm=0,leftLeg=0,rightLeg=0,legGap=0;
             foreach(Vector3 point in points)
             {
-                Vector3 delta=point-center;
-                double x=delta.Dot(lateral)/Math.Max((double)float.Epsilon,(double)extents[lateralIndex]*.5);
-                double y=delta.Dot(up)/Math.Max((double)float.Epsilon,extents[upIndex])+.5;
+                Vector3 delta=point-projected.Center;
+                double x=2.0*delta.Dot(lateral)/projected.Size.X;
+                double y=(double)delta.Dot(up)/projected.Size.Y+.5;
                 if(y>.48&&y<.78&&Math.Abs(x)<.16)torso++;
                 if(y>.84&&Math.Abs(x)<.18)head++;
+                if(y>.84&&Math.Abs(x)>.30)headOutside++;
                 if(y>.52&&y<.83&&x<-.24)leftArm++;
                 if(y>.52&&y<.83&&x>.24)rightArm++;
                 if(y>.05&&y<.42&&x<-.04&&x>-.30)leftLeg++;
                 if(y>.05&&y<.42&&x>.04&&x<.30)rightLeg++;
+                if(y>.05&&y<.35&&Math.Abs(x)<.035)legGap++;
             }
-            if(!Balanced(leftArm,rightArm)||!Balanced(leftLeg,rightLeg)||torso<minimum||head<minimum)continue;
-            double score=(torso*3.0+head*4.0+(leftArm+rightArm)+(leftLeg+rightLeg)*1.5)/points.Length;
-            if(score>best.Score)best=new RigHumanoidFrame(up,lateral,depth,extents[upIndex],
-                extents[lateralIndex],extents[depthIndex],score,true);
+            // Positive samples alone also occur on a box or a thick slab.
+            // Require a narrower head and evidence of separated lower limbs.
+            if(!Balanced(leftArm,rightArm)||!Balanced(leftLeg,rightLeg)||torso<minimum||head<minimum||
+               headOutside>head*2||legGap>Math.Min(leftLeg,rightLeg)*.85)continue;
+            double score=(torso*3.0+head*4.0+(leftArm+rightArm)+(leftLeg+rightLeg)*1.5-headOutside*2.0-legGap*2.0)/points.Length;
+            if(score>best.Score)best=new RigHumanoidFrame(up,lateral,depth,projected.Center,projected.Size.Y,
+                projected.Size.X,projected.Size.Z,score,true);
         }
         return best;
     }
@@ -542,12 +616,25 @@ public partial class RigEditor : RefCounted
         }
         var initialWorld = _math.globals(bones, false);
         var fittedHeads = new Vector3[bones.Count];
+        var fittedTails = new Vector3[bones.Count];
+        var hasConnectedChild = new bool[bones.Count];
+        for(int index=0;index<bones.Count;index++)
+        {
+            var bone=bones[index].AsGodotDictionary();
+            int parent=bone["parent"].AsInt32();
+            if((uint)parent<(uint)bones.Count&&bone.GetValueOrDefault("connected",false).AsBool())
+                hasConnectedChild[parent]=true;
+        }
         for (int index = 0; index < bones.Count; index++)
         {
             var bone = bones[index].AsGodotDictionary();
             var pose = initialWorld[index];
             var head = pose.Origin;
-            fittedHeads[index] = Fit(head, _math.tail(bone, pose) - head);
+            var tail = _math.tail(bone, pose);
+            fittedHeads[index] = Fit(head, tail - head);
+            // A connected child owns the parent tail position. Free ends
+            // (hands, feet, fins and tentacle tips) need their own fit.
+            fittedTails[index] = hasConnectedChild[index]?tail:Fit(tail,tail-head);
         }
         // Compute every target from one consistent rest-pose snapshot. Applying
         // a parent correction changes descendant globals, but move_joint takes
@@ -580,6 +667,13 @@ public partial class RigEditor : RefCounted
         {
             if (!fittedHeads[index].IsFinite() || RigMath.PointDistance(fittedHeads[index],initialWorld[index].Origin)<=size*1e-7) continue;
             _math.move_joint(item, index, false, fittedHeads[index], true);
+        }
+        foreach(int index in order)
+        {
+            if(hasConnectedChild[index]||!fittedTails[index].IsFinite())continue;
+            var oldTail=_math.tail(bones[index].AsGodotDictionary(),initialWorld[index]);
+            if(RigMath.PointDistance(fittedTails[index],oldTail)>size*1e-7)
+                _math.move_joint(item,index,true,fittedTails[index],true);
         }
     }
     // Conservative, geometry-based suggestion only. An ambiguous model still
@@ -644,6 +738,8 @@ public partial class RigEditor : RefCounted
         if (sampled < 100) return "";
         if (humanoidFrame.Valid)
             return "Humanoid";
+        if(DetectQuadrupedFrame(points,principal,center).Valid)
+            return "Quadruped";
         int quadrupedMinimum = Math.Max(3, sampled / 350);
         int birdMinimum = Math.Max(3, sampled / 600);
         bool birdSpan = principal.MajorExtent >= Math.Max(principal.MiddleExtent * 1.35f, principal.MinorExtent * .95f);
@@ -751,12 +847,14 @@ public partial class RigEditor : RefCounted
     internal Resource create_suggested_template(int count, string kind = "Humanoid")
     {
         var box = fit_bounds();
-        var geometrySamples=sample_selected_geometry();
+        var geometrySamples=sample_selected_geometry(30000);
         bool alignHumanoid = kind is "Humanoid" or "Simple humanoid" or "Humanoid with fingers and toes";
         bool alignAnimal = kind is "Quadruped" or "Bird" or "Insect" or "Spider" or "Fish" or "Snake";
         var templateBox = box;
         var principal=PrincipalAxes(geometrySamples,box);
         var detectedHumanoid=DetectHumanoidFrame(geometrySamples,principal,box.GetCenter());
+        var quadruped=kind=="Quadruped"?DetectQuadrupedFrame(geometrySamples,principal,box.GetCenter()):default;
+        Vector3 fitCenter=box.GetCenter();
         Vector3 rigRight=Vector3.Right,rigUp=Vector3.Up,rigBackward=Vector3.Back;
         bool orientRig=alignHumanoid||alignAnimal;
         if (alignHumanoid)
@@ -767,9 +865,16 @@ public partial class RigEditor : RefCounted
             Vector3 canonicalSize=new(detectedHumanoid.Valid?detectedHumanoid.LateralExtent:principal.MiddleExtent,
                 detectedHumanoid.Valid?detectedHumanoid.UpExtent:principal.MajorExtent,
                 detectedHumanoid.Valid?detectedHumanoid.DepthExtent:principal.MinorExtent);
-            templateBox = new Aabb(box.GetCenter() - canonicalSize * .5f, canonicalSize);
+            if(detectedHumanoid.Valid)fitCenter=detectedHumanoid.Center;
+            templateBox = new Aabb(fitCenter - canonicalSize * .5f, canonicalSize);
         }
-        if (alignAnimal)
+        if (quadruped.Valid)
+        {
+            fitCenter=quadruped.Center;
+            rigRight=quadruped.Right;rigUp=quadruped.Up;rigBackward=-quadruped.Forward;
+            templateBox=new Aabb(fitCenter-quadruped.Size*.5f,quadruped.Size);
+        }
+        else if (alignAnimal)
         {
             Vector3 center=box.GetCenter();
             float canonicalWidth,canonicalLength;
@@ -799,7 +904,7 @@ public partial class RigEditor : RefCounted
             {
                 var pose = before[index];
                 after[index] = new Transform3D(orientation * pose.Basis,
-                    box.GetCenter() + orientation * (pose.Origin - box.GetCenter()));
+                    fitCenter + orientation * (pose.Origin - fitCenter));
             }
             for (int index = 0; index < templateBones.Count; index++)
             {
@@ -809,7 +914,7 @@ public partial class RigEditor : RefCounted
                     ? after[parent].AffineInverse() * after[index] : after[index], false);
             }
         }
-        fit_rig_to_surface(item, sample_selected_geometry(30000), box);
+        fit_rig_to_surface(item, geometrySamples, box);
         if (!Action("Create fitted " + kind + " rig", () => Document.Get("components").AsGodotArray().Add(item))) return null!;
         rig_id = Text(item, "id"); select_only(0); enabled = true; mode = "Edit";
         message = kind is "Insect" or "Spider"

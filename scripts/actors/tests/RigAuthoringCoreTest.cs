@@ -414,6 +414,8 @@ public partial class RigAuthoringCoreTest : Node
             TransferPose();
             ContextualPoseTransfer();
             GeometryAutoRig();
+            AutomaticMechanicalBinding();
+            FreeBoneTipFitting();
             PresetSurfaceFit();
             MirrorChainPreflight();
             SmallRigBoundsFit();
@@ -2136,7 +2138,10 @@ public partial class RigAuthoringCoreTest : Node
                 animalMath.tail(fitted.bones[0], animalWorld[0]);
             Vector2 fittedAxis = fitted == null ? Vector2.Zero :
                 new Vector2(bodyTail.X - animalWorld[0].Origin.X, bodyTail.Z - animalWorld[0].Origin.Z).Normalized();
-            bool aligned = fitted != null && fittedAxis.Dot(bodyAxis) > .9f;
+            // The sampled head is on the negative longitudinal end. PCA
+            // has no inherent forward sign: check anatomy rather than the
+            // arbitrary canonical sign of its eigenvector.
+            bool aligned = fitted != null && fittedAxis.Dot(-bodyAxis) > .9f;
             Check(fitted != null && fitted.bones.Count >= 11 &&
                 KiwiRigMath.validate(Bones(fitted)).Length == 0 &&
                 fitted.bones.Any(bone => bone["name"].AsString() == "tail") &&
@@ -2146,6 +2151,84 @@ public partial class RigAuthoringCoreTest : Node
             if (fitted != null) session.document.components.Remove(fitted);
             session.document.components.Remove(animal);
         }
+    }
+
+    private void AutomaticMechanicalBinding()
+    {
+        using var session=new KiwiModelSession();
+        using var templates=new RigTemplates();
+        using var importer=new RigBindingImport();
+        using var math=new RigMath();
+        var rig=(KiwiModelComponent)templates.create("Rigid assembly",
+            new Aabb(new Vector3(-1.5f,-.5f,-.5f),new Vector3(3,1,1)),3);
+        session.document.components.Add(rig);
+        using var targets=new GArray();
+        var parts=new List<KiwiModelComponent>();
+        for(int i=0;i<3;i++)
+        {
+            var part=new KiwiModelComponent { id=Guid.NewGuid().ToString("N"),title="Mechanical link "+i,
+                mesh=KiwiModelPrimitives.box(Vector3.One*.2f),
+                transform=new Transform3D(Basis.Identity,new Vector3(i-1,0,0)) };
+            session.document.components.Add(part);session.selected.Add(part.id);targets.Add(part);parts.Add(part);
+        }
+        using var direct=importer.prepare_bind(session.document,rig,targets,0,"Automatic",4);
+        using var plan=importer.PrepareTasks(session.document,rig,targets,false,"Automatic",0);
+        bool prepared=direct["message"].AsString().Length==0&&plan["message"].AsString().Length==0;
+        bool matched=prepared;
+        if(prepared)
+        {
+            var bindings=direct["bindings"].AsGodotDictionary();
+            var planned=plan["bindings"].AsGodotDictionary();
+            var rest=math.globals(Bones(rig),false);
+            matched=plan["tasks"].AsGodotArray().Count==0&&bindings.Count==3&&planned.Count==3;
+            for(int i=0;i<parts.Count&&matched;i++)
+            {
+                var binding=bindings.GetValueOrDefault(parts[i].id,default(Variant)).As<KiwiRigBinding>();
+                var asynchronous=planned.GetValueOrDefault(parts[i].id,default(Variant)).As<KiwiRigBinding>();
+                string expected=rig.bones[i]["id"].AsString();
+                matched=binding!=null&&asynchronous!=null&&binding.rigid_bone_id==expected&&
+                    asynchronous.rigid_bone_id==expected&&
+                    (rest[i]*binding.attachment_offset).IsEqualApprox(parts[i].transform)&&
+                    binding.attachment_offset.IsEqualApprox(asynchronous.attachment_offset);
+            }
+            using var editor=KiwiRigEditor.for_session(session);
+            editor._native.rig_id=rig.id;
+            bool installed=editor._native.install_bindings(rig.id,bindings).Length==0;
+            Check(installed&&parts.All(part=>session.document.component(part.id)?.binding?.rigid_bone_id.Length>0),
+                "Automatic mechanical binding installs separate rigid links in one action");
+            session.undo();
+            Check(parts.All(part=>session.document.component(part.id)?.binding==null),
+                "Undo restores every automatically attached mechanical part");
+        }
+        Check(matched,"Automatic mechanical weighting resolves nearest links in both direct and background plans, not the active bone");
+        // Test a component centered exactly on a shared hinge. It must not
+        // silently attach to whichever bone has the lower array index.
+        var currentRig=session.document.component(rig.id)!;
+        var currentPart=session.document.component(parts[0].id)!;
+        var currentRest=math.globals(Bones(currentRig),false);
+        currentPart.transform=new Transform3D(Basis.Identity,math.tail(currentRig.bones[0],currentRest[0]));
+        using var ambiguousTargets=new GArray {currentPart};
+        using var ambiguous=importer.prepare_bind(session.document,currentRig,ambiguousTargets,0,"Automatic",4);
+        using var explicitRigid=importer.prepare_bind(session.document,currentRig,ambiguousTargets,1,"Rigid",4);
+        Check(ambiguous["message"].AsString().Contains("unique mechanical link")&&
+            explicitRigid["message"].AsString().Length==0,
+            "Ambiguous mechanical hinges require a manual link and explicit Rigid remains available");
+    }
+
+    private void FreeBoneTipFitting()
+    {
+        using var session=new KiwiModelSession();
+        using var editor=KiwiRigEditor.for_session(session);
+        using var rig=new KiwiModelComponent {is_skeleton=true};
+        using var math=new RigMath();
+        int bone=KiwiRigMath.add_bone(rig,Vector3.Zero,Vector3.Up,-1,"Tip");
+        var samples=Enumerable.Range(0,160).Select(i=>new Vector3(.08f+.01f*Mathf.Cos(i*Mathf.Tau/160),
+            1,.01f*Mathf.Sin(i*Mathf.Tau/160))).ToArray();
+        editor._native.fit_rig_to_surface(rig,samples,new Aabb(Vector3.Zero,Vector3.One));
+        var world=math.globals(Bones(rig),false);
+        var tip=math.tail(rig.bones[bone],world[bone]);
+        Check(tip.X>.02f&&tip.X<.081f&&world[bone].Origin.IsZeroApprox()&&KiwiRigMath.validate(Bones(rig)).Length==0,
+            "Free bone endpoints follow nearby surface samples without moving an unrelated root");
     }
 
     private void SubdivideWeights()
