@@ -154,14 +154,18 @@ public partial class ModelWorkspaceOperationsTest : Node
             session = workspace.Get("session").As<RefCounted>(); var primitive = session.Call("add", "Box").As<Resource>(); string primitiveId = primitive.Get("id").AsString(); await Settle(); var properties = workspace.Get("properties").As<Control>(); var widthLabel = Descendants(properties).OfType<Label>().Single(label => label.Text == "Width"); var width = widthLabel.GetParent().GetChildren().OfType<SpinBox>().Single();
             session.Call("begin");
             double oldWidth = width.Value;
+            // Godot Range snaps relative to MinValue, so the displayed
+            // value can be rounded differently from authored dimensions.
+            var beforeWidthPoints=primitive.Get("mesh").As<KiwiModelMesh>().vertices;
+            double originalWidth=beforeWidthPoints.Max(point=>point.X)-beforeWidthPoints.Min(point=>point.X);
             width.Value = oldWidth + 1;
             width.EmitSignal("interaction_started");
             width.EmitSignal("preview_changed", oldWidth + 2);
             width.EmitSignal("drag_committed", oldWidth + 2);
             if (session.Get("_gesture").AsGodotDictionary().Count == 0 || width.Value != oldWidth ||
                 Math.Abs(primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point => point.X) -
-                    primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point => point.X) - oldWidth) > .00001)
-                throw new Exception($"An inspector value consumed or changed an unrelated modeling gesture: gesture={session.Get("_gesture").AsGodotDictionary().Count}, expected={oldWidth:R}, field={width.Value:R}, mesh width={primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point=>point.X)-primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point=>point.X):R}, status={workspace.Get("status").As<Label>().Text}");
+                    primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point => point.X) - originalWidth) > .00001)
+                throw new Exception($"An inspector value consumed or changed an unrelated modeling gesture: gesture={session.Get("_gesture").AsGodotDictionary().Count}, expected field={oldWidth:R}, expected mesh={originalWidth:R}, field={width.Value:R}, mesh width={primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point=>point.X)-primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point=>point.X):R}, status={workspace.Get("status").As<Label>().Text}");
             session.Call("cancel"); await Settle();
             properties = workspace.Get("properties").As<Control>();
             widthLabel = Descendants(properties).OfType<Label>().Single(label => label.Text == "Width");

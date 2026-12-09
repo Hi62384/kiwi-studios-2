@@ -31,13 +31,23 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
             if(!ModelImportedSkinBounds.TryCalculate(mesh,skin,skeleton,Array.Empty<float>(),out var calculated)||
                calculated.Position.DistanceTo(expected.Position)>.001f||calculated.Size.DistanceTo(expected.Size)>.001f)
                 throw new InvalidOperationException("Imported skin bounds do not match the rendered skeleton pose.");
-            var canvas=new KiwiModelViewport();canvas.visuals["part"]=visual;
+            var canvas=new KiwiModelViewport();
+            // This helper viewport never enters the scene tree. Parent its
+            // eagerly allocated nodes explicitly so Free releases every RID.
+            canvas.AddChild(canvas.viewport);canvas.viewport.AddChild(canvas.world);
+            canvas.world.AddChild(canvas.camera);canvas.world.AddChild(canvas.grid);
+            canvas.AddChild(canvas.display);canvas.AddChild(canvas.overlay);
+            canvas.visuals["part"]=visual;
             using var rig=new KiwiModelComponent { id="rig",is_skeleton=true,transform=skeleton.Transform };
             using var part=new KiwiModelComponent { id="part",skeleton_id="rig",skin=skin,skin_mesh=mesh,transform=visual.Transform };
             var lookup=new Dictionary<string,Resource> { [rig.id]=rig,[part.id]=part };
-            if(!ModelViewportTransforms.TryImportedSkinSurfaceBounds(canvas,part.id,lookup,lookup,out var world,out var handoff)||
-               !world.IsEqualApprox(visual.Transform)||!handoff.Position.IsEqualApprox(calculated.Position)||!handoff.Size.IsEqualApprox(calculated.Size))
-                throw new InvalidOperationException("Imported skin bounds use the wrong instance transform.");
+            try
+            {
+                if(!ModelViewportTransforms.TryImportedSkinSurfaceBounds(canvas,part.id,lookup,lookup,out var world,out var handoff)||
+                   !world.IsEqualApprox(visual.Transform)||!handoff.Position.IsEqualApprox(calculated.Position)||!handoff.Size.IsEqualApprox(calculated.Size))
+                    throw new InvalidOperationException("Imported skin bounds use the wrong instance transform.");
+            }
+            finally{canvas.visuals.Clear();canvas.Free();}
             // This test must use an actual renderer: the dummy headless
             // renderer can return stale vertex bytes after a region update.
             using(var projection=new ModelImportedSkinProjectionCache())

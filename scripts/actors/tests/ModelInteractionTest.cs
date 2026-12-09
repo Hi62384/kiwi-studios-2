@@ -91,8 +91,8 @@ public partial class ModelInteractionTest : Node
 
     private void RetopologyDeformationSignature()
     {
-        using var visual = new MeshInstance3D();
-        using var skeleton = new Skeleton3D { Name = "RetopologySkeleton" };
+        var visual = new MeshInstance3D();
+        var skeleton = new Skeleton3D { Name = "RetopologySkeleton" };
         using var skin = new Skin();
         using var mesh = new ArrayMesh();
         using var arrays = new Godot.Collections.Array(); arrays.Resize((int)Godot.Mesh.ArrayType.Max);
@@ -111,7 +111,7 @@ public partial class ModelInteractionTest : Node
         long posed = ModelViewportInput.RetopologyVisualSignature(Canvas, id);
         Check(initial != shaped && shaped != posed,
             "Retopology detects changes to reference blend shapes and bone poses");
-        Canvas.visuals.Remove(id); visual.RemoveChild(skeleton); RemoveChild(visual);
+        Canvas.visuals.Remove(id); visual.Skeleton=new NodePath();visual.Skin=null;visual.Mesh=null;visual.Free();
     }
 
     private async Task ShapeAwareObjectSelection()

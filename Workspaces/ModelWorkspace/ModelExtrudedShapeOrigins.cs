@@ -692,7 +692,8 @@ internal static class ModelExtrudedShapeOrigins
             Enumerable.Range(0,sourceSurfaces.Length).ToArray(),sourceCornerIndices:exact);
     }
     internal static int[][]? DuplicateCornerIndices(KiwiModelMesh original,KiwiModelMesh edited,ArrayMesh donor,
-        ArrayMesh rendered,int[] faceOrigins,int[] materialOrder,Vector2[][] sourceUvs,Godot.Collections.Array<Material> materials)
+        ArrayMesh rendered,int[] faceOrigins,int[] materialOrder,Vector2[][] sourceUvs,Godot.Collections.Array<Material> materials,
+        IReadOnlyDictionary<Vector3,Vector3>? generatedOrigins=null,KiwiRigBinding? binding=null)
     {
         if(original.materials.Length<original.faces.Count||edited.materials.Length<edited.faces.Count||
            faceOrigins.Length!=edited.faces.Count||materialOrder.Length!=rendered.GetSurfaceCount()||
@@ -719,6 +720,12 @@ internal static class ModelExtrudedShapeOrigins
             var sourcePoints=originalArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
             var sourceUv=originalArrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
             var targetPoints=targetArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var donorNormals=donorArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+            var originalNormals=originalArrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+            if(generatedOrigins!=null&&donorNormals.Length>0&&
+               (donorNormals.Length!=donorPoints.Length||originalNormals.Length!=sourcePoints.Length))return null;
+            CornerComparison? comparison=generatedOrigins!=null
+                ?new CornerComparison(donorArrays,donor.SurfaceGetBlendShapeArrays(surface),donorPoints.Length,binding,surface):null;
             if(originalArrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length>0||
                targetArrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length>0||sourceUv.Length!=sourcePoints.Length||
                sourceUvs[outputSurface].Length!=targetPoints.Length||donorUvs.Length!=0&&donorUvs.Length!=donorPoints.Length||
@@ -734,7 +741,9 @@ internal static class ModelExtrudedShapeOrigins
                     if(at>=sourcePoints.Length)return null;
                     int donorIndex=donorIndices.Length==0?at:donorIndices[at];
                     if((uint)donorIndex>=(uint)donorPoints.Length||donorPoints[donorIndex]!=sourcePoints[at]||
-                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[at])return null;
+                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[at]||
+                       generatedOrigins!=null&&donorNormals.Length>0&&
+                       donorNormals[donorIndex].Dot(originalNormals[at])<.9999f)return null;
                     faceCorners.Add((donorIndex,sourcePoints[at],sourceUv[at]));at++;
                 }
                 corners[face]=faceCorners;
@@ -746,6 +755,57 @@ internal static class ModelExtrudedShapeOrigins
                 if(edited.materials[face]!=surface)continue;
                 int sourceFace=faceOrigins[face];
                 if(!corners.TryGetValue(sourceFace,out var faceCorners))return null;
+                if(generatedOrigins!=null)
+                {
+                    // Every generated side/cap retains its source polygon.
+                    // Match a whole target triangle to the original triangle
+                    // touching its boundary edge before resolving corners.
+                    // Position/UV alone cannot distinguish hard-face normals.
+                    int[] triangles=editedSnapshot.Triangles(face).ToArray();
+                    if(triangles.Length%3!=0||faceCorners.Count%3!=0)return null;
+                    for(int start=0;start<triangles.Length;start+=3)
+                    {
+                        if(at+3>targetPoints.Length)return null;
+                        var origins=new (Vector3 Point,Vector2 Uv)[3];
+                        for(int c=0;c<3;c++)
+                        {
+                            int corner=triangles[start+c];if((uint)corner>=(uint)edited.faces[face].Length)return null;
+                            int vertex=edited.faces[face][corner];
+                            if((uint)vertex>=(uint)edited.vertices.Length||edited.vertices[vertex]!=targetPoints[at+c])return null;
+                            var point=targetPoints[at+c];
+                            origins[c]=(generatedOrigins.TryGetValue(point,out var old)?old:point,sourceUvs[outputSurface][at+c]);
+                        }
+                        var donorTriangles=new List<int>();
+                        for(int t=0;t<faceCorners.Count;t+=3)
+                        {
+                            bool all=true;
+                            for(int c=0;c<3&&all;c++)
+                            {
+                                bool match=false;
+                                for(int k=t;k<t+3;k++)
+                                    if(faceCorners[k].Point==origins[c].Point&&faceCorners[k].Uv==origins[c].Uv){match=true;break;}
+                                all=match;
+                            }
+                            if(all)donorTriangles.Add(t);
+                        }
+                        for(int c=0;c<3;c++)
+                        {
+                            int match=-1;
+                            for(int k=0;k<faceCorners.Count;k++)
+                            {
+                                var candidate=faceCorners[k];
+                                if(candidate.Point!=origins[c].Point||candidate.Uv!=origins[c].Uv||
+                                   donorTriangles.Count>0&&!donorTriangles.Contains(k-k%3))continue;
+                                if(match>=0&&match!=candidate.Index&&!comparison!.Same(match,candidate.Index))return null;
+                                match=candidate.Index;
+                            }
+                            if(match<0)return null;
+                            mapped.Add(match);
+                        }
+                        at+=3;
+                    }
+                    continue;
+                }
                 int occurrence=0;
                 foreach(int corner in editedSnapshot.Triangles(face))
                 {

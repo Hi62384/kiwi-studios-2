@@ -732,10 +732,13 @@ public partial class ModelSessionEdits
         int[] sourceSurfaces = targetMaterials.Select(material => Array.IndexOf(donorMaterials, material)).ToArray();
         var sourceCornerUvs=ModelExtrudedShapeOrigins.SourceCornerUvs(original.mesh,edited,source,faceOrigins,targetMaterials,sourcePositions);
         Godot.Collections.Array<Material>? importedMaterials=null;
+        int[][]? exactCorners=null;
         if(imported)
         {
             if(sourceSurfaces.Any(index=>index<0)){source.Dispose();return "Could not remap the imported material surfaces.";}
-            var rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,source,sourcePositions,sourceSurfaces,sourceCornerUvs);
+            exactCorners=sourceCornerUvs!=null
+                ?ModelExtrudedShapeOrigins.DuplicateCornerIndices(original.mesh,edited,donorMesh,source,faceOrigins,sourceSurfaces,sourceCornerUvs,item.surface_materials,sourcePositions,donor):null;
+            var rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,source,sourcePositions,sourceSurfaces,sourceCornerUvs,sourceCornerIndices:exactCorners);
             if(rebuilt==null){source.Dispose();return "The extrusion could not preserve this imported mesh's blend shapes or surface channels.";}
             source.Dispose();source=rebuilt;
             if(!RigBindingGeometry.PreservesRelativeDirections(source,donor.mesh_to_rig))
@@ -746,7 +749,7 @@ public partial class ModelSessionEdits
         }
         var transfer = RigWeightTransfer.Create(donor, static () => false);
         var binding = transfer?.Transfer(source, donor.mesh_to_rig, static () => false, preserveCorners: true,
-            sourcePositions: sourcePositions, sourceSurfaces: sourceSurfaces,sourceCornerUvs:sourceCornerUvs);
+            sourcePositions: sourcePositions, sourceSurfaces: sourceSurfaces,sourceCornerUvs:sourceCornerUvs,sourceCornerIndices:exactCorners);
         if (binding == null && !string.IsNullOrEmpty(transfer?.LastError)) { source.Dispose(); return transfer.LastError; }
         if (binding == null) { source.Dispose(); return donor.vertex_influence_locks.Count > 0
             ? "The extrusion could not retain locked influences. The edit was canceled."
@@ -1422,8 +1425,8 @@ public partial class ModelSessionEdits
                 importedSurfaces=RenderedMaterialOrder(edited);
                 var origins=sourcePositions??new Dictionary<Vector3,Vector3>();
                 sourceCornerUvs=ModelExtrudedShapeOrigins.SourceCornerUvs(mesh,edited,generated,faceOrigins,importedSurfaces,origins);
-                if(importedDuplicate&&sourceCornerUvs!=null)
-                    sourceCornerIndices=ModelExtrudedShapeOrigins.DuplicateCornerIndices(mesh,edited,donorMesh,generated,faceOrigins,importedSurfaces,sourceCornerUvs,item.surface_materials);
+                if(sourceCornerUvs!=null)
+                    sourceCornerIndices=ModelExtrudedShapeOrigins.DuplicateCornerIndices(mesh,edited,donorMesh,generated,faceOrigins,importedSurfaces,sourceCornerUvs,item.surface_materials,importedExtrusion?origins:null,donor);
                 rebuilt=ModelExtrudedShapeOrigins.RebuildPositionShapes(donorMesh,generated,origins,importedSurfaces,sourceCornerUvs,
                     sourceCornerIndices:sourceCornerIndices);
             }
