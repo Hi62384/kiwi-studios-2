@@ -26,7 +26,9 @@ internal sealed class FluidDeformableFeedback(KiwiTimelinePhysics physics, doubl
         if (!_bodies.TryGetValue(id, out var body)) _bodies[id] = body = ReadBody(id);
         if (body == null || (uint)point >= (uint)body.Velocities.Length) return;
         if (!body.Velocities[point].IsFinite()) return;
-        hit["velocity"] = body.Velocities[point] * body.SpeedRatio;
+        var velocity = body.Velocities[point] * body.SpeedRatio;
+        if (!velocity.IsFinite()) return;
+        hit["velocity"] = velocity;
         if (!reactionEnabled || body.InverseMass <= 0 || body.Pins.Contains(point)) return;
         _contacts[proxy] = (body, point);
         hit["fluid_body_target"] = proxy;

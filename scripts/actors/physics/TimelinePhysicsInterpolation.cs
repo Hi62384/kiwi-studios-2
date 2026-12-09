@@ -169,7 +169,23 @@ public partial class TimelinePhysicsOperations
             }
             finally { FluidContactAbsorption.Sample(result, left, right, fraction); }
         }
-        else{var points=left["points"].AsVector3Array();var next=right["points"].AsVector3Array();if(points.Length==next.Length){for(int i=0;i<points.Length;i++)points[i]=points[i].Lerp(next[i],weight);result["points"]=points;}}
+        else
+        {
+            var points = left["points"].AsVector3Array();
+            var next = right["points"].AsVector3Array();
+            if (points.Length == next.Length)
+            {
+                for (int i = 0; i < points.Length; i++) points[i] = points[i].Lerp(next[i], weight);
+                result["points"] = points;
+            }
+            var velocities = Get(left, "velocities", Array.Empty<Vector3>()).AsVector3Array();
+            var nextVelocities = Get(right, "velocities", Array.Empty<Vector3>()).AsVector3Array();
+            if (velocities.Length == nextVelocities.Length)
+            {
+                for (int i = 0; i < velocities.Length; i++) velocities[i] = velocities[i].Lerp(nextVelocities[i], weight);
+                result["velocities"] = velocities;
+            }
+        }
     }
     private Settings BlendBake(Settings left,Settings right,double fraction,bool duplicateLeft){var result=snapshot(new Settings{["value"]=left})["value"].AsGodotDictionary();result["pose"]=left["pose"].AsTransform3D().InterpolateWith(right["pose"].AsTransform3D(),(float)fraction);interpolate_points(result,duplicateLeft?result.Duplicate(true):left,right,fraction);var bones=result["bones"].AsGodotDictionary();var rightBones=right["bones"].AsGodotDictionary();foreach(var name in bones.Keys)if(rightBones.ContainsKey(name)){var bone=bones[name].AsGodotDictionary();bone["pose"]=bone["pose"].AsTransform3D().InterpolateWith(rightBones[name].AsGodotDictionary()["pose"].AsTransform3D(),(float)fraction);}return result;}
     internal static (int Frame, double Fraction) BakeFrame(double from, double to, double rate, int count, double time)

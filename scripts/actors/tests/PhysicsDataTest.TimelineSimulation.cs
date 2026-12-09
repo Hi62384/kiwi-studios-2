@@ -66,6 +66,16 @@ public partial class PhysicsDataTest
             steps = physics.steps_taken;
             await Seek(3);
             Check(physics.steps_taken == steps, "Repeated sampling uses the cache");
+            double interval = 1.0 / physics.rate;
+            await Seek(3 + interval * .25);
+            steps = physics.steps_taken;
+            var early = Transform(ball);
+            await Seek(3 + interval * .75);
+            Check(physics.steps_taken == steps, "Fractional seeks reuse the enclosing fixed-step bracket");
+            await Seek(3 + interval * .25);
+            Check(physics.steps_taken == steps && Transform(ball).IsEqualApprox(early), "Reverse fractional seeks reuse the bracket and reproduce poses");
+            await Seek(3);
+            Check(Transform(ball).IsEqualApprox(atThree), "Exact lower endpoint restores the fixed step");
             int generation = physics.generation;
             model.rename_actor(ball, "Renamed ball");
             await Seek(3);
@@ -112,6 +122,19 @@ public partial class PhysicsDataTest
             Check(editor._runtime_for_clip(model.clip_for_actor_id(cloth.id)!.id)?.Get("content").AsGodotObject() is MeshInstance3D { Mesh: ArrayMesh },
                 "Cloth drives the rendered mesh");
             await VerifyClothSelfCollision(editor);
+            var triangle = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+            using var fixedPoint = new Settings { [0] = Vector3.Zero };
+            var pressureVelocities = new Vector3[3];
+            Check(TimelinePhysicsOperations.ApplyClothAirPressure(triangle, pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Back * 5, 1, 1f / 60, 1) &&
+                pressureVelocities[0] == Vector3.Zero && pressureVelocities[1].Z > 0,
+                "Cloth pressure pushes along face normal and leaves pins fixed");
+            Array.Clear(pressureVelocities);
+            Check(TimelinePhysicsOperations.ApplyClothAirPressure(triangle, pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Right * 5, 1, 1f / 60, 1) && pressureVelocities.All(v => v == Vector3.Zero),
+                "Tangential airflow produces no normal pressure");
+            Check(!TimelinePhysicsOperations.ApplyClothAirPressure(new Vector3[3], pressureVelocities, new[] { 0, 1, 2 },
+                fixedPoint, Vector3.Back * 5, 1, 1f / 60, 1), "Degenerate pressure faces fall back to wind");
 
             var attachment = new Vector3(4, 4, 3);
             var rope = Create(attachment, new Settings

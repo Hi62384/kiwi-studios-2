@@ -23,8 +23,17 @@ public partial class TimelinePhysicsOperations
         {
             var faces = Get(graph, "contact_faces", Array.Empty<int>()).AsInt32Array();
             var air = wind + Get(config, "cloth_air_velocity", Vector3.Zero).AsVector3();
+            // Pressure sees attachment motion even before integration advances the pins.
+            if (float.IsFinite(dt) && dt > 0)
+                foreach (var key in pinned.Keys)
+                {
+                    int i = key.AsInt32();
+                    if ((uint)i >= (uint)points.Length) continue;
+                    var motion = (pinned[key].AsVector3() - points[i]) / dt;
+                    if (motion.IsFinite()) velocities[i] = motion;
+                }
             facePressure = ApplyClothAirPressure(points, velocities, faces, pinned, air, mass, dt, pressure);
-            if (!facePressure && faces.Length == 0)
+            if (!facePressure)
                 warn(owner, prototype["actor"].As<Resource>().Get("display_name").AsString() +
                     $": cloth pressure requires 1–{ClothSurfaceCollision.FaceLimit} mapped triangles. The existing wind response is active.");
         }
@@ -197,17 +206,19 @@ public partial class TimelinePhysicsOperations
         state["points"]=points;state["velocities"]=velocities;
     }
 
-    private static bool ApplyClothAirPressure(Vector3[] points, Vector3[] velocities, int[] faces,
+    internal static bool ApplyClothAirPressure(Vector3[] points, Vector3[] velocities, int[] faces,
         Settings pinned, Vector3 air, float mass, float dt, float pressure)
     {
         if (points.Length > 256 || velocities.Length != points.Length || faces.Length < 3 ||
-            !air.IsFinite() || !float.IsFinite(mass) || dt <= 0)
+            !air.IsFinite() || !float.IsFinite(mass) || mass <= 0 || !float.IsFinite(dt) || dt <= 0 ||
+            !float.IsFinite(pressure) || pressure <= 0)
             return false;
         Span<Vector3> delta = stackalloc Vector3[points.Length];
         delta.Clear();
         const float airDensity = 1.225f;
         // The cross product contains twice the face area. Each point receives a third of the face force.
         float velocityScale = .25f * airDensity * Math.Min(5, pressure) * dt * points.Length / (3 * mass);
+        bool validFace = false;
         for (int index = 0; index + 2 < faces.Length; index += 3)
         {
             int a = faces[index], b = faces[index + 1], c = faces[index + 2];
@@ -220,6 +231,7 @@ public partial class TimelinePhysicsOperations
             var relative = air - (velocities[a] + velocities[b] + velocities[c]) / 3;
             float normalSpeed = relative.Dot(normal);
             if (!float.IsFinite(normalSpeed)) continue;
+            validFace = true;
             float gain = Math.Min(1, Math.Abs(normalSpeed) * twiceArea * velocityScale);
             var step = normal * (normalSpeed * gain);
             delta[a] += step;
@@ -232,7 +244,7 @@ public partial class TimelinePhysicsOperations
             float relativeSpeed = air.DistanceTo(velocities[index]);
             if (float.IsFinite(relativeSpeed)) velocities[index] += delta[index].LimitLength(relativeSpeed);
         }
-        return true;
+        return validFace;
     }
 
     private readonly record struct ChainContact(int Start, float T, float StartWeight, float EndWeight,
@@ -356,8 +368,11 @@ public partial class TimelinePhysicsOperations
             impulse -= direction * Math.Min(push * friction, drag);
         }
         if (!impulse.IsFinite()) return false;
-        velocity += impulse * pointInverseMass;
-        feedback.Apply(actor, point, -impulse);
+        if (!feedback.PreviewNet(actor, -impulse, body.Arm.Cross(-impulse), out var accepted, out var torque)) return false;
+        var next = velocity - accepted * pointInverseMass;
+        if (!next.IsFinite()) return false;
+        feedback.ApplyNet(actor, accepted, torque);
+        velocity = next;
         return true;
     }
 }
