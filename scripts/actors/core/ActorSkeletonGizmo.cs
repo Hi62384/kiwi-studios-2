@@ -8,7 +8,15 @@ public partial class ActorSkeletonGizmo : RefCounted
     public Vector3 original {get;set;}
     public Vector3 final {get;set;}
     public ActorSkeletonRigRuntime? drag_rig {get;set;}
+    public Skeleton3D? drag_skeleton {get;set;}
     public int drag_bone {get;set;} = -1;
+    public int drag_parent {get;set;} = -1;
+    public string drag_bone_key {get;set;} = "";
+    public string drag_preview_key {get;set;} = "";
+    public bool drag_preview_existed {get;set;}
+    public bool drag_preview_wrote {get;set;}
+    public Variant drag_preview_before {get;set;}
+    public long drag_history_version {get;set;}
     public string channel {get;set;} = "position";
     public Basis parent_basis {get;set;} = Basis.Identity;
     public string selection {get;set;} = "";

@@ -4,8 +4,7 @@ using System;
 public partial class LocalProjectFilesystemOperations : RefCounted
 {
     private readonly FileOperationsNative _files = new();
-    private static GDScript Bridge => GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd");
-    private static Godot.Collections.Array Paths => Bridge.Get("_all_files_paths").AsGodotArray();
+    private static Godot.Collections.Array<string> Paths => LocalProjectFilesystem.OrderedPaths;
     public Resource? get_current_project()
     {
         var value = Variant.From(StaticData.get_loaded_project()); return value.VariantType == Variant.Type.Object ? value.AsGodotObject() as Resource : null;
@@ -22,18 +21,18 @@ public partial class LocalProjectFilesystemOperations : RefCounted
     {
         string root = get_project_root_directory(); return root == "" ? new() : new() { root, root.PathJoin(".proj"), root.PathJoin(".proj/.trash"), root.PathJoin(".proj/Project.tres") };
     }
-    public void begin_ready(Node owner) { Bridge.Set("node", owner); if (get_current_project() != null) _files.flush_project_trash(); }
+    public void begin_ready(Node owner) { LocalProjectFilesystem.Instance = (LocalProjectFilesystem)owner; if (get_current_project() != null) _files.flush_project_trash(); }
     public void finish_ready(Node owner)
     {
         update_root_folder(); var timer = new Timer { WaitTime = 3 }; owner.AddChild(timer); timer.Connect("timeout", new Callable(owner, "_scan_changes")); timer.Start();
     }
-    public void exit_tree(Node owner) { if (Bridge.Get("node").AsGodotObject() == owner) Bridge.Set("node", default); }
+    public void exit_tree(Node owner) { if (LocalProjectFilesystem.Instance == owner) LocalProjectFilesystem.Instance = null; }
     public void scan_changes()
     {
         if (get_current_project() == null) return; var remaining = Paths.Duplicate(); if (remaining.Count > 0) remaining.RemoveAt(0);
         // Rebuild once after a change instead of recursively rebuilding and then
         // rebuilding again as the changed branch unwinds.
-        int result = Scan(get_project_root_directory(), remaining, 0); if (result != remaining.Count) update_root_folder();
+        int result = Scan(get_project_root_directory(), (Godot.Collections.Array)remaining, 0); if (result != remaining.Count) update_root_folder();
     }
     private int Scan(string folder, Godot.Collections.Array paths, int index)
     {
@@ -52,25 +51,24 @@ public partial class LocalProjectFilesystemOperations : RefCounted
     public void update_root_folder()
     {
         string root = get_project_root_directory(); if (root == "") return;
-        Bridge.Set("root_folder", create_file_tree(root)); var node = Bridge.Get("node"); if (node.VariantType == Variant.Type.Object && GodotObject.IsInstanceValid(node.AsGodotObject())) node.AsGodotObject().EmitSignal("file_tree_recreated");
+        LocalProjectFilesystem.RootFolder = create_file_tree(root); LocalProjectFilesystem.node_instance()?.EmitSignal(LocalProjectFilesystem.SignalName.file_tree_recreated);
     }
-    private static RefCounted NewFile(string path, bool folder) => Bridge.Call("_new_native_file", path, folder).As<RefCounted>();
-    public RefCounted create_file_tree(string folder)
+    public ProjectFolderEntry create_file_tree(string folder)
     {
-        Bridge.Set("_all_files_paths", new Godot.Collections.Array<string> { folder }); var root = NewFile(folder, true); recursive_add_files_in_folder(root); return root;
+        LocalProjectFilesystem.OrderedPaths = new Godot.Collections.Array<string> { folder }; var root = new ProjectFolderEntry { path = folder }; recursive_add_files_in_folder(root); return root;
     }
-    public void recursive_add_files_in_folder(RefCounted folder)
+    public void recursive_add_files_in_folder(ProjectFolderEntry folder)
     {
-        string path = folder.Get("path").AsString(); var children = folder.Get("contains").AsGodotArray();
+        string path = folder.path; var children = folder.contains;
         foreach (string name in DirAccess.GetDirectoriesAt(path))
         {
-            string childPath = path.PathJoin(name); var child = NewFile(childPath, true); children.Add(child); Paths.Add(childPath); recursive_add_files_in_folder(child);
+            string childPath = path.PathJoin(name); var child = new ProjectFolderEntry { path = childPath }; children.Add(child); Paths.Add(childPath); recursive_add_files_in_folder(child);
         }
-        foreach (string name in DirAccess.GetFilesAt(path)) { string childPath = path.PathJoin(name); Paths.Add(childPath); children.Add(NewFile(childPath, false)); }
+        foreach (string name in DirAccess.GetFilesAt(path)) { string childPath = path.PathJoin(name); Paths.Add(childPath); children.Add(new ProjectFileEntry { path = childPath }); }
     }
     public Godot.Collections.Array<string> get_ordered_array_of_project_file_paths()
     {
         // Preserve the original shared typed array returned by the facade.
-        return Bridge.Get("_all_files_paths").AsGodotArray<string>();
+        return Paths;
     }
 }

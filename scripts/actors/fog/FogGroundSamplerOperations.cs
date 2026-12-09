@@ -7,7 +7,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class FogGroundSamplerOperations:RefCounted
 {
     private readonly ActorAnimationOperations _animation=new();
-    private Settings Cache=>GD.Load<GDScript>("res://scripts/actors/fog/fog_ground_sampler.gd").Get("cache").AsGodotDictionary();
+    private Settings Cache=>FogGroundSampler.cache;
     public Settings prepare(RefCounted? controller,Transform3D pose,Vector3 size,Settings settings)
     {
         var world=controller?.Get("world").AsGodotObject();if(world==null||!world.Get("space").AsRid().IsValid)return new Settings{["error"]="Enable the terrain's normal physics collider to sample its surface."};

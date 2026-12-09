@@ -17,6 +17,7 @@ public partial class KiwiModelComponent : Resource
     [Export] public bool visible { get; set; } = true;
     [Export] public bool locked { get; set; }
     [Export] public bool is_skeleton { get; set; }
+    [Export] public bool is_group { get; set; }
     [Export] public Godot.Collections.Array<Settings> bones { get; set; } = new();
     [Export] public Skin? skin { get; set; }
     [Export] public Mesh? skin_mesh { get; set; }

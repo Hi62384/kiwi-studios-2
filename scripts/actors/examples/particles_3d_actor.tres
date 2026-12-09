@@ -171,6 +171,31 @@ options = {
 "min": 0.001
 }
 
+[sub_resource type="Resource" id="emitter_stack"]
+script = ExtResource("2")
+id = &"emitter_stack"
+label = "Emitter Stack"
+value_type = 27
+options = {
+"default": {},
+"group": "Emission",
+"particle_emitter_stack": true
+}
+
+[sub_resource type="Resource" id="process_shader"]
+script = ExtResource("2")
+id = &"process_shader"
+label = "Base Emitter Process Shader"
+object_type = &"particle_process_shader"
+options = {
+"accepted_object_types": PackedStringArray("particle_process_shader"),
+"default": null,
+"extensions": PackedStringArray("tres", "res"),
+"file_resource_mode": "editable",
+"group": "Emission",
+"tooltip": "The shader controls the base emitter's particles. Stack emitters keep their own settings."
+}
+
 [resource]
 script = ExtResource("1")
 type_id = &"particles_3d"
@@ -178,5 +203,5 @@ display_name = "3D Particles"
 category = "Media"
 description = "A lightweight particle emitter for sparks, dust, snow, and motion effects."
 icon = ExtResource("4")
-properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("emitting"), SubResource("amount"), SubResource("lifetime"), SubResource("one_shot"), SubResource("explosiveness"), SubResource("direction"), SubResource("spread"), SubResource("velocity"), SubResource("gravity"), SubResource("color"), SubResource("particle_size")])
+properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("emitting"), SubResource("emitter_stack"), SubResource("amount"), SubResource("lifetime"), SubResource("one_shot"), SubResource("explosiveness"), SubResource("direction"), SubResource("spread"), SubResource("velocity"), SubResource("gravity"), SubResource("color"), SubResource("particle_size"), SubResource("process_shader")])
 runtime_scene = ExtResource("3")

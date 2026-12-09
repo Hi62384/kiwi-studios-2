@@ -15,6 +15,18 @@ public partial class EnvironmentScatterInspector : RefCounted
     {var row=new HBoxContainer();parent.AddChild(row);row.AddChild(new Label {Text=title,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});var number=new DragNumber();number.MinValue=low;number.MaxValue=high;number.Step=step;number.CustomMinimumSize=new Vector2(85,0);number.SetValueNoSignal(value);row.AddChild(number);number.ValueChanged+=write.Invoke;number.Connect("drag_committed",Callable.From<double>(write));}
     private static void Toggle(Node parent,string title,bool value,Action<bool> write){var button=new CheckButton {Text=title,ButtonPressed=value};parent.AddChild(button);button.Toggled+=enabled=>write(enabled);}
     private static void Choice(Node parent,string[] values,int selected,Action<int> write){var choice=new OptionButton();parent.AddChild(choice);foreach(string value in values)choice.AddItem(value);choice.Select(selected);choice.ItemSelected+=index=>write((int)index);}
+    private void ResetOverrides(Control owner, Resource scatter)
+    {
+        var document = Session(owner).Get("document").As<Resource>();
+        using var overrides = scatter.Get("overrides").AsGodotDictionary();
+        foreach (var key in overrides.Keys.ToArray())
+        {
+            using var record = overrides[key].AsGodotDictionary();
+            string group = Get(record, "promotion_id", "").AsString();
+            if (group.Length == 0 || _documents.component(document, group) == null) overrides.Remove(key);
+        }
+        scatter.Set("overrides", overrides);
+    }
     private static void Edit(Control owner,Resource scatter,string label,Action change)
     {
         if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree())return;var session=Session(owner);bool current=false;foreach(var value in session.Get("document").As<Resource>().Get("component_settings").AsGodotDictionary().Values){var settings=value.AsGodotDictionary();if(Get(settings,"scatter").As<Resource>()==scatter){current=true;break;}}if(!current)return;session.Call("begin");change();session.Call("commit",label);
@@ -35,15 +47,117 @@ public partial class EnvironmentScatterInspector : RefCounted
         void Range(string title,string key,int axis,double low,double high,double step,string label)
         {Vector2 Read()=>key=="region_position"?scatter.Get("region").AsRect2().Position:key=="region_size"?scatter.Get("region").AsRect2().Size:scatter.Get(key).AsVector2();Number(parent,title,Read()[axis],low,high,step,value=>Edit(owner,scatter,label,()=>{var vector=Read();vector[axis]=(float)value;if(key is "region_position" or "region_size"){var rect=scatter.Get("region").AsRect2();if(key=="region_position")rect.Position=vector;else rect.Size=vector;scatter.Set("region",rect);}else scatter.Set(key,vector);}));}
         foreach(var spec in new[]{("Temperature","temperature_range",-100.0,100.0),("Humidity","humidity_range",0.0,1.0),("Shore distance","shore_range",0.0,1000000.0),("Water depth","water_depth_range",0.0,10000.0)})for(int axis=0;axis<2;axis++)Range(spec.Item1+(axis==0?" min":" max"),spec.Item2,axis,spec.Item3,spec.Item4,.1,"Change ecological range");
+        if (scatter is KiwiEnvironmentScatter rules && rules.surface_domain == 0)
+        {
+            Choice(parent,new[]{"Any erosion history","Erosion amount","Deposited material","Water accumulation"},rules.terrain_erosion_filter,
+                value=>Edit(owner,rules,"Change scatter erosion filter",()=>rules.terrain_erosion_filter=value));
+            if(rules.terrain_erosion_filter>0)
+            {
+                Number(parent,"Minimum amount",rules.terrain_erosion_range.X,0,1000000,.01,value=>Edit(owner,rules,"Change scatter erosion range",()=>rules.terrain_erosion_range=new Vector2(Math.Min((float)value,rules.terrain_erosion_range.Y),rules.terrain_erosion_range.Y)));
+                Number(parent,"Maximum amount",rules.terrain_erosion_range.Y,0,1000000,.01,value=>Edit(owner,rules,"Change scatter erosion range",()=>rules.terrain_erosion_range=new Vector2(rules.terrain_erosion_range.X,Math.Max((float)value,rules.terrain_erosion_range.X))));
+                Number(parent,"Range falloff",rules.terrain_erosion_falloff,0,1000000,.01,value=>Edit(owner,rules,"Change scatter erosion falloff",()=>rules.terrain_erosion_falloff=(float)value));
+            }
+            Choice(parent, new[] { "Any ground", "Base ground", "Painted ground" }, rules.ground_filter,
+                value => Edit(owner, rules, "Filter scatter by ground", () => rules.ground_filter = value));
+            Number(parent, "Minimum ground coverage", rules.ground_coverage, 0, 1, .01,
+                value => Edit(owner, rules, "Change scatter ground coverage", () => rules.ground_coverage = (float)value));
+            Number(parent, "Sunlight min", rules.sunlight_range.X, 0, 1, .01,
+                value => Edit(owner, rules, "Change scatter sunlight", () =>
+                    rules.sunlight_range = new Vector2(Math.Min((float)value, rules.sunlight_range.Y), rules.sunlight_range.Y)));
+            Number(parent, "Sunlight max", rules.sunlight_range.Y, 0, 1, .01,
+                value => Edit(owner, rules, "Change scatter sunlight", () =>
+                    rules.sunlight_range = new Vector2(rules.sunlight_range.X, Math.Max((float)value, rules.sunlight_range.X))));
+        }
+        Ecology(owner, item, scatter, parent);
         instances(owner,item,scatter);var painting=new HBoxContainer();parent.AddChild(painting);foreach(string mode in new[]{"Paint scatter","Erase scatter"})Button(painting,mode.Split(' ')[0],()=>{canvas.Set("environment_tool",mode);owner.Call("_refresh_context");canvas.GrabFocus();});Button(parent,"Clear painted regions",()=>Edit(owner,scatter,"Clear scatter regions",()=>{scatter.Get("paint_regions").AsGodotArray().Clear();scatter.Get("erase_regions").AsGodotArray().Clear();}));
         foreach(var spec in new[]{("Scale","scale_range",.01,100.0,.01),("Yaw","yaw_range",-360.0,360.0,1.0),("Elevation","height_range",-10000.0,10000.0,.1),("Slope","slope_range",0.0,90.0,1.0)})for(int axis=0;axis<2;axis++)Range(spec.Item1+(axis==0?" min":" max"),spec.Item2,axis,spec.Item3,spec.Item4,spec.Item5,"Change scatter range");
         foreach(var spec in new[]{("Region X","region_position",0,-10000.0,10000.0),("Region Z","region_position",1,-10000.0,10000.0),("Region width","region_size",0,.1,10000.0),("Region length","region_size",1,.1,10000.0)})Range(spec.Item1,spec.Item2,spec.Item3,spec.Item4,spec.Item5,.1,"Change scatter range");
         Toggle(parent,"Follow surface normal",scatter.Get("align_normal").AsBool(),value=>Edit(owner,scatter,"Align scatter",()=>scatter.Set("align_normal",value)));Toggle(parent,"Object collisions",scatter.Get("collisions").AsBool(),value=>Edit(owner,scatter,"Toggle scatter collision",()=>scatter.Set("collisions",value)));
-        Heading(parent,"Weighted asset palette");var palette=scatter.Get("palette").AsGodotArray();for(int index=0;index<palette.Count;index++){int slot=index;var entry=palette[index].AsGodotDictionary();var row=new HBoxContainer();parent.AddChild(row);var source=entry["source"];string title=source.VariantType==Variant.Type.Object?"Model":source.AsString().GetFile();if(source.VariantType==Variant.Type.Object&&source.As<Resource>() is Resource resource&&resource.HasMethod("component")){var components=resource.Get("components").AsGodotArray();if(components.Count>0)title=components[0].As<Resource>().Get("title").AsString();}row.AddChild(new Label {Text=title,TooltipText=source.VariantType==Variant.Type.Object?title:source.AsString(),TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});Number(parent,"Weight",Get(entry,"weight",1.0).AsDouble(),0,100,.1,value=>Edit(owner,scatter,"Change scatter weight",()=>scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"]=value));Button(row,"×",()=>Edit(owner,scatter,"Remove scatter source",()=>scatter.Get("palette").AsGodotArray().RemoveAt(slot)));}
+        Heading(parent, "Weighted asset palette");
+        using var palette = scatter.Get("palette").AsGodotArray();
+        for (int index = 0; index < palette.Count; index++)
+        {
+            int slot = index;
+            using var entry = palette[index].AsGodotDictionary();
+            var row = new HBoxContainer();
+            parent.AddChild(row);
+            var source = entry["source"];
+            bool external = source.VariantType is Variant.Type.String or Variant.Type.StringName;
+            string path = external ? source.AsString() : "";
+            string title = external ? path.GetFile() : "Model";
+            if (source.VariantType == Variant.Type.Object && source.As<Resource>() is KiwiModelDocument resource)
+            {
+                using var components = resource.Get("components").AsGodotArray();
+                if (components.Count > 0) title = components[0].As<Resource>().Get("title").AsString();
+            }
+            bool missing = external && !FileAccess.FileExists(path);
+            EnvironmentWorkspaceOperations.LinkedAssetLabel(row, title.Length > 0 ? title : "Model", external ? path : title, missing);
+            if (owner is KiwiEnvironmentWorkspace workspace && source.VariantType != Variant.Type.Nil)
+                Button(row, missing ? "Locate…" : "Change…", () => workspace.RelinkPaletteModel(id, slot));
+            Number(parent, "Weight", Get(entry, "weight", 1.0).AsDouble(), 0, 100, .1, value =>
+                Edit(owner, scatter, "Change scatter weight", () => scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"] = value));
+            Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () => scatter.Get("palette").AsGodotArray().RemoveAt(slot)));
+        }
         Button(parent,"Add palette model…",()=>owner.Call("_add_palette_asset",id));
     }
+
+    private static void Ecology(Control owner, Resource item, Resource resource, VBoxContainer parent)
+    {
+        if (resource is not KiwiEnvironmentScatter scatter) return;
+        string id = item.Get("id").AsString();
+        var document = Session(owner).Get("document").As<Resource>();
+        using var settings = document.Get("component_settings").AsGodotDictionary();
+        KiwiEnvironmentScatter? Rules(string key)
+        {
+            if (!settings.TryGetValue(key, out var info)) return null;
+            using var metadata = info.AsGodotDictionary();
+            return Get(metadata, "scatter").AsGodotObject() as KiwiEnvironmentScatter;
+        }
+
+        Heading(parent, "Nearby vegetation");
+        var picker = new OptionButton { Name = "EcologyScatterLayer", FitToLongestItem = false };
+        picker.AddItem("No linked scatter layer");
+        picker.SetItemMetadata(0, "");
+        picker.Select(0);
+        foreach (var entry in document.Get("components").AsGodotArray())
+        {
+            var peer = entry.As<Resource>();
+            string candidate = peer.Get("id").AsString();
+            if (candidate == id || Rules(candidate) == null) continue;
+            string dependency = candidate;
+            int hops = 0;
+            while (dependency.Length > 0 && dependency != id && hops++ < 16)
+                dependency = Rules(dependency)?.ecology_layer ?? "";
+            if (dependency.Length > 0) continue;
+            picker.AddItem(peer.Get("title").AsString());
+            int index = picker.ItemCount - 1;
+            picker.SetItemMetadata(index, candidate);
+            if (candidate == scatter.ecology_layer) picker.Select(index);
+        }
+        if (scatter.ecology_layer.Length > 0 && picker.Selected == 0)
+        {
+            picker.AddItem("Unavailable linked layer");
+            picker.SetItemDisabled(picker.ItemCount - 1, true);
+            picker.Select(picker.ItemCount - 1);
+        }
+        parent.AddChild(picker);
+        picker.ItemSelected += index => Edit(owner, scatter, "Link scatter layers",
+            () => scatter.ecology_layer = picker.GetItemMetadata((int)index).AsString());
+        Choice(parent, new[] { "Avoid nearby", "Prefer nearby", "Prefer canopy shade", "Avoid canopy shade", "Root competition" }, scatter.ecology_mode,
+            value => Edit(owner, scatter, "Change scatter relationship", () => scatter.ecology_mode = value));
+        string radius = scatter.UsesCanopy ? "Canopy radius (m)" :
+            scatter.ecology_mode == KiwiEnvironmentScatter.RootCompetition ? "Root reach (m)" : "Radius (m)";
+        Number(parent, radius, scatter.ecology_radius, .01, 10000, .05,
+            value => Edit(owner, scatter, "Change scatter relationship radius", () => scatter.ecology_radius = (float)value));
+        if (scatter.UsesCanopy)
+            Number(parent, "Canopy center above root (m)", scatter.canopy_height, 0, 1000, .1,
+                value => Edit(owner, scatter, "Change canopy height", () => scatter.canopy_height = (float)value));
+        Number(parent, "Influence", scatter.ecology_strength, 0, 1, .01,
+            value => Edit(owner, scatter, "Change scatter relationship strength", () => scatter.ecology_strength = (float)value));
+    }
+
     public void instances(Control owner,Resource item,Resource scatter)
     {
-        var nodes=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>().Get("nodes").AsGodotDictionary();string itemId=item.Get("id").AsString();if(!nodes.TryGetValue(itemId,out var value))return;var node=value.As<Node>();if(!GodotObject.IsInstanceValid(node))return;var result=node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();var placements=Get(result,"placements",new Settings()).AsGodotDictionary();var parent=Panel(owner);string warning=Get(result,"warning","").AsString();if(warning.Length>0)parent.AddChild(new Label {Text=warning,AutowrapMode=TextServer.AutowrapMode.WordSmart});if(placements.Count==0)return;Heading(parent,"Individual instances");var picker=new OptionButton {FitToLongestItem=false,TooltipText="Stable candidate identities; up to the first 1000 instances."};parent.AddChild(picker);var identities=placements.Keys.Take(1000).Select(id=>id.AsString()).ToArray();foreach(string id in identities)picker.AddItem(id);var row=new HBoxContainer();parent.AddChild(row);Button(row,"Remove",()=>Edit(owner,scatter,"Remove scatter instance",()=>scatter.Get("overrides").AsGodotDictionary()[identities[picker.Selected]]=new Settings {["deleted"]=true}));Button(row,"Make editable",()=>{string id=identities[picker.Selected];owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",itemId,id,placements[id]).AsString();});Button(parent,"Reset instance overrides",()=>Edit(owner,scatter,"Reset scatter overrides",()=>scatter.Get("overrides").AsGodotDictionary().Clear()));
+        var nodes=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>().Get("nodes").AsGodotDictionary();string itemId=item.Get("id").AsString();if(!nodes.TryGetValue(itemId,out var value))return;var node=value.As<Node>();if(!GodotObject.IsInstanceValid(node))return;var result=node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();var placements=Get(result,"placements",new Settings()).AsGodotDictionary();var parent=Panel(owner);string warning=Get(result,"warning","").AsString();if(warning.Length>0)parent.AddChild(new Label {Text=warning,AutowrapMode=TextServer.AutowrapMode.WordSmart});if(placements.Count==0)return;Heading(parent,"Individual instances");var picker=new OptionButton {FitToLongestItem=false,TooltipText="Stable candidate identities; up to the first 1000 instances."};parent.AddChild(picker);var identities=placements.Keys.Take(1000).Select(id=>id.AsString()).ToArray();foreach(string id in identities)picker.AddItem(id);var row=new HBoxContainer();parent.AddChild(row);Button(row,"Remove",()=>Edit(owner,scatter,"Remove scatter instance",()=>scatter.Get("overrides").AsGodotDictionary()[identities[picker.Selected]]=new Settings {["deleted"]=true}));Button(row,"Make editable",()=>{string id=identities[picker.Selected];owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",itemId,id,placements[id]).AsString();});Button(parent,"Reset instance overrides",()=>Edit(owner,scatter,"Reset scatter overrides",()=>ResetOverrides(owner,scatter)));
     }
 }

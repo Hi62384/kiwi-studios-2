@@ -1,4 +1,5 @@
 using Godot;
+using System.Collections.Generic;
 using Settings = Godot.Collections.Dictionary;
 
 [GlobalClass]
@@ -13,10 +14,21 @@ public partial class KiwiPowderRuntime : BasicActorRuntime
     public Godot.Collections.Array<Mesh> geometry { get; set; } = new();
     public string material_warning { get; set; } = "";
     public long _appearance_key { get; set; } = -1;
-    public long _identity_key { get; set; } = -1;
-    public Settings identities { get; set; } = new();
+    internal readonly record struct GrainAppearance(int Variant, Basis RestBasis, Vector4 Custom);
+    internal readonly Dictionary<int, GrainAppearance> GrainAppearances = new();
+    internal (long Seed, double Rotation, int Variants, float Aspect)? AppearanceIdentity;
+    internal bool AutomaticDetail;
+    internal int CurrentDetail = -1;
+    internal Aabb GrainBounds;
+    internal float MaximumRadius;
+    internal readonly PowderBulkSurface Bulk = new();
     private readonly PowderRuntimeOperations _powderOperations = new();
-    public override void _Ready() { content = new Node3D(); base._Ready(); _powderOperations.ready(this); }
+    public override void _Ready() { content = new Node3D(); base._Ready(); _powderOperations.ready(this); SetProcess(false); }
+    public override void _Process(double delta)
+    {
+        if (AutomaticDetail && IsVisibleInTree())
+            _powderOperations.UpdateDetail(this, false);
+    }
     public void _add_batch() => _powderOperations.add_batch(this);
     public override void evaluate(double time, Settings values) { base.evaluate(time, values); _powderOperations.evaluate(this, time, values); }
     public override void _assign_material_override(Material? value) => _powderOperations.assign_material_override(this, value);

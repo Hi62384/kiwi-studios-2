@@ -1,0 +1,108 @@
+Tracking source changes (not runtime-verified)
+
+Feature detection keeps the strongest response in small spatial cells before
+sorting candidates. This bounds candidate memory on highly textured footage
+while preserving spatial separation. Manual point tracking, object tracking,
+and roto tracking can cancel during the detection scan. Small or empty frame
+regions return no features safely.
+Object appearance ambiguity searches also honor cancellation while recovering
+from an occlusion.
+Point and object tracking stop at the document's authored shot cuts instead of
+trying to reacquire an unrelated feature in the next shot. This change has not
+been runtime-verified.
+The decode range is also limited to the current shot, with a small boundary
+margin for reporting the cut, reducing memory for short shots.
+Roto feature tracking uses the selected video's authored or linked shot cuts
+as well, including source-time conversion for trimmed or sped-up clips.
+Face and body landmark analysis also stays in the current shot and avoids
+applying an untracked subject region from a different shot.
+Plane and camera solving use observations from the current shot only. Plane
+solving discards its result if the source tracks change while it is running.
+Point reconstruction uses observations from the current shot and responds to
+cancellation within the triangulation search.
+Camera refinement also rejects neighboring observations across cuts and
+propagates cancellation into triangulation and tangential-lens refinement.
+The reprojection report declines invalid camera data and stale results after
+the source tracking or reconstruction changes.
+For long tracks, triangulation retains a bounded, deterministic set of views
+spread across camera positions so stationary sections do not crowd out useful
+parallax. Invalid input observations are discarded.
+Depth fusion skips malformed image/depth array sizes, and surface-grid
+generation checks for cancellation within each slice.
+Depth consistency and fusion ignore samples with zero confidence; fusion also
+requires two views that actually contribute valid points.
+Fused point normals use nearby depth geometry when it is continuous, orienting
+the result toward the source camera and falling back at invalid depth edges.
+Single-view depth point clouds also derive normals from neighboring valid
+samples rather than assigning the camera direction to the entire cloud.
+Depth mesh and point-cloud generation use the workspace stop control and check
+for cancellation during unprojection, topology construction and island cleanup.
+The result is discarded if the depth source or tracking data changes while it
+is being built.
+Sparse tracked-surface construction runs on a worker, checks cancellation
+around triangulation, and discards results if its source reconstruction changes.
+Camera-projection refinement also checks its cancellation token during mesh
+inspection and subdivision.
+Refinement marks distorted edges and splits their adjacent faces consistently,
+instead of subdividing every face because one edge needs correction.
+Multi-view point fusion gives grazing-angle observations less weight when
+averaging their geometry, confidence and color.
+Depth unprojection is reused through a three-row buffer during fusion, avoiding
+repeated lens calculations for neighboring normals without storing full frames.
+Texture projection checks its source dimensions, mesh arrays and indices before
+allocating the atlas, and permits cancellation during index validation.
+Atlas projection blends only the neighboring color samples whose depth agrees
+with the reconstructed surface, reducing foreground color bleeding at edges.
+Temporal processing does not discard composition samples solely because they
+refer to the same footage frame; upstream animated effects may differ.
+For each roto control point, nearby feature motion is checked against a local
+median before interpolation; tracking stops when there is no nearby evidence.
+
+Production-footage accuracy and the remaining tracking, reconstruction, and
+compositing requirements remain open. No build or runtime checks were run.
+
+Object-motion consensus now requires a strict majority when several feature pairs are present, rejecting ambiguous even splits instead of selecting one arbitrarily. Invalid tolerance values are rejected. This is source-only and awaits runtime verification.
+
+Translation recovery now searches by appearance even when a feature-based fit exists but fails its identity or motion checks. A rejected fit is not reused if the search fails. This change awaits runtime verification.
+
+Appearance recovery can now translate the last valid affine or perspective projection as well as a translation-only track, preserving its last known shape while searching near the predicted center. It does not estimate new rotation or scale during the gap. This source-only addition awaits runtime verification.
+
+Appearance recovery also tries a bounded grid of modest image-space scale and rotation changes around the recovered position for models that permit them. Several distinct competing positions are also checked with the winning shape, but the bounded search is not a learned identity tracker. This addition awaits runtime verification.
+
+Depth meshing now rejects invalid camera transforms and removes inherited camera scale before generating rays, preventing scaled parents from distorting camera-Z depth. This source change awaits runtime verification.
+
+Depth-mesh footage matching uses the shared project asset resolver, allowing equivalent project-relative and absolute references to retain texture projection. This source change awaits runtime verification.
+
+The bounded shape search now considers several distinct candidate positions and allows weaker initial matches when scale or rotation has changed, rather than refining only the strongest initial location. This source change awaits runtime verification.
+
+Recovery compares the best adjusted shape at each shortlisted location when deciding whether multiple objects are too similar to identify reliably. This source change awaits runtime verification.
+
+Source update: tracking diagnostics prioritize lost frames over uncertain identity when multiple samples occupy the same display column, so loss is not hidden at zoomed-out scales. Runtime verification remains outstanding.
+Source update: object appearance recovery requires a minimum amount of visible support in every target quadrant, reducing false matches when most of one region has left the frame. This can mark heavily clipped objects lost sooner; runtime verification remains outstanding.
+Source update: object-tracking feature detection excludes frame-edge points before choosing and spacing corners, preventing unusable patches from displacing valid subject features. Runtime tracking verification remains outstanding.
+Source update: object tracking now routes an unexpectedly large fitted jump through its identity-aware recovery before accepting the new position, even if no previous frame was marked lost. Runtime tracking accuracy remains unverified.
+Source update: complete tracking JSON now includes per-face landmark geometry measurements for mouth opening, mouth width, brow heights and mouth-corner height, normalized by facial distances. Rows with missing or lost landmarks are marked invalid; the saved camera aspect is reported. These are geometric measurements, not calibrated expression coefficients or emotion labels. Runtime/export verification remains outstanding.
+Source update: facial measurement export matches manually corrected landmark times within the existing 10-microsecond merge tolerance and emits each measurement independently when its required landmarks are available. The tracking view also displays brow heights when those landmarks are present. Runtime and export verification remain outstanding.
+Source update: facial geometry exports use the union of available landmark timestamps, rather than requiring an upper-lip sample to create each row. Near-identical corrected times are coalesced and each measurement still requires its own landmarks. Runtime/export verification remains outstanding.
+Source correction: facial geometry export now uses the saved source-frame dimensions for its image aspect, falling back to camera aspect only when footage dimensions are unavailable. Runtime/export verification remains outstanding.
+Source update: face-geometry JSON also includes the measured eye-line roll angle, including when a separate head-pose model was not used. This is a 2D measurement rather than a full 3D head-pose estimate. Runtime/export verification remains outstanding.
+Source update: point tracks can create an undoable smoothed copy using None, Light, Moderate or Custom settings, with adjustable neighbor radius, strength and movement limit. Original measurements remain available; manual keys, lost samples, shot cuts and large timing gaps are preserved. This covers point tracks only, not camera, planar or object smoothing; runtime verification remains outstanding.
+Source update: planar tracking offers editable smoothing by averaging projected corners and refitting a valid homography, rejecting folded results and avoiding shot cuts or timing gaps. Original measurements are saved for restoration, while original fit-error values remain alongside smoothed flags in JSON export. Runtime, undo and persistence verification remain outstanding.
+Source update: planar smoothing now offers None, Light, Moderate and Custom presets; None restores the original samples. Rows with invalid or above-tolerance original fit errors or fewer than four inliers are not smoothed or used as neighbors. Runtime/undo verification remains outstanding.
+Source update: object tracking can create an undoable smoothed copy with None, Light, Moderate or Custom settings. Smoothing works in corner space, refits valid transforms, preserves lost/manual observations and shot boundaries, and updates the copied object geometry metadata. Original tracking remains available; runtime and scene-handoff verification remain outstanding.
+Source update: camera tracking offers None, Light, Moderate and Custom smoothing using quaternion rotation interpolation and bounded translation/rotation differences, without crossing shot cuts or timing gaps. Original camera samples and reconstruction points are retained for restoration; smoothed samples retain original residuals and are marked in JSON. Existing reconstructed points are cleared while the camera is changed, and alignment also transforms the saved originals. Additional camera solving requires restoring the original solve first. Runtime, undo, persistence and reprojection verification remain outstanding.
+Source update: planar and camera smoothing skip unchanged samples; applying limits that produce no change no longer creates a backup or clears camera reconstruction. Runtime verification remains outstanding.
+Source update: camera residual queries no longer present original solve errors as measured errors for smoothed poses. Diagnostic lanes and JSON exports identify original solve residuals, and camera refinement requires restoring the original solve first. Runtime verification remains outstanding.
+Source update: smoothed point and object tracks identify their confidence values as belonging to the original observations in the tracking view and JSON export. Runtime/UI verification remains outstanding.
+Source update: object smoothing supports legacy single-object tracking documents by converting the original into a normal object track as part of the undoable copy operation. Runtime and undo verification remain outstanding.
+Source update: point and object smoothing expose a minimum source-quality threshold. Low-quality observations are preserved without smoothing and stop neighboring samples from crossing them; point-copy settings are retained as provenance. Runtime/undo verification remains outstanding.
+Source update: selecting a derived smoothed point and opening smoothing again updates that copy using its saved settings and current source track; manual corrections on the copy are preserved. Updating a copy used in camera solving invalidates dependent solves. Runtime/undo verification remains outstanding.
+Source update: derived object smoothing copies retain their source and settings and can be updated from the current source while preserving manual corrections. If the source region or reference time has changed, the existing copy is protected and a new copy is required. Tracking JSON includes smoothing provenance. Runtime, undo and persistence verification remain outstanding.
+Source correction: planar and object smoothing no longer use explicitly invalid observations or cross manual corrections when selecting neighboring samples. Legacy planar rows without a validity flag remain eligible. Runtime verification remains outstanding.
+Source correction: when updating derived point or object tracks, manual corrections are incorporated before smoothing so they also block smoothing across the corrected frame. The object smoothing dialog's local parameter was renamed to avoid shadowing its selected track. Runtime and compilation verification remain outstanding.
+Source correction: camera smoothing excludes explicitly invalid camera samples and stops at manual or anchor samples. The completion message now directs users to restore the original solve before refinement, matching the current workflow. Runtime verification remains outstanding.
+Source update: camera and planar smoothing preserve their most recently applied settings in the tracking document, including snapshots and dirty-state tracking, and reopen with those values while the smoothed solve is active. Runtime, persistence and undo verification remain outstanding.
+Source update: tracking JSON reports the applied planar and camera smoothing settings when saved provenance is available. Legacy smoothed documents without saved settings report no settings rather than inventing them; runtime export verification remains outstanding.
+Source update: planar playback interpolates the tracked region's projected corners and refits a homography instead of interpolating its coefficients. Folded or non-finite intermediate quads fall back to the nearest valid observation; explicitly invalid observations are not returned at their timestamps. This affects tracking-driven compositing as well as previews and remains unverified at runtime.
+Source correction: object tracking no longer holds an old observation across an arbitrarily long gap merely because a later sample exists. Camera playback rejects explicitly invalid, non-finite or singular poses and does not substitute a previous pose at an invalid sample's timestamp. Runtime and integration verification remain outstanding.
+Source correction: object projections used by the compositor and tracking integrations now reject missing, non-finite or singular matrices instead of passing malformed transforms downstream. Runtime verification remains outstanding.

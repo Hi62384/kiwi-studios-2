@@ -34,7 +34,31 @@ public partial class ModuleLinkOperations : RefCounted
     }
     public Settings load(string path,string[] chain,Settings cache)
     {
-        if(path.Length==0)return Failure("The linked source path is empty.");path=Files()._path(path);if(chain.Contains(path)||chain.Length>=16)return Failure("Linked model sources contain a cycle or exceed sixteen levels.");if(cache.TryGetValue(path,out var cached))return new Settings {["document"]=cached,["error"]=""};var source=Files().load_resource(path);if(source==null||!Model(source)||Environment(source))return Failure("A linked source must be an editable native Model resource: "+path.GetFile());var document=_documents.snapshot(source);var next=chain.Append(path).ToArray();var roots=Components(document).Where(c=>Get(Values(c),"module_linked",false).AsBool()).Select(c=>Text(c,"id")).ToArray();foreach(string id in roots){var group=_documents.component(document,id);if(group==null)continue;var loaded=load(Get(Values(group),"architecture_module_source", "").AsString(),next,cache);var child=loaded["document"].As<Resource>();if(child==null)return loaded;string error=replace(document,id,child,false);if(error.Length>0)return Failure(error);}cache[path]=document;return new Settings {["document"]=document,["error"]=""};
+        if (path.Length == 0) return Failure("The linked source path is empty.");
+        path = Files()._path(path);
+        if (chain.Length >= 16 || chain.Any(ancestor => string.Equals(ancestor, path, ProjectAssetReference.Comparison)))
+            return Failure("Linked model sources contain a cycle or exceed sixteen levels.");
+        if (cache.TryGetValue(path, out var cached)) return new Settings { ["document"] = cached, ["error"] = "" };
+        if (EnvironmentWorkspaceOperations.MissingAsset(path)) return Failure("Missing linked model: " + path);
+        var source = Files().load_resource(path);
+        if (source == null || !Model(source) || Environment(source))
+            return Failure("A linked source must be an editable native Model resource: " + path.GetFile());
+        var document = _documents.snapshot(source);
+        var next = chain.Append(path).ToArray();
+        foreach (string id in Roots(document))
+        {
+            var group = _documents.component(document,id);
+            if (group == null) continue;
+            using var settings = Values(group);
+            using var loaded = load(Get(settings, "architecture_module_source", "").AsString(), next, cache);
+            var child = loaded["document"].As<Resource>();
+            string error = child == null ? loaded["error"].AsString() : replace(document,id,child,false);
+            if (error.Length == 0) continue;
+            document.Dispose();
+            return Failure(error);
+        }
+        cache[path] = document;
+        return new Settings { ["document"] = document, ["error"] = "" };
     }
     public bool depends_on(string path,string target)=>depends_on_visited(path,target,new Settings());
     public bool depends_on_visited(string path,string target,Settings visited)

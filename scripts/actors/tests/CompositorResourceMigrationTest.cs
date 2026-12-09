@@ -9,47 +9,6 @@ public partial class CompositorResourceMigrationTest : Node
     {
         try
         {
-            if (OS.GetCmdlineUserArgs().Contains("--capture-legacy") || OS.GetCmdlineUserArgs().Contains("--capture-document"))
-            {
-                var document = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/compositing_document.gd").New().As<Resource>();
-                var graph = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph.gd").New().As<Resource>();
-                var edge = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph_connection.gd").New().As<Resource>();
-                var oldNode = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph_node.gd").New().As<Resource>();
-                oldNode.Set("id", "legacy-node-A"); oldNode.Set("kind", "Color Grade"); oldNode.Set("position", new Vector2(123, 456)); oldNode.Set("exposed", true);
-                oldNode.Set("settings", new Godot.Collections.Dictionary { ["exposure"] = 2.5, ["key_color"] = new Color(.2f, .4f, .8f, .5f), ["curves"] = new Godot.Collections.Dictionary { ["red"] = new Godot.Collections.Array { Vector2.Zero, new Vector2(.5f, .25f), Vector2.One } } });
-                var nodes = graph.Get("nodes").AsGodotArray(); nodes.Add(oldNode); graph.Set("nodes", nodes);
-                edge.Set("from_node", "source-A"); edge.Set("from_port", "image"); edge.Set("to_node", "output-B"); edge.Set("to_port", "image");
-                var edges = graph.Get("connections").AsGodotArray(); edges.Add(edge); graph.Set("connections", edges);
-                var graphs = document.Get("graphs").AsGodotArray(); graphs.Add(graph); document.Set("graphs", graphs);
-                var group = document.Call("add_layer", 9, "Legacy Group").As<Resource>(); group.Set("id", "legacy-group");
-                var child = document.Call("add_layer", 0, "Legacy Image").As<Resource>(); child.Set("id", "legacy-image"); child.Set("parent_id", "legacy-group");
-                child.Set("position", new Vector2(23, 45)); child.Set("scale", new Vector2(2, .5f)); child.Set("rotation", .25); child.Set("anchor", new Vector2(.2f, .8f));
-                child.Set("opacity", .4); child.Set("locked", true); child.Set("blend_mode", 8); child.Set("start_time", 1.0); child.Set("end_time", 4.0); child.Set("source_time_offset", .5); child.Set("playback_speed", 2.0);
-                var image = Image.CreateEmpty(2, 1, false, Image.Format.Rgba8); image.Fill(new Color(.25f, .5f, .75f, .5f));
-                child.Set("source_image", ImageTexture.CreateFromImage(image)); child.Set("mask_id", "legacy-mask"); child.Set("processing_graph_id", graph.Get("id"));
-                child.Set("settings", new Godot.Collections.Dictionary { ["custom"] = "preserve-me", ["vector"] = new Vector3(1, 2, 3) });
-                var effects = child.Get("effects").AsGodotArray(); effects.Add(new Godot.Collections.Dictionary { ["kind"] = "blur", ["radius"] = 7 }); child.Set("effects", effects);
-                var children = group.Get("children").AsGodotArray(); children.Add(child); group.Set("children", children);
-                var mask = document.Call("add_layer", 7, "Legacy Mask").As<Resource>(); mask.Set("id", "legacy-mask"); mask.Set("visible", false); mask.Set("source_image", child.Get("source_image"));
-                var animation = document.Get("animation").AsGodotArray(); animation.Add(new Godot.Collections.Dictionary { ["layer_id"] = "legacy-image", ["property"] = "opacity", ["keys"] = new Godot.Collections.Array { new Godot.Collections.Dictionary { ["time"] = 1.0, ["value"] = .4 }, new Godot.Collections.Dictionary { ["time"] = 4.0, ["value"] = .8 } } }); document.Set("animation", animation);
-                bool documentCapture = OS.GetCmdlineUserArgs().Contains("--capture-document");
-                if (documentCapture)
-                {
-                    document.Set("title", "Legacy Document State"); document.Set("canvas_size", new Vector2I(320, 180)); document.Set("pixel_aspect_ratio", 1.25); document.Set("frame_rate", 30.0); document.Set("duration", 6.5);
-                    document.Set("input_color_settings", new Godot.Collections.Dictionary { ["source_space"] = "sRGB" });
-                    document.Set("output_color_settings", new Godot.Collections.Dictionary { ["transform"] = "sRGB", ["exposure"] = .5 });
-                    document.Set("processing_settings", new Godot.Collections.Dictionary { ["cache"] = false, ["precision"] = "float32", ["tile_size"] = 64 });
-                    document.Set("render_settings", new Godot.Collections.Dictionary { ["transparent"] = true, ["quality"] = "Final" });
-                    document.Set("workspace_state", new Godot.Collections.Dictionary { ["mode"] = 1, ["scroll"] = new Vector2(20, 40), ["selected_id"] = "legacy-image" });
-                    document.Set("cache_references", new Godot.Collections.Dictionary { ["example"] = "cache-marker" });
-                    var media = document.Get("media_references").AsGodotArray(); media.Add("res://example-source.png"); document.Set("media_references", media);
-                    document.Set("active_graph_id", graph.Get("id")); document.Set("solo_layer_id", "legacy-image");
-                }
-                string capturePath = documentCapture ? "res://scripts/actors/tests/fixtures/compositing_legacy_document.tres" : Fixture;
-                if (ResourceSaver.Save(document, capturePath) != Error.Ok) throw new Exception("Legacy fixture save failed.");
-                GD.Print("PASS pre-migration nested resource fixture captured");
-            }
-            else
             {
                 using var editDocument = new CompositingDocument { canvas_size = new Vector2I(4, 2) };
                 var editGroup = (CompositeLayer)editDocument.add_layer(9, "Editing group");
@@ -119,18 +78,17 @@ public partial class CompositorResourceMigrationTest : Node
                 animationActions.key_transform(animationDocument, animated.id, .5);
                 if (Math.Abs(animationDocument.sample_layer_value(animated.id, "opacity", .5, 0).AsDouble() - .6) > .0001 || animationActions.key_transform(animationDocument, "missing", 0)) throw new Exception("Transform keying did not preserve sampled values or reject missing layers.");
                 GD.Print("PASS native workspace unkeyed edits, animated edits, sampled transform keying and missing-layer guards");
-                var legacyPresetScript = GD.Load<GDScript>("res://Workspaces/ModelWorkspace/rig/rig_preset.gd");
-                using var legacyPreset = legacyPresetScript.New().As<Resource>();
-                var presetBones = new Godot.Collections.Array<Godot.Collections.Dictionary> { new() { ["id"] = "preset-root", ["name"] = "Root", ["parent"] = -1, ["rest"] = new Transform3D(Basis.Identity, new Vector3(1, 2, 3)), ["metadata"] = new Godot.Collections.Dictionary { ["deform"] = false } } };
-                legacyPreset.Set("title", "Legacy reusable rig"); legacyPreset.Set("bones", presetBones); legacyPreset.Set("metadata", new Godot.Collections.Dictionary { ["style"] = "mechanical", ["count"] = 7 });
                 string presetBase = "res://.godot/verification/preset_migration_" + Guid.NewGuid().ToString("N");
                 try
                 {
-                    if (ResourceSaver.Save(legacyPreset, presetBase + ".tres") != Error.Ok || ResourceSaver.Save(legacyPreset, presetBase + ".res") != Error.Ok) throw new Exception("Could not save legacy preset fixtures.");
+                    const string legacyPreset = "res://scripts/actors/tests/fixtures/rig_preset_legacy";
+                    if (DirAccess.CopyAbsolute(legacyPreset + ".tres", presetBase + ".tres") != Error.Ok
+                        || DirAccess.CopyAbsolute(legacyPreset + ".res", presetBase + ".res") != Error.Ok)
+                        throw new Exception("Could not copy legacy preset fixtures.");
                     byte[] originalPreset = FileAccess.GetFileAsBytes(presetBase + ".tres");
                     using var loadedPreset = ResourceLoader.Load<Resource>(presetBase + ".tres", "", ResourceLoader.CacheMode.Ignore);
                     using var binaryPreset = ResourceLoader.Load<Resource>(presetBase + ".res", "", ResourceLoader.CacheMode.Ignore);
-                    if (loadedPreset is not RigPreset || !legacyPresetScript.Call("accepts", loadedPreset).AsBool() || !legacyPresetScript.Call("accepts", binaryPreset).AsBool()
+                    if (loadedPreset is not RigPreset || !RigPreset.accepts(loadedPreset) || !RigPreset.accepts(binaryPreset)
                         || !originalPreset.AsSpan().SequenceEqual(FileAccess.GetFileAsBytes(presetBase + ".tres"))) throw new Exception("Legacy text/binary preset compatibility or source preservation failed.");
                     foreach (var preset in new[] { loadedPreset, binaryPreset })
                     {
@@ -140,9 +98,9 @@ public partial class CompositorResourceMigrationTest : Node
                     if (ResourceSaver.Save(loadedPreset, presetBase + "_native.res") != Error.Ok) throw new Exception("Native preset binary save failed.");
                     using var nativeBinaryPreset = ResourceLoader.Load<Resource>(presetBase + "_native.res", "", ResourceLoader.CacheMode.Ignore);
                     if (nativeBinaryPreset is not RigPreset || nativeBinaryPreset.Get("bones").AsGodotArray().Count != 1) throw new Exception("Native binary preset round-trip failed.");
-                    var thumbnail = GD.Load<GDScript>("res://scripts/Globals/file_operations.gd").Call("get_file_thumbnail", presetBase + ".tres").As<Texture2D>();
+                    var thumbnail = GD.Load<CSharpScript>("res://scripts/Globals/FileOperations.cs").Call("get_file_thumbnail", presetBase + ".tres").As<Texture2D>();
                     if (thumbnail == null || !thumbnail.ResourcePath.EndsWith("SkeletonRig.svg", StringComparison.Ordinal)) throw new Exception("Migrated preset lost its rig thumbnail.");
-                    var picker = GD.Load<GDScript>("res://scripts/actors/core/actor_project_file_picker.gd").New().As<PopupPanel>();
+                    var picker = new ActorProjectFilePicker();
                     try
                     {
                         picker.Set("project_root", ProjectSettings.GlobalizePath("res://.godot/verification")); picker.Set("allowed_extensions", new[] { "tres", "res" }); picker.Set("allowed_native_types", new[] { "KiwiRigPreset" });
@@ -208,15 +166,9 @@ public partial class CompositorResourceMigrationTest : Node
                     GD.Print("PASS mutable texture updates invalidate content signatures");
                 }
                 else GD.Print("NOT RUN GPU texture Update signature check: requires a graphics renderer; verified separately in normal-renderer test");
-                var binaryDocument = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/compositing_document.gd").New().As<Resource>();
-                binaryDocument.Set("canvas_size", new Vector2I(2, 1)); binaryDocument.Set("duration", 2d);
-                var binaryLayerForDocument = binaryDocument.Call("add_layer", 1, "Binary Document Layer").As<Resource>();
-                string binaryLayerId = binaryLayerForDocument.Get("id").AsString();
-                binaryDocument.Call("set_layer_key", binaryLayerId, "opacity", 0d, .2);
-                binaryDocument.Call("set_layer_key", binaryLayerId, "opacity", 1d, .8);
-                string binaryDocumentPath = "res://.godot/verification/legacy_document_binary.res";
-                if (ResourceSaver.Save(binaryDocument, binaryDocumentPath) != Error.Ok) throw new Exception("Binary document save failed.");
+                const string binaryDocumentPath = "res://scripts/actors/tests/fixtures/compositing_legacy_document_binary.res";
                 var binaryDocumentReloaded = ResourceLoader.Load<Resource>(binaryDocumentPath, "", ResourceLoader.CacheMode.Ignore);
+                string binaryLayerId = binaryDocumentReloaded.Get("layers").AsGodotArray()[0].As<Resource>().Get("id").AsString();
                 if (binaryDocumentReloaded.Call("validate").AsStringArray().Length != 0 || Math.Abs(binaryDocumentReloaded.Call("sample_layer_value", binaryLayerId, "opacity", .5, 0d).AsDouble() - .5) > .000001)
                     throw new Exception("Binary document C# validation/animation bridge failed.");
                 var binaryRendered = nativeEvaluator.evaluate(binaryDocumentReloaded, .5);
@@ -243,27 +195,12 @@ public partial class CompositorResourceMigrationTest : Node
                 cycleGraph.connections.Add(new CompositeGraphConnection { from_node = gradeA.id, from_port = "output", to_node = cycleOutput.id, to_port = "image" });
                 if (!cycleGraph.validate().Any(error => error.Contains("only have one", StringComparison.Ordinal)) || cycleGraph.node(gradeA.id) != gradeA) throw new Exception("Duplicate input validation or node lookup failed.");
                 GD.Print("PASS C# graph lookup, valid-port cycle rejection, missing inputs and duplicate-input diagnostics");
-                var oldEdge = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph_connection.gd").New().As<Resource>();
-                oldEdge.Set("from_node", "binary-source"); oldEdge.Set("to_node", "binary-output");
-                oldEdge.Set("from_port", "image"); oldEdge.Set("to_port", "image");
-                var binaryGraph = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph.gd").New().As<Resource>();
-                var binarySource = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph_node.gd").New().As<Resource>();
-                binarySource.Set("id", "binary-source"); binarySource.Set("kind", "Solid Color");
-                var binarySink = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_graph_node.gd").New().As<Resource>();
-                binarySink.Set("id", "binary-output"); binarySink.Set("kind", "Output");
-                var binaryNodes = binaryGraph.Get("nodes").AsGodotArray(); binaryNodes.Add(binarySource); binaryNodes.Add(binarySink); binaryGraph.Set("nodes", binaryNodes);
-                binaryGraph.Set("output_node", "binary-output");
-                var binaryEdges = binaryGraph.Get("connections").AsGodotArray(); binaryEdges.Add(oldEdge); binaryGraph.Set("connections", binaryEdges);
-                string binaryPath = "res://.godot/verification/legacy_connection_binary.res";
-                if (ResourceSaver.Save(binaryGraph, binaryPath) != Error.Ok) throw new Exception("Binary compatibility fixture save failed.");
+                const string binaryPath = "res://scripts/actors/tests/fixtures/compositing_legacy_connection_binary.res";
                 var binaryReloaded = ResourceLoader.Load<Resource>(binaryPath, "", ResourceLoader.CacheMode.Ignore);
                 if (binaryReloaded.Get("connections").AsGodotArray()[0].As<Resource>().Get("from_node").AsString() != "binary-source") throw new Exception("Binary legacy schema compatibility failed.");
                 if (binaryReloaded.Call("validate").AsStringArray().Length != 0) throw new Exception("Legacy binary graph failed C# port validation.");
                 GD.Print("PASS binary resources retain legacy connection data during migration");
-                var oldLayer = GD.Load<GDScript>("res://Workspaces/CompositingWorkspace/composite_layer.gd").New().As<Resource>();
-                oldLayer.Set("kind", 1); oldLayer.Set("opacity", .65); oldLayer.Set("position", new Vector2(17, 29));
-                string binaryLayerPath = "res://.godot/verification/legacy_layer_binary.res";
-                if (ResourceSaver.Save(oldLayer, binaryLayerPath) != Error.Ok) throw new Exception("Legacy binary layer fixture save failed.");
+                const string binaryLayerPath = "res://scripts/actors/tests/fixtures/compositing_legacy_layer_binary.res";
                 var binaryLayer = ResourceLoader.Load<Resource>(binaryLayerPath, "", ResourceLoader.CacheMode.Ignore);
                 if (binaryLayer.Get("position").AsVector2() != new Vector2(17, 29) || Math.Abs(binaryLayer.Get("opacity").AsDouble() - .65) > .000001
                     || binaryLayer.Call("validate").AsStringArray().Length != 0) throw new Exception("Legacy binary layer data or validation bridge failed.");

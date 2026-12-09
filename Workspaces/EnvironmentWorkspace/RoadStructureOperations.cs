@@ -13,9 +13,69 @@ public partial class RoadStructureOperations : RefCounted
     {using var input=mesh.Build();using var output=_modifiers.apply(input,new Settings {["type"]="Solidify",["amount"]=depth});return new Topology(new ModelMeshOperations.Snapshot(output));}
     public Settings bridge(Vector3[] points,double width,double pierHeight,Settings ground,Settings sections)
     {
-        var deck=Solid(_geometry.Strip(points,width,0,sections),.3);var rail=new Topology();var supports=new Topology();double distance=0,nextPier=6;foreach(double sign in new[]{-1.0,1.0}){var bar=_geometry.Strip(points,.12,sign*(width*.5-.12),sections);for(int index=0;index<bar.Points.Count;index++)bar.Points[index]+=Vector3.Up*1.06f;rail.Append(Solid(bar,.12),Transform3D.Identity);}bool enabled=ground.TryGetValue("enabled",out var valid)&&valid.AsBool();var callback=enabled?GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/road_structures.gd"):null;
-        for(int segment=0;segment<points.Length-1;segment++){var a=points[segment];var b=points[segment+1];double length=a.DistanceTo(b);if(length<.001)continue;var direction=(b-a).Normalized();var side=new Vector3(-direction.Z,0,direction.X).Normalized();var basis=Basis.LookingAt(direction,Vector3.Up);while(nextPier<=distance+length){var center=a.Lerp(b,(float)((nextPier-distance)/length));foreach(double sign in new[]{-1.0,1.0}){rail.Append(ModelPrimitives.Box(new Vector3(.12f,1,.12f)),new Transform3D(Basis.Identity,center+side*(float)sign*(float)(width*.5-.12)+Vector3.Up*.5f));var position=center+side*(float)sign*(float)width*.3f;double height=Math.Max(.3,pierHeight);if(enabled){var surface=callback!.Call("_ground_sample",ground,new Vector2(position.X,position.Z)).AsGodotDictionary();if(surface.Count==0)continue;height=position.Y-.3-surface["height"].AsDouble();if(height<.3)continue;}supports.Append(ModelPrimitives.Box(new Vector3(.6f,(float)height,.8f)),new Transform3D(basis,position-Vector3.Up*(float)(height*.5+.3)));}nextPier+=6;}distance+=length;}
-        return new Settings {["deck"]=deck.Build(),["railings"]=rail.Build(),["supports"]=supports.Build()};
+        bool sample = ground.TryGetValue("enabled", out var enabled) && enabled.AsBool();
+        return BuildBridge(points, width, pierHeight, 6, sample ? point => KiwiRoadStructures._ground_sample(ground, point) : null, sections);
+    }
+
+    internal Settings BuildBridge(Vector3[] points, double width, double pierHeight, double pierSpacing,
+        Func<Vector2, Settings>? ground, Settings sections, Func<Vector2, bool>? keepClear = null)
+    {
+        const float deckDepth = .3f;
+        var deck = Solid(_geometry.Strip(points, width, 0, sections), deckDepth);
+        var rail = new Topology();
+        var supports = new Topology();
+        var post = ModelPrimitives.Box(new Vector3(.12f, 1, .12f));
+        double spacing = double.IsFinite(pierSpacing) ? Math.Clamp(pierSpacing, 2, 50) : 6;
+        double distance = 0, nextPier = spacing, nextPost = 6;
+        foreach (float sign in new[] { -1f, 1f })
+        {
+            var bar = _geometry.Strip(points, .12, sign * (width * .5 - .12), sections);
+            for (int index = 0; index < bar.Points.Count; index++) bar.Points[index] += Vector3.Up * 1.06f;
+            rail.Append(Solid(bar, .12), Transform3D.Identity);
+        }
+        for (int segment = 0; segment < points.Length - 1; segment++)
+        {
+            var start = points[segment];
+            var end = points[segment + 1];
+            double length = start.DistanceTo(end);
+            if (length < .001) continue;
+            var forward = end - start;
+            forward.Y = 0;
+            forward = forward.LengthSquared() > .000001f ? forward.Normalized() : Vector3.Forward;
+            var side = new Vector3(-forward.Z, 0, forward.X);
+            var upright = Basis.LookingAt(forward, Vector3.Up);
+            while (nextPost <= distance + length)
+            {
+                var center = start.Lerp(end, (float)((nextPost - distance) / length)) + Vector3.Up * .5f;
+                var offset = side * (float)(width * .5 - .12);
+                rail.Append(post, new Transform3D(Basis.Identity, center + offset));
+                rail.Append(post, new Transform3D(Basis.Identity, center - offset));
+                nextPost += 6;
+            }
+            while (nextPier <= distance + length)
+            {
+                var center = start.Lerp(end, (float)((nextPier - distance) / length)) - Vector3.Up * deckDepth;
+                var offset = side * (float)width * .3f;
+                foreach (var top in new[] { center - offset, center + offset })
+                {
+                    var position = new Vector2(top.X, top.Z);
+                    if (keepClear?.Invoke(position) == true) continue;
+                    double height = Math.Max(.3, pierHeight);
+                    if (ground != null)
+                    {
+                        using var surface = ground(position);
+                        if (!surface.TryGetValue("height", out var sample) || !double.IsFinite(sample.AsDouble())) continue;
+                        height = top.Y - sample.AsDouble();
+                        if (height < .3) continue;
+                    }
+                    supports.Append(ModelPrimitives.Box(new Vector3(.6f, (float)height, .8f)),
+                        new Transform3D(upright, top - Vector3.Up * ((float)height * .5f)));
+                }
+                nextPier += spacing;
+            }
+            distance += length;
+        }
+        return new Settings { ["deck"] = deck.Build(), ["railings"] = rail.Build(), ["supports"] = supports.Build() };
     }
     public Resource portals(Vector3[] points,double width,bool start,bool end,GArray frames)
     {

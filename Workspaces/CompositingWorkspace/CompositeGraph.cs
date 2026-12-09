@@ -8,7 +8,12 @@ public partial class CompositeGraph : Resource
     [Export] public string name { get; set; } = "Main Graph";
     [Export] public Godot.Collections.Array<Resource> nodes { get; set; } = new();
     [Export] public Godot.Collections.Array<Resource> connections { get; set; } = new();
+    [Export] public Godot.Collections.Array<CompositeGraphComment> comments { get; set; } = new();
     [Export] public string output_node { get; set; } = "";
+    [Export] public string group_source_path { get; set; } = "";
+    [Export] public Godot.Collections.Dictionary<string, string> group_layer_names { get; set; } = new();
+    [Export] public string group_owner_graph { get; set; } = "";
+    [Export] public string group_owner_node { get; set; } = "";
 
     public Resource? node(string id) => node_resource(this, id);
     public string[] validate() => validate_resource(this);
@@ -27,28 +32,30 @@ public partial class CompositeGraph : Resource
 
     public string[] validate_resource(Resource graph)
     {
-        var errors = new List<string>(); var ids = new HashSet<string>();
-        var graphNodes = graph.Get("nodes").AsGodotArray();
-        var graphEdges = graph.Get("connections").AsGodotArray();
+        var errors = new List<string>();
+        var nodesById = new Dictionary<string, Resource>(StringComparer.Ordinal);
+        using var graphNodes = graph.Get("nodes").AsGodotArray();
+        using var graphEdges = graph.Get("connections").AsGodotArray();
         foreach (Variant value in graphNodes)
         {
             var item = value.As<Resource>();
-            if (item == null || Text(item, "id").Length == 0 || !ids.Add(Text(item, "id"))) errors.Add("Graph node IDs must be present and unique.");
+            string nodeId = item == null ? "" : Text(item, "id");
+            if (item == null || nodeId.Length == 0 || !nodesById.TryAdd(nodeId, item))
+                errors.Add("Graph node IDs must be present and unique.");
         }
         var adjacency = new Dictionary<string, List<string>>();
         var occupiedInputs = new HashSet<(string, string)>();
-        using var ports = new CompositeGraphNode();
         foreach (Variant value in graphEdges)
         {
             var edge = value.As<Resource>();
             if (edge == null) { errors.Add("A graph connection refers to a missing node."); continue; }
             string from = Text(edge, "from_node"), to = Text(edge, "to_node");
-            var source = node_resource(graph, from); var destination = node_resource(graph, to);
-            if (source == null || destination == null) { errors.Add("A graph connection refers to a missing node."); continue; }
+            if (!nodesById.TryGetValue(from, out var source) || !nodesById.TryGetValue(to, out var destination))
+            { errors.Add("A graph connection refers to a missing node."); continue; }
             string fromPort = Text(edge, "from_port"), toPort = Text(edge, "to_port");
-            StringName sourceType = ports.port_type(Text(source, "kind"), fromPort), destinationType = ports.port_type(Text(destination, "kind"), toPort);
-            if (!ports.has_output(Text(source, "kind"), fromPort) || !ports.has_input(Text(destination, "kind"), toPort)
-                || sourceType.IsEmpty || destinationType.IsEmpty || sourceType != destinationType)
+            string sourceType = CompositeGraphNode.PortTypeFor(source, fromPort, true);
+            string destinationType = CompositeGraphNode.PortTypeFor(destination, toPort, false);
+            if (sourceType.Length == 0 || sourceType != destinationType)
             { errors.Add("A graph connection has incompatible port types."); continue; }
             if (!occupiedInputs.Add((to, toPort))) errors.Add("An input port can only have one connection.");
             if (!adjacency.TryGetValue(from, out var next)) adjacency[from] = next = new List<string>();
@@ -63,40 +70,117 @@ public partial class CompositeGraph : Resource
             if (adjacency.TryGetValue(current, out var next)) foreach (string child in next) if (Cycle(child)) return true;
             visiting.Remove(current); visited.Add(current); return false;
         }
-        foreach (string nodeId in ids) if (Cycle(nodeId)) { errors.Add("Ordinary graph cycles are not supported."); break; }
+        foreach (string nodeId in nodesById.Keys) if (Cycle(nodeId)) { errors.Add("Ordinary graph cycles are not supported."); break; }
         string output = Text(graph, "output_node");
-        var outputResource = node_resource(graph, output);
+        var outputResource = nodesById.GetValueOrDefault(output);
         if (output.Length > 0 && (outputResource == null || Text(outputResource, "kind") != "Output")) errors.Add("Choose a valid Output node.");
         return errors.ToArray();
     }
 
-    public string[] compile_errors_resource(Resource graph)
+    public string[] compile_errors_resource(Resource graph) => Compile(graph, outputOnly: false);
+    internal string[] CompileOutput(Resource graph) => Compile(graph, outputOnly: true);
+
+    private string[] Compile(Resource graph, bool outputOnly)
     {
         var errors = new List<string>(validate_resource(graph));
-        if (Text(graph, "output_node").Length == 0) errors.Add("The graph has no Output node.");
-        var edges = graph.Get("connections").AsGodotArray();
-        foreach (Variant value in graph.Get("nodes").AsGodotArray())
+        string output = PreviewOutput(graph);
+        if (output.Length == 0) errors.Add("The graph has no Output or Group Output node.");
+        if (outputOnly && errors.Count > 0) return errors.ToArray();
+        var ports = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var upstream = outputOnly ? new Dictionary<string, List<string>>(StringComparer.Ordinal) : null;
+        using var edges = graph.Get("connections").AsGodotArray();
+        foreach (Variant value in edges)
+        {
+            if (value.As<Resource>() is not { } edge) continue;
+            string target = Text(edge, "to_node");
+            if (!ports.TryGetValue(target, out var connected)) ports[target] = connected = new HashSet<string>(StringComparer.Ordinal);
+            connected.Add(Text(edge, "to_port"));
+            if (upstream != null)
+            {
+                if (!upstream.TryGetValue(target, out var inputs)) upstream[target] = inputs = new List<string>();
+                inputs.Add(Text(edge, "from_node"));
+            }
+        }
+        HashSet<string>? branch = null;
+        if (upstream != null)
+        {
+            branch = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>();
+            pending.Push(output);
+            while (pending.TryPop(out string? nodeId))
+            {
+                if (!branch.Add(nodeId) || !upstream.TryGetValue(nodeId, out var inputs)) continue;
+                foreach (string source in inputs) pending.Push(source);
+            }
+        }
+        using var nodes = graph.Get("nodes").AsGodotArray();
+        foreach (Variant value in nodes)
         {
             var item = value.As<Resource>(); if (item == null) continue;
-            string kind = Text(item, "kind"), nodeId = Text(item, "id");
-            foreach (string port in Required(kind))
-            {
-                bool connected = false;
-                foreach (Variant edgeValue in edges)
-                {
-                    var edge = edgeValue.As<Resource>();
-                    if (edge != null && Text(edge, "to_node") == nodeId && Text(edge, "to_port") == port) { connected = true; break; }
-                }
-                if (!connected) errors.Add($"Node '{kind}' is missing its '{port}' input.");
-            }
+            string nodeId = Text(item, "id");
+            if (branch == null || branch.Contains(nodeId))
+                errors.AddRange(InputProblems(item, ports.GetValueOrDefault(nodeId)));
         }
         return errors.ToArray();
     }
 
-    private static string[] Required(string kind) => kind switch
+    internal static IEnumerable<string> InputProblems(Resource graph, Resource node)
     {
-        "Over" or "Merge" => new[] { "foreground", "background" },
-        "Color Grade" or "Alpha Extract" or "Blur" or "Chroma Key" or "Luma Key" or "Output" => new[] { "image" },
-        "Mask" => new[] { "image", "mask" }, "Depth Compare" => new[] { "image", "depth" }, _ => Array.Empty<string>()
+        string nodeId = Text(node, "id");
+        var connected = new HashSet<string>(StringComparer.Ordinal);
+        using var edges = graph.Get("connections").AsGodotArray();
+        foreach (Variant item in edges)
+            if (item.As<Resource>() is { } edge && Text(edge, "to_node") == nodeId)
+                connected.Add(Text(edge, "to_port"));
+        return InputProblems(node, connected);
+    }
+
+    private static IEnumerable<string> InputProblems(Resource node, HashSet<string>? connected)
+    {
+        string kind = Text(node, "kind");
+        bool Has(string port) => connected?.Contains(port) == true;
+        if (kind == CompositeSurfaceNodes.Shadow && Has("shadow") == Has("shadow_mask"))
+            yield return "Shadow Attenuation needs exactly one shadow image or shadow matte.";
+        string[] required = kind == CompositeLinkedGroup.Output ? ["image"] : Required(kind);
+        if ((kind is "Clean Plate" or "Patch Repair") && node is CompositeGraphNode repair &&
+            !repair.settings.GetValueOrDefault(CompositeGraphNode.RepairEnabled, true).AsBool() &&
+            !repair.parameter_tracks.ContainsKey(CompositeGraphNode.RepairEnabled))
+            required = ["image"];
+        if (kind == "Motion Blur")
+        {
+            using var settings = node.Get("settings").AsGodotDictionary();
+            if (settings.GetValueOrDefault("blur_mode", 0).AsInt32() == 3) required = ["image", "motion"];
+        }
+        foreach (string port in required)
+            if (!Has(port)) yield return $"Node '{kind}' is missing its '{port}' input.";
+    }
+
+    internal static string PreviewOutput(Resource graph)
+    {
+        string id = Text(graph, "output_node");
+        if (id.Length > 0 || graph is not CompositeGraph native) return id;
+        foreach (var item in native.nodes)
+            if (item is CompositeGraphNode { kind: CompositeLinkedGroup.Output } node) return node.id;
+        return "";
+    }
+
+    private static string[] Required(string kind) => CompositeWarpNodes.Contains(kind) ? CompositeWarpNodes.Required(kind) : CompositeSurfaceNodes.Contains(kind) ? CompositeSurfaceNodes.Required(kind) : CompositeMatteNodes.Contains(kind) ? CompositeMatteNodes.Inputs(kind) : CompositeDepthNodes.Contains(kind) ? CompositeDepthNodes.Inputs(kind) : CompositeChannelNodes.Contains(kind) ? CompositeChannelNodes.Required(kind) : kind switch
+    {
+        CompositeValueNodes.SelectImage => ["when_true", "when_false"],
+        CompositeRgbNodes.Extract => ["image"],
+        CompositeRgbNodes.Combine => ["rgb"],
+        CompositeAlphaNodes.Premultiply => ["image"],
+        CompositeAlphaNodes.Unpremultiply => ["associated"],
+        "Over" or "Merge" or "Light Wrap" => new[] { "foreground", "background" },
+        "Color Match" => new[] { "image", "reference" },
+        "Deflicker" or "Deblock" or "Spatial Denoise" or "Frame Repair" or "Sharpen" or "Stuck Pixels" => new[] { "image" },
+        CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode or "Color Grade" or "Color LUT" or "Alpha Extract" or "Blur" or "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Motion Blur" or "Temporal Denoise" or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Lens Correction" or "Chroma Key" or "Luma Key" or "Output" => new[] { "image" },
+        "Mask" or "Clean Plate" or "Patch Repair" => new[] { "image", "mask" },
+        "Depth Compare" or "Depth of Field" => new[] { "image", "depth" },
+        "Depth Range Matte" => new[] { "depth" },
+        "Normal Matte" => new[] { "normals" },
+        "Temporal Matte" => new[] { "mask" },
+        "Object Matte" => new[] { "ids" },
+        _ => Array.Empty<string>()
     };
 }

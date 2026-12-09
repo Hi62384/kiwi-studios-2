@@ -4,7 +4,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class ImageRepairInteractionOperations
 {
     private static Resource? ResourceOrNull(Variant value)=>value.VariantType==Variant.Type.Object?value.AsGodotObject() as Resource:null;
-    private static bool ScriptIs(GodotObject? value,string name){var script=value?.GetScript().As<Script>();while(script!=null){if(script.ResourcePath=="res://Workspaces/ImageWorkspace/"+name+".gd")return true;script=script.GetBaseScript();}return false;}
+    private static bool ScriptIs(GodotObject? value,string name){var script=value?.GetScript().As<Script>();while(script!=null){if(script.ResourcePath=="res://Workspaces/ImageWorkspace/"+name+".gd"||script.ResourcePath==LegacyResourceLoader.NativeScriptPath("res://Workspaces/ImageWorkspace/"+name+".gd"))return true;script=script.GetBaseScript();}return false;}
     public void initialize(RefCounted owner,Control studio)
     {
         owner.Set("workspace",studio);var canvas=studio.Get("canvas").As<Control>();owner.Set("canvas",canvas);owner.Set("material",_definitions.create("wood/oak"));Config(owner)["editable_texture"]=true;var engine=Engine(owner);canvas.AddChild(engine);engine.Connect("preview",new Callable(owner,"_on_preview"));engine.Connect("idle",new Callable(owner,"_on_idle"));

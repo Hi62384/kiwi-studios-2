@@ -15,9 +15,9 @@ public partial class EnvironmentCavePathTest : Node
         Control? workspace=null;
         try
         {
-            GetTree().Root.Size=new Vector2I(1400,900);var document=new KiwiEnvironmentDocument();var terrain=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_terrain.gd").New().As<Resource>();terrain.Set("resolution",17);terrain.Set("dimensions",new Vector2(16,16));
+            GetTree().Root.Size=new Vector2I(1400,900);var document=new KiwiEnvironmentDocument();var terrain=new KiwiEnvironmentTerrain();terrain.Set("resolution",17);terrain.Set("dimensions",new Vector2(16,16));
             var cave=new KiwiTerrainCave();cave.Set("roughness",0.0);cave.Set("radius_variation",0.0);cave.Get("paths").AsGodotArray().Add(new[]{new Vector3(-4,-2,0),new Vector3(0,-2,0),new Vector3(4,-2,0)});cave.Set("chambers",new[]{new Vector4(0,-3,3,1.5f)});terrain.Get("caves").AsGodotArray().Add(cave);Check(terrain.Call("prepare_volumes").AsBool(),"Cave handle fixture creates valid native volume geometry");
-            var component=document.Call("add_terrain",terrain).As<Resource>();string id=component.Get("id").AsString();workspace=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_workspace.gd").New().As<Control>();AddChild(workspace);workspace.Call("open_source",document);var session=workspace.Get("session").As<RefCounted>();session.Call("select",id);await Settle();
+            var component=document.Call("add_terrain",terrain).As<Resource>();string id=component.Get("id").AsString();workspace=new KiwiEnvironmentWorkspace();AddChild(workspace);workspace.Call("open_source",document);var session=workspace.Get("session").As<RefCounted>();session.Call("select",id);await Settle();
             var canvas=workspace.Get("canvas").As<Control>();var camera=canvas.Get("camera").As<Camera3D>();camera.Position=new Vector3(0,5,10);camera.LookAt(new Vector3(0,-2,0));canvas.Set("environment_tool","Cave path");var tool=canvas.Get("cave_tool").As<RefCounted>();
             Resource Current()=>session.Call("environment").As<Resource>().Call("terrain",id).As<Resource>();
             Resource Cave()=>Current().Get("caves").AsGodotArray()[0].As<Resource>();

@@ -6,6 +6,7 @@ public partial class EnvironmentCollisionRuntime : RefCounted
     public void build_chunk(Node3D runtime, Resource terrain, Vector2I coordinate, MeshInstance3D chunk, long key)
     {
         chunk.Mesh = terrain.Call("chunk_mesh", coordinate, runtime.Get("cave_cutaway"), chunk.GetMeta("smooth_paint", false)).As<Mesh>(); chunk.SetMeta("terrain_key", key); runtime.Set("chunks_rebuilt", runtime.Get("chunks_rebuilt").AsInt64() + 1);
+        if (runtime is KiwiEnvironmentRuntime environment) environment.PrecipitationSurfaces.Invalidate();
         var body = chunk.GetNodeOrNull<StaticBody3D>("Collision");
         if (chunk.Mesh.GetSurfaceCount() == 0) { if (body != null) body.CollisionLayer = 0; return; }
         if (body == null) { body = new StaticBody3D { Name = "Collision" }; chunk.AddChild(body); body.AddChild(new CollisionShape3D { Name = "Shape" }); }

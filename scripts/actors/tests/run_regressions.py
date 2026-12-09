@@ -1,4 +1,4 @@
-"""Run Godot regression scripts with real rendering and isolated user settings.
+"""Run Kiwi's checked-in C# regression scenes with isolated user settings.
 
 Usage: python scripts/actors/tests/run_regressions.py --godot PATH [test_name ...]
 Reports and renderer logs are written to .godot/verification, never into source.
@@ -80,48 +80,53 @@ def main() -> int:
     artifacts = root / ".godot" / "verification"
     artifacts.mkdir(parents=True, exist_ok=True)
     test_folder = root / "scripts" / "actors" / "tests"
-    available = sorted(test_folder.glob("*_test.gd")) + sorted(test_folder.glob("*Test.cs"))
+    available = sorted(test_folder.glob("*.tscn"))
     names = {}
     for case in available:
         names[case.name] = case
         names[case.stem] = case
-        # Keep existing snake-case commands usable as tests move to C#.
-        snake = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", case.stem)
+        names[case.with_suffix(".gd").name] = case
+    scripts = {}
+    for case in available:
+        source = case.read_text(encoding="utf-8-sig")
+        entry = re.search(r'type="Script"\s+path="res://([^"]+\.cs)"', source)
+        if entry:
+            scripts.setdefault(Path(entry[1]).name, []).append(case)
+    for script, wrappers in scripts.items():
+        stem = Path(script).stem
+        snake = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", stem)
         snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", snake).lower()
-        names.setdefault(snake, case)
+        primary = names.get(snake)
+        if primary is None and len(wrappers) == 1:
+            primary = wrappers[0]
+        if primary is not None:
+            names.setdefault(script, primary)
+            names.setdefault(stem, primary)
     missing = [name for name in args.tests if name not in names]
     if missing:
         parser.error("Unknown regression script(s): " + ", ".join(missing))
     cases = [names[name] for name in args.tests] if args.tests else available
-    native_scenes = {}
-    for case in cases:
-        if case.suffix != ".cs":
-            continue
-        # Godot launches C# Node tests through a scene rather than --script.
-        source = case.read_text(encoding="utf-8-sig")
-        entry = re.search(r"public\s+partial\s+class\s+(\w+)\s*:\s*(Node3D|Node|Control)\b", source)
-        if entry is None:
-            parser.error(f"Native test must declare a Node, Node3D or Control entry: {case.name}")
-        scene = artifacts / f"run_{case.stem}.tscn"
-        scene.write_text('[gd_scene load_steps=2 format=3]\n'
-                         f'[ext_resource type="Script" path="res://{case.relative_to(root).as_posix()}" id="1"]\n'
-                         f'[node name="{entry[1]}" type="{entry[2]}"]\nscript = ExtResource("1")\n',
-                         encoding="utf-8")
-        native_scenes[case] = scene
+    # The restart fixture must observe a previous process's saved library.
+    restart, persistence = names["super_clipboard_restart_test"], names["super_clipboard_test"]
+    if restart in cases and (persistence not in cases or cases.index(restart) < cases.index(persistence)):
+        cases = [case for case in cases if case != persistence]
+        cases.insert(cases.index(restart), persistence)
     environment = os.environ.copy()
     # Avoid modifying the editor user's preferences, favorites and recent lists.
     # Concurrent suites must never share favorites, presets or test projects.
-    profile = Path(tempfile.gettempdir()) / ("kiwi-" + re.sub(r"[^a-zA-Z0-9_-]", "_", args.report)[:64] + "-profile")
-    profile.mkdir(exist_ok=True)
-    environment["APPDATA"] = str(profile)
+    report = re.sub(r"[^a-zA-Z0-9_-]", "_", args.report)[:64] or "regressions"
+    profile = tempfile.TemporaryDirectory(prefix=f"kiwi-{report}-", ignore_cleanup_errors=True)
+    for variable in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
+        environment[variable] = profile.name
+    environment["KIWI_TEST_VAULT"] = "0"
     results = []
     for case in cases:
         command = [args.godot, "--path", str(root)]
-        command += [str(native_scenes[case])] if case in native_scenes else ["--script", str(case)]
         if args.renderer == "headless":
             command.append("--headless")
         else:
             command += ["--rendering-method", args.renderer, "--position", "0,0"]
+        command.append(f"res://{case.relative_to(root).as_posix()}")
         started = time.monotonic()
         timed_out = False
         options = {}
@@ -130,7 +135,7 @@ def main() -> int:
             options["startupinfo"] = subprocess.STARTUPINFO()
             options["startupinfo"].dwFlags |= subprocess.STARTF_USESHOWWINDOW
             options["startupinfo"].wShowWindow = subprocess.SW_HIDE
-        log_path = artifacts / f"{args.report}_{case.stem}.log"
+        log_path = artifacts / f"{report}_{case.stem}.log"
         with log_path.open("wb") as log:
             process = subprocess.Popen(command, cwd=root, env=environment,
                                        stdout=log, stderr=subprocess.STDOUT, **options)
@@ -169,15 +174,17 @@ def main() -> int:
         # errors still fail a test even when its script mistakenly exits zero.
         runtime_error = any("ERROR:" in line and "Failed to read the root certificate store." not in line
                             for line in checked_text.splitlines())
-        passed = code == 0 and not timed_out and not script_errors and not shader_error and not runtime_error
+        assertion_failed = re.search(r"^FAIL\b|\bfailures=[1-9][0-9]*\b", checked_text, flags=re.M) is not None
+        passed = code == 0 and not timed_out and not script_errors and not shader_error and not runtime_error and not assertion_failed
         result = {"test": case.stem, "passed": passed, "exit_code": code,
                   "timeout": timed_out, "compile_error": compile_failed,
-                  "runtime_error": runtime_error, "language": "C#" if case in native_scenes else "GDScript",
+                  "runtime_error": runtime_error, "assertion_failed": assertion_failed, "language": "C#",
                   "seconds": round(time.monotonic() - started, 3),
                   "renderer": args.renderer, "log": str(log_path.relative_to(root))}
         results.append(result)
         print(json.dumps(result), flush=True)
-        (artifacts / f"{args.report}.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    (artifacts / f"{report}.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    profile.cleanup()
     failed = sum(not result["passed"] for result in results)
     print(f"{len(results) - failed}/{len(results)} scripts passed; {failed} failed", flush=True)
     return int(failed > 0)

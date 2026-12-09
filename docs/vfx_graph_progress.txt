@@ -1,0 +1,109 @@
+VFX graph source changes (not runtime-verified)
+
+- Random amount, probability and random direction use a stable scene-event
+  identity when one is available. Timeline markers, clip boundaries and pulse
+  keyframes supply identities as well as physics and weather events.
+- A zero-amount later event no longer hides an earlier active event. Particle
+  emitters restart if their selected event or recorded event position changes.
+- Impact Direction offers Reflected impact, calculated from recorded velocity
+  and normal. Missing inputs leave the authored direction in effect. Baked
+  graph reading supports the new choice.
+- Impact Direction can also pass recorded impact speed as a multiplier for an
+  emitter's authored speed; missing velocity keeps authored settings. For 2D
+  emitters, event positions and directions are projected using the output
+  viewport camera when the event is in front of it. This does not implement
+  arbitrary event-data math.
+  The recorded event position can orient a 2D emitter even when the user has
+  disabled moving the emitter to that position.
+
+Overlapping GPU bursts, general per-event data ports and the rest of the
+original VFX specifications remain open. No build or runtime checks were run
+for these changes.
+Trail texture refresh (source only)
+----------------------------------
+Tinted trail textures now refresh when their source resource changes in place,
+including source-size changes, and detach their change listener when removed.
+Repeat values are sanitized before resampling. Runtime behavior remains
+unverified; this does not complete the broader particle-rendering queue.
+
+Editable emission meshes (source only)
+--------------------------------------
+Surface and volume emitters now invalidate their cached mesh samples when the
+source mesh changes in place, so the next evaluation rebuilds deterministic
+samples. Listeners are removed when switching shapes or freeing emitters.
+Deforming animated mesh emission and runtime verification remain open.
+
+Long-loop seek follow-up (source only)
+--------------------------------------
+When a looping GPU emitter exceeds its replay budget, warmup now preserves
+the phase of the emitter lifetime instead of using the warmup length as its
+period. The particle random sequence is still approximate beyond the budget;
+runtime seek, trail and renderer coverage remains outstanding.
+Expired one-shot emitters now avoid bounded replay after their particles,
+trails and linked secondary emitters have had time to finish. This prevents an
+old burst from reappearing when seeking far past it; playback and linked
+emitter timing still require runtime verification.
+
+
+Inherited VFX graph variants now record removed emitter, scene-source and marker bindings, and store only locally changed bindings so unchanged entries can follow the parent. Existing variants retain their saved overrides. This change awaits runtime verification.
+
+Particle timeline replay now sanitizes non-finite lifetime and trail duration before calculating its bounded warmup. This source change awaits runtime verification.
+
+Particle emitters release old point and normal textures when a mesh emission source is cleared or replaced with an unusable source. This source change awaits runtime verification.
+
+Mesh emission now excludes faces with invalid vertices or, for masked emission, invalid UV coordinates before sampling. This source change awaits runtime verification.
+
+On renderers without native GPU sub-emitter support, linked target emitters retain their ordinary timeline emission instead of being silently disabled. Native sub-emission itself remains unsupported there. This source change awaits runtime verification.
+
+Native GPU sub-emitter links inside linked VFX subgraphs now resolve emitter bindings through each nesting level, with cycle and node budgets matching linked graph compilation. Unsupported renderers still cannot execute native sub-emission. This source change awaits runtime verification.
+
+Linked VFX graph loading and cycle identities now resolve project-relative references and registered resource IDs to canonical paths. This source change awaits runtime verification.
+
+Particle emitter configuration now falls back to a finite default lifetime if an authored or animated lifetime is non-finite. This source change awaits runtime verification.
+
+Source update: Vector Math now offers component multiply/minimum/maximum, projection of A onto B, and reflection of A across B. Existing operation indices are unchanged. These graph additions await runtime verification; general dynamic event payloads remain incomplete.
+Source update: scalar Math adds modulo, square root, natural log, sine, cosine, floor, ceiling and rounding, appending to existing serialized operation indices. Invalid domains follow the existing missing-value fallback. Runtime verification remains outstanding.
+Source update: Vector Measure adds squared length, squared distance, and angle in degrees; zero vectors use the existing missing-value fallback for angle. Scalar Math adds tangent, atan2, exponential, fractional part, and sign. New choices append to saved indices and await runtime verification.
+Source update: particle vector-force textures periodically detect when the referenced file appears, disappears, or changes and reload it without relying on the existing resource cache. This is source-only and has not been runtime verified.
+The vector-force asset check runs when the actor is evaluated; it is not an independent file watcher while playback and evaluation are idle.
+Source update: when an existing vector-force texture cannot load during a save or import, evaluated actors retry at a bounded interval instead of remaining permanently empty until the path or timestamp changes. Runtime verification remains outstanding.
+Source update: physical wave scheduling rejects invalid timing, intervals, lifetimes, and overflowed scene-event query windows before enumerating cues. Runtime verification remains outstanding.
+Source update: VFX graph Math nodes add wrap, ping-pong, step, smoothstep, and degree/radian conversion operations; existing serialized operation indices remain unchanged. Invalid or zero periods yield no value. Runtime verification remains outstanding.
+Source update: Math node inputs indicate when B is a period, threshold, or unused for the selected operation, while keeping the graph port stable. Runtime verification remains outstanding.
+Source update: VFX Vector Math adds component division, absolute value, negation, and sliding along a normal. Division by a zero component produces no vector instead of non-finite output. Runtime verification remains outstanding.
+Source update: Vector Math labels the second input as a normal, projection axis, or unused when applicable, without changing port numbering. Runtime verification remains outstanding.
+Source fix: scene-event energy/speed filtering no longer discards values at or below the remap range when the authored response curve has a nonzero first sample. Those events must reach the curve because values below the range clamp to that sample. Runtime verification remains outstanding.
+Source update: lightning VFX cues now carry their source actor, strike slot and seed as event identity. This lets seeded per-event graph variations and overlapping physical waves distinguish strikes instead of receiving an empty event ID. Runtime verification remains outstanding.
+Source update: lightning cue queries now stop at the receiving clip end as well as the source clip end, and reject invalid or singular transforms before computing positions. This remains unverified at runtime.
+Source update: lightning queries with an impact-speed filter now return no events immediately because lightning cues do not provide measured impact speed. This avoids scanning long strike histories and does not fabricate velocity data. Runtime verification remains outstanding.
+Source update: destruction events are restricted to the receiving effect clip interval, and unsupported nonpositive playback speeds are rejected consistently with the timeline and weather cue paths. Runtime verification remains outstanding.
+Source update: speed-driven VFX remaps now request measured speed even when their curve starts above zero, both for visual cues and physical waves. Timeline marker and clip/key pulse events reject speed filters because those events do not carry measured speed. Runtime verification remains outstanding.
+Source update: timeline-marker, clip-boundary and keyframe-pulse VFX queries reject non-finite clip timing, source offsets, playback speed and invalid query windows before producing cues. Infinite open query bounds remain supported. Runtime verification remains outstanding.
+Source update: the graph preview can now send synthetic impact events with adjustable speed, direction and surface normal, so speed filters, speed remaps and impact-direction outputs can be previewed. Timeline and weather event types retain their no-impact-data behavior. Runtime verification remains outstanding.
+Source update: synthetic wind events now expose velocity and speed as the live weather source does, with energy matching wind speed; synthetic timeline events retain their fixed unit energy and other weather events do not fabricate impact data. Runtime verification remains outstanding.
+Source update: weather and lightning cue queries validate both participating clips and query windows before converting times; marker and clip-boundary cues also reject overflowed clip ends. Runtime verification remains outstanding.
+Source update: destruction cue queries validate receiving clip timing and query bounds. Physical particle waves also reject invalid clip timing, transforms, emitter parameters and target velocities before changing physics state, avoiding propagation of non-finite values. Runtime verification remains outstanding.
+Source update: the bounded physical-wave window list now considers every graph route and retains the most recent 128 intersecting windows deterministically, instead of allowing the first route to consume the entire budget. Lightning history queries scan at most 512 recent strikes to bound work; older strikes beyond that limit are not considered. Runtime verification remains outstanding.
+Correction: the temporary 512-strike lightning history cutoff was removed because it could omit an older still-active event. The existing physical-wave window limit remains; long lightning histories still need a bounded, complete query strategy.
+Source update: preview-event energy and speed inputs have visible labels and wrap onto additional rows when the preview is narrow. Runtime/UI verification remains outstanding.
+Source update: synthetic VFX impact previews offer floor, left-wall, right-wall and ceiling orientations. Each recorded test event retains its chosen normal and incoming direction; wind events continue to use horizontal velocity. Runtime/UI verification remains outstanding.
+Source update: in the 3D VFX graph preview, left-clicking the ground chooses a visible test-event position; recorded synthetic events retain the position chosen at trigger time. Runtime/UI verification remains outstanding.
+Source update: 3D particle trails periodically check their chosen texture for file changes, reload it without resetting simulation, and retry failed loads on a bounded interval. Runtime behavior and external image updates remain unverified.
+Source update: saved StandardMaterial3D trail assets are checked for edits and reloaded on a bounded interval without restarting particles; depth fade and lighting settings are reapplied to the refreshed material. Runtime asset reload remains unverified.
+Source update: new particle emitters default to a transparent trail tail, making history trails fade toward the end while preserving explicitly saved settings on existing emitters. Runtime appearance remains unverified.
+Source update: physics wave windows now handle negative-speed particle clips. Source-time intervals are evaluated in either direction, contracting wavefronts detect inward crossings and apply inward impulses, and hit expiry follows the remaining reversed clip time. Runtime, seek and baked-physics verification remain outstanding.
+Source update: particle wave/body interactions solve the swept crossing of a moving body and changing wave radius within a timeline step, including a body that passes through the front between samples. Impulse direction, distance falloff and occlusion use the estimated contact position. Runtime and physics replay verification remain outstanding.
+Source update: particle-wave sweep calculations now sample the emitter pose at both ends of the timeline step, including world-positioned cue offsets, and use interpolated wave and body positions for occlusion checks. This remains an approximation for rotation during a step and is unverified at runtime.
+Source update: wave emitters offer collider-surface contact for sphere, box, capsule and cylinder bodies, accounting for shape offset and transform; new emitters enable it while older emitters retain center-based behavior unless enabled. Compound and mesh colliders still use center-based detection. Swept shape support is approximated between step endpoints; runtime and replay verification remain outstanding.
+Source update: wave collider-surface detection also estimates radial extent for up to 256 primitive shapes in a compound body, including each part offset and transform. Unsupported mesh shapes still fall back to center-based detection, and compound extents are conservative. Not built or tested.
+Source update: wave collider-surface estimation supports convex collision shapes of up to 1,024 vertices, including convex parts in compound bodies. Larger convex and concave mesh shapes still use the fallback; runtime and replay verification remain outstanding.
+Source update: particle waves can affect simulated fluid particles using swept per-particle crossings, layer masks, optional obstacle attenuation and per-wave particle-ID hit tracking. New emitters enable the option; existing emitters retain their prior setting. The step predicts fluid movement from its current velocity; particles born later within the same step are not included until a subsequent step. Memory scales with the number of particles hit by active waves. Not built or tested.
+Source update: fluid wave events are queued until after source emission, so particles born partway through a step can be considered from their birth time. The wave and particle paths are approximated over the active interval; the velocity impulse is applied before the fluid solver rather than at an exact solver substep. Runtime and bake verification remain outstanding.
+Source update: predicted fluid shockwave contacts are queued by particle and time, then applied in the matching CPU or GPU fluid substep; expected kick speed also informs substep selection. Multiple crossings are predicted from the pre-solver state, and timing is quantized to solver substeps. Not built or tested.
+Source update: fluid wave kicks are assigned to the nearest substep boundary, with late kicks retained as end-of-step velocity changes, rather than always advancing them to the start of their containing substep. CPU and GPU paths share the scheduling. Runtime verification remains outstanding.
+Source correction: fluid solver reinitialization clears shockwave hit and pending-kick state, preventing old particle IDs from suppressing impacts after a reset or regeneration. Not built or tested.
+Source update: timeline checkpoint budgeting now includes the per-wave fluid particle-ID records, reducing retained checkpoints when these records consume substantial memory. Not built or tested.
+Source update: particle wave emitters can affect granular particles, including releasing attached deposits and waking grains; per-wave grain IDs prevent repeat hits and count toward checkpoint memory estimates. New emitters enable the option and older emitters retain their prior behavior. Grain contacts use center-based swept estimates and impulses currently apply before the granular solver step. Not built or tested.
+Source update: granular wave kicks are queued to the nearest solver substep boundary; deposited grains are released and made dynamic at that boundary, and late kicks carry into the next step as velocity changes. Kick speed contributes to adaptive substep selection. Predicted contact remains approximate and runtime verification is outstanding.
+Source update: wave shape-contact mode estimates granular collision at the grain surface using radius, aspect and current orientation, including emitter scale. Grain orientation is sampled once per step and treated as fixed during the sweep; runtime verification remains outstanding.
+Source update: particle-wave processing reuses the particle position, velocity, ID and birth arrays across overlapping waves; granular releases update their deposit and settling arrays once per substep instead of once per grain. These changes reduce allocation pressure and remain unverified.

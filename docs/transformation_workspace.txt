@@ -14,10 +14,27 @@ other states and components. Click the ruler to scrub, Space to play/pause.
 Scrubbing is explicitly Animation Preview; Edit state returns to the selected
 key's reusable drawing definition. Keys reference states, rather than containing
 copies of their images. Editing a definition updates every key that uses it.
+Copied states and undo snapshots initially share raster textures. At the start
+of a raster-edit gesture, the active artwork's texture, paint base, mask, and
+live-paint textures are detached before the canvas can modify them. Transform-only
+gestures keep sharing the raster data. This copy-on-write boundary keeps state
+edits independent without duplicating full-resolution textures for every state
+or undo snapshot. Shape drawing commits its replacement texture as one undoable
+operation.
 
 Examples opens a NEW document tab, preserving the current document. Available
 worked examples: Blinking eye, Talking mouth (four states), Bouncing ball,
 Layered face (six independent components), and Bleeding cut (cut, blood, drop).
+
+Changing, creating or deleting the state being edited clears its transient pixel
+mask and selection reference before rendering another state's artwork. The
+selection mask is editor-session data, so it must not be applied to a different
+state's image. Undo restores the original selection with the deleted state.
+Creating a blank state keeps the source state's placement, rotation, dimensions,
+opacity, visibility, pivot, and affine transform while starting with empty
+artwork, avoiding an unintended transform jump between states. It creates the
+empty state directly instead of first duplicating the source raster, reducing
+peak memory for large drawings.
 
 Drawing and components
 ----------------------
@@ -62,6 +79,9 @@ Match points opens both drawings: click a feature on the left, then its partner
 on the right; drag numbered points or right-click to remove pairs. Unpair keeps
 the source point ready for a new partner. Reset automatic clears corrections;
 all these actions support undo. Overlays can be hidden for clean comparison.
+Correction anchors must stay at least 0.0005 canvas-normalized units apart on
+each drawing. The same spacing rule is used by morph preparation and document
+validation to avoid near-duplicate points creating degenerate mesh triangles.
 The slider shows the actual composited animation, not a fabricated preview.
 
 Morph opens a compact contextual dialog: duration to the next key, growth type,
@@ -82,7 +102,9 @@ Morph implementation and limits
 -------------------------------
 The hybrid engine extracts alpha contours and connected regions / holes,
 resamples outlines by arc length, and searches cyclic correspondence using
-normalized geometry and curvature. Substantial polygon corners are retained;
+normalized geometry and curvature in both forward and reverse winding, so
+contours extracted with opposite orientation can still align without twisting.
+Substantial polygon corners are retained;
 pixel-sized raster stair steps are not mistaken for meaningful corners.
 Dominant color-region centroids supply optional interior landmarks. Colors are
 not a limit: all raster colors, gradients and transparency travel with the mesh.
@@ -112,16 +134,39 @@ Unsafe guides fall back to stable implicit topology and report that choice;
 invalid/unavailable data has a labeled crossfade fallback. The first preview can
 temporarily crossfade while the background worker prepares the pair.
 SDF topology is approximate, not an artistically guaranteed region assignment;
-sub-analysis-pixel holes/lines can be lost. Fast/High analysis is bounded to
-128/192 pixels per side, while mesh texture sampling uses original resolution.
+sub-analysis-pixel holes/lines can be lost. Standard/High analysis is bounded
+to 256/320 pixels per side, while mesh texture sampling uses original resolution.
 
-Analysis uses at most a 192-pixel side, runs on a background worker, and caches
+Source update (2026-12-01): the implicit topology field now seeds the inside
+and outside transforms from the silhouette mask and uses an exact separable
+Euclidean nearest-feature transform. The prior coarse scan propagation and
+canvas-border distance seed could skew boundaries and color sampling. This
+change is source-only and still needs the morph render and advanced-morph
+verification suites; do not treat prior passing reports as covering it.
+
+Source update (2026-12-01): bounded morph analysis now preserves the strongest
+alpha sample in each downsample footprint instead of bilinear-filtering it away.
+This keeps thin strokes and tiny islands visible to contour/topology analysis;
+the distance field also retains that sample's exact normalized source-image
+coordinate, so color lookup for newly occupied pixels does not drift to the
+analysis-cell center. The full-resolution artwork remains the render source.
+This change is source-only and has not been runtime-verified.
+
+Source update: silhouette analysis now retains every extracted contour and
+computes alignment bounds from the full alpha-threshold mask, including tiny
+islands that contour simplification may omit. Single-region contour matching
+still uses its dominant outline, while implicit topology morphs align
+disconnected details using the full occupied extent. The empty-analysis result
+also supplies a consistent empty contour schema. This source change has not
+been built or runtime-verified.
+
+Analysis uses at most a 256-pixel side (320 for High), runs on a background worker, and caches
 24 morph pairs with at most 8 queued requests. An additional eight-entry image
 analysis/field cache is shared across matching texture pairs, so editing guide
 points does not repeat distance transforms. Each displayed component retains
 its current prepared pair. Playback updates uniforms, not meshes or full images.
 Moving/rotating/scaling unchanged images does not invalidate correspondence.
-Up to 24 correspondence pairs and 64 reveal path points are supported.
+Up to 64 manual correspondence pairs and 64 reveal path points are supported.
 Canvas and state images are limited to 8192 pixels per side / 16 megapixels.
 Undo is copy-on-write, capped at 40 transactions and approximately 256 MiB of
 unique retained raster data (the latest action remains available).
@@ -141,6 +186,10 @@ Choose adjacent components, then Components > Merge at playhead. Their actual
 rendered composite becomes a new editable raster component. Original components
 and animation remain visible before the merge and are hidden afterward.
 Non-adjacent merges are rejected to preserve unrelated compositing order.
+
+Component and state clipboards are shared across Transformation Image tabs.
+Copy all source components and the target to carry a timed transfer with them.
+Pasting creates independent components and remaps their event references.
 
 Events lists transfer visibility times and deletion. Removing an event hides
 its generated component but preserves all drawings; undo restores the transfer.
@@ -178,15 +227,15 @@ Text and numeric editing retain their normal input handling.
 Verification
 ------------
 New automated suites:
-  transformation_document_test.gd: serialization, exact state pixels, identity,
+  transformation_document_test.tscn: serialization, exact state pixels, identity,
     independence, curves, controls, transforms, morphs and invalid data.
-  transformation_workspace_test.gd: real mouse drawing, undo, independent state
+  transformation_workspace_test.tscn: real mouse drawing, undo, independent state
     edits, GPU output, caching, playback and native save/reopen.
-  transformation_interaction_test.gd: native shapes, pivot, rotation, selection,
+  transformation_interaction_test.tscn: native shapes, pivot, rotation, selection,
     extraction, key dragging, invalid key time and numeric transaction handling.
-  transformation_render_test.gd: real GPU morph versus crossfade, step holding,
+  transformation_render_test.tscn: real GPU morph versus crossfade, step holding,
     transparent compositing, empty growth and nonempty path reveal.
-  transformation_tabs_test.gd: full Main.tscn launch, examples, filesystem open,
+  transformation_tabs_test.tscn: full Main.tscn launch, examples, filesystem open,
     thumbnails, save/save-as, separate tabs, dirty closing and invalid files.
   advanced_morph_test.gd: genuine contour/feature displacement, opaque internal
     markings/teeth, blinking, implicit holes/splits, growth/path tracing, alpha
@@ -251,3 +300,130 @@ message. Runtime correspondence remains approximate, as described above.
 transform_image_actor_test.gd launches the real application in a temporary
 project and checks state controls, morph rendering/seeking, curves, history,
 scene persistence, tab round trips, reloads and source clearing.
+
+Morph correspondence validation now rejects unpaired or non-finite guides, invalid triangle indices and malformed geometry before triangulation. This source change awaits runtime verification.
+
+For bounds-aligned implicit topology morphs, correction pairs now influence the fallback correspondence grid when the resulting mesh passes inversion checks. Guide influence is approximate at grid resolution; incompatible deformations retain the original grid. This source change awaits runtime verification.
+
+Correction pairs can also influence the implicit topology grid in Local alignment. As with bounds alignment, the grid is retained only when it passes inversion checks, and the influence is approximate. This source change awaits runtime verification.
+
+If a guided topology grid would invert, morph preparation now searches for the strongest safe fraction of the correction and records that fraction as guide_influence. This source change awaits runtime verification.
+
+When topology correction must be reduced to avoid folding, the morph status now reports the applied guide percentage. This source change awaits runtime verification.
+
+Topology guide corrections fade to zero at the correspondence-grid boundary, reducing the chance that a guide moves the mesh edge across the artwork. This source change awaits runtime verification.
+
+Morph cache keys now include a revision for each source texture, updated when the texture changes in place. This invalidates both correspondence and artwork-analysis caches without relying on a new resource identity. This source change awaits runtime verification.
+
+Implicit-topology correction grids are bounded by analysis quality: Standard uses
+96-by-96 and High uses 120-by-120, while contour analysis itself is capped at
+256/320 pixels per side. The lower topology grid bounds mesh preparation and
+playback memory; the High grid regression expectation was updated. These source
+changes have not been runtime-verified.
+
+Transformation rendering and morph-cache lookup now handle a missing artwork layer without dereferencing it; the renderer hides the affected component and reports the missing layer. This source change awaits runtime verification.
+
+Source update: split and merge creation reject a source that has already been consumed by a merge at the playhead; select the resulting component instead. This change has not been runtime verified.
+Source update: creating an earlier merge now rejects later transfers that still depend on its sources. Document validation also rejects retiming a merge before another transfer that uses the consumed component. These changes await runtime verification.
+Source update: morph distance-field creation writes float channels directly into its image byte buffer and reads RGBA8 color samples in bulk, avoiding a second full float image allocation and per-pixel engine calls on that common format. Empty images and mismatched masks are rejected. Runtime output and memory behavior remain unverified.
+Source update: artwork topology treats diagonally touching opaque pixels as one foreground region while retaining four-connected background holes, avoiding false component splits on diagonal strokes. RGBA8 analysis reuses the input image instead of duplicating it; topology mask dimensions are validated. Runtime morph behavior remains unverified.
+
+Source update: occupied pixels now measure against the virtual exterior of the
+analysis image when that edge is closer than any in-bounds background pixel.
+This gives fully opaque or crop-edge-touching artwork a usable signed-distance
+gradient instead of a flat field, while interior silhouettes continue to use
+their actual background contour. This source-only morph change is unverified.
+
+Source update: distance-field generation validates dimensions before allocating,
+reuses scratch arrays for its two transforms, and caps direct field creation at
+4,194,304 pixels. Seed pixels in the public propagation helper contain their own
+integer coordinates. Morph mesh validation also rejects triangles that collapse
+between keyframes; unsafe bounds-aligned grids fall back to identity. These source
+changes have not been built or runtime-verified.
+Source update: bounds-aligned contour matching measures curvature in the same normalized coordinates used for positions, improving consistency when source and target proportions differ. Curvature is computed once per point instead of for every candidate phase. Invalid sample counts or contours are rejected. Runtime morph behavior remains unverified.
+Source update: automatic color landmarks are matched from globally ranked candidate pairs using color, relative position within artwork bounds and feature mass, rather than consuming targets in source iteration order. Invalid features are skipped. Matching remains heuristic and requires runtime visual verification.
+Source update: morph preparation reports overlapping/conflicting correction markers at the same proximity used by mesh pairing, rather than silently dropping one. The fallback is selected before attempting guided topology. Preservation strength is also kept finite and within its supported range. Runtime verification remains outstanding.
+Source update: implicit-topology guide corrections now taper with distance using an identity anchor instead of translating the entire grid interior when only one marker is present. Boundary fading and fold prevention remain in effect. Guide matching remains approximate at grid resolution and needs runtime verification.
+Source update: morph keys expose a saved Guide radius (topology) setting for controlling how far implicit-topology correction markers influence nearby geometry. The value participates in correspondence cache keys and key copying; old keys use the .25 default. Runtime, persistence, and undo behavior remain unverified.
+Source correction: guide pairing and preparation now use the existing document-validation proximity threshold instead of the wider temporary threshold, allowing closely spaced detail guides while still reporting effectively overlapping markers. Mesh inversion checks remain authoritative. Runtime verification remains outstanding.
+
+Source update: morph texture revision tracking is capped at 64 live textures with least-recently-used eviction and event unsubscription. Generation IDs prevent an evicted and later re-tracked texture from reusing a stale correspondence cache key. This memory/cache invalidation change has not been runtime-verified.
+Source update: morph cache analysis no longer duplicates the full-resolution CPU image before creating its bounded analysis image. It returns the bounded result directly for large sources and makes one owned copy only when the source already fits under the analysis limit. This reduces peak image memory during pair preparation without changing the sampling algorithm. Source-only; memory and cache regression verification remains outstanding.
+
+2026-12-01: the complete Transformation Image 2D and component morph focused
+suite set passed against the rebuilt C# assembly: document, workspace, pointer
+interaction, renderer, tab/file persistence, transform-image actor, advanced
+morph, component transfers, and curve/matching editor behavior. The morph editor
+test now exercises the current Linear/Ease template picker and signed Ease
+adjustment (positive and negative) instead of obsolete Ease-in/Ease-out buttons.
+The Compatibility report is `.godot/verification/four_model_final.json`; the
+Forward+ renderer and advanced-morph subset is
+`.godot/verification/four_model_forward.json`.
+
+Source update (2026-12-01): implicit-topology signed distances now place the silhouette interface halfway between occupied and unoccupied pixel centers, rather than on the opposite pixel center. This reduces the half-pixel bias at thin edges while leaving no-boundary empty/full fields saturated. Runtime morph-render verification is outstanding.
+Source update: bounded morph analysis retains the strongest alpha sample in each footprint to preserve thin silhouettes, but computes its feature color from alpha-weighted covered RGB samples. The strongest source coordinate remains attached for full-resolution detail sampling. This source change awaits runtime verification.
+
+Source update (2026-12-01): morph-cache downsampling now uses the coverage-preserving bounded sampler and carries the strongest-alpha source coordinate map into analysis, preventing thin strokes from disappearing before silhouette and detail matching. Invalid or non-finite maps fall back safely. Runtime verification remains outstanding.
+
+Source update (2026-12-01): state properties now have an explicit Reset action in the state menu and inspector. It restores position, base dimensions, rotation, opacity, visibility and center pivot as one undoable state edit; preview and locked states are left untouched. Runtime verification remains outstanding.
+
+Source update: morph correspondence and shared-basis cache keys now include each
+state's explicit revision counter as well as the artwork texture generation
+and change revision. Editing a state therefore invalidates prepared morph data
+even when the same texture object is retained or its resource is updated
+without replacing the texture. Runtime cache invalidation remains unverified.
+
+Source update: morph cache signatures now encode ordered pin coordinates and the complete correspondence settings deterministically instead of reducing them to a 32-bit hash. This avoids accidental cache reuse when distinct correction paths collide; runtime cache behavior remains unverified.
+
+Source update: morph preview texture analysis now verifies texture lifetime and catches CPU image read/downsample exceptions before background preparation starts. Missing or unreadable source images return the existing crossfade fallback instead of escaping the preview update. Runtime recovery behavior remains unverified.
+
+Source update: the texture-analysis path converts its owned GetImage() temporary to RGBA8 in place before bounded downsampling. This avoids duplicating the full-resolution image for non-RGBA8 inputs; peak memory still includes the CPU source read and bounded analysis data, and runtime measurements remain outstanding.
+
+Source update: morph pair requests now perform CPU format conversion and
+coverage-preserving bounded resampling inside background worker stages. Texture
+readback remains on the main thread; source A is downsampled and released before
+source B is read back, limiting peak memory to one full-resolution CPU image at
+a time. The canvas no longer performs the full pixel scan and downsample before
+starting asynchronous morph preparation. Preparation timing includes both
+stages. Worker jobs also receive a detached basis-metadata dictionary so cache
+clears and evictions cannot mutate a dictionary being read in the worker; image
+fields remain shared immutable resources. This source-only scheduling change is
+unverified and still needs responsiveness, memory, and thread-lifetime checks.
+
+Source update: morph feature extraction now groups neighboring colors by bounded local and seed color distances rather than requiring exact coarse color-bin equality. This aims to reduce fragmented features across quantization boundaries while keeping gradients bounded. The change has not been runtime-verified.
+
+Source update: non-RGBA distance-field novelty sampling now derives its pixel row from the image width, fixing incorrect/out-of-bounds reads on non-square artwork. Feature analysis no longer allocates a full per-pixel color-bin array. These source changes have not been runtime-verified.
+
+Source update: queued morph preparation coalesces superseded point edits for the same transition and artwork pair. The current worker completes, but queued intermediate versions no longer delay the newest preview; unrelated transitions remain queued. This change is unbuilt and unverified.
+
+Source update: dragging state keyframes now invalidates the animation preview during the gesture; the usual commit/cancel still controls undo and rejects overlaps. This change is unbuilt and unverified.
+
+Source update: the morph renderer releases each view's previous generated mesh when replacing it, rather than waiting for managed garbage collection during repeated pair changes. This source change is unbuilt and unverified.
+
+Source update: implicit-topology morphs now use a finer bounded correspondence grid in High quality (up to 160 cells per side), while Fast retains the lower 96–120-cell grid. This improves deformation resolution for small features without increasing the default interactive path. Source-only; memory and frame-time behavior remain unverified.
+
+Source hardening: the morph-preparation API now rejects guide pairs that are unpaired, outside normalized artwork bounds, or beyond the 64-pair document limit. The pair-insertion helper also refuses mismatched source/target arrays, invalid coordinates, and excess pairs. This keeps direct resource/API callers under the same bounds as validated workspace documents and prevents malformed data from causing oversized correspondence work. Source-only; no builds or tests.
+
+Source optimization: automatic feature correspondence now decodes and validates each target landmark once per match instead of once for every source-target pair, and passes its existing read-only cost matrix directly to assignment rather than cloning it. Matching semantics are unchanged; peak temporary matrix memory and repeated Variant conversion work are reduced. Source-only; no runtime benchmark.
+
+Source update: the workspace animation preview uses a single viewport update for a stationary frame and continuous updates during playback. Pending edits and completed morph preparation request another frame. This resource-saving change is unbuilt and unverified.
+
+Source update: the morph correspondence editor can independently show or hide the source artwork, destination artwork, and intermediate preview; the existing overlay switch remains separate. This is unbuilt and unverified.
+
+Source update: Shift-drag from empty timeline space box-selects visible state keys; Ctrl+Shift adds to the existing selection. Normal dragging on keys and ruler scrubbing remain available. This is unbuilt and unverified.
+
+Source update: timeline box selection leaves the playhead in place, and Ctrl+A selects keys on selected components (or all components when none are selected). The change is unbuilt and unverified.
+
+Source update: Transformation Image validation now requires authored timing curves to preserve the exact transition endpoints and strictly ordered time coordinates. This rejects malformed duplicate/reordered control points that can create undefined sampling or endpoint jumps. Static diff check only; not built or tested.
+
+Source update: dragging timing-curve control points now scales the minimum X spacing to the adjacent point gap. Dense step-template point pairs stay ordered and editable instead of being forced across one another by a fixed spacing clamp. Static diff check only; not built or tested.
+
+Source update: automatic multicolor feature correspondence now scores RGB samples in OKLab space, making perceptually similar colors less likely to split into unrelated matches due to raw channel distance. The assignment remains bounded to 128 features and manual guides still take precedence. Source-only; builds and tests skipped.
+
+Morph correspondence preview: opening Match Points now keeps the playhead at the slider’s initial transition position instead of immediately seeking to the midpoint. The interaction regression now checks the actual playhead as well as the displayed slider; this project test has not yet been run.
+
+Verification: the current distance-field implementation passed an isolated Godot runtime check using non-square RGB artwork, checking signed coverage, sampled color novelty and nearest-ink UV coordinates. The equivalent project regression was added; the complete workspace suite was not run.
+
+Transfer-mask packing now strips source mip levels before reading the base image. An isolated headless Godot check reproduced the former packing failure with five mipmapped masks and passed after the fix; visual GPU output and the full project suite remain unverified.
+
+State isolation: duplicating a state now also detaches texture resources nested in copied layer properties and effect uniforms, while preserving internal aliases. An isolated Godot runtime check verified that changing the original ImageTexture leaves the copy unchanged; the full workspace regression is added but not yet run.

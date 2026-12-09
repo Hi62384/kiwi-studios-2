@@ -8,7 +8,11 @@ public partial class CompositeWorkspacePlayback : RefCounted
         double rate = document.Get("frame_rate").AsDouble(), duration = document.Get("duration").AsDouble();
         rate = double.IsFinite(rate) && rate > 0 ? rate : 24;
         duration = double.IsFinite(duration) && duration > 0 ? duration : 0;
-        spin.MaxValue = duration; slider.MaxValue = duration; spin.Step = slider.Step = 1 / rate; timer.WaitTime = 1 / rate;
+        using var settings = document.Get("processing_settings").AsGodotDictionary();
+        bool footage = settings.GetValueOrDefault("footage_workspace", false).AsBool();
+        spin.MaxValue = duration; slider.MaxValue = duration;
+        spin.Step = slider.Step = footage ? .001 : 1 / rate;
+        timer.WaitTime = 1 / rate;
         seek(document, spin, slider, time);
     }
 

@@ -1,11 +1,72 @@
 using Godot;
 using System;
 using System.Collections.Generic;
-using Settings=Godot.Collections.Dictionary;
+using Settings = Godot.Collections.Dictionary;
+
 public partial class FogTransportOperations
 {
-    internal void InjectVaried(Settings state,List<int> cells,List<float> weights,double mass,Vector3[] velocities)
+    internal sealed class InjectionBuffer
     {
-        if(cells.Count!=weights.Count||cells.Count!=velocities.Length||mass<=0||!double.IsFinite(mass))return;var rho=state["fog_density"].AsFloat32Array();var velocity=state["fog_velocity"].AsVector3Array();var solid=state["fog_solid"].AsByteArray();double sum=0;for(int k=0;k<cells.Count;k++){int i=cells[k];if(i>=0&&i<rho.Length&&solid[i]==0)sum+=Math.Max(0,weights[k]);}if(sum<=0)return;var size=state["fog_size"].AsVector3();double volume=(double)size.X*size.Y*size.Z/rho.Length;for(int k=0;k<cells.Count;k++){int i=cells[k];if(i<0||i>=rho.Length||solid[i]!=0)continue;float added=(float)(mass*Math.Max(0,weights[k])/sum/volume),next=rho[i]+added;velocity[i]=(velocity[i]*rho[i]+velocities[k]*added)/Math.Max(.000001f,next);rho[i]=next;}state["fog_density"]=rho;state["fog_velocity"]=velocity;state["fog_emitted"]=Number(state,"fog_emitted")+mass;
+        private readonly Settings _state;
+        private readonly float[] _density;
+        private readonly Vector3[] _velocity;
+        private readonly byte[] _solid;
+        private readonly double _cellVolume;
+        private double _emitted;
+        private bool _changed;
+
+        internal InjectionBuffer(Settings state)
+        {
+            _state = state;
+            _density = state["fog_density"].AsFloat32Array();
+            _velocity = state["fog_velocity"].AsVector3Array();
+            _solid = state["fog_solid"].AsByteArray();
+            var size = state["fog_size"].AsVector3();
+            _cellVolume = (double)size.X * size.Y * size.Z / _density.Length;
+            _emitted = Number(state, "fog_emitted");
+        }
+
+        internal bool IsOpen(int index) => (uint)index < (uint)_density.Length &&
+            (uint)index < (uint)_solid.Length && (uint)index < (uint)_velocity.Length && _solid[index] == 0;
+
+        internal void Add(IReadOnlyList<int> cells, IReadOnlyList<float> weights, double mass, Vector3 speed,
+            Vector3[]? varied = null)
+        {
+            if (cells.Count != weights.Count || varied != null && varied.Length != cells.Count ||
+                mass <= 0 || !double.IsFinite(mass) || !double.IsFinite(_cellVolume) || _cellVolume <= 0) return;
+            double total = 0;
+            for (int i = 0; i < cells.Count; i++)
+                if (IsOpen(cells[i]) && float.IsFinite(weights[i])) total += Math.Max(0, weights[i]);
+            if (total <= 0 || !double.IsFinite(total)) return;
+            double accepted = 0;
+            for (int i = 0; i < cells.Count; i++)
+            {
+                int cell = cells[i];
+                if (!IsOpen(cell) || !float.IsFinite(weights[i])) continue;
+                double share = mass * Math.Max(0, weights[i]) / total;
+                float added = (float)(share / _cellVolume);
+                if (!float.IsFinite(added) || added <= 0) continue;
+                float next = _density[cell] + added;
+                Vector3 inflow = varied == null ? speed : varied[i];
+                if (!float.IsFinite(next) || next <= 0 || !inflow.IsFinite()) continue;
+                float actualAdded=next-_density[cell];
+                if (actualAdded<=0) continue;
+                // Interpolate by the true mass fraction, including dilute fog.
+                // A fixed denominator artificially damps low-density inflow.
+                _velocity[cell] = _velocity[cell].Lerp(inflow, actualAdded / next);
+                _density[cell] = next;
+                accepted += actualAdded * _cellVolume;
+            }
+            _emitted += accepted;
+            _changed |= accepted > 0;
+        }
+
+        internal void Commit()
+        {
+            if (!_changed) return;
+            _state["fog_density"] = _density;
+            _state["fog_velocity"] = _velocity;
+            _state["fog_emitted"] = _emitted;
+        }
     }
 }

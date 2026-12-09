@@ -5,7 +5,7 @@ using GArray=Godot.Collections.Array;
 using Settings=Godot.Collections.Dictionary;
 public partial class ImageWorkspaceOperations
 {
-    private static GArray AvailableEffects()=>GD.Load<GDScript>("res://Workspaces/ImageWorkspace/image_workspace.gd").GetScriptConstantMap()["AVAILABLE_EFFECTS"].AsGodotArray();
+    private static GArray AvailableEffects()=>new GArray(System.Array.ConvertAll(KiwiImageWorkspace.AVAILABLE_EFFECTS,value=>Variant.From(value)));
     private GArray EffectChoices(Control owner,string filter,bool readable){var choices=new GArray();foreach(var value in AvailableEffects()){string kind=value.AsString(),title=(readable?kind.Replace("_"," "):kind).Capitalize();if(title.Contains(filter,StringComparison.OrdinalIgnoreCase))choices.Add(MenuEntry(title,Callable.From(()=>add_effect(owner,kind))));}if("canvas shader".Contains(filter,StringComparison.OrdinalIgnoreCase))choices.Add(MenuEntry("Canvas shader…",new Callable(owner,"_choose_shader_effect")));return choices;}
     private GArray StyleChoices(Control owner,bool links)
     {

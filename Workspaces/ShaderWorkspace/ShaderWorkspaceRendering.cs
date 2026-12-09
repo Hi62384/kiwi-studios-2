@@ -4,11 +4,44 @@ using Settings=Godot.Collections.Dictionary;
 
 public partial class ShaderWorkspaceOperations
 {
+    private static bool SupportsFogPreview => RenderingServer.GetCurrentRenderingMethod() == "forward_plus";
+
     public void apply_materials(Control owner)
-    {string kind=owner.Get("shader_kind").AsString();foreach(var node in Item<Node3D>(owner,"mesh_holder").FindChildren("*","MeshInstance3D",true,false))if(node is MeshInstance3D mesh)mesh.MaterialOverride=kind=="spatial"?Item<ShaderMaterial>(owner,"spatial_material"):null;Item<TextureRect>(owner,"canvas_preview").Material=kind=="canvas_item"?Item<ShaderMaterial>(owner,"canvas_material"):null;Item<FogVolume>(owner,"fog_preview").Material=kind=="fog"?Item<ShaderMaterial>(owner,"fog_preview_material"):null;Item<GpuParticles3D>(owner,"particle_preview").ProcessMaterial=kind=="particles"?Item<ShaderMaterial>(owner,"particle_material"):null;}
+    {
+        string kind = owner.Get("shader_kind").AsString();
+        foreach (var node in Item<Node3D>(owner, "mesh_holder").FindChildren("*", "MeshInstance3D", true, false))
+            if (node is MeshInstance3D mesh)
+                mesh.MaterialOverride = kind == "spatial" ? Item<ShaderMaterial>(owner, "spatial_material") : null;
+        Item<TextureRect>(owner, "canvas_preview").Material = kind == "canvas_item" ? Item<ShaderMaterial>(owner, "canvas_material") : null;
+        Item<FogVolume>(owner, "fog_preview").Material = kind == "fog" && SupportsFogPreview ? Item<ShaderMaterial>(owner, "fog_preview_material") : null;
+        Item<GpuParticles3D>(owner, "particle_preview").ProcessMaterial = kind == "particles" ? Item<ShaderMaterial>(owner, "particle_material") : null;
+    }
     public void update_preview_mode(Control owner)
     {
-        string kind=owner.Get("shader_kind").AsString();bool canvas=kind=="canvas_item",fog=kind=="fog";Item<Node3D>(owner,"preview_root").Visible=!canvas;Item<Node3D>(owner,"mesh_holder").Visible=kind=="spatial";var particles=Item<GpuParticles3D>(owner,"particle_preview");particles.Visible=kind=="particles";particles.Emitting=kind=="particles";Item<FogVolume>(owner,"fog_preview").Visible=fog;Item<MeshInstance3D>(owner,"fog_preview_guide").Visible=fog;Item<TextureRect>(owner,"canvas_preview").Visible=canvas;Item<TextureRect>(owner,"canvas_preview_background").Visible=canvas&&Code(owner).Text.Contains("hint_screen_texture",StringComparison.Ordinal);Item<VBoxContainer>(owner,"mesh_group").Visible=kind=="spatial";Item<VBoxContainer>(owner,"environment_group").Visible=!canvas;Item<VBoxContainer>(owner,"canvas_image_group").Visible=canvas;Item<TextureRect>(owner,"viewport_display").TooltipText=canvas?"Canvas shader preview":fog?"Fog volume preview · fly around its bounds":"Right-drag to look · WASD move · Q/E down/up · wheel changes speed";Item<Label>(owner,"status").Text=canvas?"CanvasItem preview · choose any project image above":fog?"Fog volume preview · volumetric fog enabled":viewport_help(owner);if(canvas)update_canvas_texture(owner);else if(kind=="particles")Item<Label>(owner,"status").Text="Particle process shader preview - drag to inspect the simulated particles";sync_preview_visibility(owner);
+        string kind = owner.Get("shader_kind").AsString();
+        bool canvas = kind == "canvas_item", fog = kind == "fog";
+        Item<Node3D>(owner, "preview_root").Visible = !canvas;
+        Item<Node3D>(owner, "mesh_holder").Visible = kind == "spatial";
+        var particles = Item<GpuParticles3D>(owner, "particle_preview");
+        particles.Visible = particles.Emitting = kind == "particles";
+        Item<FogVolume>(owner, "fog_preview").Visible = fog && SupportsFogPreview;
+        Item<MeshInstance3D>(owner, "fog_preview_guide").Visible = fog;
+        Item<TextureRect>(owner, "canvas_preview").Visible = canvas;
+        Item<TextureRect>(owner, "canvas_preview_background").Visible = canvas && Code(owner).Text.Contains("hint_screen_texture", StringComparison.Ordinal);
+        Item<VBoxContainer>(owner, "mesh_group").Visible = kind == "spatial";
+        Item<VBoxContainer>(owner, "environment_group").Visible = !canvas;
+        Item<VBoxContainer>(owner, "canvas_image_group").Visible = canvas;
+        Item<TextureRect>(owner, "viewport_display").TooltipText = canvas ? "Canvas shader preview"
+            : fog ? "Fog volume bounds" : "Right-drag to look · WASD move · Q/E down/up · wheel changes speed";
+        Item<Label>(owner, "status").Text = kind switch
+        {
+            "canvas_item" => "CanvasItem preview · choose any project image above",
+            "fog" => SupportsFogPreview ? "Fog volume preview" : "Fog volume bounds · live fog requires Forward+",
+            "particles" => "Particle process shader preview",
+            _ => viewport_help(owner)
+        };
+        if (canvas) update_canvas_texture(owner);
+        sync_preview_visibility(owner);
     }
     public void sync_preview_visibility(Control owner)
     {bool visible=owner.IsVisibleInTree();Item<SubViewport>(owner,"viewport").RenderTargetUpdateMode=visible?SubViewport.UpdateMode.Always:SubViewport.UpdateMode.Disabled;Item<GpuParticles3D>(owner,"particle_preview").SpeedScale=visible?1:0;}
@@ -16,9 +49,48 @@ public partial class ShaderWorkspaceOperations
     {
         var cached=owner.Get("_studio_panorama_texture").As<Texture2D>();if(cached!=null)return cached;const string path="res://resources/environments/ShaderStudioPanorama.png";Texture2D? texture=ResourceLoader.Exists(path,"Texture2D")?ResourceLoader.Load(path,"Texture2D",ResourceLoader.CacheMode.Reuse) as Texture2D:null;if(texture==null){using var image=Image.LoadFromFile(ProjectSettings.GlobalizePath(path));if(image!=null&&!image.IsEmpty())texture=ImageTexture.CreateFromImage(image);}owner.Set("_studio_panorama_texture",texture!=null?Variant.From(texture):default);return texture;
     }
+    private (string Path, ulong Modified)? _previewEnvironmentKey;
+    private Godot.Environment? _previewBaseEnvironment;
+    private Sky? _programPreviewSky;
+
     public void apply_environment(Control owner)
     {
-        string path=owner.Get("_environment_path").AsString(),kind=owner.Get("shader_kind").AsString();Godot.Environment? environment=path.Length>0?ResourceLoader.Load(path,"",ResourceLoader.CacheMode.Ignore) as Godot.Environment:null;if(environment==null){environment=new Godot.Environment {BackgroundMode=Godot.Environment.BGMode.Sky,Sky=new Sky {SkyMaterial=new PanoramaSkyMaterial {Panorama=studio_panorama(owner),EnergyMultiplier=.9f}},AmbientLightSource=Godot.Environment.AmbientSource.Sky,ReflectedLightSource=Godot.Environment.ReflectionSource.Sky,AmbientLightEnergy=.7f};}if(kind=="fog"){environment=(Godot.Environment)environment.Duplicate(true);environment.VolumetricFogEnabled=true;environment.VolumetricFogDensity=0;}if(kind=="sky"){environment.Sky=new Sky {SkyMaterial=Item<ShaderMaterial>(owner,"sky_material")};environment.BackgroundMode=Godot.Environment.BGMode.Sky;}Item<WorldEnvironment>(owner,"environment_node").Environment=environment;
+        string path = godot_project_path(owner.Get("_environment_path").AsString());
+        string kind = owner.Get("shader_kind").AsString();
+        var world = Item<WorldEnvironment>(owner, "environment_node");
+        var key = (path, path.Length > 0 ? Godot.FileAccess.GetModifiedTime(path) : 0UL);
+        if (_previewBaseEnvironment == null || key != _previewEnvironmentKey || world.Environment == null)
+        {
+            _previewEnvironmentKey = key;
+            _previewBaseEnvironment = path.Length > 0 && ResourceLoader.Exists(path)
+                ? ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore) as Godot.Environment : null;
+            _previewBaseEnvironment ??= new Godot.Environment
+            {
+                BackgroundMode = Godot.Environment.BGMode.Sky,
+                Sky = new Sky { SkyMaterial = new PanoramaSkyMaterial { Panorama = studio_panorama(owner), EnergyMultiplier = .9f } },
+                AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+                ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
+                AmbientLightEnergy = .7f
+            };
+            world.Environment = (Godot.Environment)_previewBaseEnvironment.Duplicate();
+        }
+
+        var environment = world.Environment!;
+        bool fog = kind == "fog" && SupportsFogPreview;
+        environment.VolumetricFogEnabled = fog || _previewBaseEnvironment.VolumetricFogEnabled;
+        environment.VolumetricFogDensity = fog ? 0 : _previewBaseEnvironment.VolumetricFogDensity;
+        if (kind == "sky")
+        {
+            _programPreviewSky ??= new Sky();
+            _programPreviewSky.SkyMaterial = Item<ShaderMaterial>(owner, "sky_material");
+            environment.Sky = _programPreviewSky;
+            environment.BackgroundMode = Godot.Environment.BGMode.Sky;
+        }
+        else
+        {
+            environment.Sky = _previewBaseEnvironment.Sky;
+            environment.BackgroundMode = _previewBaseEnvironment.BackgroundMode;
+        }
     }
     public void rebuild_mesh(Control owner)
     {

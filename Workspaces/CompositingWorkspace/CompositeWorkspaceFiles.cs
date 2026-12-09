@@ -3,6 +3,8 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositeWorkspaceFiles : RefCounted
 {
+    internal static readonly string[] RasterExtensions = ["png", "jpg", "jpeg", "webp", "bmp", "svg", "tga", "hdr", "exr"];
+
     private static bool IsDocument(Resource? value) => value is CompositingDocument || value?.GetScript().As<Script>()?.ResourcePath == "res://Workspaces/CompositingWorkspace/compositing_document.gd";
 
     public Settings open_source(Variant source)
@@ -35,7 +37,11 @@ public partial class CompositeWorkspaceFiles : RefCounted
         using var rules = new CompositingDocument(); var errors = rules.validate_resource(document);
         if (errors.Length > 0) return new Settings { ["success"] = false, ["message"] = "Cannot save: " + string.Join("; ", errors) };
         document.ResourceName = document.Get("title").AsString();
+        var previousCache = (document as CompositingDocument)?.cache_references;
+        if (document is CompositingDocument native) native.cache_references = new Settings();
         Error error = ResourceSaver.Save(document, destination);
+        if (error != Error.Ok && document is CompositingDocument failed && previousCache != null)
+            failed.cache_references = previousCache;
         return new Settings { ["success"] = error == Error.Ok, ["message"] = error == Error.Ok ? "Saved  ·  " + destination : "Save failed: " + error };
     }
 

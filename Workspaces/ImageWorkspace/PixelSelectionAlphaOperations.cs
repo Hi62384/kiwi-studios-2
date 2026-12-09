@@ -8,11 +8,34 @@ public partial class PixelSelectionAlphaOperations:RefCounted
     }
     public Image blend(Image baseline,Image coverage,double amount,bool subtract,Vector2I origin)
     {
-        var result=(Image)baseline.Duplicate();var region=new Rect2I(origin,coverage.GetSize()).Intersection(new Rect2I(Vector2I.Zero,baseline.GetSize()));if(!region.HasArea())return result;using var source=baseline.GetRegion(region);using var maskImage=coverage.GetRegion(new Rect2I(region.Position-origin,region.Size));var prior=source.GetData();var mask=maskImage.GetData();for(int offset=3;offset<prior.Length;offset+=4){double weight=mask[offset]/255.0,old=prior[offset]/255.0,alpha=subtract?old+(0-old)*weight*amount:old+(amount-old)*weight;prior[offset]=(byte)Math.Clamp(Mathf.RoundToInt(Math.Clamp(alpha,0,1)*255),0,255);prior[offset-3]=prior[offset-2]=prior[offset-1]=255;}using var patch=Image.CreateFromData(region.Size.X,region.Size.Y,false,Image.Format.Rgba8,prior);result.BlitRect(patch,new Rect2I(Vector2I.Zero,region.Size),region.Position);return result;
+        var result = (Image)baseline.Duplicate();
+        var region = new Rect2I(origin, coverage.GetSize()).Intersection(new Rect2I(Vector2I.Zero, baseline.GetSize()));
+        if (region.HasArea()) BlendInto(result, baseline, coverage, region, origin, amount, subtract);
+        return result;
     }
     public void blend_region(Image result,Image baseline,Image coverage,Rect2I area,double amount,bool subtract)
     {
-        area=area.Intersection(new Rect2I(Vector2I.Zero,result.GetSize()));if(!area.HasArea())return;using var source=baseline.GetRegion(area);using var mask=coverage.GetRegion(area);using var patch=blend(source,mask,amount,subtract,Vector2I.Zero);result.BlitRect(patch,new Rect2I(Vector2I.Zero,area.Size),area.Position);
+        area = area.Intersection(new Rect2I(Vector2I.Zero, result.GetSize()));
+        if (area.HasArea()) BlendInto(result, baseline, coverage, area, Vector2I.Zero, amount, subtract);
+    }
+
+    private static void BlendInto(Image result, Image baseline, Image coverage, Rect2I area,
+        Vector2I origin, double amount, bool subtract)
+    {
+        using var source = baseline.GetRegion(area);
+        using var maskImage = coverage.GetRegion(new Rect2I(area.Position - origin, area.Size));
+        var prior = source.GetData();
+        var mask = maskImage.GetData();
+        for (int offset = 3; offset < prior.Length; offset += 4)
+        {
+            double weight = mask[offset] / 255.0;
+            double old = prior[offset] / 255.0;
+            double alpha = subtract ? old - old * weight * amount : old + (amount - old) * weight;
+            prior[offset] = (byte)Math.Clamp(Mathf.RoundToInt(Math.Clamp(alpha, 0, 1) * 255), 0, 255);
+            prior[offset - 3] = prior[offset - 2] = prior[offset - 1] = 255;
+        }
+        using var patch = Image.CreateFromData(area.Size.X, area.Size.Y, false, Image.Format.Rgba8, prior);
+        result.BlitRect(patch, new Rect2I(Vector2I.Zero, area.Size), area.Position);
     }
     public Image feather(Image mask,double falloff)
     {

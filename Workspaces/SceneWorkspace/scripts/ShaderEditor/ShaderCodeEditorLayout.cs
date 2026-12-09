@@ -30,6 +30,15 @@ public partial class ShaderCodeEditorOperations
     }
     public void ready(Control owner)
     {
+        var editor = (ShaderCodeEditor)owner;
+        editor.code = new CodeEdit();
+        editor.title = new Label();
+        editor.diagnostics = new Label();
+        editor.documentation_button = new Button();
+        editor.workspace_picker = new OptionButton();
+        editor.scene_tree = new ActorSceneTree();
+        editor.shader_workspace = new VBoxContainer();
+        editor.save_timer = new Timer();
         owner.CustomMinimumSize = new Vector2(210, 120);
         var root = new VBoxContainer(); root.AddThemeConstantOverride("separation", 4); owner.AddChild(root);
         var bar = new PanelContainer { Name = "WorkspaceSwitcher" }; bar.AddThemeStyleboxOverride("panel", workspace_switcher_panel()); root.AddChild(bar);
@@ -48,7 +57,7 @@ public partial class ShaderCodeEditorOperations
         var normal = Panel("172b35", "365766", 7); normal.ContentMarginLeft = normal.ContentMarginRight = 10;
         var hover = (StyleBoxFlat)normal.Duplicate(); hover.BgColor = new Color("20413f"); hover.BorderColor = new Color("62e6c7");
         docs.AddThemeStyleboxOverride("normal", normal); docs.AddThemeStyleboxOverride("hover", hover); docs.AddThemeStyleboxOverride("pressed", hover); header.AddChild(docs);
-        var documentation = GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/ShaderEditor/shader_documentation_popup.gd").New().As<PopupPanel>(); owner.Set("documentation", documentation); owner.AddChild(documentation);
+        var documentation = new ShaderDocumentationPopup(); owner.Set("documentation", documentation); owner.AddChild(documentation);
         docs.Connect("pressed", new Callable(documentation, "open")); documentation.Connect("sample_open_requested", new Callable(owner, "_open_library_sample"));
         var code = Code(owner); code.SizeFlagsVertical = code.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; code.GuttersDrawLineNumbers = true; code.HighlightCurrentLine = true; code.AutoBraceCompletionEnabled = true; code.IndentAutomatic = true; code.IndentSize = 4; code.CodeCompletionEnabled = true; code.PlaceholderText = "Double-click a .gdshader file in the Project Filesystem.";
         code.Connect("text_changed", new Callable(owner, "_text_changed")); code.Connect("code_completion_requested", new Callable(owner, "_complete_code")); code.Connect("gui_input", new Callable(owner, "_code_input")); code.FocusEntered += ClearFocus; code.SyntaxHighlighter = make_highlighter(); workspace.AddChild(code);

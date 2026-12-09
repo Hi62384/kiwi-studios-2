@@ -2874,7 +2874,6 @@
   ],
   "missing_native_files": [
     "project.godot",
-    "AGENTS.md and applicable nested instructions",
     "audio_workspace_modules_test.gd",
     "scripts/Extra/scene_tabs.gd",
     "Workspaces/SceneWorkspace/scripts/Timeline/timeline_editor.gd",

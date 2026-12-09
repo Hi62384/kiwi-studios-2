@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="KiwiRigPreset" format=3]
+
+[ext_resource type="Script" path="res://Workspaces/ModelWorkspace/rig/rig_preset.gd" id="1_budqc"]
+
+[resource]
+script = ExtResource("1_budqc")
+title = "Legacy reusable rig"
+bones = Array[Dictionary]([{
+"id": "preset-root",
+"metadata": {
+"deform": false
+},
+"name": "Root",
+"parent": -1,
+"rest": Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3)
+}])
+metadata = {
+"count": 7,
+"style": "mechanical"
+}

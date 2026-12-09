@@ -7,8 +7,16 @@ public partial class NaturalMaterialPresetOperations:RefCounted
 {
     private const string Directory="user://natural_materials",Index=Directory+"/index.cfg";
     private readonly ImageMaterialResourceOperations _materials=new();
-    private static GDScript Bridge=>GD.Load<GDScript>("res://scripts/materials/natural_material_presets.gd");
-    public ConfigFile config(){var bridge=Bridge;var config=bridge.Get("_index").As<ConfigFile>();if(config==null){config=new ConfigFile();config.Load(Index);bridge.Set("_index",config);}return config;}
+    private static ConfigFile? _index;
+
+    public ConfigFile config()
+    {
+        if (_index != null) return _index;
+        _index = new ConfigFile();
+        _index.Load(Index);
+        return _index;
+    }
+
     public Error write(){var error=DirAccess.MakeDirRecursiveAbsolute(Directory);return error!=Error.Ok?error:config().Save(Index);}
     public GArray list_presets()
     {

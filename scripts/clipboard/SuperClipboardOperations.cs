@@ -6,11 +6,10 @@ public partial class SuperClipboardOperations : RefCounted
 {
     private readonly ClipboardStoreOperations _store = new();
     private static RefCounted Store(Node owner) => owner.Get("store").As<RefCounted>();
-    private static GDScript Bridge => GD.Load<GDScript>("res://scripts/clipboard/super_clipboard_service.gd");
     private static bool HasProject { get { var project=Variant.From(StaticData.get_loaded_project()); return project.VariantType==Variant.Type.Object && GodotObject.IsInstanceValid(project.AsGodotObject()); } }
     public void ready(Node owner)
     {
-        Bridge.Set("instance", owner); var store = GD.Load<GDScript>("res://scripts/clipboard/clipboard_store.gd").New().As<RefCounted>(); owner.Set("store", store);
+        KiwiSuperClipboardService.Instance = (KiwiSuperClipboardService)owner; var store = new KiwiClipboardStore(); owner.Set("store", store);
         if (!InputMap.HasAction("super_clipboard")) { InputMap.AddAction("super_clipboard"); InputMap.ActionAddEvent("super_clipboard", new InputEventKey { PhysicalKeycode = Key.F8 }); }
         var layer = new CanvasLayer { Layer = 1200 }; owner.Set("layer", layer); owner.AddChild(layer);
         var panel = owner.Get("toast_panel").As<PanelContainer>(); panel.MouseFilter = Control.MouseFilterEnum.Ignore; layer.AddChild(panel);
@@ -26,7 +25,7 @@ public partial class SuperClipboardOperations : RefCounted
     public void toggle(Node owner)
     {
         var window = owner.Get("window").As<Control>();
-        if (!GodotObject.IsInstanceValid(window)) { window = GD.Load<GDScript>("res://scripts/clipboard/clipboard_window.gd").New().As<Control>(); owner.Set("window", window); owner.Get("layer").As<CanvasLayer>().AddChild(window); window.Call("configure", owner); }
+        if (!GodotObject.IsInstanceValid(window)) { window = new KiwiClipboardWindow(); owner.Set("window", window); owner.Get("layer").As<CanvasLayer>().AddChild(window); window.Call("configure", owner); }
         else if (window!.Visible) window.Call("_close"); else window.Show();
         if (window!.Visible) { window.MoveToFront(); window.Get("search").As<LineEdit>().GrabFocus(); }
     }
@@ -43,7 +42,7 @@ public partial class SuperClipboardOperations : RefCounted
     {
         var store = Store(owner);
         if (!HasProject) { store.Set("error", "Open a project to use a clipboard resource."); notify(owner, store.Get("error").AsString(), true); return ""; }
-        string root = GD.Load<GDScript>("res://scripts/actors/core/actor_project_file_picker.gd").Call("root_directory").AsString();
+        string root = GD.Load<CSharpScript>("res://scripts/actors/core/ActorProjectFilePicker.cs").Call("root_directory").AsString();
         string path = _store.materialize(store, id, root); if (path == "") notify(owner, store.Get("error").AsString(), true); return path;
     }
     public Settings drag_payload(Node owner, string[] ids)
@@ -62,9 +61,30 @@ public partial class SuperClipboardOperations : RefCounted
         switch (kind)
         {
             case "image": { var workspace = tabs.Get("image_workspace").As<Control>(); workspace.Call("_finish_pending"); value = workspace.Get("document").AsGodotObject().Call("snapshot"); break; }
-            case "model": { var workspace = tabs.Get("model_workspace").As<Control>(); workspace.Get("canvas").AsGodotObject().Call("finish_transform"); value = workspace.Get("session").AsGodotObject().Get("document").AsGodotObject().Call("snapshot"); break; }
+            case "model": { tabs.Get("model_workspace").As<Control>().Call("save_to_clipboard"); return; }
             case "transformation": { var workspace = tabs.Get("transformation_workspace").As<Control>(); workspace.Call("finish_pending"); value = workspace.Get("session").AsGodotObject().Get("document").AsGodotObject().Call("snapshot"); break; }
             case "audio": { var workspace = tabs.Get("audio_workspace").As<Control>(); workspace.Call("capture_state"); value = workspace.Get("session").AsGodotObject().Get("document").AsGodotObject().Call("snapshot"); break; }
+            case "environment":
+            {
+                var workspace = tabs.Get("environment_workspace").As<KiwiEnvironmentWorkspace>();
+                workspace.capture_state();
+                value = workspace.session.document;
+                break;
+            }
+            case "compositing":
+                value = tabs.Get("compositing_workspace").As<CompositingWorkspace>().document;
+                break;
+            case "tracking":
+                if (tabs is not ActorSceneTabs { tracking_workspace: { } tracking }) return;
+                value = tracking.document;
+                break;
+            case "vfx_graph":
+                using (var graph = document.GetValueOrDefault("editor").AsGodotObject() is VfxGraphPane { Editor: { } editor }
+                    ? editor.CopyForScene() : null)
+                {
+                    if (graph != null) quick_save(owner, graph, document.GetValueOrDefault("name", "VFX Graph").AsString(), "default");
+                }
+                return;
             case "shader": value = new Shader { Code = tabs.Get("shader_workspace").AsGodotObject().Get("editor").AsGodotObject().Get("code").As<CodeEdit>().Text }; break;
             default: value = tabs.Get("timeline").AsGodotObject().Call("capture_scene_data"); break;
         }
@@ -73,6 +93,6 @@ public partial class SuperClipboardOperations : RefCounted
     public void exit_tree(Node owner)
     {
         var store = owner.Get("store").As<RefCounted>(); if (store != null) _store.close(store);
-        if (Bridge.Get("instance").AsGodotObject() == owner) Bridge.Set("instance", default);
+        if (KiwiSuperClipboardService.Instance == owner) KiwiSuperClipboardService.Instance = null;
     }
 }

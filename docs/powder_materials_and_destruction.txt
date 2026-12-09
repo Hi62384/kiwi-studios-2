@@ -13,8 +13,9 @@ One application, including changes to spacing required by larger radii, is one
 undo action. Source dimensions, parenting and clip timing are not overwritten.
 
 Rounded, angular, irregular and crystal representations use cached geometry
-variants. Custom mode accepts up to three Mesh resources. Detail is manually
-selectable (low/distant, balanced, close-up); there is not automatic distance LOD.
+variants. Custom mode accepts up to three Mesh resources. Choose fixed Detail
+(low, balanced, close-up) or Automatic for camera-distance detail on supported
+procedural grains. Automatic uses high detail during scene frame capture.
 Seeded IDs retain mesh variant, orientation and surface random values in motion.
 These are visual representations: collisions remain spherical, and independent
 physical grain rotation/angular momentum is not solved.

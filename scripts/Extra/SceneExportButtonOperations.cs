@@ -52,6 +52,7 @@ public partial class SceneExportButtonOperations : RefCounted
         string kind = owner.Get("destination_kind").AsString();
         style_destination_button(Field<Button>(owner, "project_button"), "Project files", kind == "project");
         style_destination_button(Field<Button>(owner, "computer_button"), "Anywhere…", kind == "anywhere");
+        style_destination_button(Field<Button>(owner, "clipboard_button"), "Clipboard", kind == "clipboard");
     }
     public void set_destination(Control owner, string path, string kind)
     {
@@ -59,7 +60,7 @@ public partial class SceneExportButtonOperations : RefCounted
         if (path == "") owner.Set("destination_kind", ""); else if (kind != "") owner.Set("destination_kind", kind);
         update_destination_buttons(owner);
         var label = Field<Label>(owner, "destination_label"); if (!GodotObject.IsInstanceValid(label)) return;
-        label!.Text = path == "" ? "No location selected" : "✓  " + path.GetFile() + "\n" + path.GetBaseDir(); label.TooltipText = path;
+        label!.Text = path == "" ? "No location selected" : owner.Get("destination_kind").AsString()=="clipboard"?"✓  Super Clipboard":"✓  " + path.GetFile() + "\n" + path.GetBaseDir(); label.TooltipText = path;
         var status = Field<Label>(owner, "status_label"); if (GodotObject.IsInstanceValid(status)) status!.Text = path == "" ? "" : "Ready to export to the selected location.";
     }
     public void sync_duration_ui(Control owner)
@@ -76,9 +77,18 @@ public partial class SceneExportButtonOperations : RefCounted
         picker.FileSelected += path => { if (GodotObject.IsInstanceValid(owner)) set_destination(owner, path, "anywhere"); picker.QueueFree(); };
         picker.Canceled += picker.QueueFree; picker.PopupCentered(new Vector2I(900, 600));
     }
+    public void choose_clipboard(Control owner)
+    {
+        if(KiwiSuperClipboardService.active()==null){var status=Field<Label>(owner,"status_label");if(status!=null)status.Text="Super Clipboard is unavailable.";return;}
+        string directory=ProjectSettings.GlobalizePath("user://scene_export/clipboard_renders");
+        if(DirAccess.MakeDirRecursiveAbsolute(directory)!=Error.Ok){var status=Field<Label>(owner,"status_label");if(status!=null)status.Text="Could not create a temporary render folder.";return;}
+        set_destination(owner,directory.PathJoin(Guid.NewGuid().ToString("N")+".mp4"),"clipboard");
+    }
     public void request_export(Control owner)
     {
         if (owner.Get("busy").AsBool()) return;
+        if(owner.Get("destination_kind").AsString()=="clipboard")
+        {string previous=owner.Get("destination").AsString();choose_clipboard(owner);if(owner.Get("destination").AsString()==previous)return;}
         string destination = owner.Get("destination").AsString();
         if (destination == "") { Field<Label>(owner, "status_label")!.Text = "Choose a save location first."; return; }
         if (!FileAccess.FileExists(destination)) { owner.Call("_render_to_destination"); return; }
@@ -93,7 +103,7 @@ public partial class SceneExportButtonOperations : RefCounted
         var dimensions = new[] { new Vector2I(1280, 720), new Vector2I(1920, 1080), new Vector2I(3840, 2160) }; var size = dimensions[Field<OptionButton>(owner, "resolution_input")!.Selected];
         var options = new Settings { ["motion_samples"] = Field<OptionButton>(owner, "motion_input")!.GetSelectedId(), ["shutter"] = .5 };
         int aa = Field<OptionButton>(owner, "aa_input")!.Selected; if (aa > 0) options["msaa"] = aa;
-        return new Settings { ["width"] = size.X, ["height"] = size.Y, ["fps"] = Field<OptionButton>(owner, "fps_input")!.GetSelectedId(), ["options"] = options, ["destination"] = owner.Get("destination") };
+        return new Settings { ["width"] = size.X, ["height"] = size.Y, ["fps"] = Field<OptionButton>(owner, "fps_input")!.GetSelectedId(), ["options"] = options, ["destination"] = owner.Get("destination"), ["destination_kind"]=owner.Get("destination_kind"), ["title"]=suggested_name(owner) };
     }
     public void finish_render(Control owner, Settings plan, string error)
     {
@@ -103,8 +113,14 @@ public partial class SceneExportButtonOperations : RefCounted
         if (error != "") GD.PushWarning(error);
         else
         {
-            var files = GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd");
-            if (files.Get("node").VariantType == Variant.Type.Object && GodotObject.IsInstanceValid(files.Get("node").AsGodotObject())) files.Call("update_root_folder");
+            if(plan["destination_kind"].AsString()=="clipboard")
+            {
+                string path=plan["destination"].AsString();var clipboard=KiwiSuperClipboardService.active();
+                if(clipboard==null||!clipboard.SaveTemporaryFile(path,plan["title"].AsString()))
+                {if(GodotObject.IsInstanceValid(status))status!.Text="Rendered, but could not queue for Super Clipboard. File retained at: "+path;}
+                else if(GodotObject.IsInstanceValid(status))status!.Text="Copying rendered video to Super Clipboard.";
+            }
+            else LocalProjectFilesystem.update_root_folder();
         }
     }
     public void progress(Control owner, int done, int total, string stage)

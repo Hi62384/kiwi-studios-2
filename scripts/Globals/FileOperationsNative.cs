@@ -5,7 +5,6 @@ using System.Linq;
 /// <summary>Filesystem operations shared by project browsers and resource inspectors.</summary>
 public partial class FileOperationsNative : RefCounted
 {
-    private static GDScript ProjectFiles => GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd");
     public FileDialogSelection begin_dialog(FileDialog dialog) { var state = new FileDialogSelection(); state.initialize(dialog); return state; }
     public bool is_path_inside(string parent, string child)
     {
@@ -18,13 +17,13 @@ public partial class FileOperationsNative : RefCounted
     {
         string normalized = ProjectSettings.GlobalizePath(path).Replace('\\', '/').SimplifyPath().TrimEnd('/');
         var comparison = OS.GetName() == "Windows" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return ProjectFiles.Call("get_sensetive_file_paths").AsGodotArray().Any(value => string.Equals(ProjectSettings.GlobalizePath(value.AsString()).Replace('\\', '/').SimplifyPath().TrimEnd('/'), normalized, comparison));
+        return LocalProjectFilesystem.get_sensetive_file_paths().Any(value => string.Equals(ProjectSettings.GlobalizePath(value).Replace('\\', '/').SimplifyPath().TrimEnd('/'), normalized, comparison));
     }
     public bool path_exists(string path) => FileAccess.FileExists(path) || DirAccess.DirExistsAbsolute(path);
     public string get_lowest_directory(string path) => DirAccess.DirExistsAbsolute(path) || path.GetExtension() == "" ? path : path.GetBaseDir();
     public void update_project(string path)
     {
-        if (ProjectFiles.Call("file_exists_in_project_directory", path).AsBool()) ProjectFiles.Call("update_root_folder");
+        if (LocalProjectFilesystem.file_exists_in_project_directory(path)) LocalProjectFilesystem.update_root_folder();
     }
     public string get_tres_type(string path)
     {
@@ -37,6 +36,18 @@ public partial class FileOperationsNative : RefCounted
             if (match.Success) return match.Groups[1].Value;
         }
         return "";
+    }
+
+    internal static bool NativeHeaderMayMatch(string path, string[] allowedTypes) =>
+        NativeTextHeaderMatches(path, allowedTypes) ?? true;
+
+    internal static bool? NativeTextHeaderMatches(string path, string[] allowedTypes)
+    {
+        if (!path.GetExtension().Equals("tres", StringComparison.OrdinalIgnoreCase)) return null;
+        string type = FileOperations._get_tres_type(path);
+        // Generic and scripted resources still need the normal loader and schema checks.
+        if (type.Length == 0 || type == "Resource" || !ClassDB.ClassExists(type)) return null;
+        return allowedTypes.Any(allowed => ClassDB.ClassExists(allowed) && ClassDB.IsParentClass(type, allowed));
     }
     public bool dir_path_string_is_valid(string path)
     {
@@ -84,14 +95,14 @@ public partial class FileOperationsNative : RefCounted
     public void move_to_project_trash(string path)
     {
         if (file_is_sensitive(path)) return;
-        string trash = ProjectFiles.Call("get_project_trash_directory").AsString();
+        string trash = LocalProjectFilesystem.get_project_trash_directory();
         if (trash == "") return;
         move_absolute(path, trash);
         update_project(path);
     }
     public void flush_project_trash()
     {
-        string path = ProjectFiles.Call("get_project_trash_directory").AsString();
+        string path = LocalProjectFilesystem.get_project_trash_directory();
         if (path == "") return;
         foreach (string file in DirAccess.GetFilesAt(path)) move_to_trash(path.PathJoin(file));
         foreach (string folder in DirAccess.GetDirectoriesAt(path)) move_to_trash(path.PathJoin(folder));

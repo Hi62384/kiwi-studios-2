@@ -9,7 +9,7 @@ public partial class WorldSettlementOperations
 {
     private static Settings Surface(RefCounted field,Vector2 point)=>field is WorldTerrainField native?native.sample(point):field.Call("sample",point).AsGodotDictionary();
     public Settings layout(Resource source,Settings cancellation)
-    {bool enabled=Get(cancellation,"enabled",false).AsBool();var bridge=enabled?GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_settlement.gd"):null;return Layout(source,()=>enabled&&bridge!.Call("_cancel_requested",cancellation).AsBool());}
+    {bool enabled=Get(cancellation,"enabled",false).AsBool();var bridge=enabled?GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/KiwiWorldSettlement.cs"):null;return Layout(source,()=>enabled&&bridge!.Call("_cancel_requested",cancellation).AsBool());}
     internal Settings Layout(Resource source,Func<bool> cancelled)
     {
         var initial=layout_initial(source);var nodes=initial["nodes"].AsGodotDictionary();var roads=initial["roads"].AsGodotArray();var plots=initial["plots"].AsGodotArray();var blocks=initial["blocks"].AsGodotArray();var warnings=new List<string>(initial["warnings"].AsStringArray());var settlements=source.Get("settlements").AsGodotArray();var field=source.Get("terrain_field").As<RefCounted>();var districts=new WorldDistrictOperations();
@@ -55,16 +55,18 @@ public partial class WorldSettlementOperations
                 foreach(var storedValue in blocks){var stored=storedValue.AsGodotDictionary();if(stored["id"].AsString()==plot["block"].AsString()){stored["district"]=block["district"];stored["district_id"]=Get(block,"district_id","");}}break;
             }
             if(!districts.accept(plot,Get(plot,"generation",new Settings()).AsGodotDictionary()))continue;var polygon=plot["polygon"].AsVector2Array();var bounds=masks.polygon_bounds(polygon);var frontage=Get(frontageIndex,plot["frontage"].AsString(),new Settings()).AsGodotDictionary();if(frontage.Count==0||!Get(frontage,"enabled",true).AsBool())continue;
-            if(field!=null)
+            if (field != null && !SitePlot(plot, field, frontage))
             {
-                double maximum=double.NegativeInfinity,minimum=double.PositiveInfinity;var pose=plot["pose"].AsTransform3D();bool terrainOk=true;for(int z=0;z<3;z++)for(int x=0;x<3;x++){var point=pose*new Vector3((float)((x*.5-.5)*plot["width"].AsDouble()),0,(float)((z*.5-.5)*plot["depth"].AsDouble()));var surface=Surface(field,new Vector2(point.X,point.Z));if(surface.Count==0||Get(surface,"water",false).AsBool()||surface["normal"].AsVector3().Y<.94){terrainOk=false;continue;}maximum=Math.Max(maximum,surface["height"].AsDouble());minimum=Math.Min(minimum,surface["height"].AsDouble());}
-                if(!terrainOk||maximum-minimum>1.2){warnings.Add("Plot "+plot["id"].AsString()+" has unsuitable terrain or slope.");continue;}var access=road_access(pose*new Vector3(0,0,(float)(-plot["depth"].AsDouble()*.5)),frontage);if(access.Count>0)maximum=Math.Max(maximum,access["position"].AsVector3().Y);pose.Origin=new Vector3(pose.Origin.X,(float)(maximum+.15),pose.Origin.Z);plot["pose"]=pose;plot["foundation_depth"]=Math.Max(.4,maximum-minimum+.4);
+                warnings.Add("Plot " + plot["id"].AsString() + " has unsuitable terrain or slope.");
+                continue;
             }
             bool blocked=false;foreach(var areaValue in masks.query(bounds)){var area=areaValue.AsGodotDictionary();if(Get(area,"world","").AsString()==source.Get("world_id").AsString()&&Get(area,"plot","").AsString()==plot["id"].AsString())continue;if(Geometry2D.IntersectPolygons(polygon,area["polygon"].AsVector2Array()).Count>0){blocked=true;break;}}
             if(!blocked)foreach(var previous in plotIndex.query(bounds))if(Geometry2D.IntersectPolygons(polygon,previous.AsGodotDictionary()["polygon"].AsVector2Array()).Count>0){blocked=true;break;}
             if(!blocked)foreach(var candidateValue in roadIndex.query(bounds)){var candidate=candidateValue.AsGodotDictionary();if(overlaps_road(polygon,candidate["road"].AsGodotDictionary(),candidate["points"].AsVector3Array())){blocked=true;break;}}
             if(!blocked){accepted.Add(plot);plotIndex.add(bounds,plot);if(accepted.Count>=source.Get("max_building_plots").AsInt32()){warnings.Add("World plot budget reached; increase the budget to populate more frontage.");break;}}
         }
-        return new Settings {["nodes"]=nodes,["roads"]=roads,["plots"]=accepted,["blocks"]=blocks,["warnings"]=warnings.ToArray(),["connections"]=connections};
+        var errors = ApplyPlotBoundaries(source, accepted, blocks, frontageIndex, roadIndex, masks, field, cancelled);
+        if (cancelled()) return new Settings { ["cancelled"] = true };
+        return new Settings {["nodes"]=nodes,["roads"]=roads,["plots"]=accepted,["blocks"]=blocks,["warnings"]=warnings.ToArray(),["connections"]=connections,["errors"]=errors};
     }
 }

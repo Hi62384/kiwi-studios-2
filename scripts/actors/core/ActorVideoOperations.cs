@@ -14,7 +14,20 @@ public partial class ActorVideoOperations:RefCounted
     }
     public Settings info(Settings metadata,string path)
     {
-        if(path.Length==0||!Godot.FileAccess.FileExists(path))return new Settings();string key=path+":"+Godot.FileAccess.GetModifiedTime(path).ToString(CultureInfo.InvariantCulture);if(metadata.TryGetValue(key,out var cached))return cached.AsGodotDictionary();string probe=executable("ffprobe");if(probe.Length==0)return new Settings();var output=new GArray();string absolute=ProjectSettings.GlobalizePath(path);if(OS.Execute(probe,new[]{"-v","error","-show_format","-show_streams","-of","json",absolute},output)!=0)return new Settings();string text="";foreach(var value in output)text+=value.AsString();var json=Json.ParseString(text);if(json.VariantType!=Variant.Type.Dictionary)return new Settings();var parsed=json.AsGodotDictionary();var video=new Settings();bool audio=false;foreach(var value in Get(parsed,"streams",new GArray()).AsGodotArray()){var stream=value.AsGodotDictionary();string type=Get(stream,"codec_type","").AsString();if(type=="video"&&video.Count==0)video=stream;if(type=="audio")audio=true;}if(video.Count==0)return new Settings();var format=Get(parsed,"format",new Settings()).AsGodotDictionary();double duration=ParseNumber(Get(video,"duration",Get(format,"duration",0.0)));if(duration<=0)duration=ParseNumber(Get(format,"duration",0.0));if(!double.IsFinite(duration)||duration<=0)return new Settings();string directory=ProjectSettings.GlobalizePath("user://video_cache/"+key.Sha256Text());DirAccess.MakeDirRecursiveAbsolute(directory);var result=new Settings{["path"]=absolute,["duration"]=duration,["width"]=Get(video,"width",1).AsInt32(),["height"]=Get(video,"height",1).AsInt32(),["audio"]=audio,["directory"]=directory};metadata[key]=result;return result;
+        if(path.Length==0||!Godot.FileAccess.FileExists(path))return new Settings();string key=path+":"+Godot.FileAccess.GetModifiedTime(path).ToString(CultureInfo.InvariantCulture);if(metadata.TryGetValue(key,out var cached))return cached.AsGodotDictionary();string probe=executable("ffprobe");if(probe.Length==0)return new Settings();var output=new GArray();string absolute=ProjectSettings.GlobalizePath(path);if(OS.Execute(probe,new[]{"-v","error","-show_format","-show_streams","-of","json",absolute},output)!=0)return new Settings();string text="";foreach(var value in output)text+=value.AsString();var json=Json.ParseString(text);if(json.VariantType!=Variant.Type.Dictionary)return new Settings();var parsed=json.AsGodotDictionary();var video=new Settings();bool audio=false;foreach(var value in Get(parsed,"streams",new GArray()).AsGodotArray()){var stream=value.AsGodotDictionary();string type=Get(stream,"codec_type","").AsString();if(type=="video"&&video.Count==0)video=stream;if(type=="audio")audio=true;}if(video.Count==0)return new Settings();var format=Get(parsed,"format",new Settings()).AsGodotDictionary();double duration=ParseNumber(Get(video,"duration",Get(format,"duration",0.0)));if(duration<=0)duration=ParseNumber(Get(format,"duration",0.0));if(!double.IsFinite(duration)||duration<=0)return new Settings();string directory=ProjectSettings.GlobalizePath("user://video_cache/"+key.Sha256Text());DirAccess.MakeDirRecursiveAbsolute(directory);var result=new Settings{["path"]=absolute,["duration"]=duration,["width"]=Get(video,"width",1).AsInt32(),["height"]=Get(video,"height",1).AsInt32(),["audio"]=audio,["directory"]=directory};var rate = Get(video, "avg_frame_rate", "0/0").AsString().Split('/');
+        if (rate.Length == 2 && double.TryParse(rate[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double frames)
+            && double.TryParse(rate[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double divisor) && divisor > 0)
+            result["fps"] = frames / divisor;
+        int rotation = 0;
+        foreach (var value in Get(video, "side_data_list", new GArray()).AsGodotArray())
+        {
+            var side = value.AsGodotDictionary();
+            if (side.ContainsKey("rotation")) rotation = side["rotation"].AsInt32();
+        }
+        result["rotation"] = rotation;
+        result["field_order"] = Get(video, "field_order", "unknown");
+        result["sample_aspect_ratio"] = Get(video, "sample_aspect_ratio", "1:1");
+        metadata[key]=result;return result;
     }
     private static double ParseNumber(Variant value)=>value.VariantType==Variant.Type.String?double.TryParse(value.AsString(),NumberStyles.Float,CultureInfo.InvariantCulture,out double number)?number:0:value.AsDouble();
     public double length(Settings metadata,Resource actor)=>Get(info(metadata,Get(actor.Get("values").AsGodotDictionary(),"video","").AsString()),"duration",0.0).AsDouble();
@@ -24,8 +37,27 @@ public partial class ActorVideoOperations:RefCounted
     }
     public Texture2D? frame(Settings source,Settings textures,Node worker,double time,bool priority)
     {
-        if(source.Count==0)return null;time=Math.Clamp(time,0,Math.Max(0,source["duration"].AsDouble()-1.0/24));int window=(int)(time/10);int number=(int)((time-window*10)*24)+1;string directory=source["directory"].AsString().PathJoin("window_"+window),filename=directory.PathJoin(number.ToString("D6",CultureInfo.InvariantCulture)+".jpg");if(textures.TryGetValue(filename,out var cached))return cached.As<Texture2D>();if(Godot.FileAccess.FileExists(filename)){using var image=Image.LoadFromFile(filename);if(image!=null&&!image.IsEmpty()){if(textures.Count>=192)textures.Remove(textures.Keys.First());var texture=ImageTexture.CreateFromImage(image);textures[filename]=texture;return texture;}}
+        if(source.Count==0)return null;time=Math.Clamp(time,0,Math.Max(0,source["duration"].AsDouble()-1.0/24));int window=(int)(time/10);int number=(int)((time-window*10)*24)+1;string directory=source["directory"].AsString().PathJoin("window_"+window),filename=directory.PathJoin(number.ToString("D6",CultureInfo.InvariantCulture)+".jpg");if(textures.TryGetValue(filename,out var cached))return cached.As<Texture2D>();
+        if (ReadPublishedFrame(filename) is { } texture)
+        {
+            if (textures.Count >= 192) textures.Remove(textures.Keys.First());
+            textures[filename] = texture;
+            return texture;
+        }
         var completed=worker.Get("_completed").AsGodotDictionary();var running=worker.Get("_running").AsGodotDictionary();var pending=worker.Get("_pending").AsGodotDictionary();if(!completed.ContainsKey(directory)&&!running.ContainsKey(directory)){priority|=Get(Get(pending,directory,new Settings()).AsGodotDictionary(),"priority",false).AsBool();if(pending.Count>=32&&!pending.ContainsKey(directory))pending.Remove(pending.Keys.First());pending[directory]=new Settings{["source"]=source,["window"]=window,["priority"]=priority};}return null;
+    }
+    private static Texture2D? ReadPublishedFrame(string path)
+    {
+        if (!System.IO.File.Exists(path)) return null;
+        byte[] bytes;
+        try { bytes = System.IO.File.ReadAllBytes(path); }
+        catch (System.IO.IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        // The preview retries after FFmpeg publishes its atomic JPEG. A Windows
+        // reader can observe the name just before the writer releases its lock.
+        if (bytes.Length < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 || bytes[^2] != 0xff || bytes[^1] != 0xd9) return null;
+        using var image = new Image();
+        return image.LoadJpgFromBuffer(bytes) == Error.Ok && !image.IsEmpty() ? ImageTexture.CreateFromImage(image) : null;
     }
     public void process(Node worker)
     {

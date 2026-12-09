@@ -20,6 +20,21 @@ options = {
 "refresh_inspector": true
 }
 
+[sub_resource type="Resource" id="footage_edit"]
+script = ExtResource("2")
+id = &"footage_edit"
+label = "Footage Edit"
+value_type = 4
+options = {
+"default": "",
+"extensions": PackedStringArray("tres", "res"),
+"file_picker": true,
+"native_resource_types": PackedStringArray("CompositingDocument"),
+"group": "Source",
+"no_keyframes": true,
+"refresh_inspector": true
+}
+
 [sub_resource type="Resource" id="audio"]
 script = ExtResource("2")
 id = &"linked_audio_actor"
@@ -65,6 +80,14 @@ options = {
 "group": "Transform"
 }
 
+[sub_resource type="Resource" id="compositing_plate"]
+script = ExtResource("2")
+id = &"compositing_plate"
+label = "Compositing Reference Plate"
+value_type = 1
+animatable = false
+options = {"default": false, "group": "Source", "no_keyframes": true}
+
 [resource]
 script = ExtResource("1")
 type_id = &"video"
@@ -72,5 +95,5 @@ display_name = "Video"
 category = "Video"
 description = "Seekable video with source-bound trims, frame strip and linked audio child."
 icon = ExtResource("3")
-properties = Array[ExtResource("2")]([SubResource("video"), SubResource("audio"), SubResource("position"), SubResource("rotation"), SubResource("scale")])
+properties = Array[ExtResource("2")]([SubResource("video"), SubResource("footage_edit"), SubResource("compositing_plate"), SubResource("audio"), SubResource("position"), SubResource("rotation"), SubResource("scale")])
 runtime_scene = ExtResource("4")

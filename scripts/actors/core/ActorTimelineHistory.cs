@@ -1,18 +1,57 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using GArray=Godot.Collections.Array;
 using Settings=Godot.Collections.Dictionary;
 public partial class ActorTimelineOperations
 {
     private readonly ActorDataOperations _data=new();private readonly ActorDefinitionOperations _definitions=new();private readonly ActorRuntimeOperations _runtime=new();
     private static void Assign(GArray target,GArray source){var copy=source.Duplicate();target.Clear();foreach(var value in copy)target.Add(value);}
-    private static void History(RefCounted owner,string label,string forward,GArray after,string backward,GArray before,bool execute=true){var history=owner.Get("history").As<UndoRedo>();var action=new ActorTimelineHistoryAction(owner,forward,after,backward,before);history.CreateAction(label);history.AddDoMethod(new Callable(action,nameof(ActorTimelineHistoryAction.perform_do)));history.AddUndoMethod(new Callable(action,nameof(ActorTimelineHistoryAction.perform_undo)));history.AddDoReference(action);history.CommitAction(execute);}
+    private static void History(RefCounted owner,string label,string forward,GArray after,string backward,GArray before,bool execute=true){var history=((ActorTimeline)owner).history;var action=new ActorTimelineHistoryAction(owner,forward,after,backward,before);history.CreateAction(label);history.AddDoMethod(new Callable(action,nameof(ActorTimelineHistoryAction.perform_do)));history.AddUndoMethod(new Callable(action,nameof(ActorTimelineHistoryAction.perform_undo)));history.AddDoReference(action);history.CommitAction(execute);}
+    internal void replace_animated_dictionary(ActorTimeline timeline, ActorData actor, StringName property, Settings original, Settings changed,
+        Godot.Collections.Array<ActorAnimationTrack> before, Godot.Collections.Array<ActorAnimationTrack> after, string label)
+    {
+        const string method = nameof(ActorTimeline._restore_animated_dictionary);
+        History(timeline, label, method, new GArray { actor, property, changed.Duplicate(true), after },
+            method, new GArray { actor, property, original.Duplicate(true), before });
+    }
     public Settings audio_snapshot(RefCounted owner,Resource actor){var clip=clip_for_actor_id(owner,actor.Get("id").AsString())!;return new Settings{["actor"]=actor,["values"]=actor.Get("values").AsGodotDictionary().Duplicate(true),["clip"]=clip,["duration"]=clip.Get("duration"),["offset"]=clip.Get("source_offset"),["speed"]=clip.Get("playback_speed"),["layer"]=clip.Get("layer")};}
     public void restore_audio(RefCounted owner,Settings state){var actor=state["actor"].As<Resource>();actor.Set("values",state["values"].AsGodotDictionary().Duplicate(true));var clip=state["clip"].As<Resource>();clip.Set("duration",state["duration"]);clip.Set("source_offset",state["offset"]);clip.Set("playback_speed",state["speed"]);clip.Set("layer",state["layer"]);actor.EmitChanged();Changed(owner);}
     public double minimum_duration(RefCounted owner,Resource clip){var actor=actor_for_id(owner,clip.Get("actor_id").AsString());double length=actor!=null&&(actor.Get("type_id").AsString() is "audio" or "video" or "video_2d")?GD.Load<CSharpScript>("res://scripts/actors/core/ActorAudio.cs").Call("length",actor).AsDouble():0;return length>0?Math.Min(.1,Math.Min(clip.Get("duration").AsDouble(),length/clip.Get("playback_speed").AsDouble())):.1;}
     public Godot.Collections.Array<string> linked_clip_ids(RefCounted owner,GArray ids)
     {
-        var result=new Godot.Collections.Array<string>();foreach(var id in ids)result.Add(id.AsString());for(int cursor=0;cursor<result.Count;cursor++){int index=index_of(owner,result[cursor]);if(index<0)continue;var parent=Actors(owner)[index].As<Resource>();if(!parent.Get("link_timeline_children").AsBool())continue;foreach(var value in Actors(owner)){var actor=value.As<Resource>();if(actor.Get("parent_id").AsString()!=parent.Get("id").AsString())continue;var child=clip_for_actor_id(owner,actor.Get("id").AsString());if(child!=null&&!result.Contains(child.Get("id").AsString()))result.Add(child.Get("id").AsString());}}return result;
+        var result = new Godot.Collections.Array<string>();
+        if (owner is not ActorTimeline timeline) return result;
+        var actors = new Dictionary<string, ActorData>(StringComparer.Ordinal);
+        var children = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        for (int i = 0; i < Math.Min(timeline.actors.Count, timeline.clips.Count); i++)
+        {
+            var actor = timeline.actors[i];
+            string clip = timeline.clips[i].id;
+            actors[clip] = actor;
+            if (actor.parent_id.Length == 0) continue;
+            if (!children.TryGetValue(actor.parent_id, out var siblings))
+                children[actor.parent_id] = siblings = new List<string>();
+            siblings.Add(clip);
+        }
+        var pending = new Queue<(string Clip, bool WholeScene)>();
+        foreach (var id in ids) pending.Enqueue((id.AsString(), false));
+        var visited = new Dictionary<string, bool>(StringComparer.Ordinal);
+        while (pending.TryDequeue(out var entry))
+        {
+            if (visited.TryGetValue(entry.Clip, out bool wholeScene))
+            {
+                if (wholeScene || !entry.WholeScene) continue;
+            }
+            else result.Add(entry.Clip);
+            visited[entry.Clip] = entry.WholeScene;
+            if (!actors.TryGetValue(entry.Clip, out var parent) ||
+                (!entry.WholeScene && !parent.link_timeline_children) ||
+                !children.TryGetValue(parent.id, out var descendants)) continue;
+            foreach (string child in descendants)
+                pending.Enqueue((child, entry.WholeScene || parent.scene_instance_root));
+        }
+        return result;
     }
     public void set_timeline_children_linked(RefCounted owner,string id,bool linked){var actor=actor_for_id(owner,id);if(actor==null||actor.Get("link_timeline_children").AsBool()==linked)return;History(owner,linked?"Link Children":"Unlink Children","_set_children_link",new GArray{actor,linked},"_set_children_link",new GArray{actor,actor.Get("link_timeline_children")});}
     public void set_children_link(RefCounted owner,Resource actor,bool linked){actor.Set("link_timeline_children",linked);actor.EmitChanged();Changed(owner);}

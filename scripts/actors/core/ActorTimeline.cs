@@ -7,13 +7,42 @@ public partial class ActorTimeline : RefCounted
 {
     [Signal] public delegate void changedEventHandler();
     [Signal] public delegate void selection_requestedEventHandler();
+    [Signal] public delegate void composition_links_changedEventHandler();
     public const double MIN_DURATION = .1;
     public Godot.Collections.Array<ActorData> actors { get; set; } = new();
     public Godot.Collections.Array<ActorClip> clips { get; set; } = new();
     public Godot.Collections.Array<string> selected_ids { get; set; } = new();
     public string selected_id { get; set; } = "";
     public int selected_layer { get; set; }
-    public UndoRedo history { get; set; } = new();
+    private UndoRedo? _history;
+    public UndoRedo history
+    {
+        get => _history ??= new UndoRedo();
+        set => _history = value;
+    }
+    internal UndoRedo? ExistingHistory => _history;
+    internal string[] LinkedCompositions { get; set; } = System.Array.Empty<string>();
+    internal Settings CompositionOverrides { get; set; } = new();
+
+    public void replace_linked_compositions(string[] paths)
+    {
+        replace_composition_links(paths, CompositionOverrides);
+        EmitSignal(SignalName.changed);
+    }
+
+    public void replace_composition_links(string[] paths, Settings overrides)
+    {
+        LinkedCompositions = (string[])paths.Clone();
+        var next = new Settings();
+        foreach (string path in paths)
+        {
+            if (!overrides.TryGetValue(path, out var value) || value.VariantType != Variant.Type.Dictionary) continue;
+            using var fields = value.AsGodotDictionary();
+            if (fields.Count > 0) next[path] = fields.Duplicate(true);
+        }
+        CompositionOverrides = next;
+        EmitSignal(SignalName.composition_links_changed);
+    }
     public Godot.Collections.Array<ActorSection> sections { get; set; } = new() { new ActorSection() };
     public string selected_section_id { get; set; } = "default";
     public string focused_actor_id { get; set; } = "";
@@ -73,6 +102,7 @@ public partial class ActorTimeline : RefCounted
     {
         _operations.edit_video_property(this,actor,key,value);
     }
+    internal string RelinkVideo(ActorData actor, string path) => _operations.RelinkVideo(this, actor, path);
     public string[] object_animation_path(ActorData actor, ActorObjectData @object, StringName key)
     {
         return _operations.object_animation_path(actor,@object,key);
@@ -98,6 +128,20 @@ public partial class ActorTimeline : RefCounted
     public Godot.Collections.Array<ActorAnimationTrack> animation_snapshot(ActorData actor)
     {
         return new Godot.Collections.Array<ActorAnimationTrack>(_operations.animation_snapshot(actor));
+    }
+    internal void replace_emitter_state(ActorData actor, Settings original, Settings changed,
+        Godot.Collections.Array<ActorAnimationTrack> before, Godot.Collections.Array<ActorAnimationTrack> after,
+        string label = "Remove particle emitter") =>
+        replace_animated_dictionary(actor, ParticleEmitterStack.Property, original, changed, before, after, label);
+
+    internal void replace_animated_dictionary(ActorData actor, StringName property, Settings original, Settings changed,
+        Godot.Collections.Array<ActorAnimationTrack> before, Godot.Collections.Array<ActorAnimationTrack> after, string label) =>
+        _operations.replace_animated_dictionary(this, actor, property, original, changed, before, after, label);
+
+    public void _restore_animated_dictionary(ActorData actor, StringName property, Settings value, Godot.Collections.Array<ActorAnimationTrack> tracks)
+    {
+        actor.set_value(property, value.Duplicate(true));
+        restore_animation(actor, tracks);
     }
     public void add_keyframe(ActorData actor, string[] path, string label, Variant value, bool stepped, bool changed_only)
     {
@@ -153,6 +197,15 @@ public partial class ActorTimeline : RefCounted
         using var argument_tracks = Variant.From(tracks);
         _operations.restore_animation(this,actor,argument_tracks.AsGodotArray());
     }
+    public void commit_animation_import(ActorData actor, Godot.Collections.Array<ActorAnimationTrack> before,
+        Godot.Collections.Array<ActorAnimationTrack> after, ActorClip clip, double start, double duration, double offset, string label)
+    {
+        using var argument_before = Variant.From(before);
+        using var argument_after = Variant.From(after);
+        _operations.commit_animation_import(this,actor,argument_before.AsGodotArray(),argument_after.AsGodotArray(),clip,start,duration,offset,label);
+    }
+    public void _restore_animation_import_state(ActorData actor, GArray tracks, Settings timingStates, bool useAfter) =>
+        _operations.restore_animation_import_state(this,actor,tracks,timingStates,useAfter);
     public Settings navigation_state()
     {
         return _operations.navigation_state(this);
@@ -291,9 +344,18 @@ public partial class ActorTimeline : RefCounted
     {
         _operations.apply_section_move(this,states,section_id,forward);
     }
+    internal void ReleaseHistory()
+    {
+        var history = _history;
+        _history = null;
+        if (!GodotObject.IsInstanceValid(history)) return;
+        history!.ClearHistory();
+        history.Free();
+    }
+
     public override void _Notification(int what)
     {
-        if (what == NotificationPredelete && GodotObject.IsInstanceValid(history)) history.Free();
+        if (what == NotificationPredelete) ReleaseHistory();
     }
     public ActorClip? create_actor(ActorDefinition definition, double time, Settings initial_values)
     {
@@ -595,6 +657,9 @@ public partial class ActorTimeline : RefCounted
         using var argument_selection = Variant.From(selection);
         _operations.insert_many(this,argument_removed.AsGodotArray(),argument_selection.AsGodotArray(),child_states);
     }
+    internal void paste_authored_snapshots(Godot.Collections.Array<Settings> entries, double time, string action_name) =>
+        _operations.paste_snapshots(this, (GArray)entries, time, selected_layer, new GArray { "" }, action_name, false, true);
+
     public void _insert_copies(Godot.Collections.Array<Settings> entries, Godot.Collections.Array<string> selection)
     {
         using var argument_entries = Variant.From(entries);

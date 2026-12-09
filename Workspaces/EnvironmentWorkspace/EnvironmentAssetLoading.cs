@@ -33,13 +33,21 @@ public partial class EnvironmentAssetOperations
     {
         if(path.Length==0 || !FileAccess.FileExists(path)) return Failure("Missing model: "+path);
         string extension=path.GetExtension().ToLowerInvariant();
-        if(extension is "tres" or "res" && ResourceLoader.Load(path) is Resource resource && ScriptType(resource,"res://Workspaces/EnvironmentWorkspace/environment_document.gd"))
-            return Failure("Open this environment in Environment Creator or use it as a linked Scene environment asset.");
         using var file=FileAccess.Open(path,FileAccess.ModeFlags.Read);
         long key=Hash(new GArray {path,FileAccess.GetModifiedTime(path),file?.GetLength() ?? 0,Get(revisions,path,0)});
         if(cache.TryGetValue(path,out var cached) && cached.AsGodotDictionary()["key"].AsInt64()==key) return cached.AsGodotDictionary();
-        var source=_import.load_document(path);
-        var linked=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/architecture/module_links.gd").Call("resolve",source).AsGodotDictionary();
+        Variant input = path;
+        if (extension is "tres" or "res")
+        {
+            var resource = ResourceLoader.Load(path, "", ResourceLoader.CacheMode.Ignore);
+            if (resource is KiwiEnvironmentDocument)
+                return Failure("Open this environment in Environment Creator or use it as a linked Scene environment asset.");
+            if (resource == null)
+                return Failure("Could not open model: " + path);
+            input = resource;
+        }
+        var source=_import.load_document(input);
+        var linked=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/ModuleLinks.cs").Call("resolve",source).AsGodotDictionary();
         source=Get(linked,"document").As<Resource>() ?? source;
         var parts=model_parts(source);
         var result=new Settings {["parts"]=parts,["key"]=key,["dependencies"]=Get(linked,"dependencies",new GArray()),["error"]=parts.Count>0 ? "" : "The source has no supported mesh surfaces: "+path};
@@ -57,7 +65,7 @@ public partial class EnvironmentAssetOperations
     {
         long key=content_stamp(value,new Settings(),0,revisions); if(cache.TryGetValue(key,out var cached)) return cached.As<Material>();
         var result=raw_material(value);
-        if(result is ShaderMaterial) result=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("timeline_material",result,false).As<Material>();
+        if(result is ShaderMaterial) result=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("timeline_material",result,false).As<Material>();
         Store(cache,key,result!=null ? Variant.From(result) : default); return result;
     }
     public Material? raw_material(Variant value)
@@ -94,7 +102,7 @@ public partial class EnvironmentAssetOperations
         {
             if(environment.Sky?.SkyMaterial is ShaderMaterial authored)
             {
-                var material=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("timeline_material",authored,false).As<Material>();
+                var material=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("timeline_material",authored,false).As<Material>();
                 if(material!=authored) {var copy=(Godot.Environment)environment.Duplicate(); using var sky=(Sky)environment.Sky.Duplicate(); copy.Sky=sky; sky.SkyMaterial=material; return copy;}
             }
             return environment;

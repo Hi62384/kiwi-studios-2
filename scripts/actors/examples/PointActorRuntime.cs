@@ -13,7 +13,7 @@ public partial class PointActorRuntime : ActorRuntime
         transform_node = GetNode<Node3D>("Transform");
         _operations.ready(this);
     }
-    public void refresh_model_binding(string path)
+    public virtual void refresh_model_binding(string path)
     {
         _operations.refresh_model_binding(this,path);
     }

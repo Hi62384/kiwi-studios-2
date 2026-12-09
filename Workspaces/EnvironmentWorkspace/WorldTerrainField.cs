@@ -23,7 +23,7 @@ public partial class WorldTerrainField : RefCounted
     public long source_signature {get;set;}
     public string root_id {get;set;}="";
     public string terrain_id {get;set;}="";
-    public WeakRef? terrain_input {get;set;}
+    internal ulong InputInstanceId { get; init; }
     public double _height(int x,int z)=>heights[Math.Clamp(x,0,resolution-1)+Math.Clamp(z,0,resolution-1)*resolution];
     public double _sample_height(int x,int z)
     {if(native_resolution<2)return _height(x,z);int index=Math.Clamp(x,0,native_resolution-1)+Math.Clamp(z,0,native_resolution-1)*native_resolution;return native_base[index]+(index<native_edits.Length?native_edits[index]:0.0)+(index<native_water.Length?native_water[index]:0.0);}
@@ -41,6 +41,14 @@ public partial class WorldTerrainField : RefCounted
     }
     public bool valid(RefCounted session)
     {
-        using var documents=new EnvironmentDocumentOperations();using var models=new ModelDocumentOperations();var document=session.Get("document").As<Resource>();var terrain=documents.terrain(document,terrain_id);var owner=models.component(document,root_id);var ground=models.component(document,terrain_id);if(terrain_input==null||terrain==null||owner==null||ground==null)return false;using var reference=terrain_input.GetRef();if(terrain!=reference.As<Resource>()||WorldTerrainFieldOperations.Signature(terrain)!=source_signature)return false;var pose=models.world_transform(document,ground).AffineInverse()*models.world_transform(document,owner);return pose.IsEqualApprox(to_ground);
+        if (session is not KiwiEnvironmentSession editor || InputInstanceId == 0 ||
+            editor.environment()?.terrain(terrain_id) is not KiwiEnvironmentTerrain terrain ||
+            terrain.GetInstanceId() != InputInstanceId ||
+            WorldTerrainFieldOperations.Signature(terrain) != source_signature) return false;
+        var document = editor.document;
+        var owner = document.component(root_id);
+        var ground = document.component(terrain_id);
+        return owner != null && ground != null &&
+            (document.world_transform(ground).AffineInverse() * document.world_transform(owner)).IsEqualApprox(to_ground);
     }
 }

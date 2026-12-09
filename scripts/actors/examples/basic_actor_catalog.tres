@@ -34,6 +34,10 @@
 [ext_resource type="PackedScene" path="res://scripts/actors/examples/skeleton_rig_actor.tscn" id="32_rig"]
 [ext_resource type="Texture2D" path="res://resources/Images/ActorIcons/SkeletonRig.svg" id="33_rig_icon"]
 [ext_resource type="Resource" path="res://scripts/actors/examples/transform_image_2d_actor.tres" id="34_transform2d"]
+[ext_resource type="Texture2D" path="res://resources/Images/ActorIcons/ShadowCatcher.svg" id="35_shadow_icon"]
+[ext_resource type="Texture2D" path="res://resources/Images/ActorIcons/ReflectionCatcher.svg" id="36_reflection_icon"]
+
+[ext_resource type="Texture2D" path="res://resources/Images/ActorIcons/ParticleForce.svg" id="37_particle_force_icon"]
 
 [sub_resource type="Resource" id="position_origin"]
 script = ExtResource("3_property")
@@ -566,6 +570,16 @@ options = {
 "group": "Appearance"
 }
 
+[sub_resource type="Resource" id="particle_collider"]
+script = ExtResource("3_property")
+id = &"particle_collider"
+label = "GPU Particle Bounds Collider"
+value_type = 1
+options = {
+"default": false,
+"group": "Particle Interaction"
+}
+
 [sub_resource type="Resource" id="shape"]
 script = ExtResource("2_definition")
 type_id = &"basic_shape"
@@ -573,7 +587,7 @@ display_name = "Basic Shape"
 category = "Shapes"
 description = "A configurable primitive with a reusable Material or ShaderMaterial."
 icon = ExtResource("7_shape_icon")
-properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("shape_kind"), SubResource("shape_flip_faces"), SubResource("shape_add_uv2"), SubResource("shape_uv2_padding"), SubResource("box_size"), SubResource("box_subdivide_width"), SubResource("box_subdivide_height"), SubResource("box_subdivide_depth"), SubResource("sphere_radius"), SubResource("sphere_height"), SubResource("sphere_radial_segments"), SubResource("sphere_rings"), SubResource("sphere_hemisphere"), SubResource("cylinder_top_radius"), SubResource("cylinder_bottom_radius"), SubResource("cylinder_height"), SubResource("cylinder_radial_segments"), SubResource("cylinder_rings"), SubResource("cylinder_cap_top"), SubResource("cylinder_cap_bottom"), SubResource("capsule_radius"), SubResource("capsule_height"), SubResource("capsule_radial_segments"), SubResource("capsule_rings"), SubResource("plane_size"), SubResource("plane_subdivide_width"), SubResource("plane_subdivide_depth"), SubResource("plane_orientation"), SubResource("prism_size"), SubResource("prism_left_to_right"), SubResource("prism_subdivide_width"), SubResource("prism_subdivide_height"), SubResource("prism_subdivide_depth"), SubResource("torus_inner_radius"), SubResource("torus_outer_radius"), SubResource("torus_rings"), SubResource("torus_ring_segments"), SubResource("shared_material")])
+properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("shape_kind"), SubResource("shape_flip_faces"), SubResource("shape_add_uv2"), SubResource("shape_uv2_padding"), SubResource("box_size"), SubResource("box_subdivide_width"), SubResource("box_subdivide_height"), SubResource("box_subdivide_depth"), SubResource("sphere_radius"), SubResource("sphere_height"), SubResource("sphere_radial_segments"), SubResource("sphere_rings"), SubResource("sphere_hemisphere"), SubResource("cylinder_top_radius"), SubResource("cylinder_bottom_radius"), SubResource("cylinder_height"), SubResource("cylinder_radial_segments"), SubResource("cylinder_rings"), SubResource("cylinder_cap_top"), SubResource("cylinder_cap_bottom"), SubResource("capsule_radius"), SubResource("capsule_height"), SubResource("capsule_radial_segments"), SubResource("capsule_rings"), SubResource("plane_size"), SubResource("plane_subdivide_width"), SubResource("plane_subdivide_depth"), SubResource("plane_orientation"), SubResource("prism_size"), SubResource("prism_left_to_right"), SubResource("prism_subdivide_width"), SubResource("prism_subdivide_height"), SubResource("prism_subdivide_depth"), SubResource("torus_inner_radius"), SubResource("torus_outer_radius"), SubResource("torus_rings"), SubResource("torus_ring_segments"), SubResource("shared_material"), SubResource("particle_collider")])
 runtime_scene = ExtResource("5_basic")
 
 [sub_resource type="Resource" id="mesh_path"]
@@ -590,6 +604,18 @@ options = {
 "native_resource_types": ["Mesh", "PackedScene", "KiwiModelDocument"]
 }
 
+[sub_resource type="Resource" id="mesh_compositor_role"]
+script = ExtResource("3_property")
+id = &"compositor_role"
+label = "Compositor Role"
+value_type = 2
+animatable = false
+options = {
+"choices": ["Use Mesh Role", "Visible Geometry", "Occlusion Only", "Visible and Occlusion"],
+"default": 0,
+"group": "Mesh"
+}
+
 [sub_resource type="Resource" id="mesh_actor"]
 script = ExtResource("2_definition")
 type_id = &"basic_mesh"
@@ -597,7 +623,7 @@ display_name = "Basic Mesh"
 category = "Shapes"
 description = "A project mesh or imported GLB, GLTF, FBX, OBJ, DAE, or Blend model."
 icon = ExtResource("8_mesh_icon")
-properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("mesh_path"), SubResource("shared_material")])
+properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("mesh_path"), SubResource("mesh_compositor_role"), SubResource("shared_material")])
 runtime_scene = ExtResource("5_basic")
 
 [sub_resource type="Resource" id="text_value"]
@@ -977,6 +1003,26 @@ options = {
 "step": 0.1
 }
 
+[sub_resource type="Resource" id="shadow_catcher_actor"]
+script = ExtResource("2_definition")
+type_id = &"shadow_catcher"
+display_name = "Shadow Catcher"
+category = "Lighting"
+description = "A reference plane that receives shadows in the Scene Shadows compositing pass."
+icon = ExtResource("35_shadow_icon")
+properties = Array[ExtResource("3_property")]([SubResource("position_origin"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("plane_size")])
+runtime_scene = ExtResource("5_basic")
+
+[sub_resource type="Resource" id="reflection_catcher_actor"]
+script = ExtResource("2_definition")
+type_id = &"reflection_catcher"
+display_name = "Reflection Catcher"
+category = "Lighting"
+description = "A plane that defines a reflective surface for the Scene Reflections compositing pass."
+icon = ExtResource("36_reflection_icon")
+properties = Array[ExtResource("3_property")]([SubResource("position_origin"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("plane_size")])
+runtime_scene = ExtResource("5_basic")
+
 [sub_resource type="Resource" id="camera_canvas_material"]
 script = ExtResource("3_property")
 id = &"material"
@@ -990,6 +1036,20 @@ options = {
 "group": "Post-process"
 }
 
+[sub_resource type="Resource" id="camera_lens_center"]
+script = ExtResource("3_property")
+id = &"lens_center"
+label = "Lens center"
+value_type = 5
+animatable = true
+options = {
+"default": Vector2(0.5, 0.5),
+"group": "Camera",
+"max": 1.0,
+"min": 0.0,
+"step": 0.001
+}
+
 [sub_resource type="Resource" id="camera"]
 script = ExtResource("2_definition")
 type_id = &"camera_3d"
@@ -997,7 +1057,7 @@ display_name = "Camera"
 category = "Utilities"
 description = "A perspective camera with an adjustable field of view."
 icon = ExtResource("11_camera_icon")
-properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("fov"), SubResource("camera_canvas_material")])
+properties = Array[ExtResource("3_property")]([SubResource("position_visible"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("fov"), SubResource("camera_lens_center"), SubResource("camera_canvas_material")])
 runtime_scene = ExtResource("5_basic")
 
 [sub_resource type="Resource" id="world_environment_resource"]
@@ -1589,6 +1649,36 @@ type_id = &"fog_shader_material"
 base_type = &"shader_material"
 display_name = "Fog ShaderMaterial"
 properties = Array[ExtResource("3_property")]([SubResource("fog_shader_material_shader"), SubResource("shader_material_uniforms")])
+
+[sub_resource type="Resource" id="particle_process_shader_source"]
+script = ExtResource("3_property")
+id = &"shader_path"
+label = "Shader"
+value_type = 4
+options = {
+"create_file": true,
+"default": "",
+"extensions": ["gdshader"],
+"file_picker": true,
+"file_resource_mode": "uneditable",
+"group": "Shader",
+"new_file_name": "New Particle Shader",
+"new_file_template": "shader_type particles;
+
+void start() {
+	TRANSFORM = EMISSION_TRANSFORM;
+	VELOCITY = vec3(1.0, 0.0, 0.0);
+	COLOR = vec4(1.0);
+}
+",
+"refresh_inspector": true
+}
+
+[sub_resource type="Resource" id="particle_process_shader_definition"]
+script = ExtResource("13_object_definition")
+type_id = &"particle_process_shader"
+display_name = "Particle Process Shader"
+properties = Array[ExtResource("3_property")]([SubResource("particle_process_shader_source"), SubResource("shader_material_uniforms")])
 
 [sub_resource type="Resource" id="envp_background_mode"]
 script = ExtResource("3_property")
@@ -2524,6 +2614,37 @@ type_id = &"environment"
 display_name = "Environment"
 properties = Array[ExtResource("3_property")]([SubResource("envp_background_mode"), SubResource("world_background_color"), SubResource("envp_background_image"), SubResource("envp_sky_material"), SubResource("world_background_energy"), SubResource("envp_sky_rotation"), SubResource("envp_sky_top_color"), SubResource("envp_sky_horizon_color"), SubResource("envp_sky_curve"), SubResource("envp_sky_energy"), SubResource("envp_ground_bottom_color"), SubResource("envp_ground_horizon_color"), SubResource("envp_ground_curve"), SubResource("envp_ground_energy"), SubResource("envp_sun_angle_max"), SubResource("envp_sun_curve"), SubResource("envp_sky_debanding"), SubResource("envp_ambient_source"), SubResource("world_ambient_color"), SubResource("world_ambient_energy"), SubResource("envp_ambient_sky_contribution"), SubResource("envp_reflected_source"), SubResource("world_tone_mapper"), SubResource("world_exposure"), SubResource("envp_white_point"), SubResource("envp_ssr_enabled"), SubResource("envp_ssr_max_steps"), SubResource("envp_ssr_fade_in"), SubResource("envp_ssr_fade_out"), SubResource("envp_ssr_depth_tolerance"), SubResource("envp_ssil_enabled"), SubResource("envp_ssil_radius"), SubResource("envp_ssil_intensity"), SubResource("envp_ssil_sharpness"), SubResource("envp_ssil_normal_rejection"), SubResource("envp_sdfgi_enabled"), SubResource("envp_sdfgi_use_occlusion"), SubResource("envp_sdfgi_read_sky_light"), SubResource("envp_sdfgi_bounce_feedback"), SubResource("envp_sdfgi_cascades"), SubResource("envp_sdfgi_min_cell_size"), SubResource("envp_sdfgi_energy"), SubResource("envp_glow_enabled"), SubResource("envp_glow_intensity"), SubResource("envp_glow_strength"), SubResource("envp_glow_mix"), SubResource("envp_glow_bloom"), SubResource("envp_glow_blend_mode"), SubResource("envp_glow_hdr_threshold"), SubResource("world_fog_enabled"), SubResource("envp_fog_mode"), SubResource("world_fog_color"), SubResource("envp_fog_light_energy"), SubResource("envp_fog_sun_scatter"), SubResource("world_fog_density"), SubResource("envp_fog_sky_affect"), SubResource("envp_fog_height"), SubResource("envp_fog_height_density"), SubResource("envp_volumetric_fog_enabled"), SubResource("envp_volumetric_fog_density"), SubResource("envp_volumetric_fog_albedo"), SubResource("envp_volumetric_fog_emission"), SubResource("envp_volumetric_fog_emission_energy"), SubResource("envp_volumetric_fog_gi_inject"), SubResource("envp_volumetric_fog_anisotropy"), SubResource("envp_volumetric_fog_length"), SubResource("envp_volumetric_fog_detail_spread"), SubResource("envp_volumetric_fog_sky_affect"), SubResource("envp_adjustment_enabled"), SubResource("envp_adjustment_brightness"), SubResource("envp_adjustment_contrast"), SubResource("envp_adjustment_saturation")])
 
+[sub_resource type="Resource" id="rig_ik_tip"]
+script = ExtResource("3_property")
+id = &"ik_tip_bone"
+label = "Tip bone"
+value_type = 2
+options = {"default": -1, "inspector_hidden": true}
+
+[sub_resource type="Resource" id="rig_ik_target"]
+script = ExtResource("3_property")
+id = &"ik_target"
+label = "Target (rig local)"
+value_type = 9
+animatable = true
+options = {"default": Vector3(0, 0, 0), "group": "Inverse Kinematics", "step": 0.01}
+
+[sub_resource type="Resource" id="rig_ik_bend"]
+script = ExtResource("3_property")
+id = &"ik_bend_direction"
+label = "Bend direction"
+value_type = 9
+animatable = true
+options = {"default": Vector3(0, 0, -1), "group": "Inverse Kinematics", "step": 0.01}
+
+[sub_resource type="Resource" id="rig_ik_weight"]
+script = ExtResource("3_property")
+id = &"ik_weight"
+label = "Influence"
+value_type = 3
+animatable = true
+options = {"default": 1.0, "group": "Inverse Kinematics", "min": 0.0, "max": 1.0, "step": 0.01}
+
 [sub_resource type="Resource" id="skeleton_rig"]
 script = ExtResource("2_definition")
 type_id = &"skeleton_rig"
@@ -2531,10 +2652,175 @@ display_name = "Skeleton Rig"
 category = "Utilities"
 description = "Imported skeleton with editable, animatable bone poses."
 icon = ExtResource("33_rig_icon")
-properties = Array[ExtResource("3_property")]([SubResource("position_origin"), SubResource("rotation_zero"), SubResource("scale_one")])
+properties = Array[ExtResource("3_property")]([SubResource("position_origin"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("rig_ik_tip"), SubResource("rig_ik_target"), SubResource("rig_ik_bend"), SubResource("rig_ik_weight")])
 runtime_scene = ExtResource("32_rig")
+
+[sub_resource type="Resource" id="force_shape"]
+script = ExtResource("3_property")
+id = &"force_shape"
+label = "Field Shape"
+value_type = 2
+options = {
+"choices": ["Radial sphere", "Box", "Vector field", "Vortex"],
+"default": 0,
+"group": "Particle Force",
+"no_keyframes": true,
+"refresh_inspector": true
+}
+
+[sub_resource type="Resource" id="force_enabled"]
+script = ExtResource("3_property")
+id = &"force_enabled"
+label = "Enabled"
+value_type = 1
+animatable = true
+options = {
+"default": true,
+"group": "Particle Force"
+}
+
+[sub_resource type="Resource" id="force_strength"]
+script = ExtResource("3_property")
+id = &"force_strength"
+label = "Strength"
+value_type = 3
+animatable = true
+options = {
+"default": 5.0,
+"group": "Particle Force",
+"min": -10000.0,
+"max": 10000.0,
+"step": 0.1,
+"tooltip": "Negative values reverse the field. Native volumes use Forward+."
+}
+
+[sub_resource type="Resource" id="force_falloff"]
+script = ExtResource("3_property")
+id = &"force_falloff"
+label = "Falloff"
+value_type = 3
+animatable = true
+options = {
+"default": 1.0,
+"group": "Particle Force",
+"min": 0.0,
+"max": 16.0,
+"step": 0.01
+}
+
+[sub_resource type="Resource" id="force_directional"]
+script = ExtResource("3_property")
+id = &"force_directional"
+label = "Directionality"
+value_type = 3
+animatable = true
+options = {
+"default": 0.0,
+"group": "Particle Force",
+"min": 0.0,
+"max": 1.0,
+"step": 0.01,
+"visible_when": {"property": "force_shape", "values": [0, 1]}
+}
+
+[sub_resource type="Resource" id="force_radius"]
+script = ExtResource("3_property")
+id = &"force_radius"
+label = "Radius"
+value_type = 3
+animatable = true
+options = {
+"default": 3.0,
+"group": "Volume",
+"min": 0.01,
+"max": 10000.0,
+"step": 0.01,
+"visible_when": {"property": "force_shape", "values": [0]}
+}
+
+[sub_resource type="Resource" id="force_size"]
+script = ExtResource("3_property")
+id = &"force_size"
+label = "Size"
+value_type = 9
+animatable = true
+options = {
+"default": Vector3(4, 4, 4),
+"group": "Volume",
+"visible_when": {"property": "force_shape", "values": [1, 2, 3]}
+}
+
+[sub_resource type="Resource" id="force_texture"]
+script = ExtResource("3_property")
+id = &"force_texture"
+label = "Vector Texture"
+value_type = 4
+options = {
+"default": "",
+"extensions": PackedStringArray("res", "tres"),
+"native_resource_types": PackedStringArray("Texture3D"),
+"file_picker": true,
+"group": "Volume",
+"no_keyframes": true,
+"visible_when": {"property": "force_shape", "values": [2]}
+}
+
+[sub_resource type="Resource" id="force_angular"]
+script = ExtResource("3_property")
+id = &"force_angular"
+label = "Spin"
+value_type = 3
+options = {
+"default": 1.0,
+"group": "Vortex",
+"min": -1.0,
+"max": 1.0,
+"step": 0.01,
+"no_keyframes": true,
+"visible_when": {"property": "force_shape", "values": [3]}
+}
+
+[sub_resource type="Resource" id="force_radial"]
+script = ExtResource("3_property")
+id = &"force_radial"
+label = "Inward Flow"
+value_type = 3
+options = {
+"default": 0.1,
+"group": "Vortex",
+"min": -1.0,
+"max": 1.0,
+"step": 0.01,
+"no_keyframes": true,
+"visible_when": {"property": "force_shape", "values": [3]}
+}
+
+[sub_resource type="Resource" id="force_rise"]
+script = ExtResource("3_property")
+id = &"force_rise"
+label = "Upward Flow"
+value_type = 3
+options = {
+"default": 0.0,
+"group": "Vortex",
+"min": -1.0,
+"max": 1.0,
+"step": 0.01,
+"no_keyframes": true,
+"visible_when": {"property": "force_shape", "values": [3]}
+}
+
+[sub_resource type="Resource" id="particle_force_actor"]
+script = ExtResource("2_definition")
+type_id = &"particle_force"
+display_name = "Particle Force"
+category = "Effects"
+description = "An editable force volume for spatial GPU particles."
+icon = ExtResource("37_particle_force_icon")
+properties = Array[ExtResource("3_property")]([SubResource("position_origin"), SubResource("rotation_zero"), SubResource("scale_one"), SubResource("force_enabled"), SubResource("force_shape"), SubResource("force_strength"), SubResource("force_falloff"), SubResource("force_directional"), SubResource("force_radius"), SubResource("force_size"), SubResource("force_texture"), SubResource("force_angular"), SubResource("force_radial"), SubResource("force_rise")])
+runtime_scene = ExtResource("5_basic")
 
 [resource]
 script = ExtResource("1_catalog")
-definitions = Array[ExtResource("2_definition")]([SubResource("point"), SubResource("skeleton_rig"), ExtResource("23_point2d"), ExtResource("30_remote"), SubResource("shape"), ExtResource("21_shape2d"), ExtResource("26_line2d"), SubResource("mesh_actor"), SubResource("text"), ExtResource("19_text2d"), SubResource("image"), ExtResource("20_image2d"), ExtResource("34_transform2d"), ExtResource("24_decal"), ExtResource("25_particles"), ExtResource("27_particles2d"), SubResource("light"), SubResource("directional_light_actor"), ExtResource("28_fog"), ExtResource("29_probe"), SubResource("camera"), SubResource("world"), ExtResource("16_audio"), ExtResource("17_video"), ExtResource("22_video2d")])
-object_definitions = Array[ExtResource("13_object_definition")]([SubResource("image_object_definition"), SubResource("noise_image_definition"), SubResource("material_definition"), ExtResource("31_natural_material"), SubResource("shader_material_definition"), SubResource("canvas_shader_material_definition"), SubResource("fog_shader_material_definition"), SubResource("environment_definition"), ExtResource("18_text_settings")])
+definitions = Array[ExtResource("2_definition")]([SubResource("point"), SubResource("skeleton_rig"), ExtResource("23_point2d"), ExtResource("30_remote"), SubResource("shape"), ExtResource("21_shape2d"), ExtResource("26_line2d"), SubResource("mesh_actor"), SubResource("text"), ExtResource("19_text2d"), SubResource("image"), ExtResource("20_image2d"), ExtResource("34_transform2d"), ExtResource("24_decal"), ExtResource("25_particles"), ExtResource("27_particles2d"), SubResource("particle_force_actor"), SubResource("light"), SubResource("directional_light_actor"), ExtResource("28_fog"), ExtResource("29_probe"), SubResource("camera"), SubResource("shadow_catcher_actor"), SubResource("reflection_catcher_actor"), SubResource("world"), ExtResource("16_audio"), ExtResource("17_video"), ExtResource("22_video2d")])
+object_definitions = Array[ExtResource("13_object_definition")]([SubResource("image_object_definition"), SubResource("noise_image_definition"), SubResource("material_definition"), ExtResource("31_natural_material"), SubResource("shader_material_definition"), SubResource("canvas_shader_material_definition"), SubResource("fog_shader_material_definition"), SubResource("particle_process_shader_definition"), SubResource("environment_definition"), ExtResource("18_text_settings")])

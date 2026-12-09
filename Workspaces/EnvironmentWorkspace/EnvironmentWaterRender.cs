@@ -21,7 +21,7 @@ public partial class EnvironmentWaterRender : RefCounted
             arrays[(int)Mesh.ArrayType.Vertex]=data["vertices"];arrays[(int)Mesh.ArrayType.Normal]=data["normals"];arrays[(int)Mesh.ArrayType.TexUV]=data["uv"];arrays[(int)Mesh.ArrayType.TexUV2]=data["uv2"];arrays[(int)Mesh.ArrayType.Color]=data["colors"];arrays[(int)Mesh.ArrayType.Index]=data["indices"];
             using var mesh=new ArrayMesh();mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);visual.Mesh=mesh;visual.SetMeta("water_key",key);
         }
-        var material=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("material",source.Get("material_asset")).As<Material>();
+        var material=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("material",source.Get("material_asset")).As<Material>();
         if(material==null)
         {
             var shaderMaterial=visual.MaterialOverride as ShaderMaterial;

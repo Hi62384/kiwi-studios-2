@@ -45,7 +45,7 @@ public partial class ModelWorkspaceOperations
     private static Settings GrowthDict(GodotObject owner, string name) => owner.Get(name).AsGodotDictionary();
     private static Variant GrowthValue(Settings values, Variant key, Variant fallback = default) => values.TryGetValue(key, out var value) ? value : fallback;
     private static Control GrowthCanvas(Control workspace) => workspace.Get("canvas").As<Control>();
-    private static RefCounted GroomTool(Control workspace) => GrowthCanvas(workspace).Get("groom_tool").As<RefCounted>();
+    private static KiwiGroomTool GroomTool(Control workspace) => GrowthCanvas(workspace).Get("groom_tool").As<KiwiGroomTool>();
     private static void GrowthChanged(Resource data) { data.Set("revision", data.Get("revision").AsInt64() + 1); data.Set("render_cache", default(Variant)); }
     public void growth_add_menu(Control workspace)
     {

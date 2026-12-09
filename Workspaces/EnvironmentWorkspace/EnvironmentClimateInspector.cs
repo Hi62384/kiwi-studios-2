@@ -1,12 +1,13 @@
 using Godot;
 using System;
+using System.Linq;
 using Settings=Godot.Collections.Dictionary;
 
 /// <summary>Climate controls and validated undoable edits for the environment workspace.</summary>
 public partial class EnvironmentClimateInspector : RefCounted
 {
     private readonly EnvironmentClimateOperations _climate=new();
-    private static readonly string[] Weather={"Clear","Cloudy","Rain","Storm","Snow","Fog","Dust"};
+    private static readonly string[] Weather={"Clear","Cloudy","Rain","Storm","Snow","Fog","Dust","Hail"};
     private static readonly string[] Seasons={"Spring","Summer","Autumn","Winter"};
     private static Resource Source(Resource document)=>document.Get("climate").As<Resource>()??new EnvironmentClimate();
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
@@ -37,19 +38,167 @@ public partial class EnvironmentClimateInspector : RefCounted
         Heading(parent,"Climate and time");Choice(parent,new[]{"Manual time","Follow scene timeline","Automatic day cycle"},source.Get("time_mode").AsInt32(),value=>Edit(owner,document,"Change environment clock",next=>next.Set("time_mode",value)));
         Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
         Toggle(parent,"Pause time",source.Get("time_paused").AsBool(),value=>Edit(owner,document,"Pause environment time",next=>next.Set("time_paused",value)));
-        Choice(parent,Seasons,source.Get("season").AsInt32(),value=>Edit(owner,document,"Change season",next=>next.Set("season",value)));
+        bool calendar = source.Get("seasons_follow_calendar").AsBool();
+        Toggle(parent, "Seasons follow the calendar", calendar,
+            value => Edit(owner, document, "Change season calendar", next => next.Set("seasons_follow_calendar", value)));
+        if (!calendar)
+            Choice(parent,Seasons,source.Get("season").AsInt32(),value=>Edit(owner,document,"Change season",next=>next.Set("season",value)));
+        Toggle(parent, "Foliage follows seasons", source.Get("foliage_follows_seasons").AsBool(),
+            value => Edit(owner, document, "Change foliage seasons", next => next.Set("foliage_follows_seasons", value)));
+        Toggle(parent, "Stars and moon", source.Get("night_sky_enabled").AsBool(),
+            value => Edit(owner, document, "Toggle stars and moon", next => next.Set("night_sky_enabled", value)));
+        if (source.Get("night_sky_enabled").AsBool())
+            Fields(owner, document, source, parent, new[] {
+                ("Star brightness", "star_brightness", 0.0, 4.0, .01), ("Star density", "star_density", 0.0, 1.0, .01),
+                ("Moon azimuth", "moon_azimuth", -180.0, 180.0, .1), ("Moon elevation", "moon_elevation", -89.0, 89.0, .1),
+                ("Moon illumination", "moon_phase", 0.0, 1.0, .01), ("Moon diameter (°)", "moon_size", .1, 12.0, .01),
+                ("Moonlight energy", "moonlight_energy", 0.0, 1.0, .01)
+            });
         Heading(parent,"Weather and atmosphere");Choice(parent,Weather,source.Get("weather").AsInt32(),value=>Edit(owner,document,"Change global weather",next=>next.Set("weather",value)));
         Fields(owner,document,source,parent,new[]{("Temperature (°C)","temperature",-100.0,100.0,.1),("Humidity","humidity",0.0,1.0,.01),("Cloud coverage","cloud_coverage",0.0,1.0,.01),("Weather intensity","weather_intensity",0.0,1.0,.01),("Visibility (m)","visibility",1.0,100000.0,10.0)});
+        Toggle(parent, "Procedural sky clouds", source.Get("cloud_sky_enabled").AsBool(),
+            value => Edit(owner, document, "Toggle procedural sky clouds", next => next.Set("cloud_sky_enabled", value)));
+        if (source.Get("cloud_sky_enabled").AsBool())
+            Fields(owner, document, source, parent, new[]
+            {
+                ("Cloud scale", "cloud_sky_scale", .1, 8.0, .01),
+                ("Cloud wind drift", "cloud_sky_drift", 0.0, 8.0, .01)
+            });
+        Toggle(parent, "Rain and snow follow temperature", source.Get("temperature_precipitation").AsBool(),
+            value => Edit(owner, document, "Change temperature-driven precipitation", next => next.Set("temperature_precipitation", value)));
+        Toggle(parent, "Solid geometry blocks precipitation", source.Get("precipitation_geometry_occlusion").AsBool(),
+            value => Edit(owner, document, "Change precipitation occlusion", next => next.Set("precipitation_geometry_occlusion", value)));
+        Number(parent, "Rain splash strength", source.Get("rain_splash_strength").AsDouble(), 0, 1, .01,
+            value => Edit(owner, document, "Change rain splash strength", next => next.Set("rain_splash_strength", value)));
+        Toggle(parent, "Wet ground", source.Get("ground_wetness_enabled").AsBool(),
+            value => Edit(owner, document, "Change ground wetness", next => next.Set("ground_wetness_enabled", value)));
+        if (source.Get("ground_wetness_enabled").AsBool())
+        {
+            Toggle(parent, "Wet generated roofs", source.Get("roof_wetness_enabled").AsBool(),
+                value => Edit(owner, document, "Change roof wetness", next => next.Set("roof_wetness_enabled", value)));
+            Fields(owner, document, source, parent, new[] {
+                ("Initial wetness", "ground_initial_wetness", 0.0, 1.0, .01), ("Wetting rate", "ground_wetting_rate", 0.0, 5.0, .01),
+                ("Drying rate", "ground_drying_rate", 0.0, 5.0, .01), ("Wet darkening", "ground_wet_darkening", 0.0, 1.0, .01),
+                ("Wet roughness", "ground_wet_roughness", 0.0, 1.0, .01)
+            });
+        }
+        Toggle(parent, "Rain puddles", source.Get("puddles_enabled").AsBool(),
+            value => Edit(owner, document, "Change rain puddles", next => next.Set("puddles_enabled", value)));
+        if (source.Get("puddles_enabled").AsBool())
+        {
+            Toggle(parent, "Puddles on roads", source.Get("road_puddles_enabled").AsBool(),
+                value => Edit(owner, document, "Change road puddles", next => next.Set("road_puddles_enabled", value)));
+            Fields(owner, document, source, parent, new[] {
+                ("Puddle fill rate", "puddle_fill_rate", 0.0, 5.0, .01),
+                ("Puddle drain rate", "puddle_drain_rate", 0.0, 5.0, .01),
+                ("Maximum puddle depth (m)", "puddle_maximum_depth", .01, 2.0, .01)
+            });
+        }
+        Toggle(parent, "Snow cover", source.Get("ground_snow_enabled").AsBool(),
+            value => Edit(owner, document, "Change ground snow cover", next => next.Set("ground_snow_enabled", value)));
+        if (source.Get("ground_snow_enabled").AsBool())
+        {
+            Toggle(parent, "Snow on generated roofs", source.Get("roof_snow_enabled").AsBool(),
+                value => Edit(owner, document, "Change roof snow cover", next => next.Set("roof_snow_enabled", value)));
+            Fields(owner, document, source, parent, new[] {
+                ("Initial snow cover", "ground_initial_snow", 0.0, 1.0, .01), ("Accumulation rate", "ground_snowfall_rate", 0.0, 5.0, .01),
+                ("Melt rate", "ground_melt_rate", 0.0, 5.0, .01), ("Snow roughness", "ground_snow_roughness", 0.0, 1.0, .01)
+            });
+            var snowColor = new ColorPickerButton { Text = "Snow color", Color = source.Get("ground_snow_color").AsColor() };
+            parent.AddChild(snowColor);
+            snowColor.PopupClosed += () => Edit(owner, document, "Change snow color", next => next.Set("ground_snow_color", snowColor.Color));
+        }
+        if (source.Get("temperature_precipitation").AsBool())
+            Fields(owner, document, source, parent, new[]
+            {
+                ("Snow line temperature (°C)", "snow_line_temperature", -10.0, 10.0, .1),
+                ("Sleet range (°C)", "sleet_range", .1, 12.0, .1),
+                ("Altitude cooling (°C/m)", "altitude_temperature_lapse", 0.0, .5, .0001)
+            });
         Toggle(parent,"Deterministic procedural weather",source.Get("procedural_weather").AsBool(),value=>Edit(owner,document,"Toggle procedural weather",next=>next.Set("procedural_weather",value)));
-        Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather interval (s)","weather_interval",1.0,86400.0,10.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01)});
+        Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather interval (s)","weather_interval",1.0,86400.0,10.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01),("Hail probability","hail_probability",0.0,1.0,.01)});
+        Heading(parent, "Lightning");
+        Toggle(parent, "Storm flashes", source.Get("lightning_enabled").AsBool(),
+            value => Edit(owner, document, "Toggle lightning", next => next.Set("lightning_enabled", value)));
+        Fields(owner, document, source, parent, new[]
+        {
+            ("Flash interval (s)", "lightning_interval", 1.0, 120.0, .1),
+            ("Flash duration (s)", "lightning_duration", .06, 1.5, .01),
+            ("Flash intensity", "lightning_intensity", 0.0, 12.0, .1)
+        });
+        var flashColor = new ColorPickerButton { Text = "Flash color", Color = source.Get("lightning_color").AsColor() };
+        parent.AddChild(flashColor);
+        flashColor.PopupClosed += () => Edit(owner, document, "Change lightning color", next => next.Set("lightning_color", flashColor.Color));
+        Toggle(parent, "Show lightning bolt", source.Get("lightning_bolt").AsBool(),
+            value => Edit(owner, document, "Toggle lightning bolt", next => next.Set("lightning_bolt", value)));
+        if (source.Get("lightning_bolt").AsBool())
+            Fields(owner, document, source, parent, new[]
+            {
+                ("Bolt height (m)", "lightning_height", 3.0, 300.0, 1.0),
+                ("Strike spread (m)", "lightning_spread", 0.0, 300.0, 1.0)
+            });
+        string thunderPath = source.Get("thunder_audio").AsString();
+        bool missingThunder = EnvironmentWorkspaceOperations.MissingAsset(thunderPath);
+        if (missingThunder) EnvironmentWorkspaceOperations.LinkedAssetLabel(parent, thunderPath.GetFile(), thunderPath, true);
+        var thunder = new Button
+        {
+            Text = missingThunder ? "Locate thunder audio…" : thunderPath.Length > 0 ? thunderPath.GetFile() : "Choose thunder audio…",
+            TooltipText = thunderPath.Length > 0 ? thunderPath : "Play a project sound after a lightning flash.",
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
+        };
+        parent.AddChild(thunder);
+        thunder.Pressed += () =>
+        {
+            using var file = ActorProperty.create("thunder_audio", "Thunder audio", "");
+            file.options["extensions"] = new[] { "wav", "mp3", "ogg", "flac" };
+            var picker = ActorProjectFilePicker.open(owner, file, "Choose thunder audio", false);
+            picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+            {
+                if (path.Length == 0) return;
+                Edit(owner, document, "Change thunder audio", next => next.Set("thunder_audio",
+                    path == ActorProjectFilePicker.EMPTY_RESOURCE ? "" : path));
+            }), (uint)GodotObject.ConnectFlags.OneShot);
+        };
+        if (thunderPath.Length > 0)
+            Fields(owner, document, source, parent, new[] {
+                ("Thunder delay (s)", "thunder_delay", 0.0, 30.0, .01), ("Thunder gain (dB)", "thunder_gain", -60.0, 12.0, .1)
+            });
         Heading(parent,"Wind");foreach(int axis in new[]{0,2})Number(parent,"Direction "+(axis==0?"X":"Z"),source.Get("wind_direction").AsVector3()[axis],-1,1,.01,value=>Edit(owner,document,"Change wind direction",next=>{var direction=next.Get("wind_direction").AsVector3();direction[axis]=(float)value;next.Set("wind_direction",direction);}));
-        Fields(owner,document,source,parent,new[]{("Wind speed (m/s)","wind_speed",0.0,250.0,.1),("Gust strength","gust_strength",0.0,1.0,.01)});local_properties(owner,source);
+        Fields(owner,document,source,parent,new[]{("Wind speed (m/s)","wind_speed",0.0,250.0,.1),("Gust strength","gust_strength",0.0,1.0,.01)});
+        Fields(owner, document, source, parent, new[] { ("Terrain influence", "terrain_wind_influence", 0.0, 1.0, .01),
+            ("Building shelter", "building_wind_influence", 0.0, 1.0, .01),
+            ("Forest shelter", "forest_wind_influence", 0.0, 1.0, .01) });
+        Toggle(parent, "Foliage follows wind", source.Get("foliage_follows_wind").AsBool(),
+            value => Edit(owner, document, "Change foliage wind", next => next.Set("foliage_follows_wind", value)));
+        if (source.Get("foliage_follows_wind").AsBool())
+            Fields(owner, document, source, parent, new[] { ("Foliage sway", "foliage_wind_strength", 0.0, 4.0, .01) });
+        local_properties(owner,source);
     }
     public void local_properties(Control owner,Resource source)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var parent=owner.Get("properties").As<VBoxContainer>();Heading(parent,"Local weather regions");
-        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid"})add.GetPopup().AddItem(shape);
-        add.GetPopup().IdPressed+=index=>Edit(owner,document,"Add weather region",next=>next.Get("regions").AsGodotArray().Add(new Settings {["id"]=Guid.NewGuid().ToString("N"),["name"]="Local weather",["enabled"]=true,["shape"]=new[]{"Sphere","Box","Ellipsoid"}[index],["center"]=owner.Get("canvas").As<Control>().Get("target"),["size"]=Vector3.One*80,["blend_distance"]=15.0,["priority"]=0,["overrides"]=new Settings {["weather"]="Rain",["weather_intensity"]=.7,["wind_velocity"]=next.Get("wind_direction").AsVector3().Normalized()*next.Get("wind_speed").AsSingle()}}));
+        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid","Precipitation shelter","Wind shelter"})add.GetPopup().AddItem(shape);
+        add.GetPopup().IdPressed += index => Edit(owner, document, "Add weather region", next =>
+        {
+            bool shelter = index is 3 or 4;
+            var overrides = new Settings();
+            if (!shelter)
+            {
+                overrides["weather"] = "Rain";
+                overrides["weather_intensity"] = .7;
+                overrides["wind_velocity"] = next.Get("wind_direction").AsVector3().Normalized() * next.Get("wind_speed").AsSingle();
+            }
+            next.Get("regions").AsGodotArray().Add(new Settings
+            {
+                ["id"] = Guid.NewGuid().ToString("N"), ["name"] = index == 3 ? "Precipitation shelter" : index == 4 ? "Wind shelter" : "Local weather",
+                ["enabled"] = true, ["shape"] = new[] { "Sphere", "Box", "Ellipsoid", "Box", "Box" }[index],
+                ["center"] = owner.Get("canvas").As<Control>().Get("target"),
+                ["size"] = shelter ? new Vector3(12, 6, 12) : Vector3.One * 80,
+                ["blend_distance"] = shelter ? 0.0 : 15.0, ["priority"] = 0,
+                ["precipitation_shelter"] = index == 3 ? 1.0 : 0.0,
+                ["wind_block"] = index == 4 ? 1.0 : 0.0, ["overrides"] = overrides
+            });
+        });
         var regions=source.Get("regions").AsGodotArray();for(int i=0;i<regions.Count;i++)
         {
             int index=i;var region=regions[index].AsGodotDictionary();Settings Region(Resource next)=>next.Get("regions").AsGodotArray()[index].AsGodotDictionary();
@@ -57,12 +206,52 @@ public partial class EnvironmentClimateInspector : RefCounted
             var name=new LineEdit {Text=Get(region,"name","Weather region").AsString(),SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};row.AddChild(name);name.TextSubmitted+=value=>Edit(owner,document,"Rename weather region",next=>Region(next)["name"]=value);
             var remove=new Button {Text="×"};row.AddChild(remove);remove.Pressed+=()=>Edit(owner,document,"Remove local weather",next=>next.Get("regions").AsGodotArray().RemoveAt(index));
             for(int axis=0;axis<3;axis++){int component=axis;Number(parent,"Center "+new[]{"X","Y","Z"}[axis],Get(region,"center",Vector3.Zero).AsVector3()[axis],-100000,100000,.1,value=>Edit(owner,document,"Move weather region",next=>{var center=Get(Region(next),"center",Vector3.Zero).AsVector3();center[component]=(float)value;Region(next)["center"]=center;}));}
-            Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
+            if (Get(region, "shape", "Sphere").AsString() == "Box")
+            {
+                string[] labels = { "Width", "Height", "Depth" };
+                for (int axis = 0; axis < labels.Length; axis++)
+                {
+                    int component = axis;
+                    Number(parent, labels[axis], Get(region, "size", Vector3.One * 80).AsVector3()[axis], .1, 100000, .1,
+                        value => Edit(owner, document, "Resize weather region", next =>
+                        {
+                            var size = Get(Region(next), "size", Vector3.One).AsVector3();
+                            size[component] = (float)value;
+                            Region(next)["size"] = size;
+                        }));
+                }
+                Number(parent, "Block precipitation", Get(region, "precipitation_shelter", 0.0).AsDouble(), 0, 1, .01,
+                    value => Edit(owner, document, "Change precipitation shelter", next => Region(next)["precipitation_shelter"] = value));
+                Number(parent, "Block wind", Get(region, "wind_block", 0.0).AsDouble(), 0, 1, .01,
+                    value => Edit(owner, document, "Change wind shelter", next => Region(next)["wind_block"] = value));
+                if (Get(region, "wind_block", 0.0).AsDouble() > 0)
+                    Number(parent, "Downwind shelter length (m)", Get(region, "wind_wake_length", 30.0).AsDouble(), .1, 1000, .1,
+                        value => Edit(owner, document, "Change wind shelter length", next => Region(next)["wind_wake_length"] = value));
+            }
+            else Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
             Number(parent,"Blend distance",Get(region,"blend_distance",0.0).AsDouble(),0,100000,1,value=>Edit(owner,document,"Blend local weather",next=>Region(next)["blend_distance"]=value));
             var overrides=Get(region,"overrides",new Settings()).AsGodotDictionary();
             Settings Overrides(Resource next){var target=Region(next);if(!target.ContainsKey("overrides"))target["overrides"]=new Settings();return target["overrides"].AsGodotDictionary();}
-            Choice(parent,Weather,Math.Max(0,Array.IndexOf(Weather,Get(overrides,"weather","Clear").AsString())),which=>Edit(owner,document,"Change local weather",next=>Overrides(next)["weather"]=Weather[which]));
+            var choices = new[] { "Inherit weather" }.Concat(Weather).ToArray();
+            Choice(parent, choices, Array.IndexOf(Weather, Get(overrides, "weather", "").AsString()) + 1,
+                which => Edit(owner, document, "Change local weather", next =>
+                {
+                    var values = Overrides(next);
+                    if (which == 0) values.Remove("weather");
+                    else values["weather"] = Weather[which - 1];
+                }));
             Number(parent,"Local intensity",Get(overrides,"weather_intensity",1.0).AsDouble(),0,1,.01,value=>Edit(owner,document,"Change local weather intensity",next=>Overrides(next)["weather_intensity"]=value));
+            if (overrides.ContainsKey("wind_velocity"))
+                foreach (int axis in new[] { 0, 2 })
+                    Number(parent, axis == 0 ? "Local wind X" : "Local wind Z",
+                        overrides["wind_velocity"].AsVector3()[axis], -250, 250, .1,
+                        value => Edit(owner, document, "Change local wind", next =>
+                        {
+                            var settings = Overrides(next);
+                            var wind = settings["wind_velocity"].AsVector3();
+                            wind[axis] = (float)value;
+                            settings["wind_velocity"] = wind;
+                        }));
         }
     }
 }

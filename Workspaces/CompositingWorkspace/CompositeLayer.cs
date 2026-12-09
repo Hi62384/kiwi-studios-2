@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 public partial class CompositeLayer : Resource
 {
-    public enum Kind { Image, Solid, Video, Cgi, Vfx, Text, Shape, Mask, Adjustment, Group, LinkedComposition }
+    public enum Kind { Image, Solid, Video, Cgi, Vfx, Text, Shape, Mask, Adjustment, Group, LinkedComposition, Gradient }
     public enum Blend { Over, Under, In, Out, Atop, Add, Subtract, Multiply, Screen, Difference, Minimum, Maximum, Crossfade }
     [Export] public string id { get; set; } = Guid.NewGuid().ToString("N");
     [Export] public string name { get; set; } = "Layer";
@@ -49,7 +49,8 @@ public partial class CompositeLayer : Resource
         if (layerKind == (int)Kind.Image && layer.Get("source_image").AsGodotObject() == null && path.Length == 0 && graph.Length == 0) errors.Add(layerName + " has no image source.");
         if (layerKind == (int)Kind.Video && path.Length == 0) errors.Add(layerName + " has no video footage source.");
         if (layerKind == (int)Kind.LinkedComposition && path.Length == 0) errors.Add(layerName + " has no linked composition resource.");
-        if (graph.Length > 0 && (layerKind < 0 || layerKind > 10 || layerKind is 8 or 9)) errors.Add(layerName + " cannot use a source processing graph.");
+        if (graph.Length > 0 && (layerKind < 0 || layerKind > (int)Kind.Gradient || layerKind == (int)Kind.Adjustment))
+            errors.Add(layerName + " cannot use a source processing graph.");
         Color tint = layer.Get("color").AsColor();
         if (layerKind == (int)Kind.Solid && (!float.IsFinite(tint.R) || !float.IsFinite(tint.G) || !float.IsFinite(tint.B) || !float.IsFinite(tint.A))) errors.Add(layerName + " has an invalid solid color.");
         return errors.ToArray();

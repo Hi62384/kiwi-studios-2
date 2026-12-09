@@ -27,7 +27,7 @@ public partial class EnvironmentWorkspaceSaveJob : Node
     }
     private async Task<Error> Save(string destination,SceneTree tree)
     {
-        var owner=_owner!;var session=_session!;var bridge=GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").New().As<Node>();AddChild(bridge);bridge.Call("run","flush",owner,new Godot.Collections.Array());var returned=await ToSignal(bridge,"completed");if(!Current()||returned.Length==0||returned[0].VariantType!=Variant.Type.Bool||!returned[0].AsBool())return Error.Busy;
+        var owner=_owner!;var session=_session!;var bridge=new ModelWorkspaceRequest();AddChild(bridge);bridge.Call("run","flush",owner,new Godot.Collections.Array());var returned=await ToSignal(bridge,"completed");if(!Current()||returned.Length==0||returned[0].VariantType!=Variant.Type.Bool||!returned[0].AsBool())return Error.Busy;
         var canvas=owner.Get("canvas").As<Control>();canvas.Call("cancel_all");var native=Engine.GetSingleton("KiwiNativeServices").Call("service","environment_workspace").As<EnvironmentWorkspaceOperations>();
         while(Current()&&owner.Get("_generation_jobs").AsGodotArray().Count>0)await ToSignal(tree,SceneTree.SignalName.ProcessFrame);if(!Current())return Error.Busy;
         var document=session.Get("document").As<Resource>();foreach(var component in document.Get("components").AsGodotArray())
@@ -42,6 +42,33 @@ public partial class EnvironmentWorkspaceSaveJob : Node
             // Force a completed preview even when a static/minimized window skips post-draw signals.
             RenderingServer.ForceSync();RenderingServer.ForceDraw(false);if(!Current())return Error.Busy;using var image=canvas.Get("viewport").As<SubViewport>().GetTexture().GetImage();image.Resize(240,160,Image.Interpolation.Lanczos);saved.Set("preview_png",image.SavePngToBuffer());
         }
-        if(!Live())return Error.Busy;var error=ResourceSaver.Save(saved,destination);if(error==Error.Ok){if(session.Get("revision").AsInt64()==revision)session.Set("dirty",false);if(Current()){owner.Set("path",destination);Status("Saved "+destination);}owner.EmitSignal("environment_saved",destination,session);GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").Call("refresh_filesystem");}else Status("Could not save the environment.");return error;
+        if(!Current())return Error.Busy;var error=SaveSnapshot(saved,destination);if(error==Error.Ok){if(session.Get("revision").AsInt64()==revision)session.Set("dirty",false);if(Current()){owner.Set("path",destination);Status("Saved "+destination);}owner.EmitSignal("environment_saved",destination,session);LocalProjectFilesystem.update_root_folder();}else Status("Could not save the environment.");return error;
+    }
+
+    private static Error SaveSnapshot(Resource snapshot, string destination)
+    {
+        string extension = destination.GetExtension().ToLowerInvariant();
+        if (extension is not ("tres" or "res")) return Error.FileBadPath;
+        string staging = destination.GetBaseDir().PathJoin(".kiwi-save-" + Guid.NewGuid().ToString("N") + "." + extension);
+        string target = ProjectSettings.GlobalizePath(destination), temporary = ProjectSettings.GlobalizePath(staging);
+        try
+        {
+            long uid = System.IO.File.Exists(target) ? ResourceLoader.GetResourceUid(destination) : -1;
+            Error result = ResourceSaver.Save(snapshot, staging);
+            if (result != Error.Ok) return result;
+            if (uid >= 0)
+            {
+                result = ResourceSaver.SetUid(staging, uid);
+                if (result != Error.Ok) return result;
+            }
+            System.IO.File.Move(temporary, target, overwrite: true);
+            return Error.Ok;
+        }
+        catch (System.IO.IOException) { return Error.FileCantWrite; }
+        catch (UnauthorizedAccessException) { return Error.FileCantWrite; }
+        finally
+        {
+            if (Godot.FileAccess.FileExists(staging)) DirAccess.RemoveAbsolute(staging);
+        }
     }
 }

@@ -58,17 +58,18 @@ internal static class ModelNaturalGeometry
         }
         mesh.Faces[junction["face"].AsInt32()] = Array.Empty<int>(); mesh.Faces[tube["cap"].AsInt32()] = Array.Empty<int>();
     }
-    internal static void Leaf(Topology mesh, Vector3 origin, Vector3 direction, float size, float width, int slot = 1, int style = 0)
+    internal static void Leaf(Topology mesh, Vector3 origin, Vector3 direction, float size, float width, int slot = 1,
+        int style = 0, float curvature = 1)
     {
         Vector3 d = direction.Normalized(), side = d.Cross(Mathf.Abs(d.Y) < .95f ? Vector3.Up : Vector3.Right).Normalized() * size * width; int at = mesh.Points.Count;
         if (style > 0)
         {
             var outline = new List<Vector2>(); if (style == 1) outline.AddRange(new[] { new Vector2(0, 0), new Vector2(-.35f, .3f), new Vector2(-1, .45f), new Vector2(-.5f, .57f), new Vector2(-.75f, .85f), new Vector2(-.2f, .72f), new Vector2(0, 1), new Vector2(.2f, .72f), new Vector2(.75f, .85f), new Vector2(.5f, .57f), new Vector2(1, .45f), new Vector2(.35f, .3f) });
             else for (int i = 0; i < 20; i++) { float angle = Mathf.Tau * i / 20, t = (1 - Mathf.Cos(angle)) * .5f, w = Mathf.Sin(angle) * (style == 2 ? 1 + .2f * Mathf.Sin(t * Mathf.Pi * 8) : 1); outline.Add(new Vector2(w, t)); }
-            foreach (var point in outline) mesh.Points.Add(origin + d * size * point.Y + side * point.X); mesh.Points.Add(origin + d * size * .5f + Vector3.Up * size * .06f);
+            foreach (var point in outline) mesh.Points.Add(origin + d * size * point.Y + side * point.X); mesh.Points.Add(origin + d * size * .5f + Vector3.Up * size * .06f * curvature);
             for (int index = 0; index < outline.Count; index++) { Vector2 a = outline[index], b = outline[(index + 1) % outline.Count]; mesh.AddFace(new[] { at + index, at + (index + 1) % outline.Count, at + outline.Count }, new[] { new Vector2(a.X * .5f + .5f, a.Y), new Vector2(b.X * .5f + .5f, b.Y), new Vector2(.5f, .5f) }, slot); } return;
         }
-        mesh.Points.AddRange(new[] { origin, origin + d * size * .45f + side, origin + d * size + Vector3.Up * size * .1f, origin + d * size * .45f - side, origin + d * size * .5f + Vector3.Up * size * .09f });
+        mesh.Points.AddRange(new[] { origin, origin + d * size * .45f + side, origin + d * size + Vector3.Up * size * .1f * curvature, origin + d * size * .45f - side, origin + d * size * .5f + Vector3.Up * size * .09f * curvature });
         var mapping = new[] { new Vector2(.5f, 0), new Vector2(0, .45f), new Vector2(.5f, 1), new Vector2(1, .45f), new Vector2(.5f, .5f) };
         foreach (int[] face in new[] { new[] { 0, 1, 4 }, new[] { 1, 2, 4 }, new[] { 2, 3, 4 }, new[] { 3, 0, 4 } }) mesh.AddFace(face.Select(index => at + index).ToArray(), face.Select(index => mapping[index]).ToArray(), slot);
     }

@@ -48,7 +48,7 @@ public partial class TerrainVolumeMesher : RefCounted
         var center=(_vertices[a]+_vertices[b]+_vertices[c])/3;_kind.Add(center.Y<height(new Vector2(center.X,center.Z))-_epsilon*.5? (byte)1:(byte)0);
         _indices.Add(a);if(cross.Dot(_normals[a]+_normals[b]+_normals[c])>0){_indices.Add(c);_indices.Add(b);}else{_indices.Add(b);_indices.Add(c);}
     }
-    private static bool Cancelled(Settings cancellation)=>cancellation.TryGetValue("enabled",out var enabled)&&enabled.AsBool()&&GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_erosion.gd").Call("_cancel_requested",cancellation).AsBool();
+    private static bool Cancelled(Settings cancellation)=>cancellation.TryGetValue("enabled",out var enabled)&&enabled.AsBool()&&WorldGenerationCallbacks.Cancelled(cancellation);
     public Settings build(Resource source,Vector2I coordinate,GArray sources,double heightStep,int budget,Settings cancellation)
     {
         ulong started=Time.GetTicksUsec();

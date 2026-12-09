@@ -10,27 +10,45 @@ public partial class CompositeInspectorControls : RefCounted
         var settings = target.Get("settings").AsGodotDictionary();
         var values = settings.TryGetValue("curves", out var initial) ? initial.AsGodotDictionary().Duplicate(true) : new Settings();
         parent.AddChild(new Label { Text = "CHANNEL CURVES" });
-        var channels = new OptionButton(); foreach (string name in new[] { "Master", "Red", "Green", "Blue" }) channels.AddItem(name);
+        var channels = new OptionButton(); foreach (string name in new[] { "Master", "Red", "Green", "Blue", "Luminance", "Alpha", "Hue vs Saturation" }) channels.AddItem(name);
         parent.AddChild(channels); var editor = new CompositeCurveEditor(); parent.AddChild(editor);
-        string[] names = { "master", "red", "green", "blue" }; int active = 0; Resource? before = null;
+        string[] names = { "master", "red", "green", "blue", "luminance", "alpha", "hue_saturation" };
+        string channelState = "curve_channel_" + target.Get("id").AsString();
+        int active = Math.Clamp(workspace.GetMeta(channelState, 0).AsInt32(), 0, names.Length - 1);
+        Resource? before = null;
         void Load(int index)
         {
             active = index;
-            editor.set_points(values.TryGetValue(names[index], out var points) ? points.AsGodotArray() : new Godot.Collections.Array());
+            bool hue = names[index] == "hue_saturation";
+            editor.set_cyclic(hue);
+            editor.TooltipText = hue ? "Choose a hue along X. The middle line keeps saturation unchanged." : "";
+            using var points = values.TryGetValue(names[index], out var curve) ? curve.AsGodotArray() : new Godot.Collections.Array();
+            editor.set_points(points);
         }
-        channels.ItemSelected += index => Load((int)index); Load(0);
-        editor.edit_started += () => before = (Resource)workspace.Get("document").As<Resource>().Duplicate(true);
+        channels.ItemSelected += index =>
+        {
+            workspace.SetMeta(channelState, (int)index);
+            Load((int)index);
+        };
+        channels.Select(active);
+        Load(active);
+        editor.edit_started += () => before = CompositeWorkspaceHistory.Capture(workspace.Get("document").As<Resource>());
         editor.points_changed += points =>
         {
             values[names[active]] = points; var currentSettings = target.Get("settings").AsGodotDictionary();
             currentSettings["curves"] = values.Duplicate(true); target.Set("settings", currentSettings);
-            workspace.Get("evaluator").As<CompositingEvaluator>().clear_cache(); workspace.Call("_render");
+            if (target is not CompositeGraphNode)
+                workspace.Get("evaluator").As<CompositingEvaluator>().clear_cache();
+            workspace.Call("_render");
         };
         editor.edit_finished += () =>
         {
             if (before == null) return;
             var snapshot = before; before = null;
-            workspace.Call("_commit", "Edit " + char.ToUpperInvariant(names[active][0]) + names[active][1..] + " curve", snapshot);
+            string label = "Edit " + char.ToUpperInvariant(names[active][0]) + names[active][1..] + " curve";
+            if (target is CompositeGraphNode && workspace is CompositingWorkspace studio)
+                studio.CommitGraphChange(label, snapshot);
+            else workspace.Call("_commit", label, snapshot);
         };
     }
     public LineEdit line(Control parent, string caption, string value)
@@ -44,8 +62,13 @@ public partial class CompositeInspectorControls : RefCounted
     {
         var row = new HBoxContainer(); parent.AddChild(row);
         row.AddChild(new Label { Text = caption, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-        var spin = new SpinBox { MinValue = minimum, MaxValue = maximum, Step = step, Value = value, CustomMinimumSize = new Vector2(105, 0) };
+        var spin = new DragNumber { MinValue = minimum, MaxValue = maximum, Step = step, Value = value, CustomMinimumSize = new Vector2(96, 0) };
         row.AddChild(spin); return spin;
+    }
+    internal static void ConnectNumber(SpinBox control, Action<double> commit)
+    {
+        control.ValueChanged += value => commit(value);
+        if (control is DragNumber drag) drag.drag_committed += value => commit(value);
     }
     public CheckButton check(Control parent, string caption, bool value)
     {

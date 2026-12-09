@@ -7,7 +7,13 @@ public partial class KiwiAudioEditSession : RefCounted
     [Signal] public delegate void changedEventHandler();
     [Signal] public delegate void selection_changedEventHandler();
     public KiwiAudioDocument document {get;set;}=new();
-    public UndoRedo history {get;set;}=new();
+    private UndoRedo _history = new();
+    internal bool CapturedForReuse { get; set; }
+    public UndoRedo history
+    {
+        get => IsInstanceValid(_history) ? _history : null!;
+        set => _history = value;
+    }
     public int history_limit {get;set;}=64;
     public long history_byte_budget {get;set;}=256L*1024*1024;
     public const int MAX_METADATA_ESTIMATE_VISITS=250000, MAX_METADATA_ESTIMATE_DEPTH=24;
@@ -129,8 +135,15 @@ public partial class KiwiAudioEditSession : RefCounted
     {using var operations=new AudioEffectsOperations();return operations.automation_value(points,time,fallback);}
     public static RefCounted _native_edit()=>Engine.GetSingleton("KiwiNativeServices").Call("service","audio_edit_session").As<RefCounted>();
     public KiwiAudioSilencePlan _new_silence_plan()=>new();
+    internal void ReleaseHistory()
+    {
+        if (!IsInstanceValid(_history)) return;
+        _history.ClearHistory();
+        _history.Free();
+    }
+
     public override void _Notification(int what)
     {
-        if (what==NotificationPredelete && GodotObject.IsInstanceValid(history)) {history.ClearHistory();history.Free();}
+        if (what == NotificationPredelete) ReleaseHistory();
     }
 }

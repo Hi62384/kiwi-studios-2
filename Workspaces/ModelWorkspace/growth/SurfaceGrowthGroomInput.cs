@@ -6,6 +6,10 @@ public partial class SurfaceGrowthGeometry
 {
     public bool handle(GodotObject tool, InputEvent input)
     {
+        if (tool is KiwiGroomTool { RotationDrag: { } drag } groom &&
+            (!groom.enabled || !groom.rotate_guide || groom.tool != "Guide" || groom.selected_guide != drag.Guide ||
+            item(tool)?.Get("growth").As<Resource>() != drag.Data))
+            CancelGuideRotation(groom, drag);
         if (!active(tool)) { if (tool.Get("drawing").AsBool()) finish(tool, true); return false; }
         string kind = tool.Get("tool").AsString(); var canvas = tool.Get("canvas").As<Control>(); var component = item(tool)!;
         if (kind == "Guide" && guide_event(tool, input)) return true;
@@ -13,13 +17,10 @@ public partial class SurfaceGrowthGeometry
         {
             if (select.Pressed)
             {
-                var data = component.Get("growth").As<Resource>(); var visual = Visual(canvas, component); Transform3D world = visual != null ? visual.GlobalTransform : ComponentWorld(canvas, component);
-                var positions = posed_points(data, visual?.Get("growth_skeleton").As<Skeleton3D>()); float best = 12; tool.Set("selected_root", -1); var camera = canvas.Get("camera").As<Camera3D>();
-                foreach (var row in data.Get("roots").AsGodotArray())
-                {
-                    var root = row.AsGodotDictionary(); Vector3 point = world * point_frame(data, root, positions).Origin; if (camera.IsPositionBehind(point)) continue;
-                    float distance = _picking.project(canvas, point).DistanceTo(select.Position); if (distance < best) { best = distance; tool.Set("selected_root", root["id"]); }
-                }
+                var data = component.Get("growth").As<Resource>();
+                int index = PickGrowthRoot(tool, component, data, canvas, select.Position, false);
+                var roots = data.Get("roots").AsGodotArray();
+                tool.Set("selected_root", index >= 0 ? roots[index].AsGodotDictionary()["id"] : (Variant)(-1));
                 canvas.EmitSignal("gesture_finished");
             }
             return true;
@@ -44,10 +45,17 @@ public partial class SurfaceGrowthGeometry
         if (!active(tool)) return;
         string kind = tool.Get("tool").AsString(); if (kind == "Guide") draw_guide(tool);
         var canvas = tool.Get("canvas").As<Control>(); var overlay = canvas.Get("overlay").As<Control>(); var camera = canvas.Get("camera").As<Camera3D>();
+        if (kind == "Guide" && tool is KiwiGroomTool { rotate_guide: true })
+        {
+            overlay.DrawString(ThemeDB.FallbackFont, new Vector2(14, 24), "Drag a ring · Shift snaps · Esc cancels",
+                fontSize: 13, modulate: new Color("77e1ce"));
+            return;
+        }
         if (kind == "Select strands" && tool.Get("selected_root").AsInt64() >= 0)
         {
-            var component = item(tool)!; var data = component.Get("growth").As<Resource>(); var visual = Visual(canvas, component); Transform3D world = visual != null ? visual.GlobalTransform : ComponentWorld(canvas, component);
-            var positions = posed_points(data, visual?.Get("growth_skeleton").As<Skeleton3D>());
+            var component = item(tool)!; var data = component.Get("growth").As<Resource>(); var visual = Visual(canvas, component); var skeleton = visual?.Get("growth_skeleton").As<Skeleton3D>();
+            Transform3D world = skeleton != null ? skeleton.GlobalTransform : ComponentWorld(canvas, component);
+            var positions = posed_points(data, skeleton);
             foreach (var row in data.Get("roots").AsGodotArray())
             {
                 var root = row.AsGodotDictionary(); if (root["id"].AsInt64() != tool.Get("selected_root").AsInt64()) continue;

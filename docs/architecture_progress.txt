@@ -164,6 +164,16 @@ LATEST FOLLOW-UP (supersedes older remaining lists):
   Module links: nine CPU checks pass; runtime: five CPU checks pass. Native runtime
   rerun and broader linked UI/regression acceptance are pending.
 
+Compound-body timeline seek
+
+The building simulation fixture now completes the half-second seek and replays
+the same poses after rewinding. Static compound geometry keeps its installed
+shape transforms, and changes to a pose, scale, or collision state update the
+appropriate parts of the Jolt body. The architecture simulation passed all five
+checks. Native destruction passed seven, and module runtime passed five.
+See `.godot/verification/queued_motion_graph.json` and
+`.godot/verification/queued_structure_checks.json`.
+
 Still required before full architecture acceptance: richer exterior details,
 complete linked-module rig/groom/clipboard and destruction acceptance, remaining
 integration acceptance and the remaining A–AH specification cases. No unrestricted

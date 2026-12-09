@@ -210,3 +210,302 @@ Latest targeted verification: environment climate (including rain/snow emitters)
 
 Not complete: persistent/paintable snow and wetness maps, puddle accumulation and runoff, ground/material response, seasonal vegetation and snow cover, cloud shadows, lightning, regional wind physics fields, weather audio, timeline baking/caching and their full performance/acceptance matrices. Do not mark the environmental systems specification complete until these are implemented and tested.
 Latest focused passing climate report: `.godot/verification/climate_particle_behavior_fixed.json`. The earlier `weather_particles_current.json` was captured before the ParticleProcessMaterial property fix and is obsolete.
+
+Deterministic precipitation follow-up
+Rain and snow draw from camera-centered native instance batches sampled from
+scene time, weather seed, intensity and wind. The fixed climate source
+analytically integrates its gust cycle. Native tests verify coverage, camera
+tracking, independently visible weather types and byte-identical rewind.
+Animated wind overrides still need physical accumulation and drying.
+
+Storm lightning and elevation-based precipitation
+
+Storms can drive a native directional flash and an optional branching bolt.
+The climate inspector controls the interval, duration, color and energy.
+Bolt height and strike spread adjust the geometry. A regional storm anchors
+its strike to that region. The sampled weather seed and timeline determine
+the flash and bolt, so rewinding gives the same illumination and geometry.
+
+Enable **Rain and snow follow temperature** to mix precipitation around the
+snow line. The transition range controls sleet. Temperature includes the
+local region, seasonal offset and lapse rate. Valley rain, mixed sleet and
+summit snow retain the same total precipitation amount in the native test.
+The render samples the weather field at the active camera.
+
+Precipitation shelter
+
+Add a **Precipitation shelter** in Local weather regions and size its box to
+the covered space. Adjust **Block rain and snow** and **Blend distance** to
+control partial shelter. The timeline-driven rain and snow batches suppress drops
+inside the box while exposed positions retain precipitation. The shelter does
+not override the surrounding weather, light, or temperature by default.
+
+Runtime and inspector checks passed in Forward+ and Compatibility, including
+partial exposure, deterministic rewind, snow, and undo. See
+`.godot/verification/queued_shelter_final_forward_plus.json` and
+`.godot/verification/queued_shelter_final_gl_compatibility.json`.
+
+Enable **Solid geometry blocks rain and snow** to use layer 1 physics shapes.
+The runtime caches the highest surface on a 2-meter grid and hides drops below
+that surface. The native roof fixture verifies exposed air, shelter, rewind,
+and the toggle. Both renderers passed 22 runtime and 14 inspector checks in
+`.godot/verification/queued_geometry_final_forward_plus.json` and
+`.godot/verification/queued_geometry_final_gl_compatibility.json`.
+Physical ground deposition remains open.
+
+Weather occlusion now updates when an external solid body moves or changes
+collision layer. Rain and impact ripples refresh after the physics world
+updates, even if the time is unchanged, and reproduce when the body returns
+to the same pose. The moving roof fixture passed in Forward+ and Compatibility
+in `queued_atlas_weather_crossings_*`.
+
+Terrain and road wetness
+
+Enable **Wet ground** in the climate inspector to set the initial wetness,
+wetting and drying rates, darkening, and wet roughness. The runtime samples
+rain history on the timeline and applies the response to compatible native
+terrain and road materials. Shelters reduce the response at ground and road
+mesh centers. Disabling the effect restores the original materials.
+
+Both renderers passed the 27-check native environment runtime fixture, including
+wet and dry material response, road surfaces, and deterministic rewind. See
+`.godot/verification/queued_weather_final_forward_plus_environment_runtime_test.log`
+and `.godot/verification/queued_weather_final_gl_compatibility_environment_runtime_test.log`.
+Fine-grained accumulation maps, puddles, and arbitrary shader materials need
+further work.
+
+Local rain, snow, and ground cover
+
+Local regions now control where visible precipitation falls while the camera
+stays in clear air. Rain and snow can appear side by side. The temperature
+setting also separates valley rain and high-elevation snow inside one view.
+Rewinding recreates both visible fields. Regional rain history wets terrain
+and roads in place, so moving the camera leaves their material response intact.
+
+**Snow cover** adds editable initial cover, accumulation and melting rates,
+color, and roughness for compatible terrain and road materials. Snow builds
+during snowfall, melts in warm conditions, and contributes water when
+**Wet ground** is enabled. The response is reversible on the timeline and
+disabling it restores the original material. Native weather evidence is in
+`.godot/verification/queued_ground_snow_*`. Painted snow maps, geometric
+thickness and wind redistribution remain open.
+
+Rain impacts
+
+**Rain splash strength** controls short expanding ripples where rain reaches
+collision surfaces. A bounded mesh batch draws the impacts from timeline time
+and the same rain field used for the falling drops. The roof fixture verified
+surface contact, repeatable position and fade after a seek, and the off state
+in both renderers. See `.godot/verification/queued_splash_*`. The ripples
+follow the sampled surface height. Puddle growth and physical water disturbance
+remain open.
+
+Night sky and moonlight
+
+**Stars and moon** adds fixed stars, an adjustable lunar disk and phase, and
+shadow-casting native moonlight to the procedural environment. Cloud cover
+dims the celestial features and daylight fades them out. The solar direction
+now puts noon and midnight on opposite sides of the daily cycle and accounts
+for latitude and seasonal declination.
+
+The native runtime fixture compared rendered sky pixels in both renderers,
+including camera translation, bright and new moon, and restoring the original
+procedural sky. See `.godot/verification/queued_solar_fix_*`. Custom sky
+materials keep their authored appearance.
+
+Thunder and seasonal foliage
+
+Lightning can trigger a project audio sample after an editable delay and at an
+editable gain. The existing timeline plays the cue, silences it on pause or
+scrub, and selects the same strike on replay. Frame rendering keeps the live
+player silent and mixes the cue into the rendered movie after capture. The
+offline mix uses the environment and camera sampled at output frame intervals.
+The lightning delay and active clip end set the audio boundaries independently
+of motion-blur samples. The native test decodes the rendered movie and measures
+the cue gain, silence before the cue, and silence after the trimmed clip.
+See `.godot/verification/queued_thunder_mix_*` for both renderers.
+
+**Foliage follows wind** makes each foliage cluster sample the local wind
+where it grows. **Foliage follows seasons** adjusts spring coverage, autumn
+color and winter leaf loss on deciduous trees, and evergreens keep their
+leaves. The scene's environment actor exposes **Season override** as a
+discrete timeline keyframe. Disabling climate control restores the authored
+foliage color and wind.
+
+The native runtime suite verified the cue player, seasonal appearance, wind
+deformation, and rewinding in Forward+ and Compatibility. Both renderers
+passed all six focused suites. See
+`.godot/verification/queued_season_forward_plus.json` and
+`.godot/verification/queued_season_gl_compatibility.json`.
+
+**Seasons follow the calendar** blends temperatures and foliage colors
+through the year with a six-month offset south of the equator. The scene
+actor's **Day of year override** can be keyframed and also changes the sun
+direction. A specific **Season override** takes precedence. Dormancy still
+switches deciduous leaves off and on at fixed points in the seasonal cycle.
+The native climate and runtime tests verified the thermal transition, solar
+position and rendered midpoint foliage color in both renderers. See
+`.godot/verification/queued_shader_reuse_*environment*test.log`.
+
+**Rain puddles** traces enclosed dips in the terrain with the same drainage
+calculation as the hydrology system. Rain grows water within each depression,
+the drain rate shrinks it during dry weather, and maximum depth limits the
+footprint. Rewinding restores the same surface. The test verified fill,
+drainage, scrubbing and depth changes in both renderers. See
+`queued_puddles_groom_fix_*`. It samples terrain at up to 65 × 65 points.
+Terrain properties can now link a project image that masks puddle coverage.
+White allows water and black blocks it. The threshold shapes the edges
+within existing depressions. A surface menu can restrict puddles to the
+base or painted ground material, with or without the image mask. A shore
+distance limit uses the terrain's existing hydrology field. These
+edits are undoable. Runtime verification, road surface depressions and
+liquid physics integration remain open.
+
+Hail
+
+The global, scheduled, procedural, regional, and scene override weather
+controls offer Hail. It draws compact ice pellets with deterministic
+fall, and uses the existing precipitation shelters and geometry occlusion.
+The rain/snow temperature model leaves authored hail separate. The
+queued_hail_preview_sources environment tests verify native pellet
+coverage, localized regions, rewind, probability, a scheduled blend,
+and undo in the climate inspector in both renderers.
+
+Generated roofs
+
+**Snow on generated roofs** shares the ground accumulation and melt controls.
+The runtime draws a slope-aware layer over exposed roof geometry and excludes
+it from collision. **Wet generated roofs** changes color and roughness on
+standard materials and compatible procedural materials such as slate. Both
+options preserve the original material and respond to timeline time and
+precipitation shelters. Native checks in `queued_roof_wetting_*` passed on
+both renderers. They cover visible snow and rain, vertical trim, seeking,
+restoration on disable, and roof snow undo in the inspector.
+
+Roof snow is optical coverage on up to 256 visible roof meshes. The system
+samples exposure per roof mesh. Physical buildup, paintable coverage and
+wetness on arbitrary existing shaders remain open.
+
+Streamed detailed roofs receive the same climate when their section loads.
+Moving to another section releases the old roof overlay and returning
+restores it. Far massing shells use their simpler geometry. Procedural skies
+can also move cloud coverage with timeline wind and rewind to the same
+cloud state. Authored sky resources are retained when this option is used.
+The environment fixtures in `queued_bulk_snapshots_*` passed in both
+renderers.
+
+The environment runtime test releases its isolated physics worlds after
+their viewports retire. The `queued_environment_fixture_*` reports record
+three clean runs per renderer, with 77 assertions per run.
+
+Selective scatter promotion
+----------------------------
+In the Environment Creator, editable scatter groups now remember which
+generated candidate they replaced. Restore generated instance restores the
+previous override and removes the promoted model parts. Unrelated attached
+components retain their world placement. Keep independent leaves the
+editable group and its source hidden. All of these edits use project undo.
+
+In Scene, the Environment Asset inspector can promote an individual
+prepared scatter instance or authored mesh component to a child mesh actor
+with optional rigid-body physics. The source geometry is suppressed only on
+the selected environment actor. Restore removes the promoted actor and
+restores the source in one undoable edit. Source reloads resolve linked
+dependencies and reapply the scene actor's local suppression. Including
+child mesh components preserves their parent links and intermediate groups.
+Restore removes the promoted branch in one undoable edit. Promotion still
+limits the branch to prepared mesh components and groups, and awaits
+native verification.
+Promoted scatter keeps its slot reserved so promotion does not repopulate
+the gap or shift the neighboring generated pattern.
+Scene instantiation copies clip timing and lane bounds by actor ID,
+including promoted environment actors and their suppression links.
+Scene promotion follow-up (source only)
+---------------------------------------
+Promoting an environment component, branch, or scatter instance now respects
+visibility inherited from parent nodes. Single-instance promotion also checks
+the environment transform before inverting it. Runtime verification remains
+open, along with the remaining environment integration requirements.
+Promoted mesh parts now retain their render layers, transparency, LOD bias and
+visibility ranges alongside their material overrides. This is source-only.
+Restoring promoted objects now checks that the original environment is still
+selected before removing their scene actors, avoiding data loss after changing
+the environment source. This check is source-only and unverified.
+Restore also requires the current source to be loaded and verifies that its
+asset or scatter layer still exists. Scatter generation records reserved
+candidate identities, and restore checks the current result after pending jobs
+finish so a removed candidate is not silently lost. Restore rejects results
+whose scatter-rule or terrain signature is stale. Source-only; ecology,
+asset-revision and reload behavior still require runtime verification.
+
+Moonlight orientation (source only)
+-----------------------------------
+Moonlight now uses the environment's orientation, matching its local climate
+direction and the environment-owned sun, and hides on invalid direction or
+energy. The generated celestial sky also receives scene-oriented sun and moon
+directions while retaining the authored sky rotation. Alignment under rotated
+environments and other renderers still needs runtime verification.
+The generated moon shader also avoids a zero-length tangent at vertical moon
+directions, and weather hides while its environment transform is invalid
+instead of inverting a singular transform. These changes are source-only.
+Terrain-shaped wind also ignores hidden terrain and invalid transforms, so it
+does not sample geometry from an invisible parent or invert a singular basis.
+This has not been runtime-verified.
+
+
+Promoted environment objects now compare source paths through the project asset resolver and reject empty source paths, so equivalent project-relative references remain linked without treating missing paths as equal. This source change awaits runtime verification.
+
+Environment asset promotion now requires at least one visible mesh and rejects invalid component transforms before creating a scene actor. This source change awaits runtime verification.
+
+Environment promotion source matching also resolves registered Godot resource IDs before comparing them to project paths. This source change awaits runtime verification.
+
+Terrain erosion reuses iteration buffers instead of repeatedly allocating full grids, and checks cancellation within thermal erosion and hydraulic deposition passes. These source changes await runtime verification.
+
+Terrain erosion now rejects non-finite input height grids and invalid dimensions, and sanitizes non-finite operation and radial-mask settings before simulation. This source change awaits runtime verification.
+
+Terrain preparation no longer marks an incomplete base grid as current: its signature is committed only after a cache hit or successful completion. Cancellation leaves the grid marked for regeneration on the next prepare. This source change awaits runtime verification.
+
+Canceled or failed terrain preparation now restores the preceding base, edits, material mask, derived fields and chunk cache while retaining an invalidated signature for a later retry. This source change awaits runtime verification.
+
+Changing terrain resolution now resamples painted material weights bilinearly, preserving soft transitions rather than using nearest-neighbor steps. This source change awaits runtime verification.
+
+Terrain erosion also checks cancellation during height validation, mask preparation and thermal result application. These source changes await runtime verification.
+
+Downsampling terrain material weights now averages source coverage over each destination footprint, preserving narrow painted areas more reliably than a single-point sample. This source change awaits runtime verification.
+
+Scatter ground-paint sampling now rejects invalid positions or terrain dimensions and treats non-finite paint coverage as unpainted. This source change awaits runtime verification.
+
+Scatter anchor validation now rejects empty IDs and singular transforms, and reports invalid transforms once instead of producing an error per anchor. This source change awaits runtime verification.
+
+Road route crossing checks now retain horizontal and vertical segments in spatial queries and ignore invalid or zero-length route steps. This source change awaits runtime verification.
+
+The world spatial index now rejects non-finite bounds, safely handles invalid cell sizes and large coordinate ranges, and avoids integer overflow in bin-span loops. This source change awaits runtime verification.
+
+Changing the world spatial index cell size now rebuilds its bins for existing entries, so later queries use the new size consistently. This source change awaits runtime verification.
+
+Road routing now rejects non-finite endpoints and terrain heights, and checks intermediate terrain even when water crossings are enabled so routes do not silently bridge missing terrain samples. These source changes await runtime verification.
+
+Road routing now reports cancellation during endpoint reachability searches as cancellation instead of a misleading no-route error. This source change awaits runtime verification.
+
+Road endpoint and grid sampling now handle missing or non-finite terrain heights without indexing a missing value or adding an invalid graph point. This source change awaits runtime verification.
+
+Road endpoint attachment now keeps only the nearest sixteen candidates during the scan, reducing sorting and repeated engine calls while checking cancellation throughout. Equal-distance tie ordering may differ. This source change awaits runtime verification.
+
+Endpoint attachment now searches all candidates in distance order, rather than stopping after sixteen; the bounded priority queue caches positions and supports cancellation. This corrects false no-route results when nearby candidates are blocked. This source change awaits runtime verification.
+
+World spatial queries now filter and deduplicate entries as they are visited instead of collecting repeated candidates from every overlapping cell, reducing temporary allocations. This source change awaits runtime verification.
+
+Source update: linked scatter ecology ignores non-finite source transforms and points before passing placements into dependent layers. Runtime verification remains outstanding.
+Source update: vegetation spacing checks use squared distance, avoiding a square root for each nearby placement candidate. Runtime verification remains outstanding.
+Source update: scatter palette weights are validated as finite and nonnegative, use double-precision cumulative weights, and skip zero-weight entries at selection boundaries. Non-finite or zero totals report an error. Runtime verification is outstanding.
+Source update: scatter validates finite nonzero regions, finite placement ranges, nonnegative spacing and cluster radius, and a valid biome threshold before generation. Runtime verification remains outstanding.
+Source update: scatter rejects regions and authored anchors whose coordinates would exceed placement-grid indexing at the selected spacing. Runtime verification remains outstanding.
+Source update: both scatter exclusion-mask indexes use bounded 64-bit extent checks and fall back to direct polygon checks for large coordinates, avoiding overflowing cell counts or indices. Runtime verification remains outstanding.
+Source update: scatter validates per-instance override structure and finite, nonsingular transforms before generation, preventing invalid edited placements from entering rendering or dependent ecology layers. Runtime verification remains outstanding.
+Source update: thermal terrain erosion has an optional Include diagonal slopes control. It transfers material along diagonal neighbors using their actual grid distance and a reduced per-neighbor rate; existing operations default to the original cardinal-only behavior. Runtime verification remains outstanding.
+Source update: hydraulic erosion offers an optional Account for grid spacing control that weights downhill flow by physical neighbor distance on rectangular terrain grids. Existing operations retain their prior behavior by default. Runtime verification remains outstanding.
+Source update: automatic building layouts reject non-finite or negative room weights before generation rather than propagating invalid room dimensions. Runtime verification remains outstanding.
+Source update: automatic building layouts reserve a 1.5 m minimum for each room before distributing remaining length by authored weights. Strongly unequal weights no longer make an otherwise viable plan fail. Runtime verification remains outstanding.
+Source update: automatic rectangular building layouts can use the perpendicular hallway axis when the default orientation cannot fit but the rotated orientation can. Room polygons and wall endpoints are returned to original footprint coordinates. Runtime verification remains outstanding.
+Source update: road routing crossing costs detect meaningful collinear overlaps with existing road segments, in addition to ordinary intersections, while still exempting route endpoints and separated grades. Runtime verification remains outstanding.
+Source update: road diagnostics report same-level collinear road overlaps, and the shared road intersection index enforces per-segment and total cell budgets with safe coordinate checks. Large inputs return an actionable error instead of attempting unbounded indexing. Runtime verification remains outstanding.

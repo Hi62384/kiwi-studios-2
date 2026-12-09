@@ -5,7 +5,8 @@ using GArray = Godot.Collections.Array;
 public partial class ActorSpatialGizmo : Node
 {
     public Variant gizmo {get;set;}
-    public Node? editor {get;set;}
+    private Node? _editor;
+    public Node? editor { get => IsInstanceValid(_editor) ? _editor : null; set => _editor = value; }
     public string mode {get;set;} = "move";
     public ActorPropertyBatch batch {get;set;} = new();
     public Godot.Collections.Array<Settings> before {get;set;} = new();

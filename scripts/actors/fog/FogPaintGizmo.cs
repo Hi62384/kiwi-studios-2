@@ -3,7 +3,7 @@ using Settings = Godot.Collections.Dictionary;
 [GlobalClass]
 public partial class FogPaintGizmo : RefCounted
 {
-    public static Script Field => GD.Load<Script>("res://scripts/actors/fog/fog_field.gd");
+    public static Script Field => GD.Load<Script>("res://scripts/actors/fog/FogField.cs");
     public Node? spatial {get;set;}
     public ActorData? owner_actor {get;set;}
     public ActorObjectData? @object {get;set;}
@@ -15,6 +15,7 @@ public partial class FogPaintGizmo : RefCounted
     public bool active() => _operations.active(this);
     public ActorObjectData? field() => _operations.field(this) as ActorObjectData;
     public void tick() => _operations.tick(this);
+    public void clear_preview() => _operations.clear_preview();
     public Vector3 point(Vector2 screen) => _operations.point(this,screen);
     public void draw() => _operations.draw(this);
     public bool handle_event(InputEvent input) => _operations.handle_event(this,input);

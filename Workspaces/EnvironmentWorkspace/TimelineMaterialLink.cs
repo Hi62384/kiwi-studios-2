@@ -83,7 +83,7 @@ public partial class TimelineMaterialLink : RefCounted
     }
     private static Prepared Prepare(Shader source)
     {
-        string code = source.Code;
+        string code = ShaderIncludes.Expand(source);
         lock (CacheLock)
         {
             if (PreparedShaders.TryGetValue(code, out var cached)) { Order.Remove(code); Order.AddLast(code); return cached; }

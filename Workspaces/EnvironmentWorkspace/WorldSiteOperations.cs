@@ -10,7 +10,7 @@ public partial class WorldSiteOperations : RefCounted
     private static Settings Error(string message)=>new() {["error"]=message};
     private static Settings Cancelled()=>new() {["cancelled"]=true,["error"]="Site search canceled."};
     public Settings find(Resource source,int index,Settings cancellation)
-    {if(!Get(cancellation,"enabled",false).AsBool())return Find(source,index,()=>false);var bridge=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_sites.gd");return Find(source,index,()=>bridge.Call("_cancel_requested",cancellation).AsBool());}
+    {if(!Get(cancellation,"enabled",false).AsBool())return Find(source,index,()=>false);return Find(source,index,()=>WorldGenerationCallbacks.Cancelled(cancellation));}
     internal Settings Find(Resource source,int index,Func<bool> cancelled)
     {
         var field=source.Get("terrain_field").As<RefCounted>();var settlements=source.Get("settlements").AsGodotArray();if(field==null||index<0||index>=settlements.Count)return Error("Choose a terrain and settlement before finding a site.");var settlement=settlements[index].AsGodotDictionary();double radius=settlement["radius"].AsDouble(),margin=radius+8;var dimensions=source.Get("dimensions").AsVector2();var bounds=new Rect2(-dimensions*.5f+Vector2.One*(float)margin,dimensions-Vector2.One*(float)margin*2);if(bounds.Size.X<=0||bounds.Size.Y<=0)return Error("This settlement is too large for the world. Reduce its radius or enlarge the world.");var masks=new List<(Rect2 Bounds,Vector2[] Polygon)>();

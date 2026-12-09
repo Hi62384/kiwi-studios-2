@@ -1,0 +1,723 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Settings = Godot.Collections.Dictionary;
+
+internal sealed class ParticleEmitterStackEditor
+{
+    private readonly ActorTimeline _model;
+    private readonly ActorData _actor;
+    private readonly ActorDefinition _definition;
+    private readonly bool _is2D;
+    private readonly AcceptDialog _dialog;
+    private readonly ItemList _list = new() { CustomMinimumSize = new Vector2(170, 0), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+    private readonly VBoxContainer _fields = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+    private readonly CheckButton _base = new() { Text = "Base emitter" };
+    private readonly Label _presetStatus = new() { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+    private string _selected = "";
+    private bool _editing;
+    private bool _rebuilding;
+
+    public static void Open(Control owner, ActorTimeline model, ActorData actor, ActorDefinition definition)
+    {
+        var existing = owner.GetNodeOrNull<AcceptDialog>("ParticleEmitterEditor");
+        if (existing != null)
+        {
+            existing.PopupCentered();
+            return;
+        }
+        _ = new ParticleEmitterStackEditor(owner, model, actor, definition);
+    }
+
+    private ParticleEmitterStackEditor(Control owner, ActorTimeline model, ActorData actor, ActorDefinition definition)
+    {
+        _model = model;
+        _actor = actor;
+        _definition = definition;
+        _is2D = actor.type_id.ToString() == "particles_2d";
+        _dialog = new AcceptDialog { Name = "ParticleEmitterEditor", Title = "Particle Emitters", OkButtonText = "Done" };
+        owner.AddChild(_dialog);
+        var columns = new HBoxContainer { CustomMinimumSize = new Vector2(580, 410) };
+        columns.AddThemeConstantOverride("separation", 14);
+        _dialog.AddChild(columns);
+        var sidebar = new VBoxContainer();
+        columns.AddChild(sidebar);
+        sidebar.AddChild(_base);
+        _base.TooltipText = "Use the particle actor's original emitter alongside this stack.";
+        _base.Toggled += active => Change(stack => stack["base_enabled"] = active);
+        sidebar.AddChild(_list);
+        _list.ItemSelected += index =>
+        {
+            _selected = _list.GetItemMetadata((int)index).AsString();
+            DrawFields();
+        };
+
+        var actions = new HBoxContainer();
+        sidebar.AddChild(actions);
+        Button(actions, "+", "Add emitter", () => Add(false));
+        Button(actions, "⧉", "Duplicate emitter", () => Add(true));
+        Button(actions, "↑", "Move earlier", () => Move(-1));
+        Button(actions, "↓", "Move later", () => Move(1));
+        Button(actions, "×", "Remove emitter", Remove);
+        Button(sidebar, "Event graph…", "Schedule emitters with events", () => ParticleCueGraphEditor.Open(_dialog, _model, _actor, _definition));
+        Button(sidebar, "Open Graph Tab", "Edit a copy in the VFX Graph workspace", () =>
+        {
+            if (_dialog.GetTree().GetFirstNodeInGroup("actor_scene_tabs") is ActorSceneTabs tabs &&
+                tabs.OpenActorVfxGraph(_model, _actor))
+                _dialog.QueueFree();
+        });
+        Button(sidebar, "Effect library…", "Browse and preview ready-to-use emitters",
+            () => ParticleRecipeBrowser.Open(_dialog, _is2D, AddPreset));
+        Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
+        Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
+        Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", LoadStackPreset);
+        sidebar.AddChild(_presetStatus);
+        var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        columns.AddChild(scroll);
+        scroll.AddChild(_fields);
+        _dialog.Confirmed += _dialog.QueueFree;
+        _dialog.Canceled += _dialog.QueueFree;
+        var refresh = Callable.From(Refresh);
+        _model.Connect(ActorTimeline.SignalName.changed, refresh);
+        _dialog.TreeExiting += () =>
+        {
+            if (GodotObject.IsInstanceValid(_model) && _model.IsConnected(ActorTimeline.SignalName.changed, refresh))
+                _model.Disconnect(ActorTimeline.SignalName.changed, refresh);
+        };
+        Refresh();
+        _dialog.PopupCentered(new Vector2I(630, 470));
+    }
+
+    private static void Button(Control parent, string text, string tooltip, Action action)
+    {
+        var button = new Button { Text = text, TooltipText = tooltip };
+        parent.AddChild(button);
+        button.Pressed += action;
+    }
+
+    private Settings Read()
+    {
+        var value = _actor.get_value(ParticleEmitterStack.Property);
+        return value.VariantType == Variant.Type.Dictionary ? value.AsGodotDictionary() : new Settings();
+    }
+
+    private static string[] Order(Settings stack) => stack.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray();
+    private static Settings Rows(Settings stack) => stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+
+    private void SavePreset(bool selectedOnly)
+    {
+        using var stack = Read();
+        string[] order = Order(stack);
+        if (order.Length == 0 || selectedOnly && !order.Contains(_selected))
+        {
+            _presetStatus.Text = "Add an emitter before saving a preset.";
+            return;
+        }
+        string id = selectedOnly ? _selected : "";
+        var save = ActorProjectResourceSaveDialog.open(_dialog, selectedOnly ? "Save emitter preset" : "Save emitter stack preset", _actor.display_name,
+            "tres", false, Array.Empty<string>(), default);
+        save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(result =>
+        {
+            if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
+            using var authored = Read();
+            using var preset = ParticleEmitterPreset.Capture(_actor, authored, id);
+            if (!preset.CanApply(_is2D))
+            {
+                _presetStatus.Text = "The stack changed. Reopen the save dialog to try again.";
+                return;
+            }
+            Error error = ResourceSaver.Save(preset, result["path"].AsString());
+            _presetStatus.Text = error == Error.Ok ? "Preset saved." : $"Preset could not be saved ({error}).";
+            if (error == Error.Ok) LocalProjectFilesystem.update_root_folder();
+        }), (uint)GodotObject.ConnectFlags.OneShot);
+    }
+
+    private void LoadStackPreset()
+    {
+        using var property = ActorProperty.create("emitter_preset", "Particle preset", "");
+        property.options["extensions"] = new[] { "tres", "res" };
+        property.options["native_resource_types"] = new[] { nameof(ParticleEmitterPreset) };
+        var picker = ActorProjectFilePicker.open(_dialog, property, "Load particle preset", false);
+        picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+        {
+            if (!ProjectFileThumbnailRequest.Current(_dialog) || path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
+            using var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D))
+                _presetStatus.Text = $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
+            else
+                _presetStatus.Text = preset.Apply(_model, _actor) ? "Preset loaded." : "The emitter stack is full.";
+        }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+    }
+
+    private void Change(Action<Settings> change, bool rebuild = false)
+    {
+        if (_editing || _model.actor_for_id(_actor.id) != _actor) return;
+        using var current = Read();
+        using var changed = current.Duplicate(true);
+        change(changed);
+        _editing = true;
+        try { _model.edit_property(_actor, _definition, ParticleEmitterStack.Property, changed); }
+        finally { _editing = false; }
+        if (rebuild) Refresh();
+    }
+
+    private void Add(bool duplicate)
+    {
+        Change(stack =>
+        {
+            var order = Order(stack).ToList();
+            if (order.Count >= ParticleEmitterStack.MaximumEmitters) return;
+            using var rows = Rows(stack);
+            using var row = duplicate && rows.TryGetValue(_selected, out var selected)
+                ? selected.AsGodotDictionary().Duplicate(true)
+                : ParticleEmitterStack.NewEmitter(_is2D, $"Emitter {order.Count + 1}");
+            if (duplicate) row["title"] = row["title"].AsString() + " copy";
+            _selected = ActorData.new_id();
+            rows[_selected] = row;
+            order.Add(_selected);
+            stack["rows"] = rows;
+            stack["order"] = order.ToArray();
+        }, true);
+    }
+
+    private void AddPreset(int index)
+    {
+        Change(stack =>
+        {
+            var order = Order(stack).ToList();
+            var emitters = ParticleEffectRecipes.Create(index, _is2D);
+            try
+            {
+                if (order.Count + emitters.Length > ParticleEmitterStack.MaximumEmitters)
+                {
+                    _presetStatus.Text = "This effect needs more room in the emitter stack.";
+                    return;
+                }
+                using var rows = Rows(stack);
+                foreach (var emitter in emitters)
+                {
+                    string id = ActorData.new_id();
+                    rows[id] = emitter;
+                    order.Add(id);
+                }
+                _selected = order[^emitters.Length];
+                stack["rows"] = rows;
+                stack["order"] = order.ToArray();
+                stack["base_enabled"] = false;
+            }
+            finally
+            {
+                foreach (var emitter in emitters) emitter.Dispose();
+            }
+        }, true);
+    }
+
+    private void Remove()
+    {
+        if (_editing || _model.actor_for_id(_actor.id) != _actor) return;
+        using var original = Read();
+        using var changed = original.Duplicate(true);
+        using var rows = Rows(changed);
+        if (!rows.Remove(_selected)) return;
+        changed["rows"] = rows;
+        changed["order"] = Order(changed).Where(id => id != _selected).ToArray();
+        var before = _model.animation_snapshot(_actor);
+        var after = new Godot.Collections.Array<ActorAnimationTrack>(before.Where(track =>
+            track.path.Length < 4 || track.path[0] != ParticleEmitterStack.Property ||
+            track.path[1] != "rows" || track.path[2] != _selected));
+        _editing = true;
+        try { _model.replace_emitter_state(_actor, original, changed, before, after); }
+        finally { _editing = false; }
+        Refresh();
+    }
+
+    private void Move(int delta)
+    {
+        Change(stack =>
+        {
+            var order = Order(stack);
+            int from = Array.IndexOf(order, _selected), to = from + delta;
+            if (from < 0 || to < 0 || to >= order.Length) return;
+            (order[from], order[to]) = (order[to], order[from]);
+            stack["order"] = order;
+        }, true);
+    }
+
+    private void Set(string key, Variant value, bool rebuild = false)
+    {
+        string[] path = FieldPath(key);
+        if (_actor.animation_track(path) != null)
+        {
+            _editing = true;
+            try { _model.commit_animation_value(_actor, path, value); }
+            finally { _editing = false; }
+            return;
+        }
+        Change(stack =>
+        {
+            using var rows = Rows(stack);
+            if (!rows.TryGetValue(_selected, out var item)) return;
+            using var row = item.AsGodotDictionary();
+            row[key] = value;
+        }, rebuild);
+    }
+
+    private string[] FieldPath(string key) => new[] { ParticleEmitterStack.Property, "rows", _selected, key };
+
+    private double LocalTime() => _model.clip_for_actor_id(_actor.id)?.local_time(_model.playhead_time) ?? 0;
+
+    private void Refresh()
+    {
+        if (_editing || _dialog.IsQueuedForDeletion()) return;
+        if (_model.actor_for_id(_actor.id) != _actor)
+        {
+            _dialog.QueueFree();
+            return;
+        }
+        using var stack = Read();
+        _base.SetPressedNoSignal(stack.GetValueOrDefault("base_enabled", true).AsBool());
+        using var rows = Rows(stack);
+        _list.Clear();
+        foreach (string id in Order(stack))
+        {
+            if (!rows.TryGetValue(id, out var item) || item.VariantType != Variant.Type.Dictionary) continue;
+            using var row = item.AsGodotDictionary();
+            int index = _list.ItemCount;
+            _list.AddItem(row.GetValueOrDefault("title", "Emitter").AsString());
+            _list.SetItemMetadata(index, id);
+            if (id == _selected) _list.Select(index);
+        }
+        if (_list.ItemCount > 0 && _list.GetSelectedItems().Length == 0)
+        {
+            _selected = _list.GetItemMetadata(0).AsString();
+            _list.Select(0);
+        }
+        DrawFields();
+    }
+
+    private void DrawFields()
+    {
+        _rebuilding = true;
+        foreach (Node child in _fields.GetChildren())
+        {
+            _fields.RemoveChild(child);
+            child.QueueFree();
+        }
+        _rebuilding = false;
+        using var stack = Read();
+        using var rows = Rows(stack);
+        if (!rows.TryGetValue(_selected, out var item)) return;
+        using var values = item.AsGodotDictionary();
+        using var defaults = ParticleEmitterStack.NewEmitter(_is2D, "Emitter");
+        Variant Get(string key) => ActorAnimation.sampled_value(_actor, FieldPath(key), LocalTime(),
+            values.GetValueOrDefault(key, defaults[key]));
+        HBoxContainer Row(string label)
+        {
+            var row = new HBoxContainer();
+            _fields.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            return row;
+        }
+        void AddKey(Control row, string key, string label, bool stepped = false)
+        {
+            string[] path = FieldPath(key);
+            Variant fallback = values.GetValueOrDefault(key, defaults[key]);
+            string title = values.GetValueOrDefault("title", "Emitter").AsString();
+            string emitterId = _selected;
+            var button = new Button
+            {
+                Text = _actor.animation_track(path) == null ? "◇" : "◆",
+                TooltipText = "Insert a keyframe at the timeline playhead"
+            };
+            row.AddChild(button);
+            button.Pressed += () =>
+            {
+                if (_editing || emitterId != _selected || _model.actor_for_id(_actor.id) != _actor) return;
+                _editing = true;
+                try
+                {
+                    var value = ActorAnimation.sampled_value(_actor, path, LocalTime(), fallback);
+                    _model.add_keyframe(_actor, path, $"Emitters / {title} / {label}", value, stepped);
+                    button.Text = "◆";
+                }
+                finally { _editing = false; }
+            };
+        }
+        void Toggle(string key, string label)
+        {
+            var input = new CheckButton { ButtonPressed = Get(key).AsBool() };
+            var row = Row(label);
+            row.AddChild(input);
+            AddKey(row, key, label, true);
+            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak");
+        }
+        void Number(string key, string label, double minimum, double maximum, double step)
+        {
+            var input = new DragNumber { MinValue = minimum, MaxValue = maximum, Step = step, CustomMinimumSize = new Vector2(90, 0) };
+            input.SetValueNoSignal(Get(key).AsDouble());
+            var row = Row(label);
+            row.AddChild(input);
+            bool integer = key is "amount" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
+            AddKey(row, key, label, integer);
+            void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
+            input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
+            input.Connect("drag_committed", Callable.From<double>(Commit));
+        }
+        void VectorField(string key, string label)
+        {
+            var row = Row(label);
+            var initial = Get(key).AsVector3();
+            for (int axis = 0; axis < (_is2D ? 2 : 3); axis++)
+            {
+                int component = axis;
+                var input = new DragNumber { MinValue = -10000, MaxValue = 10000, Step = .01, Prefix = "XYZ"[axis].ToString(), CustomMinimumSize = new Vector2(65, 0) };
+                input.SetValueNoSignal(initial[axis]);
+                row.AddChild(input);
+                void Commit(double value)
+                {
+                    using var now = Read();
+                    using var allRows = Rows(now);
+                    if (!allRows.TryGetValue(_selected, out var current)) return;
+                    using var emitter = current.AsGodotDictionary();
+                    var next = ActorAnimation.sampled_value(_actor, FieldPath(key), LocalTime(),
+                        emitter.GetValueOrDefault(key, initial)).AsVector3();
+                    next[component] = (float)value;
+                    Set(key, next);
+                }
+                input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
+                input.Connect("drag_committed", Callable.From<double>(Commit));
+            }
+            AddKey(row, key, label);
+        }
+        OptionButton Choice(string key, string label, params string[] choices)
+        {
+            var input = new OptionButton();
+            for (int i = 0; i < choices.Length; i++)
+                input.AddItem(choices[i], key == "render_mode" && _is2D && i == 2 ? ParticleBolt.LayerKind : i);
+            input.Select(Math.Max(0, input.GetItemIndex(Get(key).AsInt32())));
+            var row = Row(label);
+            row.AddChild(input);
+            AddKey(row, key, label, true);
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh");
+            return input;
+        }
+        var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        _fields.AddChild(name);
+        string emitterId = _selected;
+        string previousName = name.Text;
+        void Rename()
+        {
+            string title = name.Text.Trim();
+            if (!_rebuilding && emitterId == _selected && !_dialog.IsQueuedForDeletion() && title.Length > 0 && title != previousName)
+            {
+                previousName = title;
+                Set("title", title, true);
+            }
+        }
+        name.TextSubmitted += _ => Rename();
+        name.FocusExited += () => { if (GodotObject.IsInstanceValid(name) && !_dialog.IsQueuedForDeletion() && _list.GetSelectedItems().Length > 0) Rename(); };
+        Choice("render_mode", "Layer type", _is2D ? new[] { "Particles", "Expanding ring", "Lightning bolt" } :
+            new[] { "Particles", "Expanding ring", "Spherical wavefront", "Lightning bolt" });
+        Toggle("enabled", "Enabled");
+        int mode = Get("render_mode").AsInt32();
+        if (mode == ParticleBolt.LayerKind)
+        {
+            Number("start", "Start (s)", 0, 86400, .01);
+            Number("end", "End (s), −1 for full clip", -1, 86400, .01);
+            Number("lifetime", "Duration (s)", .05, 30, .01);
+            Toggle("bolt_continuous", "Continuous arc");
+            Number("bolt_repeat", "Repeat interval (s), 0 for a single strike", 0, 120, .05);
+            Number("bolt_fade_in", "Fade in (s)", 0, 30, .01);
+            Number("bolt_fade_out", "Fade out (s), −1 for automatic", -1, 30, .01);
+            Number("bolt_pulse_rate", "Pulse rate (Hz)", 0, 60, .05);
+            Number("bolt_pulse_depth", "Pulse depth", 0, 1, .01);
+            Number("bolt_pulse_phase", "Pulse phase (cycles)", 0, 1, .01);
+            VectorField("offset", "Start point");
+            ActorEndpoint("bolt_start_actor", "Attach start");
+            VectorField("bolt_end", "End point");
+            ActorEndpoint("bolt_end_actor", "Attach end");
+            BoltTargets();
+            Number("size", "Bolt width", .001, 1000, .01);
+            Number("bolt_branches", "Branches", 0, 6, 1);
+            Number("bolt_branch_length", "Branch length", .1, 3, .01);
+            Number("bolt_segments", "Main segments", 8, 64, 1);
+            Number("bolt_bend", "Arc bend", -1, 1, .01);
+            Number("bolt_roughness", "Jitter", 0, 1, .01);
+            Number("bolt_flicker", "Flicker rate (Hz)", 0, 60, .25);
+            Number("bolt_seed", "Variation seed", int.MinValue, int.MaxValue, 1);
+            ColorField("color", "Bolt color");
+            Number("bolt_brightness", "Bolt brightness", 0, 8, .05);
+            if (!_is2D) Number("bolt_light_energy", "Flash energy", 0, 32, .05);
+            return;
+        }
+        bool IsEndpoint(ActorData candidate) => candidate.id != _actor.id &&
+            candidate.get_value("position").VariantType == (_is2D ? Variant.Type.Vector2 : Variant.Type.Vector3);
+
+        void BoltTargets()
+        {
+            var selected = new HashSet<string>(Get("bolt_targets").AsStringArray(), StringComparer.Ordinal);
+            var menu = new MenuButton
+            {
+                Text = selected.Count > 0 ? $"Choose targets ({selected.Count})" : "Choose targets…",
+                TooltipText = "Use the nearest active checked actor inside the radius. The attached end or local point is the fallback."
+            };
+            Row("Automatic end target").AddChild(menu);
+            var popup = menu.GetPopup();
+            popup.AddItem("Clear targets", 0);
+            popup.SetItemDisabled(0, selected.Count == 0);
+            popup.AddSeparator();
+            var candidates = _model.actors.Where(IsEndpoint).ToArray();
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string id = candidates[i].id;
+                popup.AddCheckItem(candidates[i].display_name, i + 1);
+                int index = popup.ItemCount - 1;
+                bool contains = selected.Contains(id);
+                popup.SetItemChecked(index, contains);
+                popup.SetItemDisabled(index, !contains && selected.Count >= 32);
+            }
+            popup.IdPressed += picked =>
+            {
+                if (picked == 0) selected.Clear();
+                else if (picked > 0 && picked <= candidates.Length)
+                {
+                    string id = candidates[(int)picked - 1].id;
+                    if (!selected.Remove(id) && selected.Count < 32) selected.Add(id);
+                }
+                Set("bolt_targets", selected.OrderBy(id => id, StringComparer.Ordinal).ToArray(), true);
+            };
+            if (selected.Count > 0)
+                Number("Target radius (local units)", "bolt_target_radius", .01, 10000, .01);
+        }
+
+        void ActorEndpoint(string key, string label)
+        {
+            var input = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                CustomMinimumSize = new Vector2(130, 0), TooltipText = "Use the local point when the linked actor is outside its clip." };
+            input.AddItem("Local point");
+            input.SetItemMetadata(0, "");
+            input.Select(0);
+            string linked = Get(key).AsString();
+            foreach (var candidate in _model.actors)
+            {
+                if (!IsEndpoint(candidate)) continue;
+                input.AddItem(candidate.display_name);
+                int index = input.ItemCount - 1;
+                input.SetItemMetadata(index, candidate.id);
+                if (candidate.id == linked) input.Select(index);
+            }
+            if (linked.Length > 0 && input.Selected <= 0)
+            {
+                input.AddItem("Unavailable actor");
+                input.SetItemMetadata(input.ItemCount - 1, linked);
+                input.SetItemDisabled(input.ItemCount - 1, true);
+                input.Select(input.ItemCount - 1);
+            }
+            Row(label).AddChild(input);
+            input.ItemSelected += index => Set(key, input.GetItemMetadata((int)index), true);
+        }
+        if (mode == 1 || mode == 2 && !_is2D)
+        {
+            Number("start", "Start (s)", 0, 86400, .01);
+            Number("end", "End (s), −1 for full clip", -1, 86400, .01);
+            Number("lifetime", "Duration (s)", .05, 30, .01);
+            Number("radius", "Initial radius", .001, 10000, .01);
+            Number("velocity", "Expansion speed", 0, 10000, .01);
+            Number("size", "Wave width", .001, 10000, .01);
+            VectorField("offset", "Offset");
+            ColorField("color", "Wave color");
+            Number("wave_refraction", "Air distortion (px)", 0, 48, .25);
+            if (!_is2D)
+            {
+                Toggle("wave_physics", "Push dynamic bodies");
+                if (Get("wave_physics").AsBool())
+                {
+                    Number("wave_impulse", "Impulse", 0, 10000, .1);
+                    Number("wave_falloff", "Falloff", 0, 8, .05);
+                    Toggle("wave_shape_contact", "Detect collider surface");
+                    Toggle("wave_fluid", "Affect fluid particles");
+                    Toggle("wave_powder", "Affect granular particles");
+                    Number("wave_occlusion", "Obstacle attenuation", 0, 1, .05);
+                    Number("wave_mask", "Collision mask", 0, uint.MaxValue, 1);
+                }
+            }
+            return;
+        }
+        Toggle("burst", "Single burst");
+        Toggle("local", "Follow actor");
+        Number("start", "Start (s)", 0, 86400, .01);
+        Number("end", "End (s), −1 for full clip", -1, 86400, .01);
+        Number("amount", "Capacity", 1, 4096, 1);
+        Number("lifetime", "Lifetime (s)", .05, 30, .01);
+        if (_is2D) Choice("shape", "Emission shape", "Point", "Disc", "Ring", "Box");
+        else Choice("shape", "Emission shape", "Point", "Sphere", "Sphere surface", "Box", "Mesh surface", "Ring", "Mesh volume");
+        Number("radius", "Shape radius", .001, 10000, .01);
+        if (!_is2D)
+        {
+            string sourceId = _selected;
+            var rawMesh = values.GetValueOrDefault("emission_mesh", default(Variant));
+            var mesh = rawMesh.VariantType == Variant.Type.Object ? rawMesh.AsGodotObject() as Mesh : null;
+            var source = new Button
+            {
+                Text = mesh == null ? "Choose mesh…" : mesh.ResourcePath.Length == 0 ? mesh.GetClass() : mesh.ResourcePath.GetFile(),
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                CustomMinimumSize = new Vector2(120, 0),
+                TooltipText = "Mesh volume needs a closed mesh. Mesh surface also works with open surfaces."
+            };
+            Row("Emission mesh").AddChild(source);
+            source.Pressed += () =>
+            {
+                var property = ActorProperty.create("emission_mesh", "Emission mesh", "");
+                property.options["extensions"] = new[] { "tres", "res", "mesh" };
+                property.options["native_resource_types"] = new[] { "Mesh" };
+                var picker = ActorProjectFilePicker.open(_dialog, property, "Choose an emission mesh", false);
+                picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+                {
+                    if (sourceId != _selected || path.Length == 0 || _dialog.IsQueuedForDeletion()) return;
+                    if (path == ActorProjectFilePicker.EMPTY_RESOURCE)
+                    {
+                        Set("emission_mesh", default, true);
+                        return;
+                    }
+                    var asset = ResourceLoader.Load(picker._godot_resource_path(path), "Mesh") as Mesh;
+                    if (asset != null) Set("emission_mesh", asset, true);
+                }), (uint)GodotObject.ConnectFlags.OneShot);
+            };
+            Toggle("surface_normals", "Emit along surface normal");
+        }
+        VectorField("offset", "Local position");
+        VectorField("direction", "Direction");
+        Number("spread", "Spread (°)", 0, 180, .1);
+        Number("velocity", "Speed", 0, 5000, .01);
+        VectorField("gravity", "Gravity");
+        VectorField("force", "Directional acceleration");
+        Number("wind_influence", "Environment wind influence", 0, 20, .01);
+        Number("damping", "Damping", 0, 100, .01);
+        Number("turbulence", "Turbulence", 0, 100, .01);
+        Number("turbulence_scale", "Turbulence scale", .001, 100, .01);
+        if (!_is2D) Toggle("use_attractors", "Scene force volumes");
+        bool collisionAvailable = !_is2D || ParticleEmitterStack.SupportsCanvasCollision;
+        var collision = Choice("collision", _is2D ? "Shape collision" : "GPU collision", "Off",
+            "Bounce and slide", "Hide on contact");
+        collision.Disabled = !collisionAvailable;
+        if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
+        if (collisionAvailable && Get("collision").AsInt32() == 1)
+        {
+            Number("bounce", "Bounce", 0, 1, .01);
+            Number("friction", "Collision friction", 0, 1, .01);
+        }
+        if (!_is2D)
+        {
+            Choice("mesh", "Particle geometry", "Sphere", "Billboard", "Box", "Velocity streak");
+            if (Get("mesh").AsInt32() == 3) Number("streak_length", "Streak length", .5, 100, .05);
+        }
+        else
+        {
+            Toggle("canvas_streak", "Velocity streak (without sheet or trail)");
+            if (Get("canvas_streak").AsBool()) Number("streak_length", "Streak length", .5, 100, .05);
+        }
+        if (ParticleEmitterStack.SupportsTrails)
+        {
+            Choice("trail", "Particle trail", _is2D ? new[] { "Off", "Ribbon" } : new[] { "Off", "Ribbon", "Tube" });
+            if (Get("trail").AsInt32() > 0)
+            {
+                Number("trail_time", "Trail duration (s)", .01, 10, .01);
+                Number("trail_sections", "Trail sections", 2, 24, 1);
+                if (_is2D)
+                {
+                    Number("trail_subdivisions", "Section subdivisions", 1, 6, 1);
+                }
+                else
+                {
+                    Number("trail_width", "Trail width", .01, 20, .01);
+                    Number("trail_tail_width", "Tail width multiplier", 0, 1, .01);
+                    Number("trail_taper", "Taper exponent", .1, 8, .05);
+                    if (Get("trail").AsInt32() == 1)
+                        Choice("trail_ribbon_shape", "Ribbon profile", "Default", "Flat", "Crossed");
+                    TrailAsset("trail_material", "Trail material", image: false);
+                    TrailAsset("trail_texture", "Trail texture", image: true);
+                    Number("trail_repeat", "Texture repeats along trail", .1, 64, .1);
+                    ColorField("trail_head_tint", "Trail head tint and opacity");
+                    ColorField("trail_tail_tint", "Trail tail tint and opacity");
+                }
+            }
+        }
+        void TrailAsset(string field, string label, bool image)
+        {
+            string emitter = _selected;
+            string texture = Get(field).AsString();
+            var row = Row(label);
+            string prompt = image ? "Choose texture…" : "Choose material…";
+            var source = new Button
+            {
+                Text = texture.Length == 0 ? prompt : texture.GetFile(),
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                CustomMinimumSize = new Vector2(90, 0),
+                TooltipText = texture
+            };
+            row.AddChild(source);
+            source.Pressed += () =>
+            {
+                var property = ActorProperty.create(field, label, "");
+                property.options["extensions"] = image
+                    ? new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga", "tres", "res" } : new[] { "tres", "res" };
+                if (image) property.options["raw_extensions"] = new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga" };
+                property.options["native_resource_types"] = new[] { image ? nameof(Texture2D) : nameof(StandardMaterial3D) };
+                var picker = ActorProjectFilePicker.open(_dialog, property, prompt, false);
+                picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+                {
+                    if (emitter != _selected || path.Length == 0 || _dialog.IsQueuedForDeletion()) return;
+                    Set(field, path == ActorProjectFilePicker.EMPTY_RESOURCE ? "" : picker._godot_resource_path(path), true);
+                }), (uint)GodotObject.ConnectFlags.OneShot);
+            };
+        }
+        Number("size", "Particle size", .001, 500, .01);
+        Number("end_size", "End size multiplier", .01, 4, .01);
+        void ColorField(string key, string label)
+        {
+            var color = new ColorPickerButton { Color = Get(key).AsColor(), CustomMinimumSize = new Vector2(90, 0) };
+            var row = Row(label);
+            row.AddChild(color);
+            AddKey(row, key, label);
+            color.PopupClosed += () => Set(key, color.Color);
+        }
+        ColorField("color", "Start color");
+        Toggle("gradient", "Color over lifetime");
+        ColorField("end_color", "End color");
+        Number("color_transition_speed", "Color transition speed", .25, 4, .05);
+        Toggle("sprite", "Soft sprite");
+        if (_is2D)
+        {
+            string emitter = _selected;
+            string sheet = Get("sprite_sheet").AsString();
+            var source = new Button
+            {
+                Text = sheet.Length == 0 ? "Choose sprite sheet…" : sheet.GetFile(),
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                TooltipText = "Plays the sheet on a particle billboard from its birth."
+            };
+            Row("Animated sprite").AddChild(source);
+            source.Pressed += () =>
+            {
+                var property = ActorProperty.create("sprite_sheet", "Animated sprite", "");
+                property.options["extensions"] = new[] { "res", "tres" };
+                property.options["native_resource_types"] = new[] { "KiwiSpriteSheet" };
+                var picker = ActorProjectFilePicker.open(_dialog, property, "Choose a sprite sheet", false);
+                picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+                {
+                    if (emitter != _selected || path.Length == 0 || _dialog.IsQueuedForDeletion()) return;
+                    Set("sprite_sheet", path == ActorProjectFilePicker.EMPTY_RESOURCE ? "" : picker._godot_resource_path(path), true);
+                }), (uint)GodotObject.ConnectFlags.OneShot);
+            };
+        }
+        Toggle("additive", "Additive blend");
+        Toggle("fade", "Fade out");
+        Number("fade_start", "Fade start (lifetime fraction), −1 for automatic", -1, .99, .01);
+        if (!_is2D)
+        {
+            Toggle("lighting", "Receive scene lighting");
+            Number("depth_fade", "Surface fade distance", 0, 1000, .01);
+        }
+    }
+}

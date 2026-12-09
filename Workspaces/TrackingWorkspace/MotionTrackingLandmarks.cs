@@ -1,0 +1,344 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class MotionTrackingWorkspace
+{
+    private string _bodyModel = "", _faceModel = "", _headModel = "";
+
+    private void OpenLandmarks(bool face)
+    {
+        if (_work != null || _video.Count == 0)
+        {
+            _status.Text = "Open footage and finish the current tracking operation.";
+            return;
+        }
+        var project = document;
+        var selected = project.ObjectTrack();
+        if (face && selected?.region.HasArea() != true)
+        {
+            _status.Text = "Draw a face region with Object Tracking first.";
+            return;
+        }
+        string kind = face ? "face" : "body";
+        string modelType = face ? "OpenVINO 35-point facial landmark" : "MoveNet SinglePose";
+        var dialog = new ConfirmationDialog { Title = face ? "Face landmarks" : "Body landmarks", OkButtonText = "Track from playhead" };
+        AddChild(dialog);
+        var rows = new VBoxContainer { CustomMinimumSize = new Vector2(340, 0) };
+        dialog.AddChild(rows);
+        string model = face ? _faceModel : _bodyModel;
+        var pick = new Button { Text = model.Length > 0 ? model.GetFile() : $"Choose {modelType} ONNX model…" };
+        rows.AddChild(pick);
+        dialog.GetOkButton().Disabled = model.Length == 0;
+        pick.Pressed += () =>
+        {
+            var picker = new FileDialog { Title = $"Choose a local {modelType} model", FileMode = FileDialog.FileModeEnum.OpenFile,
+                Access = FileDialog.AccessEnum.Filesystem, Filters = new[] { "*.onnx ; ONNX model" } };
+            dialog.AddChild(picker);
+            picker.FileSelected += path =>
+            {
+                model = path;
+                pick.Text = path.GetFile();
+                dialog.GetOkButton().Disabled = false;
+                picker.QueueFree();
+            };
+            picker.Canceled += picker.QueueFree;
+            picker.CloseRequested += picker.QueueFree;
+            picker.PopupCenteredRatio(.65f);
+        };
+        var groups = new OptionButton();
+        groups.AddItem("New subject");
+        groups.SetItemMetadata(0, "");
+        groups.Select(0);
+        var active = Current()?.GetValueOrDefault(kind + "_group", "").AsString() ?? "";
+        foreach (var group in LandmarkGroups(project, kind))
+        {
+            int index = groups.ItemCount;
+            groups.AddItem("Update " + group.Title);
+            groups.SetItemMetadata(index, group.Id);
+            if (group.Id == active) groups.Select(index);
+        }
+        rows.AddChild(groups);
+        var selectedRegion = selected?.region;
+        Rect2 frame = new(Vector2.Zero, Vector2.One);
+        var region = selectedRegion is { } box ? box.Intersection(frame) : default;
+        SpinBox? cutoff = null;
+        CheckButton? useRegion = null;
+        if (!face)
+        {
+            cutoff = new SpinBox { MinValue = .05, MaxValue = 1, Step = .01, Value = .35 };
+            Setting(rows, "Minimum confidence", cutoff);
+            useRegion = new CheckButton { Text = "Follow selected object's region", Disabled = !region.HasArea(),
+                TooltipText = "Track the subject with Object Tracking first to follow it through the shot." };
+            rows.AddChild(useRegion);
+        }
+        string headModel = _headModel;
+        if (face)
+        {
+            rows.AddChild(new Label { Text = "Region  " + selected!.title });
+            var headRow = new HBoxContainer();
+            rows.AddChild(headRow);
+            var head = new Button { Text = headModel.Length == 0 ? "Choose head-pose model… (optional)" : headModel.GetFile(),
+                SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = "Use a compatible OpenVINO head-pose ONNX model for camera-relative yaw, pitch and roll." };
+            var clear = new Button { Text = "×", TooltipText = "Clear the head-pose model", Disabled = headModel.Length == 0 };
+            headRow.AddChild(head);
+            headRow.AddChild(clear);
+            clear.Pressed += () =>
+            {
+                headModel = "";
+                head.Text = "Choose head-pose model… (optional)";
+                clear.Disabled = true;
+            };
+            head.Pressed += () =>
+            {
+                var picker = new FileDialog { Title = "Choose an OpenVINO-compatible head-pose model",
+                    FileMode = FileDialog.FileModeEnum.OpenFile, Access = FileDialog.AccessEnum.Filesystem,
+                    Filters = new[] { "*.onnx ; Local head-pose model" } };
+                dialog.AddChild(picker);
+                picker.FileSelected += file =>
+                {
+                    headModel = file;
+                    head.Text = file.GetFile();
+                    clear.Disabled = false;
+                    picker.QueueFree();
+                };
+                picker.Canceled += picker.QueueFree;
+                picker.CloseRequested += picker.QueueFree;
+                picker.PopupCenteredRatio(.65f);
+            };
+        }
+        dialog.Confirmed += () =>
+        {
+            if (document == project && _work == null && model.Length > 0)
+            {
+                if (face) { _faceModel = model; _headModel = headModel; }
+                else _bodyModel = model;
+                bool follow = face || useRegion?.ButtonPressed == true;
+                _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
+                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "");
+            }
+            dialog.QueueFree();
+        };
+        dialog.Canceled += dialog.QueueFree;
+        dialog.CloseRequested += dialog.QueueFree;
+        dialog.PopupCentered();
+    }
+
+    private static IEnumerable<(string Id, string Title)> LandmarkGroups(MotionTrackingDocument project, string kind) =>
+        project.tracks.Select(track => (Id: track.GetValueOrDefault(kind + "_group", "").AsString(),
+                Title: track.GetValueOrDefault(kind + "_title", "Subject").AsString()))
+            .Where(group => group.Id.Length > 0).DistinctBy(group => group.Id);
+
+    internal static Settings? FindHeadPoseTrack(MotionTrackingDocument project, string group) =>
+        project.tracks.FirstOrDefault(track => track.ContainsKey("head_pose") &&
+            track.GetValueOrDefault("face_group", "").AsString() == group);
+
+    private async Task TrackLandmarks(string model, string group, Rect2 region, float confidence, bool face,
+        MotionObjectTrack? selected, string headModel)
+    {
+        var project = document;
+        string kind = face ? "face" : "body";
+        string groupField = kind + "_group", jointField = kind + "_joint", titleField = kind + "_title";
+        var names = face ? FootageFaceLandmarks.Names : FootageBodyLandmarks.Names;
+        var previous = project.tracks.Where(track => group.Length > 0 && track.GetValueOrDefault(groupField, "").AsString() == group)
+            .GroupBy(track => track.GetValueOrDefault(jointField, -1).AsInt32())
+            .Where(entries => entries.Key >= 0 && entries.Key < names.Length)
+            .ToDictionary(entries => entries.Key, entries => entries.First());
+        if (project.tracks.Count + names.Length - previous.Count > 64)
+        {
+            _status.Text = $"Free enough point tracks for the {names.Length} {kind} landmarks.";
+            return;
+        }
+        var dimensions = DecodeDimensions();
+        float scale = Math.Min(1, 640f / Math.Max(dimensions.X, dimensions.Y));
+        int width = Math.Max(11, (int)Math.Round(dimensions.X * scale));
+        int height = Math.Max(11, (int)Math.Round(dimensions.Y * scale));
+        int frames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (width * height * 3));
+        if (region.Size.X * width < 8 || region.Size.Y * height < 8)
+        {
+            _status.Text = "Choose a larger subject region.";
+            return;
+        }
+        double cursor = project.cursor;
+        double[] shotCuts = (double[])project.shot_cuts.Clone();
+        var shot = FootageShotCuts.Bounds(shotCuts, cursor);
+        double from = Math.Max(0, cursor - .5 / FrameRate());
+        double to = Math.Min(Duration(), from + Math.Min(_span.Value, frames / FrameRate()));
+        if (double.IsFinite(shot.Start)) from = Math.Max(from, shot.Start);
+        bool limitedByCut = double.IsFinite(shot.End) && to >= shot.End;
+        if (limitedByCut) to = shot.End;
+        if (to <= from) return;
+        string ffmpeg = ActorVideo.executable("ffmpeg"), path = ProjectSettings.GlobalizePath(project.footage);
+        using var operation = new CancellationTokenSource();
+        _work = operation;
+        _forward.Disabled = _backward.Disabled = true;
+        _stop.Disabled = false;
+        _playing = false;
+        _play.Text = "Play";
+        _status.Text = $"Tracking {kind} landmarks locally…";
+        try
+        {
+            var source = await FootageTrackingDecode.ReadRgb(ffmpeg, path, width, height, from, to, operation.Token);
+            if (document != project || _work != operation) return;
+            source.RemoveAll(frame => !FootageShotCuts.SameShot(shotCuts, cursor, frame.Seconds));
+            if (source.Count == 0)
+            {
+                _status.Text = "No decoded frames are available in this shot.";
+                return;
+            }
+            // Face inference always consumes a crop per frame. A manually
+            // chosen region stays fixed when no object track was selected.
+            var regions = selected == null
+                ? (face ? Enumerable.Repeat<Rect2?>(region, source.Count).ToArray() : null)
+                : LandmarkRegions(project, selected, region, source);
+            var headSamples = new List<FootageFaceLandmarks.HeadPose>();
+            var results = await Task.Run(() => face
+                ? FootageFaceLandmarks.Analyze(model, source, width, height, regions!, operation.Token, headModel, headSamples)
+                : FootageBodyLandmarks.Analyze(model, source, width, height, region, confidence, operation.Token, regions), operation.Token);
+            if (document != project || _work != operation) return;
+            if (results.All(track => track.All(sample => sample.Lost)))
+            {
+                _status.Text = "No reliable landmarks found in this range.";
+                return;
+            }
+            var before = project.Snapshot();
+            string label = face ? "Face" : "Body";
+            int suffix = 1;
+            var existing = LandmarkGroups(project, kind).ToArray();
+            while (existing.Any(item => item.Title == $"{label} {suffix}")) suffix++;
+            string title = group.Length == 0 ? $"{label} {suffix}" : existing.First(item => item.Id == group).Title;
+            group = group.Length == 0 ? ActorData.new_id() : group;
+            double start = source[0].Seconds, end = source[^1].Seconds;
+            for (int index = 0; index < results.Length; index++)
+            {
+                bool exists = previous.TryGetValue(index, out var track);
+                track ??= new Settings
+                {
+                    ["id"] = ActorData.new_id(), ["title"] = title + " · " + names[index],
+                    ["exclude_camera"] = true, [groupField] = group, [titleField] = title, [jointField] = index
+                };
+                var samples = ReadSamples(track);
+                samples.RemoveAll(sample => !sample.Manual && sample.Time >= start - 1e-5 && sample.Time <= end + 1e-5);
+                var corrected = samples.Where(sample => sample.Manual).ToArray();
+                samples.AddRange(results[index].Where(sample => corrected.All(item => Math.Abs(item.Time - sample.Time) >= 1e-5)));
+                Store(track, samples);
+                if (face && index == 4) MergeHeadPose(track, start, end, headSamples);
+                if (!exists) project.tracks.Add(track);
+                if (index == (face ? 4 : 0)) project.selected_track = track["id"].AsString();
+            }
+            project.cursor = Math.Clamp(start, 0, Duration());
+            _status.Text = $"Tracked {names.Length} landmarks over {source.Count} source frames.";
+            if (limitedByCut) _status.Text += " Stopped at shot cut.";
+            Commit(before, true);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
+        finally
+        {
+            if (_work == operation && IsInsideTree()) { _work = null; SchedulePreview(); Refresh(); }
+        }
+    }
+
+    private static void MergeHeadPose(Settings track, double start, double end, List<FootageFaceLandmarks.HeadPose> source)
+    {
+        if (source.Count == 0 && !track.ContainsKey("head_pose")) return;
+        var samples = new Godot.Collections.Array<Settings>();
+        if (track.TryGetValue("head_pose", out var existing))
+        {
+            var rows = existing.AsGodotArray<Settings>();
+            foreach (var row in rows)
+            {
+                double time = row["time"].AsDouble();
+                if (time < start - 1e-5 || time > end + 1e-5) samples.Add(row);
+            }
+        }
+        foreach (var sample in source)
+            samples.Add(new Settings { ["time"] = sample.Time,
+                ["angles"] = sample.Degrees is { } vector ? Variant.From(vector) : default });
+        var ordered = new Godot.Collections.Array<Settings>(samples.OrderBy(row => row["time"].AsDouble()));
+        track["head_pose"] = ordered;
+    }
+
+    private Rect2?[] LandmarkRegions(MotionTrackingDocument project, MotionObjectTrack track, Rect2 region,
+        List<FootageTrackingDecode.TimedPixels> frames)
+    {
+        double tolerance = 1.1 / FrameRate();
+        var bounds = new Rect2(Vector2.Zero, Vector2.One);
+        var result = new Rect2?[frames.Count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            double time = frames[i].Seconds;
+            if (FootageShotCuts.SameShot(project.shot_cuts, track.reference_time, time) &&
+                (track.samples.Count == 0 || Math.Abs(track.reference_time - time) < tolerance * .5))
+            {
+                result[i] = region;
+                continue;
+            }
+            if (ObjectProjectionAt(project, time, tolerance, track.id) is not { } projection) continue;
+            var corners = ObjectCorners(region, projection);
+            if (corners.Length != 4) continue;
+            var box = new Rect2(corners[0], Vector2.Zero);
+            foreach (var point in corners) box = box.Expand(point);
+            // Keep the original tracked extent so the model sees a stable
+            // crop scale as the subject crosses the frame edge. The model
+            // preprocessors pad the off-screen portion themselves.
+            if (box.Position.IsFinite() && box.Size.IsFinite() && box.HasArea() && box.Intersection(bounds).HasArea())
+                result[i] = box;
+        }
+        return result;
+    }
+
+    private void ShowFaceMeasurements(Vector2?[] points, string group, double tolerance)
+    {
+        Vector2? Eye(int first, int second) => points[first] is { } a && points[second] is { } b ? (a + b) / 2 :
+            points[first] ?? points[second];
+        var left = Eye(0, 1);
+        var right = Eye(2, 3);
+        bool hasEyes = left.HasValue && right.HasValue;
+        Vector2 leftEyePoint = left.GetValueOrDefault(), rightEyePoint = right.GetValueOrDefault();
+        var dimensions = (Vector2)DecodeDimensions();
+        var eyeLine = (rightEyePoint - leftEyePoint) * dimensions;
+        float roll = Mathf.Wrap(Mathf.RadToDeg(eyeLine.Angle()), -90, 90);
+        bool partialEyes = hasEyes && (!points[0].HasValue || !points[1].HasValue || !points[2].HasValue || !points[3].HasValue);
+        _quality.Text = hasEyes ? $"Head roll {roll:F1}°" + (partialEyes ? " · Partial eye landmarks" : "") : "Face landmarks";
+        using var poseTrack = FindHeadPoseTrack(document, group);
+        if (poseTrack != null)
+        {
+            var samples = poseTrack["head_pose"].AsGodotArray<Settings>();
+            var pose = samples.MinBy(row => Math.Abs(row["time"].AsDouble() - document.cursor));
+            if (pose != null && Math.Abs(pose["time"].AsDouble() - document.cursor) <= tolerance &&
+                pose["angles"].VariantType == Variant.Type.Vector3)
+            {
+                var degrees = pose["angles"].AsVector3();
+                _quality.Text = $"Relative head pose · Yaw {degrees.X:F1}° · Pitch {degrees.Y:F1}° · Roll {degrees.Z:F1}°" +
+                    (partialEyes ? " · Partial eye landmarks" : "");
+            }
+        }
+        if (points[8] is { } mouthLeft && points[9] is { } mouthRight && points[10] is { } top && points[11] is { } bottom)
+        {
+            float width = ((mouthRight - mouthLeft) * dimensions).Length();
+            if (width > 1) _quality.Text += $"  ·  Lip opening {((top - bottom) * dimensions).Length() / width:P0}";
+        }
+        float eyeDistance = eyeLine.Length();
+        if (hasEyes && eyeDistance > 1)
+        {
+            Vector2 up = new Vector2(eyeLine.Y, -eyeLine.X).Normalized();
+            if (up.Y > 0) up = -up;
+            Vector2 leftEye = leftEyePoint * dimensions, rightEye = rightEyePoint * dimensions;
+            float? Height(int first, Vector2 eye)
+            {
+                if (points[first] is not { } a || points[first + 1] is not { } b || points[first + 2] is not { } c) return null;
+                float value = (((a + b + c) / 3) * dimensions - eye).Dot(up) / eyeDistance;
+                return float.IsFinite(value) ? value : null;
+            }
+            var leftHeight = Height(12, leftEye);
+            var rightHeight = Height(15, rightEye);
+            if (leftHeight.HasValue) _quality.Text += $"  ·  Left brow {leftHeight.Value:F2} eye widths";
+            if (rightHeight.HasValue) _quality.Text += $"  ·  Right brow {rightHeight.Value:F2} eye widths";
+        }
+    }
+}

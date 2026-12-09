@@ -9,6 +9,11 @@ public partial class KiwiTransformationComponent : Resource
     [Export] public string title { get; set; } = "Component";
     [Export] public bool visible { get; set; } = true;
     [Export] public bool locked { get; set; } = false;
+    // Standalone copies can retain the visible interval and removed regions
+    // of transfers whose other components were not copied.
+    [Export] public double visible_from { get; set; }
+    [Export] public double visible_until { get; set; } = -1;
+    [Export] public Godot.Collections.Array<Settings> local_masks { get; set; } = new();
     [Export] public Vector2 base_size { get; set; } = new Vector2(1280,720);
     [Export] public string default_state_id { get; set; } = "";
     [Export] public Godot.Collections.Array<KiwiTransformationState> states { get; set; } = new();

@@ -18,11 +18,12 @@ void main() {
  uint i=gl_GlobalInvocationID.x; uint stage=pc.stage;
  if(stage==0u) { if(i<4096u) heads[i]=-1; return; }
  if(i>=pc.count) return;
- if(stage==1u) { old[i]=p[i]; v[i].xyz=limited(v[i].xyz+vec3(c[0],c[1],c[2])*c[3],c[11]); p[i].xyz+=v[i].xyz*c[3]; return; }
+ if(stage==1u) { old[i]=p[i]; if(p[i].w<=0.0) return; float particle_dt=c[3]*p[i].w; v[i].xyz=limited(v[i].xyz+vec3(c[0],c[1],c[2])*particle_dt,c[11]); p[i].xyz+=v[i].xyz*particle_dt; return; }
+ if(p[i].w<=0.0) return;
  ivec3 cell=ivec3(floor(p[i].xyz/c[4]));
  if(stage==2u) { links[i]=atomicExchange(heads[cell_hash(cell)],int(i)); return; }
  if(stage==5u) { p[i].xyz+=delta[i].xyz; return; }
- if(stage==6u) { v[i].xyz=(p[i].xyz-old[i].xyz)/c[3]; return; }
+ if(stage==6u) { v[i].xyz=(p[i].xyz-old[i].xyz)/(c[3]*p[i].w); return; }
  if(stage==8u) { v[i]=delta[i]; return; }
  float density=c[5]*kernel(0.0); float denominator=c[6]/(c[10]*c[10]); vec3 sum_g=vec3(0); vec3 correction=vec3(0); vec3 weighted=vec3(0); float weight=0.0; vec3 attraction=vec3(0);
  int found=0; int neighbors[128];
@@ -48,10 +49,10 @@ void main() {
  for(int k=0;k<found;k++) {
   int j=neighbors[k]; vec3 d=p[i].xyz-p[j].xyz; float d2=dot(d,d); float w=c[5]*kernel(d2);
   if(stage==3u) { density+=w; vec3 g=c[5]*gradient(d); sum_g+=g; denominator+=dot(g,g); }
-  if(stage==4u) { float artificial=-0.00005*pow(kernel(d2)/kernel(c[4]*c[4]*0.09),4.0)*c[10]*c[10]; correction+=(ld[i].x+ld[j].x+artificial)*c[5]*gradient(d); }
+  if(stage==4u) { float artificial=-0.00005*pow(kernel(d2)/kernel(c[4]*c[4]*0.09),4.0)*c[10]*c[10]; correction+=(ld[i].x+ld[j].x+artificial)*c[5]*gradient(d)*min(p[i].w,p[j].w); }
   if(stage==7u) { weighted+=(v[j].xyz-v[i].xyz)*w; weight+=w; if(d2>c[10]*c[10]) attraction-=d*w*c[8]; attraction-=d*w*c[9]*0.2; }
  }
  if(stage==3u) { denominator+=dot(sum_g,sum_g); ld[i]=vec4(-max(density-1.0,0.0)/max(0.000001,denominator),density,0,0); }
  if(stage==4u) delta[i]=vec4(limited(correction,c[10]*0.25),0);
- if(stage==7u) delta[i]=vec4(v[i].xyz+weighted/max(1.0,weight)*(1.0-exp(-c[7]*c[3]))+attraction*c[3],0);
+ if(stage==7u) { float particle_dt=c[3]*p[i].w; delta[i]=vec4(v[i].xyz+weighted/max(1.0,weight)*(1.0-exp(-c[7]*particle_dt))+attraction*particle_dt,0); }
 }

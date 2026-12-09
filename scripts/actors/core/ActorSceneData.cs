@@ -7,6 +7,7 @@ public partial class ActorSceneData : Resource
 {
     [Export] public Godot.Collections.Array<ActorData> actors { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorClip> clips { get; set; } = new();
+    [Export] public Godot.Collections.Array<SceneTimelineMarker> markers { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorSection> sections { get; set; } = new();
     [Export] public Godot.Collections.Array<string> selected_ids { get; set; } = new();
     [Export] public string selected_id { get; set; } = "";
@@ -30,4 +31,6 @@ public partial class ActorSceneData : Resource
     [Export] public double editor_camera_speed { get; set; } = 5.0;
     [Export] public double video_duration { get; set; } = 10.0;
     [Export] public bool video_duration_custom { get; set; } = false;
+    [Export] public string[] linked_compositions { get; set; } = System.Array.Empty<string>();
+    [Export] public Settings composition_overrides { get; set; } = new();
 }

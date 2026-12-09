@@ -20,7 +20,15 @@ public partial class ShaderWorkspaceOperations
     }
     public void rebind_preview_materials(Control owner)
     {
-        var shader=Item<Shader>(owner,"preview_shader");foreach(string name in Materials)owner.Set(name,new ShaderMaterial {Shader=shader});foreach(var pair in owner.Get("parameter_values").AsGodotDictionary()){var value=preview_parameter_value(pair.Value);var name=new StringName(pair.Key.ToString());foreach(string field in Materials)Item<ShaderMaterial>(owner,field).SetShaderParameter(name,value);}
+        var shader = owner.Get("shader_kind").AsString() == "fog" && !SupportsFogPreview
+            ? null : Item<Shader>(owner, "preview_shader");
+        foreach (string field in Materials) owner.Set(field, new ShaderMaterial { Shader = shader });
+        foreach (var pair in owner.Get("parameter_values").AsGodotDictionary())
+        {
+            var value = preview_parameter_value(pair.Value);
+            using var name = new StringName(pair.Key.ToString());
+            foreach (string field in Materials) Item<ShaderMaterial>(owner, field).SetShaderParameter(name, value);
+        }
     }
     private static bool Equal(Variant first,Variant last)
     {
@@ -29,6 +37,11 @@ public partial class ShaderWorkspaceOperations
     public void set_preview_parameter(Control owner,StringName name,Variant value,string mode,Variant original)
     {
         owner.Get("parameter_values").AsGodotDictionary()[name]=value;var rendered=preview_parameter_value(value);foreach(string field in Materials)Item<ShaderMaterial>(owner,field).SetShaderParameter(name,rendered);var reset=Item<VBoxContainer>(owner,"parameters_list").FindChild(name+"_reset",true,false) as Button;if(reset!=null)reset.Visible=!Equal(value,shader_uniform_default(owner,name,(int)value.VariantType));if(owner.Get("parameters_linked").AsBool()&&Binding(owner,"writer"))owner.Call("_write_linked_parameter",name,CopyValue(value),mode,original);
+    }
+    public void cancel_parameter_gesture(Control owner,StringName name,Settings original)
+    {
+        if(!original.TryGetValue(name,out var value))return;
+        set_preview_parameter(owner,name,CopyValue(value),"cancel",original);
     }
     public void vector_parameter_changed(Control owner,double next,StringName name,int component,int valueType,string mode,Variant original)
     {

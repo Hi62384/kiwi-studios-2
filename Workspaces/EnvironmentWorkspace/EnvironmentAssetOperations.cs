@@ -55,7 +55,7 @@ public partial class EnvironmentAssetOperations : RefCounted
             else mesh=item.Call("render_mesh").As<Mesh>();
             if(mesh==null) continue;
             for(int surface=0;surface<mesh.GetSurfaceCount();surface++) if(mesh.SurfaceGetMaterial(surface) is ShaderMaterial authored)
-                mesh.SurfaceSetMaterial(surface,GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("timeline_material",authored,false).As<Material>());
+                mesh.SurfaceSetMaterial(surface,GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("timeline_material",authored,false).As<Material>());
             if(mesh.GetSurfaceCount()>0) parts.Add(new Settings {["mesh"]=mesh,["transform"]=source.Call("world_transform",item),["name"]=item.Get("title")});
         }
         return parts;

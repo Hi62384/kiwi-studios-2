@@ -6,7 +6,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class ImageRendererOperations:RefCounted
 {
     private readonly ImageDocumentOperations _documents=new();private readonly ImageLayerOperations _layers=new();private readonly ImageMaterialResourceOperations _resources=new();private readonly ImageTextureMaterialRendererOperations _materials=new();private readonly ImageValueOperations _values=new();
-    private const int Pad=48;
+    internal const int Pad=48;
     private static Variant Get(Settings data,string key,Variant fallback=default)=>data.TryGetValue(key,out var value)?value:fallback;
     private static Settings Views(Node owner)=>owner.Get("views").AsGodotDictionary();
     private static Resource Document(Node owner)=>owner.Get("document").As<Resource>();

@@ -22,7 +22,7 @@ driver/enable_input=true
 [autoload]
 
 MigrationBootstrap="*res://scripts/migration/MigrationBootstrap.cs"
-SuperClipboard="*res://scripts/clipboard/super_clipboard_service.gd"
+SuperClipboard="*res://scripts/clipboard/KiwiSuperClipboardService.cs"
 
 [display]
 

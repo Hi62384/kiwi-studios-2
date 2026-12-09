@@ -9,8 +9,62 @@ public partial class ModuleLinkOperations
     private static Resource Document(RefCounted session)=>session.Get("document").As<Resource>();
     private static string[] Roots(Resource document)=>Components(document).Where(c=>Get(Values(c),"module_linked",false).AsBool()).Select(c=>Text(c,"id")).ToArray();
     public string refresh(RefCounted session,string id,bool reset)
+        => UpdateSource(session, id, reset, null, "", "");
+
+    internal string Relink(RefCounted session, string id, string expected, string replacement, string host)
+        => UpdateSource(session, id, false, replacement, expected, host);
+
+    private string UpdateSource(RefCounted session, string id, bool reset, string? replacement, string expected, string host)
     {
-        if(session.Get("_gesture").AsGodotDictionary().Count>0)return "Finish the current edit before updating linked sources.";var document=Document(session);var group=_documents.component(document,id);if(group==null)return "Select a linked model instance.";var loaded=load(Get(Values(group),"architecture_module_source", "").AsString(),Array.Empty<string>(),new Settings());var source=loaded["document"].As<Resource>();if(source==null)return loaded["error"].AsString();var candidate=document.Call("snapshot").As<Resource>();string error=replace(candidate,id,source,reset);if(error.Length>0)return error;var errors=candidate.Call("validate").AsStringArray();if(errors.Length>0)return "The source update is incompatible with local rig or hierarchy edits: "+errors[0];session.Call("begin");session.Set("document",candidate);session.Call("commit",reset?"Reset linked source overrides":"Update linked model instance");return "";
+        using var gesture = session.Get("_gesture").AsGodotDictionary();
+        if (gesture.Count > 0) return "Finish the current edit before updating linked sources.";
+        var document = Document(session);
+        var group = _documents.component(document, id);
+        if (group == null) return "Select a linked model instance.";
+        using var values = Values(group);
+        string current = Get(values, "architecture_module_source", "").AsString();
+        bool relink = replacement != null;
+        if (relink && (current != expected || !Get(values, "module_linked", false).AsBool()))
+            return "The original model link changed while the picker was open.";
+        var ancestors = host.Length == 0 ? Array.Empty<string>() : new[] { Files()._path(host) };
+        using var cache = new Settings();
+        using var loaded = load(replacement ?? current, ancestors, cache);
+        var source = loaded["document"].As<Resource>();
+        if (source == null) return loaded["error"].AsString();
+        if (relink)
+        {
+            var available = Components(source).Select(item => Text(item, "id")).ToHashSet(StringComparer.Ordinal);
+            foreach (var part in Components(document))
+            {
+                using var bindings = Bindings(part);
+                if (!bindings.TryGetValue(id, out var baseline)) continue;
+                using var details = baseline.AsGodotDictionary();
+                if (!available.Contains(Get(details, "source", "").AsString()))
+                    return "Choose a copy of the original model. The replacement is missing components used by this instance.";
+            }
+        }
+
+        var candidate = document.Call("snapshot").As<Resource>();
+        string error = replace(candidate, id, source, reset);
+        if (error.Length == 0 && relink && _documents.component(candidate, id) is { } candidateGroup)
+        {
+            using var candidateValues = Values(candidateGroup);
+            candidateValues["architecture_module_source"] = replacement!;
+        }
+        if (error.Length == 0)
+        {
+            var errors = candidate.Call("validate").AsStringArray();
+            if (errors.Length > 0) error = "The source update is incompatible with local rig or hierarchy edits: " + errors[0];
+        }
+        if (error.Length > 0)
+        {
+            candidate.Dispose();
+            return error;
+        }
+        session.Call("begin");
+        session.Set("document", candidate);
+        session.Call("commit", relink ? "Relink model instance" : reset ? "Reset linked source overrides" : "Update linked model instance");
+        return "";
     }
     public Settings resolve(Resource document)
     {

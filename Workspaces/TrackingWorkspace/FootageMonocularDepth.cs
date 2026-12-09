@@ -1,0 +1,73 @@
+using Godot;
+using System;
+using System.IO;
+using System.Threading;
+
+internal static class FootageMonocularDepth
+{
+    private static readonly float[] Mean = { .485f, .456f, .406f };
+    private static readonly float[] Deviation = { .229f, .224f, .225f };
+
+    internal static float[] Estimate(byte[] frame, Vector2I size, string model, CancellationToken cancellation)
+    {
+        using var session = new LocalOnnxSession(model);
+        var input = session.Input.Dimensions;
+        if (session.Input.Type != LocalOnnxSession.Float32 || input.Length != 4 ||
+            (input[0] > 0 && input[0] != 1) || (input[1] > 0 && input[1] != 3))
+            throw new InvalidDataException("Choose a relative Depth Anything ONNX model with a float RGB image input.");
+        if (input[2] > 1024 || input[3] > 1024)
+            throw new InvalidDataException("The model input needs at most 1024 pixels per side.");
+        int DynamicSide(int side) => Math.Max(14, (int)Math.Round(518.0 * side / Math.Max(size.X, size.Y) / 14) * 14);
+        int width = input[3] > 0 ? (int)input[3] : DynamicSide(size.X);
+        int height = input[2] > 0 ? (int)input[2] : DynamicSide(size.Y);
+        using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgba8, frame);
+        image.Resize(width, height, Image.Interpolation.Cubic);
+        byte[] rgba = image.GetData();
+        int count = width * height;
+        var pixels = new float[count * 3];
+        for (int channel = 0; channel < 3; channel++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int i = 0; i < count; i++)
+                pixels[channel * count + i] = (rgba[4 * i + channel] / 255f - Mean[channel]) / Deviation[channel];
+        }
+        var (depth, dimensions) = session.Predict(pixels, new long[] { 1, 3, height, width }, cancellation);
+        if (dimensions.Length < 2 || dimensions.Length > 4 || (dimensions.Length > 2 && dimensions[0] != 1) ||
+            (dimensions.Length == 4 && dimensions[1] != 1))
+            throw new InvalidDataException("The model must return one relative depth value per pixel.");
+        return Normalize(depth, new Vector2I((int)dimensions[^1], (int)dimensions[^2]), size, cancellation);
+    }
+
+    internal static float[] Normalize(float[] inverseDepth, Vector2I source, Vector2I size, CancellationToken cancellation)
+    {
+        var sorted = Array.FindAll(inverseDepth, float.IsFinite);
+        if (sorted.Length == 0) throw new InvalidDataException("The model returned no valid depth.");
+        Array.Sort(sorted);
+        float low = sorted[(int)((sorted.Length - 1) * .02)], high = sorted[(int)((sorted.Length - 1) * .98)];
+        double span = (double)high - low;
+        var normalized = new float[inverseDepth.Length];
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            double value = float.IsFinite(inverseDepth[i]) ? inverseDepth[i] : low;
+            normalized[i] = span > 1e-7 ? (float)Math.Clamp((value - low) / span, 0, 1) : .5f;
+        }
+        cancellation.ThrowIfCancellationRequested();
+        if (size == source) return normalized;
+        using var image = Image.CreateFromData(source.X, source.Y, false, Image.Format.Rf, ToBytes(normalized));
+        image.Resize(size.X, size.Y, Image.Interpolation.Bilinear);
+        var bytes = image.GetData();
+        var resized = new float[size.X * size.Y];
+        Buffer.BlockCopy(bytes, 0, resized, 0, bytes.Length);
+        return resized;
+    }
+
+    internal static byte[] ToBytes(float[] values)
+    {
+        var bytes = new byte[values.Length * sizeof(float)];
+        Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    internal static float[] ToApproximateDepth(float[] inverse, float near, float far) =>
+        Array.ConvertAll(inverse, value => 1 / Mathf.Lerp(1 / far, 1 / near, Mathf.Clamp(value, 0, 1)));
+}

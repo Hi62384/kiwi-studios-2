@@ -128,3 +128,101 @@ Important constraints:
   document have been corrected. Intermediate failed reports remain on disk.
 - Preserve unrelated pre-existing tasks.txt trailing-blank removal and all other
   user changes. No commit/branch/ZIP/subagent/application export requested.
+
+Native playback follow-up
+Freezing and retiming a baked groom now rebase the sample into its sampled
+root frame and draw the shape on the current root. The animated-source
+fixture restores an earlier shape after the root moves. The portrait camera
+preview fits shallow viewports and caps the longer texture dimension at 640.
+Native checks in queued_growth_structure and queued_growth_camera_compat
+passed for camera rendering, grooming, guide baking and scene frame capture.
+
+Feather controls
+
+Feather geometry now has a shaft width, shaft taper and signed vane
+cupping. The shaft is a three-dimensional mesh and the vanes retain
+their UVs and root attachment. Feather Appearance also has barb count,
+sweep and edge separation. The shader filters fine marks at a distance.
+Both renderers checked width, taper, normals and changes in captured
+pixels. See the `queued_feather_details_*` reports.
+
+Guide editing and baking
+
+**Mirror guide** reflects the selected guide about the active local
+symmetry axis, finds an unlocked root on the other side, and assigns
+only roots on that side. The native fixture tested a rotated guide,
+protected roots and one-step undo and redo.
+
+**Guide self-collision** is optional. It separates sampled points on
+different simulated guides, leaves points on the same guide to its
+stretch and bend constraints, and preserves the animated root pins.
+The native tests verified deterministic replay and a frame-exact bake.
+Feather cross-section and shading changes preserve the guide bake.
+
+**Groom mask** restricts brush edits to the selected strand's source face,
+its clump, the selected guide group, or a saved local assignment. The mask
+holds its membership through the current stroke, including mirrored dabs.
+An empty mask makes no changes. The Smooth brush computes its average
+from eligible, unlocked strands inside the mask. The `queued_groom_masks`
+reports passed in Forward+ and Compatibility. The brush fixture verifies
+the saved-region and face masks and confirms an empty clump is safe.
+
+**Local symmetry plane** offsets the selected X, Y, or Z mirror plane in
+the source mesh's coordinates. Mirrored brush dabs split coverage at the
+plane so a root receives one edit, and **Mirror guide** assigns roots
+on the opposite side of the same plane. The offset is stored in brush
+presets. The `queued_mask_and_mirror` fixtures check an offset guide,
+protected roots, undo, redo, and a brush dab directly on the plane.
+
+Guide control-point editing
+---------------------------
+The guide inspector can select, insert, remove, smooth, and redistribute
+control points. Smoothing reads the original curve and keeps both endpoints.
+Point selection is highlighted in the viewport. A locked guide disables
+shape edits. Duplicate guide finds a nearby unlocked, unused root and
+assigns strands using the existing guide action. Removing a guide clears
+its direct strand references and preserves other available assignments.
+Reset region now clears eligible brush fields through a reversible groom
+layer. Choose all brush edits or a property group. Cleared fields fall
+back to the local growth style. Saved masks, protection, and symmetry
+continue to limit the brush. Applying the groom layers keeps their
+evaluated result. Reset groom also clears individual strand edits.
+These additions await build and runtime verification.
+Groom smoothing visibility (source only)
+---------------------------------------
+Smooth-brush averages now use the same brush-distance, mask, facing and
+occlusion checks as the strands being edited. Membership is cached for the
+duration of a dab to avoid repeating visibility rays. This has not been
+runtime-verified and does not complete the grooming specification.
+Smoothing averages also use brush falloff as a weight and preserve the prior
+direction if opposing directions cancel. This addition is source-only.
+Strokes stop bridging when the pointer leaves the model, and Ctrl inversion
+now also applies to the parting brush and target-length cutting. These changes
+are source-only.
+Stroke interpolation measures distance with the same transform-aware metric
+as the brush footprint, so non-uniformly scaled models use consistent dab
+spacing. The 24-dab per-event cap still bounds very fast strokes. Source-only.
+Simulated skinned growth now falls back to the source vertex when skin weights
+are missing, invalid or produce a non-finite result, instead of indexing past
+the weight array or propagating invalid coordinates. Source-only.
+Automatic simulation-guide assignment now favors roots with similarly facing
+surface normals and avoids opposite sides of thin geometry when suitable
+guides exist. Sparse guides fall back to nearest distance. Runtime behavior is
+unverified and full surface-aware guide binding remains open.
+
+
+Skinned growth sampling now falls back to source points if the animated rig transform is non-finite or singular, rather than inverting an invalid transform. This source change awaits runtime verification.
+
+Mirroring a groom guide now chooses an unused unlocked root on the opposite side instead of placing a second guide on an already occupied root. This source change awaits runtime verification.
+
+New and mirrored guides no longer automatically assign roots whose surface normals face away from the guide root, reducing influence leaking through thin surfaces. This source change awaits runtime verification.
+
+Source update: when rope or growth-guide segment collision exceeds the per-step probe budget, the sampled links rotate deterministically by timeline step instead of permanently skipping the same links. It remains a bounded temporal approximation and requires runtime verification.
+Source update: growth root frames now handle missing/degenerate source triangles with a finite orthogonal fallback, and motion correction guards invalid frames and non-finite retiming or correction values. Runtime verification remains outstanding.
+Source update: growth attachment skinning falls back to source positions when per-vertex weights are missing or invalid and ignores invalid bone matrices and weights. Runtime verification remains outstanding.
+Source update: grooming no longer increments the growth revision when a brush dab affects no guides, and protection strokes skip guides already in the requested state. Runtime verification remains outstanding.
+Source update: a grooming reset removes pending values for the reset channel, while subsequent brush values in the same pending entry are applied after the reset instead of being ignored. Runtime verification remains outstanding.
+Source update: finishing an empty grooming stroke avoids invalidating the render cache. Missing growth data and a full grooming history now still finish the viewport gesture. Runtime verification remains outstanding.
+Source update: grooming spatial queries fall back to scanning roots for invalid grid sizes or out-of-range coordinates and ignore stale grid indices, avoiding invalid indexing. Runtime verification remains outstanding.
+Source update: GPU groom frames now handle collapsed edges and 180-degree tangent reversals, and guide derivatives account for the shorter sample interval at strand ends rather than applying a fixed length floor. These shader and runtime changes have not been built or tested.
+Source update: CPU and GPU posed-groom cache keys include skin bind names, bone indices and bind poses, so editing an existing Skin resource can invalidate posed results even if the rig has not moved. A zero guide-adjusted tangent also falls back to its prior direction in the GPU shader. Not built or tested.

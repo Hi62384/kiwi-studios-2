@@ -29,7 +29,7 @@ public partial class WorldRecipeOperations : RefCounted
         }
         if(forest.Length>0){next=new WorldForestOperations().create(next,Vector3.Zero,forest,species);var value=next.Get("forests").AsGodotArray()[0].AsGodotDictionary();value["id"]="recipe:forest";value["budget"]=750;value["density"]=forest!="Sparse Woodland"?.5:.3;}
         var library=new WorldPropLibraryOperations();foreach(string kind in name is "Modern City" or "Suburban Town"?new[]{"Park bench","Street lamp"}:new[]{"Rock cluster"}){next=library.add(next,kind);var rules=next.Get("prop_rules").AsGodotArray();var value=rules[^1].AsGodotDictionary();value["id"]="recipe:prop:"+(rules.Count-1);value["budget"]=200;}
-        Resource? water=null;if(name=="Tropical Island"){water=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_hydrology.gd").New().As<Resource>();water.Set("automatic_rivers",false);water.Set("automatic_lakes",false);water.Set("ocean_enabled",true);water.Set("sea_level",0.0);water.Set("water_color",new Color(.08f,.65f,.72f,.92f));}
+        Resource? water=null;if(name=="Tropical Island"){water=new KiwiTerrainHydrology();water.Set("automatic_rivers",false);water.Set("automatic_lakes",false);water.Set("ocean_enabled",true);water.Set("sea_level",0.0);water.Set("water_color",new Color(.08f,.65f,.72f,.92f));}
         return new Settings {["error"]="",["source"]=next,["terrain_settings"]=new Settings {["generation"]=generation,["dimensions"]=next.Get("dimensions"),["amplitude"]=amplitude,["base_height"]=0.0,["frequency"]=1/Math.Max(24,scale*.25),["seed"]=source.Get("seed"),["hydrology"]=water!=null?Variant.From(water):default}};
     }
 }

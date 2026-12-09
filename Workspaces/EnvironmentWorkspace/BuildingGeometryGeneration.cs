@@ -7,7 +7,7 @@ using GArray=Godot.Collections.Array;
 
 public partial class BuildingGeometryOperations
 {
-    public Settings generate(Resource source,Settings cancellation)=>Generate(source,()=>Get(cancellation,"enabled",false).AsBool()&&GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/architecture/building_geometry.gd").Call("_cancel_requested",cancellation).AsBool());
+    public Settings generate(Resource source,Settings cancellation)=>Generate(source,()=>Get(cancellation,"enabled",false).AsBool()&&EngineVariantDispatch.InvokeCallable(Get(cancellation,"callback"),new GArray()).AsBool());
     internal Settings Generate(Resource source,Func<bool> cancelled)
     {
         using var styles=new BuildingStyleOperations();using var layouts=new BuildingLayoutOperations();var errors=_source.validate(source);var warnings=new List<string>();if(errors.Length>0)return new Settings {["document"]=default,["errors"]=errors,["warnings"]=Array.Empty<string>()};

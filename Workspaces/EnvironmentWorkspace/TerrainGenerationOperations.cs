@@ -16,9 +16,10 @@ public partial class TerrainGenerationOperations : RefCounted
         var errors=new List<string>();
         foreach(string field in new[]{"lacunarity","gain","medium_weight","fine_weight","warp_strength","sharpness","direction","island_radius","transition"})
             if(!double.IsFinite(D(owner,field))) {errors.Add("Terrain generator values must be finite.");break;}
-        foreach(var entry in owner.Get("layers").AsGodotArray())
+        using var layers = owner.Get("layers").AsGodotArray();
+        foreach(var entry in layers)
         {
-            var layer=entry.AsGodotDictionary();
+            using var layer=entry.AsGodotDictionary();
             if(Get(layer,"type", "").AsString()=="Foundation")
             {
                 var polygon=Get(layer,"polygon",Array.Empty<Vector2>()).AsVector2Array();var plane=Get(layer,"plane",new Plane(Vector3.Up,0)).AsPlane();double feather=Number(layer,"feather",1);
@@ -36,7 +37,8 @@ public partial class TerrainGenerationOperations : RefCounted
     }
     public void prepare(Resource owner,long seed,double frequency)
     {
-        long key=unchecked((uint)GD.Hash(new GArray {signature(owner),seed,frequency}));var noises=owner.Get("_noise").AsGodotArray();if(owner.Get("_key").AsInt64()==key && noises.Count==3)return;
+        using var inputs = new GArray {signature(owner),seed,frequency};
+        long key=unchecked((uint)GD.Hash(inputs));using var noises=owner.Get("_noise").AsGodotArray();if(owner.Get("_key").AsInt64()==key && noises.Count==3)return;
         owner.Set("_key",key);noises.Clear();int type=owner.Get("noise_type").AsInt32();
         for(int scale=0;scale<3;scale++)
         {
@@ -45,58 +47,132 @@ public partial class TerrainGenerationOperations : RefCounted
         }
         owner.Set("_warp",new FastNoiseLite {Seed=unchecked((int)(seed+971)),Frequency=(float)Math.Max(.000001,frequency*.7)});
     }
-    public double value(Resource owner,Vector2 point,Vector2 dimensions,double amplitude,double baseHeight)
+    public double value(Resource owner, Vector2 point, Vector2 dimensions, double amplitude, double baseHeight) =>
+        PrepareSampler(owner, dimensions, amplitude, baseHeight)(point);
+
+    internal Func<Vector2, double> PrepareSampler(Resource owner, Vector2 dimensions, double amplitude, double baseHeight)
     {
-        var p=point;int type=owner.Get("noise_type").AsInt32(),profile=owner.Get("profile").AsInt32();double warpStrength=D(owner,"warp_strength");
-        if(warpStrength>0 || type==4) {var warp=owner.Get("_warp").As<FastNoiseLite>();p+=new Vector2(warp.GetNoise2Dv(point),warp.GetNoise2Dv(point+new Vector2(74,193)))*(float)Math.Max(warpStrength,type==4?1:0);}
-        var noise=owner.Get("_noise").AsGodotArray();double macro=noise[0].As<FastNoiseLite>().GetNoise2Dv(p),medium=noise[1].As<FastNoiseLite>().GetNoise2Dv(p)*D(owner,"medium_weight"),fine=noise[2].As<FastNoiseLite>().GetNoise2Dv(p)*D(owner,"fine_weight"),result=macro+medium+fine;
-        var rotated=p.Rotated((float)-Mathf.DegToRad(D(owner,"direction")));var unit=point/dimensions*2;
-        if(type==2)result=Math.Pow(Math.Max(0,1-Math.Abs(macro)),Math.Max(.1,D(owner,"sharpness")))-.5+medium+fine;
-        switch(profile)
+        int type = owner.Get("noise_type").AsInt32(), profile = owner.Get("profile").AsInt32();
+        double warpStrength = Math.Max(D(owner, "warp_strength"), type == 4 ? 1 : 0);
+        var warp = warpStrength > 0 ? owner.Get("_warp").As<FastNoiseLite>() : null;
+        using var noises = owner.Get("_noise").AsGodotArray();
+        var macroNoise = noises[0].As<FastNoiseLite>();
+        var mediumNoise = noises[1].As<FastNoiseLite>();
+        var fineNoise = noises[2].As<FastNoiseLite>();
+        double mediumWeight = D(owner, "medium_weight"), fineWeight = D(owner, "fine_weight");
+        double sharpness = Math.Max(.1, D(owner, "sharpness")), radius = D(owner, "island_radius");
+        double transition = D(owner, "transition");
+        float rotation = (float)-Mathf.DegToRad(D(owner, "direction"));
+        var landforms = new List<(TerrainLandform Shape, TerrainMask Mask, string Blend)>();
+        using var layers = owner.Get("layers").AsGodotArray();
+        foreach (var value in layers)
         {
-            case 0:result=0;break;
-            case 2:result=Math.Pow(Math.Max(0,1-Math.Abs(macro)),Math.Max(.1,D(owner,"sharpness")))-.4+medium+fine;break;
-            case 3:double radius=D(owner,"island_radius");result=(result+.7)*(1-Smooth(Math.Max(.01,radius-D(owner,"transition")),Math.Max(.02,radius),unit.Length()))-.4;break;
-            case 4:result=Math.Pow(Math.Clamp(result+.6,0,1),1.8)*1.8-.5;break;
-            case 5:result=Math.Pow((Math.Sin(rotated.X*.7+macro*3)+1)*.5,2.5)*.7+medium*.3+fine*.2;break;
-            case 6:result=.5+medium-1.2*Math.Exp(-Math.Pow((rotated.X-Math.Sin(rotated.Y*.12)*dimensions.X*.12)/Math.Max(.1,dimensions.X*.07),2));break;
-            case 7:result=Mathf.Lerp(result,Math.Floor(result/.25+.5)*.25,.85);break;
-            case 8:result=unit.X*.7+medium+fine;break;
+            using var layer = value.AsGodotDictionary();
+            if (!Get(layer, "enabled", true).AsBool() || Get(layer, "type", "").AsString() == "Foundation") continue;
+            using var filter = layer.TryGetValue("mask", out var maskValue) && maskValue.VariantType == Variant.Type.Dictionary
+                ? maskValue.AsGodotDictionary() : null;
+            landforms.Add((TerrainLandform.Read(layer), TerrainMask.Read(filter), Get(layer, "blend", "add").AsString()));
         }
-        double elevation=baseHeight+result*amplitude;
-        foreach(var entry in owner.Get("layers").AsGodotArray())
+        if (profile == 0 || amplitude == 0)
+            return landforms.Count == 0 ? _ => baseHeight : point => ApplyLandforms(point, baseHeight);
+        return Sample;
+
+        double Sample(Vector2 point)
         {
-            var layer=entry.AsGodotDictionary();if(!Get(layer,"enabled",true).AsBool()||Get(layer,"type", "").AsString()=="Foundation")continue;
-            double contribution=landform(point,layer),weight=mask(point,Get(layer,"mask",new Settings()).AsGodotDictionary());
-            elevation=Get(layer,"blend","add").AsString() switch {"maximum"=>Mathf.Lerp(elevation,Math.Max(elevation,baseHeight+contribution),weight),"minimum"=>Mathf.Lerp(elevation,Math.Min(elevation,baseHeight+contribution),weight),"replace"=>Mathf.Lerp(elevation,baseHeight+contribution,weight),_=>elevation+contribution*weight};
+            var p = point;
+            if (warp != null)
+                p += new Vector2(warp.GetNoise2Dv(point), warp.GetNoise2Dv(point + new Vector2(74, 193))) * (float)warpStrength;
+            double macro = macroNoise.GetNoise2Dv(p);
+            double medium = mediumWeight == 0 ? 0 : mediumNoise.GetNoise2Dv(p) * mediumWeight;
+            double fine = fineWeight == 0 ? 0 : fineNoise.GetNoise2Dv(p) * fineWeight;
+            double result = macro + medium + fine;
+            var rotated = p.Rotated(rotation);
+            var unit = point / dimensions * 2;
+            if (type == 2) result = Math.Pow(Math.Max(0, 1 - Math.Abs(macro)), sharpness) - .5 + medium + fine;
+            switch (profile)
+            {
+                case 2: result = Math.Pow(Math.Max(0, 1 - Math.Abs(macro)), sharpness) - .4 + medium + fine; break;
+                case 3: result = (result + .7) * (1 - Smooth(Math.Max(.01, radius - transition), Math.Max(.02, radius), unit.Length())) - .4; break;
+                case 4: result = Math.Pow(Math.Clamp(result + .6, 0, 1), 1.8) * 1.8 - .5; break;
+                case 5: result = Math.Pow((Math.Sin(rotated.X * .7 + macro * 3) + 1) * .5, 2.5) * .7 + medium * .3 + fine * .2; break;
+                case 6: result = .5 + medium - 1.2 * Math.Exp(Math.Pow((rotated.X - Math.Sin(rotated.Y * .12) * dimensions.X * .12) / Math.Max(.1, dimensions.X * .07), 2) * -1); break;
+                case 7: result = Mathf.Lerp(result, Math.Floor(result / .25 + .5) * .25, .85); break;
+                case 8: result = unit.X * .7 + medium + fine; break;
+            }
+            return ApplyLandforms(point, baseHeight + result * amplitude);
         }
-        return elevation;
+
+        double ApplyLandforms(Vector2 point, double elevation)
+        {
+            foreach (var (shape, filter, blend) in landforms)
+            {
+                double contribution = shape.Sample(point);
+                double weight = filter.Sample(point);
+                elevation = blend switch
+                {
+                    "maximum" => Mathf.Lerp(elevation, Math.Max(elevation, baseHeight + contribution), weight),
+                    "minimum" => Mathf.Lerp(elevation, Math.Min(elevation, baseHeight + contribution), weight),
+                    "replace" => Mathf.Lerp(elevation, baseHeight + contribution, weight),
+                    _ => elevation + contribution * weight
+                };
+            }
+            return elevation;
+        }
     }
-    public double mask(Vector2 point,Settings settings)
-    {if(settings.Count==0)return 1;double radius=Math.Max(.001,Number(settings,"radius",1)),distance=point.DistanceTo(Get(settings,"center",Vector2.Zero).AsVector2())/radius,weight=1-Smooth(Math.Clamp(1-Number(settings,"falloff",.25),0,.999),1,distance);return Get(settings,"invert",false).AsBool()?1-weight:weight;}
-    public double landform(Vector2 point,Settings settings)
+
+    public double mask(Vector2 point, Settings settings) => TerrainMask.Read(settings).Sample(point);
+
+    private readonly record struct TerrainMask(bool Enabled, Vector2 Center, double Radius, double Inner, bool Invert)
     {
-        var p=(point-Get(settings,"center",Vector2.Zero).AsVector2()).Rotated((float)-Mathf.DegToRad(Number(settings,"direction",0)));
-        double width=Math.Max(.01,Number(settings,"width",5)),length=Math.Max(.01,Number(settings,"length",20)),height=Number(settings,"height",5),sharp=Math.Max(.1,Number(settings,"sharpness",2));
-        double radial=new Vector2((float)(p.X/width),(float)(p.Y/length)).Length(),axial=p.X/width,winding=Math.Sin(p.Y/Math.Max(1,length)*Math.Tau)*width*.35;
-        switch(Get(settings,"type","Hill").AsString())
+        internal static TerrainMask Read(Settings? settings) => settings == null || settings.Count == 0
+            ? default : new(true, Get(settings, "center", Vector2.Zero).AsVector2(), Math.Max(.001, Number(settings, "radius", 1)),
+                Math.Clamp(1 - Number(settings, "falloff", .25), 0, .999), Get(settings, "invert", false).AsBool());
+
+        internal double Sample(Vector2 point)
         {
-            case "Mountain range":double ridge=Math.Pow(Math.Max(0,1-Math.Abs((p.X-winding)/width)),sharp),fork=Math.Pow(Math.Max(0,1-Math.Abs((p.X+p.Y*.4+winding*.5)/(width*.7))),sharp)*.6;return height*Math.Max(ridge,fork)*(1-Smooth(.65,1,Math.Abs(p.Y)/length));
-            case "Mountain":return height*Math.Pow(Math.Max(0,1-radial),sharp);
-            case "Ridge":return height*Math.Pow(Math.Max(0,1-Math.Abs(axial)),sharp)*(1-Smooth(.7,1,Math.Abs(p.Y)/length));
-            case "Valley":return -height*Math.Exp(-Math.Pow((p.X-winding)/width,2))*(1-Smooth(.7,1,Math.Abs(p.Y)/length));
-            case "Canyon":return -height*(1-Smooth(.55,1,Math.Abs((p.X-winding)/width)))*(1-Smooth(.7,1,Math.Abs(p.Y)/length));
-            case "Cliff":return height*Smooth(-.05,.05,axial)*(1-Smooth(.7,1,radial));
-            case "Plateau":case "Mesa":return height*(1-Smooth(.65,1,radial));
-            case "Basin":return -height*Math.Pow(Math.Max(0,1-radial*radial),2);
-            case "Crater":return height*(Math.Exp(-Math.Pow((radial-.7)*8,2))*.6-Math.Exp(-Math.Pow(radial*2,2)));
-            case "Dunes":return height*Math.Pow((Math.Sin(axial*Math.Tau)+1)*.5,sharp)*(1-Smooth(.7,1,Math.Abs(p.Y)/length));
-            default:return height*Math.Exp(-radial*radial*3);
+            if (!Enabled) return 1;
+            double weight = 1 - Smooth(Inner, 1, point.DistanceTo(Center) / Radius);
+            return Invert ? 1 - weight : weight;
+        }
+    }
+
+    public double landform(Vector2 point, Settings settings) => TerrainLandform.Read(settings).Sample(point);
+
+    private readonly record struct TerrainLandform(string Type, Vector2 Center, float Rotation,
+        double Width, double Length, double Height, double Sharpness)
+    {
+        internal static TerrainLandform Read(Settings settings) => new(
+            Get(settings, "type", "Hill").AsString(), Get(settings, "center", Vector2.Zero).AsVector2(),
+            (float)-Mathf.DegToRad(Number(settings, "direction", 0)), Math.Max(.01, Number(settings, "width", 5)),
+            Math.Max(.01, Number(settings, "length", 20)), Number(settings, "height", 5), Math.Max(.1, Number(settings, "sharpness", 2)));
+
+        internal double Sample(Vector2 point)
+        {
+            var p = (point - Center).Rotated(Rotation);
+            double radial = new Vector2((float)(p.X / Width), (float)(p.Y / Length)).Length();
+            double axial = p.X / Width, winding = Math.Sin(p.Y / Math.Max(1, Length) * Math.Tau) * Width * .35;
+            switch (Type)
+            {
+                case "Mountain range":
+                    double ridge = Math.Pow(Math.Max(0, 1 - Math.Abs((p.X - winding) / Width)), Sharpness);
+                    double fork = Math.Pow(Math.Max(0, 1 - Math.Abs((p.X + p.Y * .4 + winding * .5) / (Width * .7))), Sharpness) * .6;
+                    return Height * Math.Max(ridge, fork) * (1 - Smooth(.65, 1, Math.Abs(p.Y) / Length));
+                case "Mountain": return Height * Math.Pow(Math.Max(0, 1 - radial), Sharpness);
+                case "Ridge": return Height * Math.Pow(Math.Max(0, 1 - Math.Abs(axial)), Sharpness) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                case "Valley": return -Height * Math.Exp(-Math.Pow((p.X - winding) / Width, 2)) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                case "Canyon": return -Height * (1 - Smooth(.55, 1, Math.Abs((p.X - winding) / Width))) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                case "Cliff": return Height * Smooth(-.05, .05, axial) * (1 - Smooth(.7, 1, radial));
+                case "Plateau": case "Mesa": return Height * (1 - Smooth(.65, 1, radial));
+                case "Basin": return -Height * Math.Pow(Math.Max(0, 1 - radial * radial), 2);
+                case "Crater": return Height * (Math.Exp(-Math.Pow((radial - .7) * 8, 2)) * .6 - Math.Exp(-Math.Pow(radial * 2, 2)));
+                case "Dunes": return Height * Math.Pow((Math.Sin(axial * Math.Tau) + 1) * .5, Sharpness) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                default: return Height * Math.Exp(-radial * radial * 3);
+            }
         }
     }
     public Resource preset(int index)
     {
-        var result=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_generator.gd").New().As<Resource>();result.Set("profile",Math.Clamp(index,0,9));
+        var result=new KiwiTerrainGenerator();result.Set("profile",Math.Clamp(index,0,9));
         if(index is 2 or 3 or 4)result.Set("warp_strength",2.0);if(index==2){result.Set("noise_type",2);result.Set("sharpness",2.5);}if(index==5){result.Set("direction",30.0);result.Set("fine_weight",.02);}return result;
     }
 }

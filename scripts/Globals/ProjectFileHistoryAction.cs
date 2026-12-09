@@ -9,7 +9,9 @@ public partial class ProjectFileHistoryAction : RefCounted
     private readonly List<Operation> _operations = new();
     private readonly List<bool> _applied = new();
     private readonly FileOperationsNative _files = new();
+    private Action<string,string>? _pathMoved;
     public void Add(string kind, string from, string to) { _operations.Add(new Operation(kind, from, to)); _applied.Add(false); }
+    public void set_path_moved_callback(Action<string,string> callback) => _pathMoved=callback;
     public int Count => _operations.Count;
     public void apply()
     {
@@ -22,7 +24,7 @@ public partial class ProjectFileHistoryAction : RefCounted
             if (operation.Kind == "move")
             {
                 if (DirAccess.RenameAbsolute(operation.From, operation.To) != Error.Ok) continue;
-                _applied[i] = true; _files.update_project(operation.From); _files.update_project(operation.To);
+                _applied[i] = true; _files.update_project(operation.From); _files.update_project(operation.To); _pathMoved?.Invoke(operation.From,operation.To);
             }
             else if (operation.Kind == "copy")
             {
@@ -45,7 +47,7 @@ public partial class ProjectFileHistoryAction : RefCounted
             {
                 bool caseRename = OS.GetName() == "Windows" && !string.Equals(operation.From, operation.To, StringComparison.Ordinal) && string.Equals(operation.From, operation.To, StringComparison.OrdinalIgnoreCase);
                 if (_files.path_exists(operation.From) && !caseRename) { GD.PushWarning("Undo skipped an existing destination: " + operation.From); continue; }
-                if (DirAccess.RenameAbsolute(operation.To, operation.From) == Error.Ok) { _applied[i] = false; _files.update_project(operation.To); _files.update_project(operation.From); }
+                if (DirAccess.RenameAbsolute(operation.To, operation.From) == Error.Ok) { _applied[i] = false; _files.update_project(operation.To); _files.update_project(operation.From); _pathMoved?.Invoke(operation.To,operation.From); }
             }
             else
             {

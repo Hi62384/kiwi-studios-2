@@ -34,7 +34,11 @@ public partial class ModelNaturalUi
             {
                 if (otherId == id || !lookup.TryGetValue(otherId, out var other) || other.Get("mesh").As<Resource>() == null) continue;
                 if (document.HasMethod("terrain") && document.Call("terrain", otherId).As<Resource>() != null) { workspace.Get("status").As<Label>().Text = "Bake this terrain to an editable model to use it as an attachment surface."; return; }
-                var source = _meshes.copy_mesh(_modifiers.evaluate(other)); Transform3D pose = ModelDocumentOperations.WorldTransform(lookup, current).AffineInverse() * ModelDocumentOperations.WorldTransform(lookup, other); source.Set("vertices", source.Get("vertices").AsVector3Array().Select(vertex => pose * vertex).ToArray()); Request(workspace, id, "growth_surface", source, true); return;
+                using var evaluated = _modifiers.evaluate(other);
+                Transform3D pose = ModelDocumentOperations.WorldTransform(lookup, current).AffineInverse() * ModelDocumentOperations.WorldTransform(lookup, other);
+                var source = new KiwiModelMesh();
+                _meshes.append_mesh(source, evaluated, pose, 0);
+                Request(workspace, id, "growth_surface", source, true); return;
             }
             workspace.Get("status").As<Label>().Text = "Select the vine and a surface mesh together first.";
         };

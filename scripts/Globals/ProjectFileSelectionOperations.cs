@@ -12,7 +12,7 @@ public partial class ProjectFileSelectionOperations : RefCounted
     private static Control? Button(Variant value) => value.VariantType == Variant.Type.Object && value.AsGodotObject() is Control button && GodotObject.IsInstanceValid(button) && !button.IsQueuedForDeletion() ? button : null;
     public void ready(Node owner)
     {
-        var value = GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd").Get("node"); if (value.VariantType == Variant.Type.Object && GodotObject.IsInstanceValid(value.AsGodotObject())) value.AsGodotObject().Connect("file_tree_recreated", new Callable(owner, "clear_selected"));
+        LocalProjectFilesystem.node_instance()?.Connect("file_tree_recreated", new Callable(owner, "clear_selected"));
     }
     public void clear_selected(Node owner) => owner.Set("_selected_expandable_buttons", Empty(owner));
     public GArray get_selected_expandable_buttons(Node owner) => Selected(owner);

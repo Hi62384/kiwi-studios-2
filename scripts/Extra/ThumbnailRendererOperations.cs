@@ -2,16 +2,19 @@ using Godot;
 using System;
 public partial class ThumbnailRendererOperations : RefCounted
 {
-    private static GDScript Bridge => GD.Load<GDScript>("res://scripts/Extra/thumbnail_renderer.gd");
     public Node3D? render_owner()
     {
-        var value = Bridge.Get("_instance"); return value.VariantType == Variant.Type.Object && value.AsGodotObject() is Node3D owner && GodotObject.IsInstanceValid(owner) && !owner.IsQueuedForDeletion() ? owner : null;
+        var owner = ThumbnailRenderer.Instance; return GodotObject.IsInstanceValid(owner) && !owner!.IsQueuedForDeletion() ? owner : null;
     }
-    public void ready(Node3D owner) => Bridge.Set("_instance", owner);
-    public void exit_tree(Node3D owner) { if (Bridge.Get("_instance").AsGodotObject() == owner) { Bridge.Set("_instance", default); Bridge.Set("_render_busy", false); } }
+    public void ready(Node3D owner) => ThumbnailRenderer.Instance = (ThumbnailRenderer)owner;
+    public void exit_tree(Node3D owner) { if (ThumbnailRenderer.Instance == owner) { ThumbnailRenderer.Instance = null; ThumbnailRenderer.Busy = false; } }
     public bool try_begin()
     {
-        if (render_owner() == null || Bridge.Get("_render_busy").AsBool()) return false; Bridge.Set("_render_busy", true); return true;
+        if (render_owner() == null || ThumbnailRenderer.Busy) return false; ThumbnailRenderer.Busy = true; return true;
+    }
+    public void end_render(Node3D expectedOwner)
+    {
+        if (render_owner() == expectedOwner) ThumbnailRenderer.Busy = false;
     }
     public void delete_objects()
     {
@@ -48,7 +51,7 @@ public partial class ThumbnailRendererOperations : RefCounted
         {
             using var image = viewport!.GetTexture()?.GetImage(); return image == null || image.IsEmpty() ? null : ImageTexture.CreateFromImage(image);
         }
-        finally { if (temporary) viewport!.QueueFree(); Bridge.Set("_render_busy", false); }
+        finally { if (temporary) viewport!.QueueFree(); ThumbnailRenderer.Busy = false; }
     }
     public Godot.Environment actor_environment(Resource data)
     {

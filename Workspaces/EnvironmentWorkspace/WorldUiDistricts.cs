@@ -26,5 +26,98 @@ public partial class WorldUiOperations
             Button(owner,parent,"Remove district",()=>ModifyEntry(owner,id,"settlements",at,next=>{var entries=Get(next,"districts",new GArray()).AsGodotArray();if(index>=entries.Count)return;entries.RemoveAt(index);foreach(var value in Get(next,"block_overrides",new Settings()).AsGodotDictionary().Values){var settings=value.AsGodotDictionary();if(Get(settings,"district_id","").AsString()==district["id"].AsString())settings.Remove("district_id");}},"Remove city district"));
         }
         parent.AddChild(new Label {Text="BLOCK OVERRIDES"});var root=Session(owner).Get("document").As<Resource>().Call("component",id).As<Resource>();if(root==null)return;var blocks=Get(root.Get("parameters").AsGodotDictionary(),"world_blocks",new GArray()).AsGodotArray().Select(value=>value.AsGodotDictionary()).Where(value=>value["settlement"].AsString()==settlement["id"].AsString()).ToArray();if(blocks.Length==0)return;int selected=Math.Clamp(owner.GetMeta("world_block_index",0).AsInt32(),0,blocks.Length-1);Choice(owner,parent,blocks.Select((value,index)=>"Block "+(index+1)+" · "+value["district"].AsString()).ToArray(),selected,next=>{owner.SetMeta("world_block_index",next);owner.Call("_refresh_properties");});string blockId=blocks[selected]["id"].AsString();var settingsOverride=Get(Get(settlement,"block_overrides",new Settings()).AsGodotDictionary(),blockId,new Settings()).AsGodotDictionary();var labels=new[]{"District from boundary"}.Concat(values.Select(value=>value.AsGodotDictionary()["name"].AsString())).ToArray();int assigned=0;for(int index=0;index<values.Count;index++)if(Get(settingsOverride,"district_id","").AsString()==values[index].AsGodotDictionary()["id"].AsString())assigned=index+1;Choice(owner,parent,labels,assigned,next=>block(owner,id,at,blockId,"district_id",next==0?default:values[next-1].AsGodotDictionary()["id"]));Toggle(owner,parent,"Keep this block open",settingsOverride.ContainsKey("density")&&settingsOverride["density"].AsDouble()==0,on=>block(owner,id,at,blockId,"density",on?Variant.From(0.0):default));Button(owner,parent,"↶ Reset block overrides",()=>ModifyEntry(owner,id,"settlements",at,next=>Get(next,"block_overrides",new Settings()).AsGodotDictionary().Remove(blockId),"Reset block overrides")).Disabled=settingsOverride.Count==0;
+        PlotControls(owner, id, source, root, blocks[selected]["id"].AsString(), parent, presets, categories);
+    }
+
+    private void PlotControls(Control owner, string id, Resource source, Resource root, string block, Node parent,
+        Settings presets, string[] categories)
+    {
+        using var parameters = root.Get("parameters").AsGodotDictionary();
+        using var rows = Get(parameters, "world_plots", new GArray()).AsGodotArray();
+        var plots = rows.Select(value => value.AsGodotDictionary()).Where(plot => plot["block"].AsString() == block).ToArray();
+        if (plots.Length == 0) return;
+        parent.AddChild(new Label { Text = "PLOTS" });
+        string selectedId = owner.GetMeta("world_plot_id", "").AsString();
+        int selected = Math.Max(0, Array.FindIndex(plots, plot => plot["id"].AsString() == selectedId));
+        Choice(owner, parent, plots.Select((plot, index) => "Plot " + (index + 1) + " · " + plot["district"].AsString()).ToArray(),
+            selected, next =>
+            {
+                owner.SetMeta("world_plot_id", plots[next]["id"]);
+                owner.Call("_refresh_properties");
+            });
+        var plot = plots[selected];
+        string plotId = plot["id"].AsString();
+        var boundary = plot["polygon"].AsVector2Array();
+        var canvas = Canvas(owner);
+        canvas.SetMeta("world_plot_selection", new Settings { ["world"] = id, ["plot"] = plotId });
+        canvas.Get("overlay").As<CanvasItem>().QueueRedraw();
+        using var changes = source.Get("plot_overrides").AsGodotDictionary();
+        using var edit = Get(changes, plotId, new Settings()).AsGodotDictionary();
+        void ChangePlot(string label, Action<Settings> change) => Modify(owner, id, next =>
+        {
+            using var replacement = WorldSettlementOperations.PlotOverride(next, plotId);
+            change(replacement);
+        }, label);
+
+        Button(owner, parent, "Edit plot boundary", () =>
+        {
+            canvas.Set("environment_tool", "Plot boundary");
+            canvas.GrabFocus();
+            canvas.Get("overlay").As<CanvasItem>().QueueRedraw();
+        }).TooltipText = "Drag boundary handles. Click to add a point. Right-click a handle to remove it.";
+        Button(owner, parent, "Reset plot boundary", () => ChangePlot("Reset plot boundary", settings => settings.Remove("polygon")))
+            .Disabled = !edit.ContainsKey("polygon") || Get(edit, "topology_changed", false).AsBool();
+        var split = WorldSettlementOperations.SplitPlotBoundary(boundary, plot["pose"].AsTransform3D());
+        Button(owner, parent, "Split plot", () => Modify(owner, id, next =>
+        {
+            using var original = WorldSettlementOperations.PlotOverride(next, plotId);
+            using var child = WorldSettlementOperations.PlotOverride(next, plotId + ":split:" + Guid.NewGuid().ToString("N"));
+            child.Merge(original, true);
+            child["split_from"] = plotId;
+            child["polygon"] = split[1];
+            child["topology_changed"] = true;
+            original["polygon"] = split[0];
+            original["topology_changed"] = true;
+        }, "Split plot")).Disabled = split.Length != 2 || rows.Count >= source.Get("max_building_plots").AsInt32();
+        var adjacent = plots.Select((other, index) =>
+        {
+            string otherId = other["id"].AsString();
+            var merged = otherId == plotId ? Array.Empty<Vector2>() :
+                WorldSettlementOperations.MergePlotBoundaries(boundary, other["polygon"].AsVector2Array());
+            return (Id: otherId, Label: "Plot " + (index + 1), Boundary: merged);
+        }).Where(item => item.Boundary.Length > 0).ToArray();
+        var merge = new MenuButton { Text = "Merge with adjacent plot", Disabled = adjacent.Length == 0 };
+        parent.AddChild(merge);
+        for (int index = 0; index < adjacent.Length; index++) merge.GetPopup().AddItem(adjacent[index].Label, index);
+        merge.GetPopup().IdPressed += index =>
+        {
+            if (!Fresh(merge, owner) || index < 0 || index >= adjacent.Length) return;
+            var other = adjacent[index];
+            Modify(owner, id, next =>
+            {
+                using var original = WorldSettlementOperations.PlotOverride(next, plotId);
+                using var removed = WorldSettlementOperations.PlotOverride(next, other.Id);
+                original["polygon"] = other.Boundary;
+                original["topology_changed"] = true;
+                removed["deleted"] = true;
+            }, "Merge plots");
+        };
+        Toggle(owner, parent, "Reserve plot", Get(edit, "reserved", false).AsBool(),
+            state => ChangePlot(state ? "Reserve plot" : "Release plot", settings => settings["reserved"] = state));
+        var types = new[] { "Use district design" }.Concat(categories.Where(name => name is not ("Park/Green Space" or "Custom"))).ToArray();
+        using var explicitDesign = Get(edit, "building_design", new Settings()).AsGodotDictionary();
+        int selectedType = Math.Max(0, Array.IndexOf(types, Get(explicitDesign, "category", "").AsString()));
+        Choice(owner, parent, types, selectedType, next => ChangePlot("Change plot building design", settings =>
+        {
+            if (next == 0) { settings.Remove("building_design"); return; }
+            using var districts = new WorldDistrictOperations();
+            using var design = districts.create(types[next], boundary, presets);
+            settings["building_design"] = new Settings
+            {
+                ["category"] = design["category"], ["height_min"] = design["height_min"],
+                ["height_max"] = design["height_max"], ["template"] = design["template"]
+            };
+        }));
+        Button(owner, parent, "Delete plot", () => ChangePlot("Delete plot", settings => settings["deleted"] = true));
     }
 }

@@ -8,7 +8,7 @@ using Topology=ModelGeometryOperations.Topology;
 public partial class TerrainDataOperations
 {
     private readonly TerrainMeshLod _lod=new();
-    private static bool Cancelled(Settings state)=>Get(state,"enabled",false).AsBool()&&GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_erosion.gd").Call("_cancel_requested",state).AsBool();
+    private static bool Cancelled(Settings state)=>Get(state,"enabled",false).AsBool()&&WorldGenerationCallbacks.Cancelled(state);
     private ArrayMesh Lod(Resource source,ArrayMesh mesh)
     {if(!source.Get("lod_enabled").AsBool())return mesh;var result=_lod.prepare(mesh)!;if(result!=mesh)mesh.Dispose();return result;}
     private static ArrayMesh Surfaces(Vector3[] vertices,Vector3[] normals,Vector2[] uv,List<int> baseIndices,List<int> paintIndices)

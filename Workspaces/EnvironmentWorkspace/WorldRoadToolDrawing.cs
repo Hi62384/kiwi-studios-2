@@ -7,7 +7,7 @@ public partial class WorldRoadTool
 {
     public void draw()
     {
-        if(canvas==null)return;district_tool.canvas=canvas;district_tool.draw();if(Mode=="District boundary")return;if(Mode=="World regions"){_draw_regions();return;}if(Mode is not ("Draw road" or "Road points")){if(_drag.Count>0||_first.VariantType!=Variant.Type.Nil)cancel();return;}var info=target();if(info.Count==0)return;if(_world_id!=info["id"].AsString()){cancel();_world_id=info["id"].AsString();}var source=info["source"].As<Resource>();if(_drag.Count>0&&InvalidDrag(source))cancel();var roads=source.Get("roads").AsGodotArray();var pose=info["pose"].AsTransform3D();
+        if(canvas==null)return;district_tool.canvas=canvas;district_tool.draw();if(Mode is "District boundary" or "Plot boundary")return;if(Mode=="World regions"){_draw_regions();return;}if(Mode is not ("Draw road" or "Road points")){if(_drag.Count>0||_first.VariantType!=Variant.Type.Nil)cancel();return;}var info=target();if(info.Count==0)return;if(_world_id!=info["id"].AsString()){cancel();_world_id=info["id"].AsString();}var source=info["source"].As<Resource>();if(_drag.Count>0&&InvalidDrag(source))cancel();var roads=source.Get("roads").AsGodotArray();var pose=info["pose"].AsTransform3D();
         for(int road=0;road<roads.Count;road++)
         {
             var entry=roads[road].AsGodotDictionary();var points=entry["points"].AsVector3Array();var line=new List<Vector2>();if(_drag.Count>0&&road==road_index){points[point_index]=_drag["point"].AsVector3();_draw_strip(info,points,entry["width"].AsDouble());}

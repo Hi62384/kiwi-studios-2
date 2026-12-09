@@ -36,9 +36,20 @@ Shadows and shafts
   https://github.com/godotengine/godot/issues/80039
 - Exclusion is explicitly authored with primitive, painted or closed-mesh fields.
   It changes allowed density, rather than pretending a solid wall automatically
-  causes airtight flow. Mesh occupancy is cached, rigid and bounded at 32³. Full
-  deforming-mesh SDFs and automatically actor-following exclusion links are not
-  implemented. Source meshes remain intact.
+  causes airtight flow. Mesh occupancy is cached, rigid and bounded at 32³.
+  In Exclusion, choose a 3D actor, a primitive or saved closed mesh, and a
+  local offset, size and softness. The exclusion uses the actor's resolved
+  pose after animation and physics and applies while its clip is active.
+  Source meshes remain intact. The projected cloud-shadow decal uses the same
+  exclusion geometry. The transport solver retains its own flow obstacles.
+  Deforming mesh occupancy remains open.
+- queued_fog_follow_forward_plus_fog_exclusion_render_test proves an
+  animated closed-mesh opening, clip-end release, and link undo/redo in
+  actual viewport pixels. All six exclusion checks passed.
+- An exclusion can use a bone of its selected Skeleton Rig actor. The
+  inspector lists the rig's bones and actor origin. The mask and projected
+  shadow sample the resolved bone pose after timeline and physics updates.
+  Deforming per-vertex occupancy and native verification remain open.
 
 Timeline / scene video
 - Light transforms/colors/energy/volumetric energy/angle and caster transforms use
@@ -98,3 +109,25 @@ Next authorized queued specification, fully read:
 C:/Users/User1/.codex/attachments/7bdc8488-9a05-4118-bc0f-af4808d37c88/Pasted text.txt
 Animated & Simulated Volumetric Fog Movement. Not yet implemented by the lighting
 work above: it requires genuine density/velocity transport, not scrolling noise.
+Source update: animated fog exclusions use a scale-relative transform validity check and reject non-finite inverses, allowing small valid targets without treating them as singular. Not built or tested.
+Source update: projected fog shadows reuse one inverse transform across their samples and prepare the CPU field only after a cache miss. Invalid shadow transforms, light directions and malformed density grids are handled without sampling them. Not built or tested.
+Source update: projected fog-shadow ray intervals no longer use a fixed 100,000-unit far cutoff or a fixed near-zero direction threshold, and reject invalid transforms and non-finite bounds. This supports a broader range of scene scales; not built or tested.
+Source update: cached fog boundary mesh revisions use weakly keyed tracking so repeatedly replacing or reloading meshes does not retain an ever-growing list of obsolete resource IDs. Runtime cache invalidation remains unverified.
+Source update: projected fog shadows now apply base density before field combination and respect appearance offset, threshold, contrast, multiplier, opacity, absorption and maximum density. Primitive volume boundaries and edge fade are also sampled. Closed-mesh boundaries, additional field layers and texture maps remain approximations; not built or tested.
+Source update: projected fog shadows sample the existing closed-mesh occupancy field, and their cache key now includes volume shape, edge fade and boundary texture identity. Additional appearance layers and texture maps still need matching; not built or tested.
+Source update: projected fog shadows now evaluate the four optional appearance density layers in order, including their masks and combine modes, and include layer contents in the shadow cache key. Color/emission layers do not alter shadow density. Texture-map appearance and some motion details remain approximate; not built or tested.
+Source update: projected fog shadows sample density, detail and mask Texture2D inputs using the material mapping, tiling, contrast and strength, with texture revisions included in the cache key. Images above 4,194,304 pixels are skipped to bound interactive readback; Texture3D appearance remains unmatched. Not built or tested.
+Source update: projected fog shadows also sample density Texture3D inputs, and report when a texture is unavailable or exceeds the bounded readback budget. Texture content revisions participate in the cache key. Not built or tested.
+Source update: projected-shadow field texture revisions contribute to the cache key, and CPU field preparation tolerates volume textures that have not finished generating. Shadow integration skips fully opaque segments earlier. These changes are unverified.
+Source update: projected shadow and CPU fog field sampling now validate 3D texture slices and attempt supported decompression before reading pixels; unsupported or incomplete volumes fall back rather than reading invalid image data. Not built or tested.
+Source update: fog appearance now exposes projected-shadow ray sample count (4–64), retaining 16 as the default so users can trade detail for update cost. Not built or tested.
+Source update: projected fog shadows offer an optional 64×64 resolution in addition to existing 16×16 and 32×32 settings. The default remains 16×16 and the inspector notes the update cost. Not built or tested.
+Source-only: Projected fog shadows use the same stable positive/negative gust integration as procedural fog, with invalid motion inputs disabled. Runtime visual comparison remains outstanding.
+Source-only: Projected shadow sampling now clamps non-tiling 2D and 3D textures at their edges instead of wrapping across opposite edges. Runtime visual comparison remains outstanding.
+Source-only: Projected shadow cache is reused only while a valid correctly sized decal texture exists, and its cache key is committed after the shadow update rather than before it. Runtime verification remains outstanding.
+Source-only: Projected shadows retry temporarily unavailable texture readbacks at a bounded two-second interval; textures over the readback budget remain cached until their source changes. Runtime verification remains outstanding.
+Source-only: Projected shadows reject singular or nearly singular transforms relative to scale and invalid ground heights, with a visible warning instead of retaining an invalid projection. Runtime verification remains outstanding.
+Source-only: CPU projected shadows skip a fog field when its prepared data or nested mask is unavailable, matching the viewport behavior for disabled unavailable layers. Runtime visual verification remains outstanding.
+Verified 2026-11-30: projected fog shadows sample a scene mesh boundary in world space, update when its actor moves, and disappear when the boundary source is missing. Forward+ cloud-shadow suite passes 8 checks. No application export was performed.
+Verified 2026-11-30: switching away from a scene-actor mesh boundary restores projected shadow behavior and releases the boundary slice data. Forward+ cloud-shadow suite passes 9 checks. No application export was performed.
+Verified 2026-11-30: final Forward+ regression after haze integration passes lighting 11, shafts 4, exclusions 6, projected cloud shadows 9, and lighting settings 8. Global haze sky influence uses a duplicate viewport/camera Environment and restores the authored source; fog render suite validates both paths. No application export was performed.

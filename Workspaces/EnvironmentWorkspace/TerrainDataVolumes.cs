@@ -22,7 +22,7 @@ public partial class TerrainDataOperations
                 }
                 usedCells+=Get(data,"cells",0).AsInt64();usedVertices+=Get(data,"vertices",Array.Empty<Vector3>()).AsVector3Array().LongLength;if(usedCells>budget||usedVertices>500000){source.Set("volume_status","Cave geometry budget exceeded. Reduce its extent or voxel detail.");return false;}
             }
-            completed++;if(Get(progress,"enabled",false).AsBool())GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_terrain.gd").Call("_report_progress",progress,completed/(double)Math.Max(1,side*side));
+            completed++;if(Get(progress,"enabled",false).AsBool())KiwiEnvironmentTerrain.ReportProgress(progress,completed/(double)Math.Max(1,side*side));
         }
         foreach(var coordinate in volumes.Keys.ToArray())if(!live.Contains(coordinate.AsVector2I())){volumes.Remove(coordinate);keys.Remove(coordinate);source.Set("_tracked_key_edits",true);}source.Set("_volume_validity_key",volume_signature(source));source.Set("_volume_validity",true);return true;
     }

@@ -34,7 +34,10 @@ public partial class ModelWorkspaceOperations
                 colors = new[] { ("pattern_color", "Pattern color") }; numbers = new[] { ("pattern_scale", "Pattern scale", .01, 100.0), ("pattern_rotation", "Pattern rotation", -Math.PI, Math.PI), ("pattern_mix", "Pattern blend", 0.0, 1.0), ("pattern_seed", "Pattern seed", 0.0, 10000.0) }; break;
             case 2:
                 colors = new[] { ("shaft_color", "Shaft color"), ("left_vane_color", "Left vane tint"), ("right_vane_color", "Right vane tint"), ("feather_pattern_color", "Marking color") };
-                numbers = new[] { ("feather_detail", "Vane detail", 0.0, 1.0), ("iridescence", "Iridescence", 0.0, 1.0), ("shaft_roughness", "Shaft roughness", .04, 1.0), ("feather_pattern_scale", "Marking scale", .1, 40.0), ("feather_pattern_width", "Marking width", 0.0, 1.0) };
+                numbers = new[] { ("feather_detail", "Vane detail", 0.0, 1.0), ("feather_barb_count", "Barbs per side", 4.0, 180.0),
+                    ("feather_barb_sweep", "Barb sweep", -.8, .8), ("feather_barb_separation", "Barb separation", 0.0, 1.0),
+                    ("iridescence", "Iridescence", 0.0, 1.0), ("shaft_roughness", "Shaft roughness", .04, 1.0),
+                    ("feather_pattern_scale", "Marking scale", .1, 40.0), ("feather_pattern_width", "Marking width", 0.0, 1.0) };
                 Choice(new[] { "No markings", "Bands", "Spots", "Edges", "Tips", "Speckles" }, material.Get("feather_pattern").AsInt32(), index => Action(session, "Feather markings", () => material.Set("feather_pattern", index))); break;
             case 3:
                 GrowthTextureControls(workspace, parent, material);
@@ -44,7 +47,7 @@ public partial class ModelWorkspaceOperations
             case 5: GrowthGradient(workspace, parent, material); break;
         }
         foreach (var (field, title) in colors) GrowthColor(workspace, parent, title, material.Get(field).AsColor(), next => material.Set(field, next), "Growth" + field.ToPascalCase());
-        foreach (var (field, title, minimum, maximum) in numbers) Number(workspace, parent, title, material.Get(field).AsDouble(), minimum, maximum, field is "bands" or "pattern_seed" ? 1 : .01, next => material.Set(field, field == "bands" ? Variant.From((int)next) : Variant.From(next)));
+        foreach (var (field, title, minimum, maximum) in numbers) Number(workspace, parent, title, material.Get(field).AsDouble(), minimum, maximum, field is "bands" or "pattern_seed" or "feather_barb_count" ? 1 : .01, next => material.Set(field, field == "bands" ? Variant.From((int)next) : Variant.From(next)));
         growth_asset_actions(workspace, parent, data);
     }
     private void GrowthGradient(Control workspace, Node parent, Resource material)

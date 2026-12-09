@@ -77,6 +77,21 @@ options = {
 "group": "Appearance"
 }
 
+[sub_resource type="Resource" id="sprite_sheet"]
+script = ExtResource("2")
+id = &"sprite_sheet"
+label = "Sprite Sheet"
+value_type = 4
+options = {
+"default": "",
+"extensions": PackedStringArray("res", "tres"),
+"native_resource_types": PackedStringArray("KiwiSpriteSheet"),
+"file_picker": true,
+"group": "Source",
+"no_keyframes": true,
+"tooltip": "Plays a baked sprite sheet at the clip's timeline time."
+}
+
 [resource]
 script = ExtResource("1")
 type_id = &"image_2d"
@@ -84,5 +99,5 @@ display_name = "2D Image"
 category = "Media"
 description = "Screen-space image with editable pixel transforms."
 icon = ExtResource("4")
-properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("size"), SubResource("image_path"), SubResource("canvas_material")])
+properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("size"), SubResource("image_path"), SubResource("sprite_sheet"), SubResource("canvas_material")])
 runtime_scene = ExtResource("3")

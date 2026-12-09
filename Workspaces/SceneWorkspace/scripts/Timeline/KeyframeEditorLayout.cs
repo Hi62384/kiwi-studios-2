@@ -2,7 +2,7 @@ using Godot;
 using GArray=Godot.Collections.Array;
 public partial class KeyframeEditorOperations
 {
-    private static Control NewCanvas()=>GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/Timeline/actor_keyframe_canvas.gd").New().As<Control>();
+    private static Control NewCanvas()=>new ActorKeyframeCanvas();
     private static void Hint(Control owner,GodotObject target,string text){var hints=owner.Get("hints").AsGodotObject();if(hints==null)return;if(text.Length==0)hints.Call("end",target);else hints.Call("begin",target,text);}
     public void ready(Control owner)
     {

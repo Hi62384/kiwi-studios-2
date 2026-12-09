@@ -22,7 +22,7 @@ public partial class EnvironmentWorkspaceOperations : RefCounted
     }
     public void cancel_generation(Control owner,bool suspendWorlds)
     {
-        if(suspendWorlds)GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_dependencies.gd").Call("suspend",owner);var session=Session(owner);session.Call("_invoke_pending_source_cancel");owner.Get("_terrain_bake").As<RefCounted>()?.Call("cancel");foreach(var value in Jobs(owner)){var entry=value.AsGodotDictionary();entry["job"].As<EnvironmentGenerationJob>().cancel();if(entry["session"].As<RefCounted>()==session)State(owner,"_failed_volumes")[entry["id"]]=entry["signature"];}var renderer=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>();_runtime.cancel_scatter_generation(renderer);owner.Get("_generation_cancel").As<Button>().Hide();
+        if(suspendWorlds)GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/KiwiWorldDependencies.cs").Call("suspend",owner);var session=Session(owner);session.Call("_invoke_pending_source_cancel");owner.Get("_terrain_bake").As<RefCounted>()?.Call("cancel");foreach(var value in Jobs(owner)){var entry=value.AsGodotDictionary();entry["job"].As<EnvironmentGenerationJob>().cancel();if(entry["session"].As<RefCounted>()==session)State(owner,"_failed_volumes")[entry["id"]]=entry["signature"];}var renderer=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>();_runtime.cancel_scatter_generation(renderer);owner.Get("_generation_cancel").As<Button>().Hide();
     }
     public void poll_generation(Control owner)
     {

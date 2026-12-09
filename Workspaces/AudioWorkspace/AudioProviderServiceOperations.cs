@@ -1,24 +1,87 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using GArray=Godot.Collections.Array;
-using Settings=Godot.Collections.Dictionary;
-public partial class AudioProviderServiceOperations:RefCounted
+using GArray = Godot.Collections.Array;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class AudioProviderServiceOperations : RefCounted
 {
-    private static Variant Get(Settings d,string key,Variant fallback=default)=>d.TryGetValue(key,out var v)?v:fallback;
-    private static bool B(Settings d,string key,bool fallback=false)=>Get(d,key,fallback).AsBool();
-    private static Settings Providers(RefCounted o)=>o.Get("providers").AsGodotDictionary();
-    private static Settings Fail(string error)=>new(){["success"]=false,["error"]=error};
-    public Error register(RefCounted o,RefCounted provider){string id=Get(provider.Call("descriptor").AsGodotDictionary(),"id","").AsString();if(id.Length==0||Providers(o).ContainsKey(id))return Error.InvalidParameter;Providers(o)[id]=provider;return Error.Ok;}
-    public GArray catalog(RefCounted o){var result=new GArray();foreach(var raw in Providers(o).Values)result.Add(raw.AsGodotObject().Call("descriptor").AsGodotDictionary().Duplicate(true));return result;}
-    public Settings run(RefCounted o,string providerId,Settings request,Settings consent,RefCounted? job)
+    private static Settings Fail(string error) => new() { ["success"] = false, ["error"] = error };
+
+    public Error register(KiwiAudioProviderService service, KiwiAudioProvider provider)
     {
-        if(!Providers(o).TryGetValue(providerId,out var selected))return Fail("No compatible provider is configured.");var provider=selected.AsGodotObject();var info=provider.Call("descriptor").AsGodotDictionary();string task=Get(request,"task","sound_effect").AsString();if(!Get(info,"tasks",new GArray()).AsGodotArray().Contains(task))return Fail("The provider does not support this task.");if(!B(consent,"send_request"))return Fail("Confirm sending this prompt and any selected audio to the named provider first.");if(task=="speech"&&!B(consent,"voice_authorized"))return Fail("Confirm that you are authorized to use the requested voice.");var estimate=provider.Call("estimate",request).AsGodotDictionary();bool known=B(estimate,"known");if(!known&&!B(consent,"unknown_cost"))return Fail("Provider cost is unknown. Explicit approval is required.");if(known&&(Get(consent,"currency","").AsString()!=Get(estimate,"currency","").AsString()||Get(consent,"maximum_cost",0).AsDouble()<Get(estimate,"amount",0).AsDouble()))return Fail("The request exceeds the approved provider cost.");if(job!=null&&job.Call("is_cancelled").AsBool())return Fail("Cancelled before transmission.");string credential="";
-        if(B(info,"credential_required",true)){if(!o.Call("_has_credential_reader").AsBool())return Fail("A secure OS-credential-vault adapter has not been configured. Project files cannot store API keys.");credential=o.Call("_read_credential",providerId).AsString();if(credential.Length==0)return Fail("The provider credential is missing from the secure vault.");}
-        var result=provider.Call("generate",request.Duplicate(true),credential,job!).AsGodotDictionary();credential="";if(job!=null&&job.Call("is_cancelled").AsBool())return Fail("Cancelled. A submitted provider request may already have consumed quota.");if(!B(result,"success"))return Fail("Provider generation failed. Check its status in the provider adapter; credentials and raw responses are not logged.");var stream=Get(result,"stream").AsGodotObject() as AudioStream;if(stream==null||stream.GetLength()<=0)return Fail("The provider did not return valid editable audio.");return new Settings{["success"]=true,["stream"]=stream,["metadata"]=new Settings{["origin"]="provider_generated",["provider"]=providerId,["model"]=Get(request,"model",""),["task"]=task,["synthetic_voice"]=task=="speech",["created"]=Time.GetUnixTimeFromSystem()}};
+        using var descriptor = provider.descriptor();
+        string id = descriptor.GetValueOrDefault("id", "").AsString();
+        if (id.Length == 0 || service.providers.ContainsKey(id)) return Error.InvalidParameter;
+        service.providers[id] = provider;
+        return Error.Ok;
+    }
+
+    public GArray catalog(KiwiAudioProviderService service)
+    {
+        var result = new GArray();
+        foreach (var item in service.providers.Values)
+        {
+            if (item.As<KiwiAudioProvider>() is not { } provider) continue;
+            using var descriptor = provider.descriptor();
+            using var copy = descriptor.Duplicate(true);
+            result.Add(copy);
+        }
+        return result;
+    }
+
+    public Settings run(KiwiAudioProviderService service, string providerId, Settings request, Settings consent, RefCounted? job)
+    {
+        if (!service.providers.TryGetValue(providerId, out var selected) || selected.As<KiwiAudioProvider>() is not { } provider)
+            return Fail("No compatible provider is configured.");
+        using var info = provider.descriptor();
+        string task = request.GetValueOrDefault("task", "sound_effect").AsString();
+        using var tasks = info.GetValueOrDefault("tasks", default(Variant)).AsGodotArray();
+        if (!tasks.Contains(task)) return Fail("The provider does not support this task.");
+        if (!consent.GetValueOrDefault("send_request", false).AsBool())
+            return Fail("Confirm sending this prompt and any selected audio to the named provider first.");
+        if (task == "speech" && !consent.GetValueOrDefault("voice_authorized", false).AsBool())
+            return Fail("Confirm that you are authorized to use the requested voice.");
+        using var estimate = provider.estimate(request);
+        if (estimate.GetValueOrDefault("known", false).AsBool())
+        {
+            if (consent.GetValueOrDefault("currency", "").AsString() != estimate.GetValueOrDefault("currency", "").AsString() ||
+                consent.GetValueOrDefault("maximum_cost", 0).AsDouble() < estimate.GetValueOrDefault("amount", 0).AsDouble())
+                return Fail("The request exceeds the approved provider cost.");
+        }
+        else if (!consent.GetValueOrDefault("unknown_cost", false).AsBool())
+            return Fail("Provider cost is unknown. Explicit approval is required.");
+
+        bool Cancelled() => job is AudioWorkToken token ? token.is_cancelled() : job?.Call("is_cancelled").AsBool() == true;
+        if (Cancelled()) return Fail("Cancelled before transmission.");
+        string credential = "";
+        if (info.GetValueOrDefault("credential_required", true).AsBool())
+        {
+            if (!service._has_credential_reader())
+                return Fail("A secure OS-credential-vault adapter has not been configured. Project files cannot store API keys.");
+            credential = service._read_credential(providerId);
+            if (credential.Length == 0) return Fail("The provider credential is missing from the secure vault.");
+        }
+        using var payload = request.Duplicate(true);
+        using var result = provider.generate(payload, credential, job);
+        credential = "";
+        if (Cancelled()) return Fail("Cancelled. A submitted provider request may already have consumed quota.");
+        if (!result.GetValueOrDefault("success", false).AsBool())
+            return Fail("Provider generation failed. Check its status in the provider adapter. Credentials and raw responses are kept private.");
+        var stream = result.GetValueOrDefault("stream", default(Variant)).As<AudioStream>();
+        if (stream == null || stream.GetLength() <= 0) return Fail("The provider did not return valid editable audio.");
+        using var metadata = new Settings
+        {
+            ["origin"] = "provider_generated", ["provider"] = providerId,
+            ["model"] = request.GetValueOrDefault("model", ""), ["task"] = task,
+            ["synthetic_voice"] = task == "speech", ["created"] = Time.GetUnixTimeFromSystem()
+        };
+        return new Settings { ["success"] = true, ["stream"] = stream, ["metadata"] = metadata };
     }
 }
+
 public partial class AudioElevenLabsOperations:RefCounted
 {
     private static Variant Get(Settings d,string key,Variant fallback=default)=>d.TryGetValue(key,out var v)?v:fallback;

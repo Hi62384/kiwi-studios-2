@@ -11,6 +11,7 @@ public partial class ActorData : Resource
     [Export] public string section_id { get; set; } = "default";
     [Export] public bool show_timeline_children { get; set; } = true;
     [Export] public bool link_timeline_children { get; set; }
+    [Export] public bool scene_instance_root { get; set; }
     [Export] public int schema_version { get; set; } = 1;
     [Export] public Settings values { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorAnimationTrack> animation_tracks { get; set; } = new();

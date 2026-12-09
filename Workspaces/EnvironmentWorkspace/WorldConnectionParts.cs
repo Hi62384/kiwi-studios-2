@@ -8,7 +8,7 @@ public partial class WorldConnectionOperations : RefCounted
 {
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     private static Func<bool> Cancellation(Settings state)
-    {if(!Get(state,"enabled",false).AsBool())return()=>false;var bridge=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_connections.gd");return()=>bridge.Call("_cancel_requested",state).AsBool();}
+    {if(!Get(state,"enabled",false).AsBool())return()=>false;var bridge=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/KiwiWorldConnections.cs");return()=>bridge.Call("_cancel_requested",state).AsBool();}
     private static Settings Surface(RefCounted field,Vector2 point)=>field is WorldTerrainField native?native.sample(point):field.Call("sample",point).AsGodotDictionary();
     public Settings parts(Resource source,Settings pair,Vector3[] path,Settings profile,Settings cancellation)=>Parts(source,pair,path,profile,Cancellation(cancellation));
     internal Settings Parts(Resource source,Settings pair,Vector3[] path,Settings profile,Func<bool> cancelled)

@@ -1,0 +1,274 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using Settings = Godot.Collections.Dictionary;
+using GArray = Godot.Collections.Array;
+
+public partial class PhysicsDataTest : Node
+{
+    [Export(PropertyHint.Enum, "Bake Storage,Destruction Geometry,Debris Fluid,Fluid Solver,Fluid Boundaries,Fluid Workspace,Powder Fluid,Powder Materials,Destruction Impacts,Destruction Timeline,Physical Materials,Structural Physics,Debris Effects,Architecture Destruction,Structural Constraints,Directed Destruction,Destruction Workspace,Powder Transport,Fluid Timeline,Powder Interactions,Powder Attachments,Powder Sources,Powder Inspector,Structure Inspector,Powder Solver,Powder Recipes,Powder Workspace,Powder Collision Timeline,Powder Source Timeline,Rigid and Cloth Workspace,Timeline Simulation,Timeline Physics Integration")] public int Suite { get; set; }
+    private int _checks;
+    private int _failures;
+    public override void _Ready() => Callable.From(Run).CallDeferred();
+
+    private void Check(bool passed, string label)
+    {
+        _checks++;
+        if (!passed) _failures++;
+        GD.Print(passed ? "PASS " : "FAIL ", label);
+    }
+
+    private async void Run()
+    {
+        try
+        {
+            switch (Suite)
+            {
+                case 0: BakeStorage(); break;
+                case 1: DestructionGeometry(); break;
+                case 2: DebrisFluid(); break;
+                case 3: FluidSolver(); break;
+                case 4: await FluidBoundaries(); break;
+                case 5: await FluidWorkspace(); break;
+                case 6: PowderFluid(); break;
+                case 7: await PowderMaterialFiles(); break;
+                case 8: await DestructionScene(true); break;
+                case 9: await DestructionScene(false); break;
+                case 10: DestructionMaterials(); break;
+                case 11: await StructurePhysics(); break;
+                case 12: await DebrisEffects(); break;
+                case 13: await ArchitectureDestruction(); break;
+                case 14: await StructuralConstraints(); break;
+                case 15: await DirectedDestruction(); break;
+                case 16: await DestructionWorkspace(); break;
+                case 17: await GranularTimeline(true); break;
+                case 18: await GranularTimeline(false); break;
+                case 19: await PowderInteractions(); break;
+                case 20: await PowderAttachments(); break;
+                case 21: await PowderSources(); break;
+                case 22: await PhysicsInspector((editor, _) => PowderInspector(editor)); break;
+                case 23: await PhysicsInspector(StructuralInspector); break;
+                case 24: PowderSolver(); break;
+                case 25: await PowderRecipes(); break;
+                case 26: await PhysicsInspector(PowderWorkspace); break;
+                case 27: await PowderScenario(simulate: true); break;
+                case 28: await PowderScenario(simulate: false); break;
+                case 29: await PhysicsInspector(RigidAndClothWorkspace); break;
+                case 30: await TimelineSimulation(); break;
+                case 31: await TimelinePhysicsIntegration(); break;
+                default: throw new InvalidOperationException("Unknown physics data fixture.");
+            }
+        }
+        catch (Exception error)
+        {
+            _failures++;
+            GD.PushError(error.ToString());
+        }
+        for (int frame = 0; frame < 3; frame++)
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        GD.Print($"PHYSICS_DATA suite={Suite} checks={_checks} failures={_failures}");
+        GetTree().Quit(_failures);
+    }
+
+    private void BakeStorage()
+    {
+        using var cache = new KiwiPhysicsBakeCache();
+        Check(cache.begin_stream("user://bakes").Length == 0, "Stream starts a new owned transaction");
+        using var mesh = new BoxMesh();
+        try
+        {
+            for (int frame = 0; frame < 97; frame++)
+                Check(cache.append(new Settings { ["actor"] = new Settings {
+                    ["pose"] = new Transform3D(Basis.Identity, new Vector3(frame, 0, 0)), ["mesh"] = mesh
+                } }).Length == 0, $"Append frame {frame}");
+            Check(cache.finish_stream().Length == 0 && cache.complete, "Manifest commits after all chunks finish");
+            Check(cache.chunks.Count == 4 && cache.resources.Count == 1, "Shared resources intern once across chunks");
+            using var loaded = ResourceLoader.Load<KiwiPhysicsBakeCache>(cache.storage_root.PathJoin("cache.res"), cacheMode: ResourceLoader.CacheMode.Ignore);
+            Check(loaded?.frame(96)["actor"].AsGodotDictionary()["pose"].AsTransform3D().Origin.X == 96, "Reopening seeks the final external chunk");
+            Check(loaded!.frame(0)["actor"].AsGodotDictionary()["mesh"].AsGodotObject() is BoxMesh &&
+                loaded.decoded.Count <= 2, "External seeks recover resources within the decoded cache budget");
+            string chunk = cache.chunks[0]["file"].AsString();
+            using (var file = FileAccess.Open(chunk, FileAccess.ModeFlags.Write))
+                file.StoreBuffer(new byte[] { 1, 2, 3 });
+            loaded.decoded.Clear();
+            Check(loaded.frame(0).Count == 0 && loaded.error.Contains("integrity", StringComparison.Ordinal), "Corrupt chunks fail with an integrity status");
+            DirAccess.RemoveAbsolute(chunk);
+            loaded.error = "";
+            Check(loaded.frame(0).Count == 0 && loaded.error.Contains("Missing", StringComparison.Ordinal), "Missing chunks fail with an actionable status");
+        }
+        finally
+        {
+            string root = cache.storage_root;
+            cache.abort_stream();
+            Check(!DirAccess.DirExistsAbsolute(root), "Rollback removes the stream's owned files");
+        }
+        using var embedded = new KiwiPhysicsBakeCache();
+        embedded.append(new Settings { ["x"] = 42 });
+        Check(embedded.finish_stream().Length == 0 && embedded.frame(0)["x"].AsInt32() == 42, "Embedded caches remain readable");
+        using var adaptive = new KiwiPhysicsBakeCache();
+        var grid = Enumerable.Repeat(0.25f, 350000).ToArray();
+        for (int frame = 0; frame < 15; frame++)
+            adaptive.append(new Settings { ["frame"] = frame, ["fog_density"] = grid });
+        Check(adaptive.finish_stream().Length == 0 && adaptive.chunks.Count == 2 && adaptive.chunks[1]["first"].AsInt32() < 32,
+            "Large volumetric frames split before the 16 MiB chunk limit");
+        Check(adaptive.frame(14)["frame"].AsInt32() == 14 && adaptive.frame(0)["fog_density"].AsFloat32Array().Length == 350000,
+            "Adaptive chunk lookup seeks across variable-size boundaries");
+    }
+
+    private static KiwiModelMesh[] Parts(Settings result) => result["parts"].AsGodotArray().Select(value => value.As<KiwiModelMesh>()).ToArray();
+    private static bool Success(Settings result) => result["error"].AsString().Length == 0;
+
+    private void DestructionGeometry()
+    {
+        using var cube = KiwiModelPrimitives.box(Vector3.One);
+        var original = (Vector3[])cube.vertices.Clone();
+        using var cut = KiwiDestructionDefinition.operation(0);
+        using var split = KiwiDestructionGeometry.evaluate(cube, new Settings { ["cut"] = cut }, 1);
+        var parts = Parts(split);
+        Check(Success(split) && parts.Length == 2, "Plane fracture creates two real meshes");
+        Check(parts.All(KiwiDestructionGeometry.closed) && Math.Abs(parts.Sum(KiwiDestructionGeometry.volume) - 1) < 0.00001,
+            "Cut solids are closed and conserve volume");
+        Check(parts.All(part => part.materials.Contains(1)), "Fresh cut surfaces use the interior material");
+        cut["type"] = 1;
+        cut["pieces"] = 7;
+        using var multi = KiwiDestructionGeometry.evaluate(cube, new Settings { ["multi"] = cut }, 1);
+        parts = Parts(multi);
+        Check(Success(multi) && parts.Length == 7 && parts.All(KiwiDestructionGeometry.closed), "Deterministic multi-plane fracture creates seven closed pieces");
+
+        foreach (int kind in new[] { 3, 6, 7, 8 })
+        {
+            using var carve = KiwiDestructionDefinition.operation(kind);
+            carve["radius"] = 0.16;
+            carve["amount"] = 1.5;
+            carve["position"] = Vector3.Zero;
+            using var result = KiwiDestructionGeometry.evaluate(cube, new Settings { ["carve"] = carve }, 1);
+            parts = Parts(result);
+            Check(Success(result) && parts.Length > 0 && parts.All(KiwiDestructionGeometry.closed) &&
+                parts.Sum(KiwiDestructionGeometry.volume) < 0.999, $"{KiwiDestructionGeometry.item_name(kind)} removes material with closed interior walls");
+        }
+        foreach (int kind in new[] { 4, 9, 10, 11 })
+        {
+            using var deform = KiwiDestructionDefinition.operation(kind);
+            using var result = KiwiDestructionGeometry.evaluate(cube, new Settings { ["deform"] = deform }, 1);
+            parts = Parts(result);
+            Check(Success(result) && parts.Length > 0 && !parts[0].vertices.SequenceEqual(original),
+                $"{KiwiDestructionGeometry.item_name(kind)} changes real vertices");
+        }
+        using var denseSphere = KiwiModelPrimitives.create("Sphere", new Settings
+        {
+            ["radius"] = 1.0, ["segments"] = 64, ["rings"] = 48
+        });
+        using var strongBend = KiwiDestructionDefinition.operation(4);
+        strongBend["direction"] = Vector3.Right;
+        strongBend["radius"] = 0.1;
+        strongBend["amount"] = 2.0;
+        using var denseResult = KiwiDestructionGeometry.evaluate(denseSphere, new Settings { ["bend"] = strongBend }, 1);
+        var denseParts = Parts(denseResult);
+        var incoming = denseSphere.vertices;
+        double curvature = .85 / (incoming.Aggregate(
+            new Aabb(incoming[0], Vector3.Zero), (bounds, vertex) => bounds.Expand(vertex)).Size.Length() * .5);
+        Vector3 ExpectedBend(Vector3 vertex)
+        {
+            double angle = curvature * vertex.X;
+            return new Vector3((float)((1 / curvature - vertex.Z) * Math.Sin(angle)), vertex.Y,
+                (float)((1 - Math.Cos(angle)) / curvature + vertex.Z * Math.Cos(angle)));
+        }
+        Check(Success(denseResult) && denseParts.Length == 1 && incoming.Length >= 2000 &&
+            denseParts[0].vertices.Zip(incoming).All(pair => pair.First.DistanceTo(ExpectedBend(pair.Second)) < 0.00001f),
+            "Dense bends use one curvature limit for all vertices");
+        using var sheet = KiwiModelPrimitives.create("Plane", new Settings { ["width"] = 2.0, ["depth"] = 2.0 });
+        using var tear = KiwiDestructionGeometry.evaluate(sheet, new Settings { ["tear"] = KiwiDestructionDefinition.operation(5) }, 1);
+        Check(Success(tear) && Parts(tear).Length == 2, "Tear separates a sheet into independently movable regions");
+        using var concave = KiwiModelPrimitives.create("Torus");
+        using var invalid = KiwiDestructionGeometry.evaluate(concave, new Settings { ["invalid"] = KiwiDestructionDefinition.operation(0) }, 1);
+        Check(!Success(invalid) && Parts(invalid).Length == 0, "Unsupported concave fracture returns a clear error");
+        Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
+    }
+
+    private static (KiwiTimelinePhysics Controller, ActorTimeline Model, Settings Fragment, Settings Fluid) FluidFixture(double gravity)
+    {
+        var model = new ActorTimeline();
+        var controller = new KiwiTimelinePhysics { _model = model };
+        using var registry = new ActorRegistry();
+        BasicActors.register_all(registry);
+        var actor = registry.get_definition("basic_shape")!.create_actor(new Settings { [new StringName("debris_enabled")] = true });
+        actor.values["physics"] = new Settings { ["enabled"] = true, ["gravity"] = gravity, ["damping"] = 0.0, ["angular_damping"] = 0.0 };
+        var fluid = KiwiFluidDefinition.create().create_actor(new Settings {
+            [new StringName("fluid_spacing")] = 0.2, [new StringName("fluid_quality")] = 1
+        });
+        model.actors.Add(actor);
+        model.actors.Add(fluid);
+        foreach (var item in model.actors)
+        {
+            var clip = ActorClip.create(item);
+            model.clips.Add(clip);
+            controller.prototypes[item.id] = new Settings {
+                ["actor"] = item, ["clip"] = clip,
+                ["geometry"] = new Settings { ["meshes"] = new GArray(), ["bounds"] = new Aabb(-Vector3.One * 0.05f, Vector3.One * 0.1f) }
+            };
+        }
+        var state = new Settings { ["type"] = 6, ["active"] = true, ["initialized"] = true, ["pose"] = Transform3D.Identity, ["v"] = Vector3.Zero };
+        var points = new System.Collections.Generic.List<Vector3>();
+        for (int x = -2; x <= 2; x++)
+            for (int y = -2; y <= 2; y++)
+                for (int z = -2; z <= 2; z++) points.Add(new Vector3(x, y, z) * 0.2f);
+        KiwiFluidSolver.initialize(state, KiwiFluidSettings.effective(fluid.values), points.ToArray());
+        var fragment = new Settings {
+            ["id"] = $"{actor.id}:fragment:0", ["pose"] = new Transform3D(Basis.Identity, new Vector3(0.03f, 0.01f, 0.02f)),
+            ["v"] = Vector3.Down * 2, ["w"] = Vector3.Zero, ["mass"] = 0.1, ["mesh"] = KiwiModelPrimitives.box(Vector3.One * 0.1f),
+            ["sleep"] = 0.0
+        };
+        controller.states[fluid.id] = state;
+        controller.states[actor.id] = new Settings {
+            ["active"] = true, ["initialized"] = true, ["type"] = 0, ["pose"] = Transform3D.Identity, ["v"] = Vector3.Zero,
+            ["destruction_fragments"] = new GArray { fragment }
+        };
+        return (controller, model, fragment, state);
+    }
+
+    private static Vector3 Momentum(Settings fragment, Settings fluid)
+    {
+        Vector3 total = fragment["v"].AsVector3() * fragment["mass"].AsSingle();
+        var velocities = fluid["velocities"].AsVector3Array();
+        var masses = fluid["fluid_masses"].AsFloat32Array();
+        for (int index = 0; index < velocities.Length; index++) total += velocities[index] * masses[index];
+        return total;
+    }
+
+    private void DebrisFluid()
+    {
+        var first = FluidFixture(0);
+        var light = FluidFixture(9.8);
+        var heavy = FluidFixture(9.8);
+        void Step(KiwiTimelinePhysics controller) => ((KiwiDebrisBridge)controller.debris).step(controller, 0, 1.0 / 60);
+        try
+        {
+            Vector3 initial = Momentum(first.Fragment, first.Fluid);
+            Step(first.Controller);
+            Check(first.Fragment["v"].AsVector3().Y > -2, "Fluid drag slows rigid fragments");
+            Check(Momentum(first.Fragment, first.Fluid).DistanceTo(initial) < 0.00001, "Fluid and fragment exchange equal and opposite momentum");
+            light.Fragment["v"] = Vector3.Zero;
+            heavy.Fragment["v"] = Vector3.Zero;
+            heavy.Fragment["mass"] = 10.0;
+            Step(light.Controller);
+            Step(heavy.Controller);
+            Check(light.Fragment["v"].AsVector3().Y > heavy.Fragment["v"].AsVector3().Y, "Fragment mass and displaced volume affect buoyancy");
+        }
+        finally
+        {
+            foreach (var item in new[] { first, light, heavy })
+            {
+                item.Controller.dispose();
+                item.Controller.Dispose();
+                item.Model.Dispose();
+                item.Fragment.Dispose();
+                item.Fluid.Dispose();
+            }
+        }
+    }
+}

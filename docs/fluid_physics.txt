@@ -23,10 +23,16 @@ Animated collider, or leave their dynamic body enabled. Contacts sweep against
 the same inactive Jolt query world used by the other timeline physics. Fluid
 boundary friction and impact response use collider surface velocity. Containers
 can be assembled from thick boxes or closed static concave geometry. Very thin
-walls and extreme speeds need finer spacing/substeps. Bone-origin sphere proxies
-and soft/cloth/rope point proxies are optional approximations, not sealed clothing
-or articulated capsule meshes. Response is ONE-WAY: no buoyancy, rigid reaction
-force, inter-fluid mixing or two-way cloth coupling is claimed.
+walls and extreme speeds need finer spacing and substeps. Bone-origin sphere
+and soft, cloth, and rope point proxies provide approximate contacts.
+
+Enable **Push dynamic rigid bodies** in Properties > Interactions to transfer
+contact momentum. Liquid and the body respond to the same impact. An off-center
+hit also transfers angular momentum using approximate inertia. Static, animated,
+and character proxies remain one-way. Contact reaction is available in both
+renderers. The `queued_fluid_feedback` tests verify push, spin, momentum balance
+for an isolated contact, rewind, and undo. Liquid pressure buoyancy, inter-fluid
+mixing, and full surface coupling remain open.
 
 Rendering: sparse implicit density field reconstructed by marching tetrahedra into
 one world-space ArrayMesh. No sphere particles or thousands of actor nodes. A
@@ -34,8 +40,11 @@ custom material slot accepts the ordinary Material, Natural Material or Shader
 Material resources. Default shader supports color, opacity, roughness, metallic,
 specular, emission, noise/image detail, world triplanar color mapping, normal map,
 texture scale/offset/rotation and flow driven by timeline time (not shader TIME).
-Impact foam follows collision intensity and fades; this is surface shading, not
-a separate bubble solver. Appearance and surface changes do not invalidate the
+Impact foam follows collision intensity and fades. Foam detail size adds surface
+variation, and Surface bubbles uses timeline-driven rings in the foam field.
+Splash droplets use one batch of up to 96 low-density or high-impact solver
+points, with shape and direction taken from their velocity. These render
+details follow existing simulation data. Appearance and surface changes do not invalidate the
 particle cache. Physical source/quality/motion edits do. Foam duration is applied
 on subsequent live steps. Freeze/bake stores IDs, positions, velocities, masses,
 density ratios, foam, emission counters and source state. Emission is deterministic
@@ -59,3 +68,108 @@ presets/undo, emission, bake and native scene persistence), fluid_workspace_test
 (real Scene Workspace UI and two temporary scene-video renders). Existing rigid,
 cloth, rope and skeleton regression suites are also run. Application export is
 not part of these tests.
+
+Fluid Source supports Mesh surface and Closed mesh volume nozzles. Select an
+Emission mesh actor to sample its area-weighted surface or closed interior.
+The nozzle follows the actor's animated transform. Inherit velocity passes
+source motion to new particles. The fluid boundary fixture verifies both
+nozzles, moving geometry, stable rewind, geometry edit invalidation and undo
+in Forward+ and Compatibility under queued_route_fluid_particle_retry.
+Continuous skin deformation and painted emission regions remain open.
+For a surface nozzle, **Limit to mesh region** clips triangles to the authored
+box in mesh-local space. Use Region center and Region size to control where
+fluid leaves the surface. The region follows the mesh actor. Tests under
+queued_fluid_region verify isolated face sampling, deterministic rewind, and
+undo in Forward+ and Compatibility.
+
+The painted emission mask also resolves project-relative and resource UID
+references before loading and caching the image. Invalid references report an
+error rather than silently emitting without the mask. This change is source-only
+and has not yet been runtime-verified.
+Animated primitive nozzle dimensions are sampled at each simulation time, and
+their cached surface or volume samples are refreshed when those dimensions
+change. Skin deformation and velocity inherited from shape deformation remain
+unsupported; this source change has not yet been runtime-verified.
+Surface nozzle clearance is applied along the world-space surface normal, so
+nonuniform source scaling no longer distorts the configured particle spacing.
+This source change has not yet been runtime-verified.
+
+**Push dynamic rigid bodies** transfers liquid contact momentum to native
+rigid bodies. An impact away from the center also applies angular impulse.
+The boundary tests measure the momentum transfer, translation, spin, and
+rewind. They verify that undo removes the interaction and replay restores
+the same result. See the `queued_fluid_feedback` reports from both
+renderers. Pressure buoyancy remains open.
+
+
+**Push soft bodies, cloth and ropes** turns a live deformable point proxy
+into a two-way liquid contact. The solver passes the opposite impulse to
+the same unpinned point and leaves fixed, frozen and baked points one-way.
+The `queued_verified_current` runs measured matching momentum across the
+rope and fluid, visible bending of a cloth sheet with fixed top vertices,
+and deterministic rewind and undo. Both renderers passed 25 boundary checks.
+This uses the scene's existing point proxies. Continuous cloth surfaces,
+absorption, and fluid pressure around arbitrary bodies remain open.
+
+Flow drag and pressure buoyancy
+
+In Fluid > Properties > Interactions, **Flow drag on rigid bodies**
+samples near-surface liquid velocity and density, then transfers relative
+flow momentum and torque to the rigid body. **Pressure buoyancy** estimates
+local water-column depth along gravity and integrates hydrostatic pressure
+over the body's collision bounds. The liquid receives the opposite linear
+impulse. The existing hard-contact response and these controls can be authored
+independently. Both controls default to zero.
+
+The queued_liquid_pressure boundary scene passed 34 checks in each renderer.
+A jet passing above a body transfers measurable motion and torque while
+preserving linear momentum. Under pressure, a light submerged box rises, a
+heavy box sinks more slowly, and an excluded dry box follows the baseline.
+The same suite measures rewind and undo. The pressure estimate uses the live
+particle field and box-shaped collision bounds. Its accuracy depends on
+particle resolution and the represented surface.
+
+Vortex strength
+---------------
+Fluid > Properties > Fluid exposes a keyframable Vortex strength control.
+It defaults to zero. Raising it reinforces existing small-scale circulation
+by sampling velocity curl and applying a bounded correction near vortices.
+The correction samples incoming velocities so numerical pressure projection
+can neither introduce nor amplify vortices in uniform flow within that step.
+Forward+ keeps GPU pressure projection and applies vorticity in the CPU
+boundary step. Compatibility applies both on the CPU. The native solver
+tests under `queued_native_followthrough_*` verify stronger circulation,
+repeatability and unchanged uniform flow on both paths.
+
+Mesh-surface fluid coupling includes the visual mesh bounds in its broad-phase search, while retaining collision bounds for the box fallback. This source change awaits runtime verification.
+
+Fluid surface coupling skips rigid bodies outside their active clip interval, preventing them from receiving drag or buoyancy while inactive. This source change awaits runtime verification.
+
+Transformed mesh surface samples are now checked for finite positions, normals and positive finite areas before they contribute fluid forces. This source change awaits runtime verification.
+
+When collision bounds are invalid, mesh-surface broad-phase checks now use valid visual mesh bounds directly instead of merging with invalid geometry. The fluid specification explicitly defers full cloth absorption; it is not evidence of an initial acceptance requirement. This source change awaits runtime verification.
+
+Source update: deformable liquid reaction skips non-finite point velocities, impulses, mass, and playback speed ratios rather than injecting invalid values into the deformable simulation. This awaits runtime verification.
+Source update: deformable proxies now track authored cloth thickness and rope radius and refresh collision layers and masks after settings change. Invalid proxy poses or sizes are ignored. Proxies are shared with other simulation systems; runtime verification is outstanding.
+Source update: shared collision proxies for actors deleted from the timeline are released; proxies for temporarily inactive clips remain cached for seeking. Runtime verification is outstanding.
+Source update: one-way liquid collisions with cloth, rope, and soft-body point proxies now use the deformable point velocity even when reaction forces are disabled. Opposite impulses remain opt-in. Runtime verification is outstanding.
+Source update: one-way rigid and debris contacts convert collider velocity from its clip time to fluid clip time, including angular velocity at the hit point. Invalid velocities fall back to zero. Runtime verification remains outstanding.
+Source update: character bone proxy contacts estimate the hit-point velocity from current and previous bone transforms in fluid clip time, including rotation. Transforms are cached per bone during a solver step; invalid poses fall back to zero. Runtime verification is outstanding.
+Source correction: character-bone velocity lookup now finds rigs in the timeline, including rigs without their own physics prototype. Runtime verification is outstanding.
+Source update: shared proxies retain their previous active transform and timeline time; liquid character contacts use this motion when available, including physically simulated bone movement, and fall back to animation sampling. Cache resets on rewind. Runtime verification remains outstanding.
+Source correction: two-way liquid contact now uses the deformable solver's mass per point rather than treating each point as the whole actor's mass. Pinned points remain immovable. Runtime verification remains outstanding.
+Source update: debris–liquid coupling weights occupancy by individual fluid particle volume and converts velocities and reaction impulses between debris and fluid clip speeds. Runtime verification remains outstanding.
+Source update: fluid surface coupling uses flat linked particle indices per spatial cell to reduce small allocations while preserving insertion order; invalid overflowed interaction radii and gravity magnitudes are guarded. Runtime performance and simulation verification remain outstanding.
+Source update: fluid surface and buoyancy-column lookups reject non-finite or out-of-range cell coordinates before integer conversion and neighbor lookup. Runtime verification remains outstanding.
+Source update: buoyancy columns use flat per-particle arrays and cell chains instead of allocating a list for each occupied column; insertion order remains unchanged. Runtime memory and simulation verification remain outstanding.
+Source update: fluid surface coupling rejects overflowed support and flow sums, and checks all reciprocal particle velocity changes before applying drag or pressure impulses to a body. Runtime momentum and numerical verification remain outstanding.
+Source update: fluid stepping rejects invalid time, transforms and clip speed before emission, and filters non-finite gravity, external impulses and damping before they can affect velocity. Runtime verification remains outstanding.
+Source update: the previous fluid-source transform is also checked for degeneracy before moving-source emission. Source inspection shows timeline initialization skips fluid stepping at zero local step; runtime verification remains outstanding.
+Source update: buoyancy pressure reactions distribute a correction across supporting fluid particles to counter the rigid-body angular impulse when the weighted support inertia is invertible. Singular support retains the earlier linear-only reaction. This changes simulation behavior and requires runtime momentum and stability verification.
+Source update: the pressure angular-feedback inverse uses a scale-relative conditioning check, allowing small valid support regions while avoiding nearly singular distributions. Runtime stability and momentum verification remain outstanding.
+Limitation: rigid feedback clamps body linear and angular velocity, so exact momentum conservation is not guaranteed when those limits are reached; the new angular correction does not remove that limit.
+Source update: pressure coupling previews rigid velocity limits and bases reciprocal fluid momentum on the impulse the body can actually accept; the drag/contact paths still have separate limits. Singular support can still leave angular imbalance. Runtime verification remains outstanding.
+Source update: surface drag now previews rigid velocity limits and uses the accepted linear impulse for the opposite fluid reaction. Exact angular balance for drag and collision contacts remains open. Runtime verification remains outstanding.
+Source update: surface drag distributes an angular reaction across nearby fluid particles when their support geometry is sufficiently conditioned. Singular support falls back to linear reaction; collision-contact angular balance remains open. Runtime stability and momentum verification remain outstanding.
+Source update: fluid collision reactions now report the linear impulse accepted by rigid bodies or deformable points after their velocity limits, and update the fluid particle with that accepted impulse. Subsequent fluid speed limiting and angular contact balance can still affect conservation. Runtime verification remains outstanding.
+Source update: reacting fluid contacts limit their proposed particle velocity before submitting the opposite impulse to a body when the incoming velocity is already within the configured cap. This avoids a common post-reaction momentum loss; independent body limits and initially over-speed particles can still affect conservation. Runtime verification remains outstanding.

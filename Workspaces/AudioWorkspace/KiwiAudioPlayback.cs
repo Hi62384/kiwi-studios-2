@@ -72,5 +72,9 @@ public partial class KiwiAudioPlayback : Node
     public Vector2 meter() => meter("");
     public Vector2 meter(string trackId) => _operations.meter(this, trackId);
     public override void _ExitTree() => _operations.exit_tree(this);
+    public override void _Notification(int what)
+    {
+        if (what == NotificationPredelete && IsInstanceValid(model)) model.ReleaseHistory();
+    }
     public void _update_effects(int bus, GArray stack) => _operations.update_effects(this, bus, stack);
 }

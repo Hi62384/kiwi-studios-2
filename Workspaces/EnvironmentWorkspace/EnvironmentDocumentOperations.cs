@@ -7,6 +7,7 @@ using Settings = Godot.Collections.Dictionary;
 public partial class EnvironmentDocumentOperations : RefCounted
 {
     private readonly ModelDocumentOperations _model = new();
+    public Resource? component(Resource source, string id) => _model.component(source, id);
     private readonly ModelComponentOperations _components = new();
     private readonly ModelMeshOperations _meshes = new();
     private static Settings SettingsFor(Resource source) => source.Get("component_settings").AsGodotDictionary();
@@ -15,7 +16,7 @@ public partial class EnvironmentDocumentOperations : RefCounted
     { var script = value.GetScript().As<Script>(); while (script != null) { if(script.ResourcePath==path||script.ResourcePath==LegacyResourceLoader.NativeScriptPath(path))return true; script = script.GetBaseScript(); } return false; }
     public Resource? terrain(Resource source, string id)
     {
-        var value = Get(Get(SettingsFor(source), id, new Settings()).AsGodotDictionary(), "terrain").As<Resource>(); return value != null && Type(value, "res://Workspaces/EnvironmentWorkspace/environment_terrain.gd") ? value : null;
+        var value = Get(Get(SettingsFor(source), id, new Settings()).AsGodotDictionary(), "terrain").As<Resource>(); return value != null && Type(value, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentTerrain.cs") ? value : null;
     }
     public string component_kind(Resource source, string id) => Get(Get(SettingsFor(source), id, new Settings()).AsGodotDictionary(), "kind", "asset").AsString();
     public string[] component_geometry_errors(Resource source, Resource item) => _meshes.validate(item.Get("mesh").As<Resource>(), component_kind(source, item.Get("id").AsString()) != "terrain");
@@ -31,8 +32,8 @@ public partial class EnvironmentDocumentOperations : RefCounted
                 var building = item != null ? Get(item.Get("parameters").AsGodotDictionary(), "architecture_source").As<Resource>() : null;
                 if (building?.GetScript().As<Script>()?.ResourcePath != "res://Workspaces/EnvironmentWorkspace/architecture/BuildingSource.cs") errors.Add("Streamed building settings require an authored building source."); else errors.AddRange(building.Call("validate").AsStringArray());
             }
-            var terrain = Get(settings, "terrain").As<Resource>(); if (terrain != null && Type(terrain, "res://Workspaces/EnvironmentWorkspace/environment_terrain.gd")) errors.AddRange(terrain.Call("validate").AsStringArray());
-            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && Type(scatter, "res://Workspaces/EnvironmentWorkspace/environment_scatter.gd")) { errors.AddRange(scatter.Call("validate").AsStringArray()); if (this.terrain(source, scatter.Get("terrain_id").AsString()) == null) errors.Add("Scatter has a missing terrain dependency."); }
+            var terrain = Get(settings, "terrain").As<Resource>(); if (terrain != null && Type(terrain, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentTerrain.cs")) errors.AddRange(terrain.Call("validate").AsStringArray());
+            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && Type(scatter, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentScatter.cs")) { errors.AddRange(scatter.Call("validate").AsStringArray()); if (this.terrain(source, scatter.Get("terrain_id").AsString()) == null) errors.Add("Scatter has a missing terrain dependency."); }
         }
         return errors.ToArray();
     }
@@ -56,7 +57,7 @@ public partial class EnvironmentDocumentOperations : RefCounted
     public Resource add_terrain(Resource document, Resource? settings)
     {
         var item = new KiwiModelComponent(); item.Set("id", Guid.NewGuid().ToString("N")); item.Set("title", "Terrain");
-        var source = settings ?? GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_terrain.gd").New().As<Resource>(); source.Call("prepare"); item.Set("mesh", source.Call("editable_mesh")); document.Get("components").AsGodotArray().Add(item); SettingsFor(document)[item.Get("id")] = new Settings { ["kind"] = "terrain", ["terrain"] = source, ["collision"] = true }; return item;
+        var source = settings ?? new KiwiEnvironmentTerrain(); source.Call("prepare"); item.Set("mesh", source.Call("editable_mesh")); document.Get("components").AsGodotArray().Add(item); SettingsFor(document)[item.Get("id")] = new Settings { ["kind"] = "terrain", ["terrain"] = source, ["collision"] = true }; return item;
     }
     public Resource add_group(Resource document, string name)
     {

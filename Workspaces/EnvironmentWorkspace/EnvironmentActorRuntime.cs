@@ -13,7 +13,10 @@ public partial class EnvironmentActorRuntime : ActorRuntime
     public double shader_time { get; set; }
     public Settings climate_overrides { get; set; } = new();
     public Godot.Collections.Array<Settings> _source_jobs { get; set; } = new();
-    public long _source_generation { get; set; }
+    internal long PromotionSignature { get; set; }
+    internal bool SourceLoadAttempted { get; set; }
+    internal ulong SourceProbeTime { get; set; }
+    internal ulong FailedSourceModified { get; set; }
     private readonly EnvironmentActorOperations _operations = new();
     public override void bind(ActorData data)
     {

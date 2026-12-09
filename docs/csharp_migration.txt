@@ -971,3 +971,102 @@ ActorVideo native manager/cache/schema now replaces GD source; active native loa
 Shared audio source/cache/FLAC native API build clean; native_audio_source_import no script errors (certificate-store diagnostic), rig/physics/media/source/PCM/filesystem parsers now pass after dimension/media inference annotations. ActorAnimation/ActorTransformationStates/ActorPropertyBatch/ActorFileImport native schemas/API integrated; static GD overload callv paths retained, native static transformation asset cache and all known consumers converted. Builds clean and native_animation_batch_import no script errors; inspector/physics parser pass, keyframe fixture needed explicit native ActorRuntime/ActorObjectData types (assertions unchanged), recheck pending. Actor runtime inheritance family inspected for next atomic migration: base, basic/point/video/UI/environment plus skeleton rig and transform-image UI derived classes and nested visual. No runtime acceptance tests or exports/packages/recordings performed. Entire migration/test migration/feature queue remains incomplete.
 
 Atomic ActorRuntime inheritance migration integrated: ActorRuntime, BasicActorRuntime, PointActorRuntime, VideoActorRuntime, ActorUIRuntime/ActorUIVisual, ActorSkeletonRigRuntime, ActorTransformImage2DRuntime, EnvironmentActorRuntime, KiwiPowderRuntime and KiwiFluidRuntime. Ten original GD scripts and UID sidecars retired after native family compiled. Every native state field compared to old facade (basic28, point2, video7, UI15, environment9; none missing), all six BasicActor constant tables transferred into native BasicActorDefaults. Preserved inherited overrides, shader watcher cleanup, skeleton pose initialization, shared UI solid texture, environment source job lifecycle and physics presentation. Basic ready no longer clears preinitialized fluid/powder content nodes; native overrides preserve grain material dispatch. ActorDefinition validates native runtime type and returns ActorRuntime; scenes/type checks/callers and legacy UID/path mappings updated. Builds clean 0 warnings/errors; native_actor_runtime_family_import no script errors (certificate-store diagnostic), native_runtime_smoke_parser/native_animation_keyframes_parser2/native_runtime_timeline_parser/native_runtime_picker_parser pass. Rig fixture needs two native property inference annotations, pending recheck. No behavioral tests/GPU or user-workflow acceptance executed; entire migration and feature queue incomplete; no export/package/recording performed.
+
+Production C# migration checkpoint
+The application workspaces, scene tree, timeline, actor inspector, project filesystem, renderers, resources, and audio are now C#. The terrain resource was the final active GDScript. Native resource compatibility keeps legacy paths and UIDs. Scatter checks the mesh cache before opening a source and reuses the inspected resource, resolving a reproducible Mono finalizer crash during terrain refresh.
+
+The C# build passed with zero warnings and errors, and the app launched under Compatibility. Forward+ compiled and rendered all 142 shader samples and 20 templates. Terrain sculpt, erosion, hydrology, caves, native terrain runtime, scene data, audio document and workflow, physics integration, fog rendering, and the visible powder/destruction controls passed their regression suites. Audio capture verification used 120 seconds of synthetic PCM. No application package or export was produced.
+
+The remaining GDScripts are test fixtures and archived delivery snapshots beneath tools. Feature specifications remain open until individually checked against the implementation and tested. Windows certificate-store and Godot teardown diagnostics still appear in some runs.
+
+Additional native fixture verification
+The migrated C# shader validator compiled and rendered all 162 entries in Forward+. The native material test rendered 143 distinct preset fingerprints with no inactive controls and passed exact tiling, coverage and spatial mixing. The audio suite verifies rendered workspace navigation, PCM and metadata readers, DSP parameter limits, spectral measurements, native timeline recording, MIDI, undo and media repair. Audio fixture entry points now use the corresponding .tscn scenes when their .gd sources have been retired.
+
+The authorized three-second WASAPI check captured the known tone through system loopback. WASAPI rejected microphone initialization with 0x80070005 and the mic track was silent. The fixture detected that failure and removed the take files. The check does not establish physical microphone capture on this machine.
+
+Audio fixtures and modeling integration
+All Audio Workspace regression GDScripts have verified C# replacements. The routed recording, file playback, dialogue, linked patterns, native UI, MIDI, effect automation, mixer routing and persistence suites passed. The physical WASAPI microphone restriction is recorded above.
+
+The Modeling Workspace inspector now reads C# structural roles directly. Its viewport suite passes 21 checks and the interaction suite passes 22. The project browser reads the embedded preview PNG without loading the model document. Model saves publish an immutable snapshot to the shared native link cache before notifying active scene instances. The full-model integration test passed all 20 checks with those changes, including updates to multiple linked actors and preserving a unique copy. Environment Workspace and world scene checks passed on the same build.
+
+Additional fixture migration
+
+The native rig and hierarchy fixture passed 57 checks in Forward+, including bone manipulation, keyframes and undo after importing the sample GLB. Transformation Image passed its document, workspace, tab, render and interaction tests. The interaction suite caught a mouse-motion call that bypassed the custom-pivot rotation override. The canvas now dispatches the drag through the override, and the rendered test verifies the anchor stays fixed while the artwork rotates. Image Open completed a real project picker scan, and the brush toolbar stayed on one row at 900 and 1500 pixels.
+
+Native terrain brush, biome palette and progressive upload fixtures passed. The cave scatter, stable placement, vine projection, vegetation workspace and spatial-index fixtures passed. Timeline sibling collisions, structural graph reuse and interval-bake undo and replay passed. The dense grooming test exercised four gestures across 8,000 roots and rebuilt six of 63 cached chunks per gesture. These results cover the named regressions. Acceptance of the full specifications is still pending in queued_requirements.json.
+
+Environment, fog, and clipboard fixtures
+
+Rendered environment checks now cover worker cancellation, discarding stale results, terrain baking, local biome painting, river editing, waterfall replay, 1025-square terrain streaming, cave seams and flooding, triplanar cliff textures, native mesh LOD, and cave collision. Forward+ renders distinct cave floor and ceiling materials from the same camera position. Scene tests confirm deterministic buoyancy, flow, and cave collision after rewinding. Linked architecture checks confirm that changing a saved door opening updates its placement, wall geometry and structural hinge while retaining actor keyframes. Linked module updates remain undoable in inactive environment tabs.
+
+Native fog fixtures verify spotlight and window shafts, independent light colors and intensity, directional scattering, shadows, volume masks, ground sampling, and project-wide quality settings. A synthetic three-frame local test clip checked authored fog colors and duration through the scene-video path and was deleted. Application verification used local builds and launches.
+
+Native clipboard fixtures verify portable dependency restoration, reopening in a separate Godot process and opening 1,000 entries while their contents stay unloaded. The image object-selection worker test verifies asynchronous processing of a 1080p image, stale-request rejection and reuse of the edge and region caches when changing the threshold.
+
+The rendered Clipboard workspace passed 19 checks, including F8 in five workspace types, compatible drag and drop, project-local materialization and the Save As destination. Image GPU fixtures passed 32 adjustment and rendering checks plus 16 mirror, stack, mask and undo checks. Native grooming checks cover preset persistence, weighted guides, real curve trimming, material sharing, color and texture changes, full-detail rendering and feather vane and shaft colors. World authoring tests verify that moving a road outside its generated hierarchy survives regeneration, that bridge routing respects protected land, and that expanding a streamed building keeps its plot, pose and undo history.
+
+The native scene controls fixtures exercise real focused key input, linked trims, undo and redo, stale thumbnail protection, covered GUI controls, scroll retention, clip snapping and collision repair when revealing hidden children. Full application smoke launches Main and switches among the Scene, Audio, Shader and Image workspaces. It also verifies inspector persistence and release of owned undo history. Rendered thumbnail readback confirms that changing the environment changes actual pixels.
+
+The terrain fixtures cover geometry profiles, climate fields, hydraulic conservation, river routing, cave handle drags, and editing through worker completion, undo, redo and save. World authoring fixtures exercise automatic settlement placement, forest batches and save/reopen, and drawing and editing road handles. Grooming uses two simultaneously active model instances to verify nonempty guide pins on each model, and renderer fixtures check brush history, guide drags and baked scene-frame replay.
+
+Fog transport fixtures verify fixed-step mass, actual wall occupancy, held concentration, texture upload, timeline replay, linked emitter remapping and baked grids surviving save. Physics fixtures cover stream integrity, density projection, fluid container walls, parented release, and two-way momentum exchange with grains and rigid debris. Material fixtures exercise file-inspector history, live grain shader updates, five shader preview types, and matching 2D and 3D natural material sources. A few Godot fixtures still report ObjectDB or physics RID teardown warnings after their assertions pass. The engine also reports a Windows certificate-store diagnostic on these local launches.
+
+Native validation continued
+
+World generation now releases a job when the owning editor session is disposed. The native identity fixture verifies cancellation and removal of the abandoned pending entry. Windows screen capture enumeration always serializes a collection and tolerates an empty or malformed command result. The rendered screen capture options test passed with an empty window list.
+
+The 35-check linked-video fixture exercises real media, clip trimming, linked child replacement and scene copies. Timeline tools, placement, native preview isolation and media save options also passed. Image checks verify mask coverage in paint, fill and adjustments, changing object-selection thresholds, pointer tracking and the 16-pixel stroke closure rule.
+
+The native structure and destruction suites verify every joint type, fatigue, undo, progressive collapse, retained attachment after fracture, shape-independent material response and generated architecture identities. The directed editing fixture verifies pins, fragment guidance, cancellation of a replacement bake and reopening shared compressed frames. A separate native inspector fixture verifies an actual button click, editing and undo, and matching VFX buffers at common frames in two synthetic local scene clips. The rendered structural architecture simulation still needs verification after the prior timeout.
+
+The Forward+ growth suites verify moving skinned roots, two bakes with editable offsets, pinned guides, frozen sources, nested shader time, and matching CPU/GPU guide placement to within two pixels. The performance fixture retained geometry for 8,000 strands, averaging 3.69 ms of CPU guide-update work for a single guide and 6.74 ms for 32 guides on the tested system. The realistic and stylized hair, fur and feathers showcase was rendered. Environment Save As, direct save, component save, bake and cancel passed with a fully native fixture.
+
+Architecture tests now verify foundation transforms, moving and deleting owned modifiers with undo, editable module anchor mating under nonuniform scaling, copying portable foundation links, wall and room gestures, and cutaway with persisted editor camera. Environment viewport drag preview, cancel, placement and undo use the real project library. Granular transportation tests verify mass conservation, moving support, wind erosion, pause and deterministic bake serialization.
+
+Native road generation passes topology, district, side panel, settlement and live dependency fixtures. Lane markings now use the native cancellation callback directly, which avoids loading a script from the worker. Reconciliation prevents a customized building from being removed by regeneration and preserves it through the Keep Independent command. Forest and city tests cover palette variation, exclusion masks, road corridors, placement masks, worker cancellation, and full city uploads after reopening. Forward+ submits fewer primitives for lower-detail world assets while retaining full collision meshes.
+
+Granular source tests verify shape-aware mesh filling, no partial results on budget overflow, 27,000 batched preview instances, and moving parent and rig-bone sources. Rendered tests verify actual footprints, tracks and fluid erosion. Sixteen native fluid timeline checks pass, with a Jolt shape teardown warning after the assertions. The rendered powder and structure inspector fixtures pass preset changes, fragment controls, joint endpoint dragging, strength keyframes, and undo. Synthetic destruction clips match at shared timestamps across frame rates.
+
+Rendered fog appearance passes 23 checks for native density, color, attenuation, texture bindings, custom shaders, and camera environment ownership. The model growth fixture passes 24 checks for sampled regions, geometry, weighted skin attachment, clipboard and roundtrip. The shader sample browser passes search, compatible material attachment, live thumbnails, editor source validation, persistent preferences and preserving unsaved text. Image adaptive rendering preserves masks, Bucket readback and bakes. All four native live-material benchmarks retain six unchanged coverage regions and 11 viewports while updating pixels. Rendered stamp tests verify fractional selection, erasable live regions, scatter repeatability and baking. The Morph Workspace verifies fractional region transfers, deterministic scrubbing, reopen, merge, and guidance edits.
+
+Native scene checks cover focus restoration per timeline section, inspector scroll and tabs, and 2D viewport editing. The compositor model passed 24 checks and its workspace passed 18. Rendered rig scene authoring passed 20 checks. Property keyframes passed 36 including file-backed material values, individual shader uniforms, pointer gestures and undo. Timeline editing and workflow passed 98 checks. Spatial picking now uses C# runtime types to distinguish 2D actors and stop at nested 3D actors. Forty-five viewport checks pass including a rendered full-workspace launch, nested geometry picking, handle transforms and snapping into animation keys.
+
+The powder solver now calls native collision and reaction delegates and uses native transport and fluid coupling entry points. The dense collision fixture passed all 19 checks with more time allowed for its repeated seeks, while the source, solver, and transport fixtures passed their existing deadlines. Dense interactive seek speed remains separate from fixture correctness.
+
+Timeline physics passed 38 headless checks and 30 rendered Forward+ checks including skinned cloth handoff, ragdoll, pins and joint limits. Applying destruction playback now uses native typed references. Rig authoring passed 61 core and 35 rendered viewport checks. Switching away from active weighting cancels without blocking the editor, prevents installing stale weights, and joins the worker after it finishes. Native image repair passed 70 Forward+ checks and warp passed 54, including live pixel movement, masked work, preview cancellation, pin placement, editable recipes, baking and undo.
+
+Migration verification
+
+No active GDScript remains in production, test or development entry points. Historical delivery snapshots under tools keep their original source. Legacy path aliases remain available for loading saved assets. The clean dotnet build produced zero warnings or errors. The full app opened and closed on D3D12 Forward+ and OpenGL Compatibility under isolated profiles.
+
+Final native fixture results include pixel selection and stacks (119 checks), advanced morphing (29), Transform Image actor (47), image texture material (187), live material templates (36), and material painting (41). Actor types (44), actor picker (209), shader material (40), scene roundtrip and camera frame workflow (100), and image studio (262) all completed with zero assertion failures. The shader compiler rejection was an intentional fixture. Godot emitted a Windows certificate-store diagnostic and reported two texture RIDs at shutdown in actor types and actor picker. The hardware microphone test was denied access; local system loopback passed.
+
+Current verification
+
+The full Forward+ run and focused reruns produced passing results for 332
+distinct native suites. This count includes the new Model Workspace rig UI
+fixture. See `.godot/verification/queued_full_forward.json`,
+`.godot/verification/queued_latest_forward.json` and the focused reports
+referenced from the requirement ledger.
+
+The latest application launches exited successfully in Forward+ and
+Compatibility. The current focused reports cover two-view camera
+reconstruction, native scene handoffs, pass-through groups and their undo,
+keyed scene IK, saved foliage meshes, calendar climate and file-backed
+canvas shaders. The audio verification runs the actual C# workspace and
+its document, renderer and timeline tests. The historical delivery scripts
+are excluded from production and regression entry points.
+
+The requirement ledger remains the scope record for outstanding feature
+work. A passing regression suite does not certify every item in a feature
+specification.
+
+Text interpolation uses whole visible characters for insertion and deletion.
+Both rendered UI suites verified accented characters and joined emoji alongside
+typing preview, undo, and the existing ASCII keyframe transitions.
+
+Typed resource pickers reject incompatible native text-resource headers
+before loading them. This keeps the mesh picker from creating an unused sky
+while visiting an environment file. The actor-type, actor-picker, tracking,
+and shader-time suites pass under both renderers in
+`.godot/verification/queued_picker_final_*`.

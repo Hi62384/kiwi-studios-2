@@ -5,6 +5,39 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class ModelWorkspaceOperations
 {
+    private static void BuildGroomMask(Node parent, KiwiGroomTool tool, KiwiSurfaceGrowthData data, string component)
+    {
+        var picker = new OptionButton { Name = "GrowthBrushMask", FitToLongestItem = false,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            TooltipText = "Use Select strands to pick a face or clump. Use Guide to choose a guide. Saved local assignments are also available." };
+        var row = new HBoxContainer();
+        parent.AddChild(row);
+        row.AddChild(new Label { Text = "Groom mask" });
+        row.AddChild(picker);
+        void Add(string caption, string id)
+        {
+            picker.AddItem(caption);
+            int index = picker.ItemCount - 1;
+            picker.SetItemMetadata(index, id);
+            if (tool.MaskComponent == component && tool.MaskMode == id) picker.Select(index);
+        }
+        Add("All strands", "");
+        Add("Selected strand's face", "@face");
+        Add("Selected guide group", "@guide");
+        Add("Selected clump", "@clump");
+        foreach (var region in data.regions)
+        {
+            string id = GrowthValue(region, "id", "").AsString();
+            if (id.Length != 0) Add(GrowthValue(region, "name", "Local region").AsString(), id);
+        }
+        if (tool.MaskComponent == component && picker.Selected == 0) tool.MaskMode = "";
+        picker.ItemSelected += index =>
+        {
+            tool.MaskMode = picker.GetItemMetadata((int)index).AsString();
+            tool.MaskComponent = component;
+        };
+    }
+
     public void growth_build_presets(Control workspace, Node parent, Resource data)
     {
         var tool = GroomTool(workspace); var row = new HBoxContainer(); parent.AddChild(row); var presets = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; row.AddChild(presets); presets.AddItem("Brush presets"); var saved = data.Get("brush_presets").AsGodotArray();
@@ -13,12 +46,14 @@ public partial class ModelWorkspaceOperations
         presets.ItemSelected += index =>
         {
             if (index == 0) { tool.Set("selected_preset", -1); return; } tool.Set("selected_preset", index - 1);
+            tool.Set("symmetry_offset", 0.0);
+            tool.Set("reset_channel", 0);
             foreach (var pair in saved[(int)index - 1].AsGodotDictionary()) tool.Set(pair.Key.AsStringName(), pair.Value); workspace.Set("_refresh_pending", true);
         };
         var session = Session(workspace);
         foreach (bool fresh in new[] { false, true }) AddButton(row, fresh ? "+" : "Save", () =>
         {
-            var preset = new Settings(); foreach (string field in new[] { "tool", "radius", "strength", "falloff", "spacing", "value", "frequency", "symmetry", "through", "replace", "target_cut", "paint_color", "clump_start", "clump_end", "clump_variation" }) preset[field] = tool.Get(field);
+            var preset = new Settings(); foreach (string field in new[] { "tool", "radius", "strength", "falloff", "spacing", "value", "frequency", "symmetry", "symmetry_offset", "through", "replace", "target_cut", "reset_channel", "paint_color", "clump_start", "clump_end", "clump_variation" }) preset[field] = tool.Get(field);
             Action(session, "Save groom brush preset", () =>
             {
                 int at = tool.Get("selected_preset").AsInt32(); if (fresh || at < 0 || at >= saved.Count) { if (saved.Count < 32) { saved.Add(preset); tool.Set("selected_preset", saved.Count - 1); } } else saved[at] = preset;
@@ -48,24 +83,176 @@ public partial class ModelWorkspaceOperations
     {
         var tool = GroomTool(workspace); Label(parent, "Click root → guide · Drag gold handles"); var choose = new OptionButton { FitToLongestItem = false }; parent.AddChild(choose); var guides = GrowthDict(data, "guides");
         foreach (var pair in guides) { string id = pair.Key.AsString(); choose.AddItem("Guide " + (choose.ItemCount + 1)); choose.SetItemMetadata(choose.ItemCount - 1, id); if (id == tool.Get("selected_guide").AsString()) choose.Select(choose.ItemCount - 1); }
-        choose.ItemSelected += index => { tool.Set("selected_guide", choose.GetItemMetadata((int)index).AsString()); workspace.Set("_refresh_pending", true); };
-        string selected = tool.Get("selected_guide").AsString(); if (!guides.TryGetValue(selected, out var value)) return; var guide = value.AsGodotDictionary(); var session = Session(workspace);
-        var locked = new CheckButton { Text = "Lock guide handles", ButtonPressed = GrowthValue(guide, "locked", false).AsBool() }; parent.AddChild(locked); locked.Toggled += next => Action(session, "Lock groom guide", () => guides[selected].AsGodotDictionary()["locked"] = next);
-        void Field(string key, string title, double minimum, double maximum, double fallback) => Number(workspace, parent, title, GrowthValue(guide, key, fallback).AsDouble(), minimum, maximum, .01, next => { guides[selected].AsGodotDictionary()[key] = next; GrowthChanged(data); });
-        Field("length_scale", "Guide length", .01, 10, 1);
-        for (int axis = 0; axis < 3; axis++)
+        void SelectGuide(string id)
         {
-            int at = axis; Number(workspace, parent, "Guide rotation " + "XYZ"[at], Mathf.RadToDeg(GrowthValue(guide, "rotation", Vector3.Zero).AsVector3()[at]), -360, 360, 1, next => { var own = guides[selected].AsGodotDictionary(); Vector3 rotation = GrowthValue(own, "rotation", Vector3.Zero).AsVector3(); rotation[at] = Mathf.DegToRad((float)next); own["rotation"] = rotation; GrowthChanged(data); });
+            tool.selected_guide = id;
+            if (guides.TryGetValue(id, out var entry))
+                tool.selected_root = GrowthValue(entry.AsGodotDictionary(), "root", -1).AsInt32();
+            workspace.Set("_refresh_pending", true);
+            GrowthCanvas(workspace).Get("overlay").As<Control>().QueueRedraw();
         }
-        Field("influence", "Guide influence", 0, 1, 1); var row = new HFlowContainer(); parent.AddChild(row);
-        foreach (string action in new[] { "Add point", "Remove tip", "Smooth guide", "Duplicate guide", "Remove guide" }) AddButton(row, action, () => Action(session, action, () =>
+        choose.ItemSelected += index => SelectGuide(choose.GetItemMetadata((int)index).AsString());
+        string selected = tool.selected_guide;
+        if (!guides.TryGetValue(selected, out var value))
         {
-            var own = guides[selected].AsGodotDictionary(); var points = own["points"].AsVector3Array().ToList();
-            if (action == "Add point") points.Add(points[^1] + (points[^1] - points[^2]) * .5f);
-            else if (action == "Remove tip" && points.Count > 2) points.RemoveAt(points.Count - 1);
-            else if (action == "Smooth guide") for (int i = 1; i < points.Count - 1; i++) points[i] = points[i] * .5f + (points[i - 1] + points[i + 1]) * .25f;
-            else if (action == "Duplicate guide") guides[Guid.NewGuid().ToString("N")] = own.Duplicate(true);
-            if (action == "Remove guide") guides.Remove(selected); else own["points"] = points.ToArray(); GrowthChanged(data);
+            if (choose.ItemCount == 0) return;
+            selected = choose.GetItemMetadata(0).AsString();
+            choose.Select(0);
+            SelectGuide(selected);
+            value = guides[selected];
+        }
+        var guide = value.AsGodotDictionary(); var session = Session(workspace);
+        var rotate = new CheckButton { Name = "GrowthRotateGuide", Text = "Rotate in viewport", ButtonPressed = tool.Get("rotate_guide").AsBool() };
+        parent.AddChild(rotate);
+        rotate.Toggled += next =>
+        {
+            tool.Set("rotate_guide", next);
+            GrowthCanvas(workspace).Get("overlay").As<Control>().QueueRedraw();
+        };
+        var locked = new CheckButton { Text = "Lock guide", ButtonPressed = GrowthValue(guide, "locked", false).AsBool() };
+        parent.AddChild(locked);
+        locked.Toggled += next => Action(session, "Lock groom guide", () =>
+        {
+            guides[selected].AsGodotDictionary()["locked"] = next;
+            workspace.Set("_refresh_pending", true);
+        });
+        if (!locked.ButtonPressed)
+        {
+            void Field(string key, string title, double minimum, double maximum, double fallback) =>
+                Number(workspace, parent, title, GrowthValue(guide, key, fallback).AsDouble(), minimum, maximum, .01,
+                    next => { guides[selected].AsGodotDictionary()[key] = next; GrowthChanged(data); });
+            Field("length_scale", "Guide length", .01, 10, 1);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                int at = axis;
+                Number(workspace, parent, "Guide rotation " + "XYZ"[at], Mathf.RadToDeg(GrowthValue(guide, "rotation", Vector3.Zero).AsVector3()[at]),
+                    -360, 360, 1, next =>
+                    {
+                        var own = guides[selected].AsGodotDictionary();
+                        Vector3 rotation = GrowthValue(own, "rotation", Vector3.Zero).AsVector3();
+                        rotation[at] = Mathf.DegToRad((float)next);
+                        own["rotation"] = rotation;
+                        GrowthChanged(data);
+                    });
+            }
+            Field("influence", "Guide influence", 0, 1, 1);
+            BuildGuidePointActions(workspace, parent, data, guides, selected, guide, tool, session);
+        }
+        var row = new HFlowContainer(); parent.AddChild(row);
+        AddButton(row, "Mirror guide", () =>
+        {
+            string result = _growth.mirror_guide(tool);
+            if (result.Length > 0) GrowthNotice(workspace, result);
+            else workspace.Set("_refresh_pending", true);
+        });
+        AddButton(row, "Duplicate guide", () =>
+        {
+            string result = tool.DuplicateGuide();
+            if (result.Length > 0) GrowthNotice(workspace, result);
+            else workspace.Set("_refresh_pending", true);
+        });
+        if (!locked.ButtonPressed)
+            AddButton(row, "Remove guide", () => Action(session, "Remove groom guide", () =>
+            {
+                guides.Remove(selected);
+                void RemoveAssignments(Settings assignments)
+                {
+                    foreach (var entry in assignments.Values)
+                    {
+                        using var assignment = entry.AsGodotDictionary();
+                        using var weights = GrowthValue(assignment, "guide_weights", new Settings()).AsGodotDictionary();
+                        if (weights.Remove(selected)) assignment["guide_weights"] = weights;
+                        if (GrowthValue(assignment, "guide", "").AsString() != selected) continue;
+                        string replacement = "";
+                        double best = double.NegativeInfinity;
+                        foreach (var pair in weights)
+                        {
+                            double weight = pair.Value.AsDouble();
+                            if (!double.IsFinite(weight) || weight <= best || !guides.ContainsKey(pair.Key)) continue;
+                            best = weight;
+                            replacement = pair.Key.AsString();
+                        }
+                        // Keep an explicit empty value in layered overrides so a
+                        // removed guide cannot reappear from a lower layer.
+                        assignment["guide"] = replacement;
+                    }
+                }
+                RemoveAssignments(GrowthDict(data, "groom"));
+                RemoveAssignments(GrowthDict(data, "individual"));
+                RemoveAssignments(GrowthDict(data, "pending"));
+                foreach (var entry in data.Get("groom_layers").AsGodotArray())
+                {
+                    using var layer = entry.AsGodotDictionary();
+                    if (layer.TryGetValue("changes", out var changes) && changes.VariantType == Variant.Type.Dictionary)
+                        RemoveAssignments(changes.AsGodotDictionary());
+                }
+                tool.selected_guide = "";
+                GrowthChanged(data);
+            }));
+    }
+
+    private static void BuildGuidePointActions(Control workspace, Node parent, Resource data, Settings guides,
+        string selected, Settings guide, KiwiGroomTool tool, RefCounted session)
+    {
+        int count = guide["points"].AsVector3Array().Length;
+        if (count < 2) return;
+        if (tool.ControlPointGuide != selected)
+        {
+            tool.ControlPointGuide = selected;
+            tool.ControlPoint = 1;
+        }
+        var points = new OptionButton();
+        parent.AddChild(points);
+        for (int i = 0; i < count; i++) points.AddItem(i == 0 ? "Root" : i == count - 1 ? "Tip" : "Control point " + i);
+        points.Select(Math.Clamp(tool.ControlPoint, 0, count - 1));
+        points.ItemSelected += index =>
+        {
+            tool.ControlPoint = (int)index;
+            GrowthCanvas(workspace).Get("overlay").As<Control>().QueueRedraw();
+        };
+        var actions = new HFlowContainer();
+        parent.AddChild(actions);
+        void Edit(string label, Func<Vector3[], Vector3[]?> change)
+        {
+            if (!guides.TryGetValue(selected, out var current)) return;
+            using var own = current.AsGodotDictionary();
+            if (GrowthValue(own, "locked", false).AsBool()) return;
+            var result = change(own["points"].AsVector3Array());
+            if (result == null) return;
+            Action(session, label, () =>
+            {
+                own["points"] = result;
+                GrowthChanged(data);
+                workspace.Set("_refresh_pending", true);
+            });
+        }
+        AddButton(actions, "Insert after", () => Edit("Insert guide point", curve =>
+        {
+            if (curve.Length is < 2 or >= 64) return null;
+            int at = Math.Clamp(points.Selected, 0, curve.Length - 1);
+            var list = curve.ToList();
+            Vector3 next = at < curve.Length - 1 ? curve[at].Lerp(curve[at + 1], .5f)
+                : curve[at] + (curve[at] - curve[at - 1]) * .5f;
+            list.Insert(at + 1, next);
+            tool.ControlPoint = at + 1;
+            return list.ToArray();
         }));
+        AddButton(actions, "Remove point", () => Edit("Remove guide point", curve =>
+        {
+            if (points.Selected <= 0 || points.Selected >= curve.Length || curve.Length <= 2) return null;
+            var list = curve.ToList();
+            list.RemoveAt(points.Selected);
+            tool.ControlPoint = Math.Min(points.Selected, list.Count - 1);
+            return list.ToArray();
+        }));
+        AddButton(actions, "Smooth guide", () => Edit("Smooth groom guide", curve =>
+        {
+            if (curve.Length < 3) return null;
+            var result = (Vector3[])curve.Clone();
+            for (int i = 1; i < curve.Length - 1; i++) result[i] = curve[i] * .5f + (curve[i - 1] + curve[i + 1]) * .25f;
+            return result;
+        }));
+        AddButton(actions, "Even spacing", () => Edit("Redistribute guide points", curve =>
+            curve.Length > 2 ? KiwiSurfaceGrowth.resample_curve(curve, curve.Length) : null));
     }
 }

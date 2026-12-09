@@ -10,7 +10,55 @@ public partial class EnvironmentWorkspaceOperations
     private void Placement(Control owner,string path,bool recent)
     {var canvas=Field<Control>(owner,"canvas");canvas.Set("placement_asset",path);canvas.Set("environment_tool","Place");Field<Button>(owner,"_asset_name").Text=path.GetFile();if(recent){var paths=owner.Get("_recent_assets").AsGodotArray();if(!paths.Any(value=>value.AsString()==path))paths.Add(path);}refresh_context(owner);canvas.GrabFocus();}
     public bool choose_asset_path(Control owner,string path)
-    {var result=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("load_parts",path).AsGodotDictionary();string error=result["error"].AsString();if(error.Length>0){Status(owner,error);return false;}Placement(owner,path,true);return true;}
+    {if(!ValidateAsset(owner,path))return false;Placement(owner,path,true);return true;}
+
+    private static bool ValidateAsset(Control owner, string path)
+    {
+        using var result = KiwiEnvironmentAssets.load_parts(path);
+        string error = Get(result, "error", "").AsString();
+        if (error.Length == 0) return true;
+        Status(owner, error);
+        return false;
+    }
+
+    internal static Variant LinkedModel(Resource document, string kind, string id, int index)
+    {
+        using var settings = document.Get("component_settings").AsGodotDictionary();
+        if (!settings.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) return default;
+        using var metadata = raw.AsGodotDictionary();
+        if (kind == "replace_asset") return Get(metadata, "source");
+        if (Get(metadata, "scatter").As<Resource>() is not KiwiEnvironmentScatter scatter ||
+            index < 0 || index >= scatter.palette.Count) return default;
+        using var entry = scatter.palette[index].AsGodotDictionary();
+        return Get(entry, "source");
+    }
+
+    internal bool RelinkModel(Control owner, Resource document, string kind, string id, int index, Variant expected, string path)
+    {
+        var session = Session(owner);
+        if (Document(session) != document || _documents.component(document, id) == null ||
+            expected.VariantType == Variant.Type.Nil || !LinkedModel(document, kind, id, index).Equals(expected) ||
+            expected.VariantType == Variant.Type.String && string.Equals(ProjectAssetReference.Normalize(path),
+                ProjectAssetReference.Normalize(expected.AsString()), ProjectAssetReference.Comparison) ||
+            !ValidateAsset(owner, path)) return false;
+
+        using var settings = document.Get("component_settings").AsGodotDictionary();
+        using var metadata = settings[id].AsGodotDictionary();
+        if (kind == "replace_asset")
+        {
+            session.Call("begin");
+            metadata["source"] = path;
+            session.Call("commit", "Relink placed model");
+        }
+        else if (metadata["scatter"].As<Resource>() is KiwiEnvironmentScatter scatter)
+        {
+            using var entry = scatter.palette[index].AsGodotDictionary();
+            session.Call("begin");
+            entry["source"] = path;
+            session.Call("commit", "Relink scatter palette model");
+        }
+        return true;
+    }
     public void add_palette_path(Control owner,string id,string path)
     {var session=Session(owner);var values=Get(Document(session).Get("component_settings").AsGodotDictionary(),id,new Settings()).AsGodotDictionary();var scatter=Get(values,"scatter").As<Resource>();if(scatter==null||path.Length==0)return;var palette=scatter.Get("palette").AsGodotArray();if(palette.Any(value=>value.AsGodotDictionary()["source"].VariantType==Variant.Type.String&&value.AsGodotDictionary()["source"].AsString()==path))return;session.Call("begin");palette.Add(new Settings {["source"]=path,["weight"]=1.0});session.Call("commit","Add scatter palette model");}
     public void library_asset(Control owner,string path)
@@ -18,7 +66,7 @@ public partial class EnvironmentWorkspaceOperations
         string extension=path.GetExtension().ToLowerInvariant();var resource=extension is "tres" or "res"?ResourceLoader.Load(path):null;var session=Session(owner);if(resource!=null&&ScriptType(resource,"res://Workspaces/EnvironmentWorkspace/environment_document.gd")){Status(owner,session.Call("insert_environment",resource).AsString());return;}
         bool material=extension is "png" or "jpg" or "jpeg" or "webp"||resource is Material or Texture2D||(resource!=null&&ScriptType(resource,"res://scripts/actors/core/actor_object_data.gd")&&new[]{"material","natural_material","shader_material","image","noise_image"}.Contains(resource.Get("type_id").AsString()));
         if(material){var item=session.Call("primary").As<Resource>();if(item==null||_documents.terrain(Document(session),item.Get("id").AsString())==null){Status(owner,"Select a terrain to assign this ground material.");return;}session.Call("begin");Document(session).Get("component_settings").AsGodotDictionary()[item.Get("id")].AsGodotDictionary()["material"]=path;session.Call("commit","Assign terrain material");return;}
-        var result=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("load_parts",path).AsGodotDictionary();string error=result["error"].AsString();if(error.Length>0){Status(owner,error);return;}Placement(owner,path,false);
+        var result=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("load_parts",path).AsGodotDictionary();string error=result["error"].AsString();if(error.Length>0){Status(owner,error);return;}Placement(owner,path,false);
     }
     public void add_scatter(Control owner)
     {

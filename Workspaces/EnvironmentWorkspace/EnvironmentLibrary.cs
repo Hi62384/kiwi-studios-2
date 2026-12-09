@@ -28,7 +28,7 @@ public partial class EnvironmentLibrary : VBoxContainer
     public void _select(int index)=>_ = SelectPreview(index);
     private async Task SelectPreview(int index)
     {
-        string path=_operations.select(this,index);var bridge=GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").New().As<Node>();AddChild(bridge);
+        string path=_operations.select(this,index);var bridge=new ModelWorkspaceRequest();AddChild(bridge);
         try{bridge.Call("run","thumbnail",this,new Godot.Collections.Array {path});var result=await ToSignal(bridge,"completed");if(GodotObject.IsInstanceValid(this)&&IsInsideTree()&&result.Length>0)_operations.set_preview(this,path,result[0].As<Texture2D>());}
         catch(Exception error){if(GodotObject.IsInstanceValid(this)&&IsInsideTree())GD.PushError(error.ToString());}
     }

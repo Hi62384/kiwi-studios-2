@@ -501,3 +501,68 @@ Limitations remain explicit: crossings are user-directed, automatic bridge/water
 
 ## 2026-10-28 continuation update
 The previous on-demand building streaming, massing, editable expansion and camera-aware render wait now pass their current targeted regressions (288-building large fixture; streaming, building edit, scene integration, parent preservation, visual edit, spatial index and scene data). The corresponding JSON report is `.godot/verification/world_all_targeted.json`. See the Environment climate and weather progress appended to `docs/environment_creator_progress.txt` for the climate/weather slice started after world generation.
+
+Verified bridge and terrain follow-up
+
+Bridge piers stay vertical on graded roads. The deck and railings follow the grade.
+Support spacing is editable and the pier bottoms sample the linked terrain.
+The editor can link terrain in the crossing controls. The closed-mesh fixture
+covers sloped decks, vertical piers, individual ground elevations and support spacing.
+Terrain edits rebuild linked roads and buildings in the same undoable edit.
+
+The logs in `.godot/verification/queued_bridge_vortex` contain 12 passing
+crossing checks, 8 connection checks, 4 connection workspace checks,
+11 live dependency checks and 8 world workspace checks. Automatic obstacle
+classification and validation across a broad set of authored worlds remain open.
+
+**Bridge water crossings** uses the linked terrain and authored road path to
+create connected bridge segments and graded approaches. Existing road endpoints
+stay fixed. The tool uses the road's maximum grade and samples pier footings
+from terrain. The edit is undoable. Both renderers passed the real river fixture
+and the related road and world tests in `queued_atlas_weather_crossings_*`.
+**Bridge low terrain** also finds dry ravines where the graded road needs a
+span. It leaves level roads on the ground. Both renderers verified the dry
+ravine and level road cases in `queued_ravine_bind_edit_*`. Generated road
+segments share the original lane-marking distance.
+
+**Tunnel through hill** evaluates the selected road's grade and terrain
+coverage, locates the portals, and commits the road and excavation together.
+Both renderers verified the hillside and flat-road rejection in the
+`queued_checkout_final_*` crossing tests. Broader authored terrain and
+clearance testing remains.
+
+The **Build crossing…** menu includes an overpass option. The road editor
+finds an intersection with a lower road, checks the selected road's grade,
+and builds an elevated deck and approaches while preserving fixed endpoints.
+It leaves the lower road in place and keeps piers clear of its traffic lanes.
+The same Undo command reverses the generated segments. Both renderers passed
+29 crossing checks in `queued_overpass_growth_fixed_*`, including clearance,
+support placement, and undo.
+
+**Check road network…** reports disconnected roads, dead ends, steep grades,
+missing junctions, ground roads crossing water, inadequate crossing clearance,
+inaccessible building plots, road intrusions into plots, and roads crossing
+protected land. A finding frames its location in the viewport. Both renderer
+fixtures verify this control and the synthetic road and plot conflicts. See
+`queued_bolt_road_access_*_road_editor_workspace_test.log`.
+
+**Routing costs…** controls distance, slope, steep grade, bridge construction,
+cut and fill, and at-grade crossings with existing roads. Cut and fill samples
+terrain between route vertices. Crossing cost allows shared endpoints and roads
+with sufficient vertical clearance. Protected areas act as hard constraints.
+The road editor tests exercise route changes, saved weights, and one-step undo
+in `queued_structure_route_costs_retry_*_road_editor_workspace_test.log`.
+
+Editable plots
+
+In Districts and Blocks, choose a plot to edit its vertices in the viewport,
+split it across its frontage, merge it with an adjacent plot, reserve it,
+assign a building design, or delete it. Each edit regenerates the affected
+city layout and creates one Undo action. Splits keep the original ID on one
+parcel. Merges keep the selected plot's ID. The generator checks that changed
+parcels fit in their block, avoid protected land and roads, and still have a
+buildable area.
+
+The queued_plots_and_curves suite passed all six scenes in both renderers.
+The District workspace fixture verifies the actual boundary handles and
+controls, fit and area, stable IDs, and undo for the edited parcels.

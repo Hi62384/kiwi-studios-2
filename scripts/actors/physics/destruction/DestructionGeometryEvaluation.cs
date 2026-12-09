@@ -27,11 +27,69 @@ public partial class DestructionGeometryOperations
                 }
                 else
                 {
-                    var mesh=_meshes.copy_mesh(part);if(kind is 4 or 9)for(int unused=0;unused<2;unused++)if(mesh.Get("vertices").AsVector3Array().Length<2000)mesh=_geometry.subdivide(mesh,Array.Empty<int>());var vertices=mesh.Get("vertices").AsVector3Array();for(int i=0;i<vertices.Length;i++){var p=vertices[i]-point;double t=p.Dot(axis)/radius;var radial=p-axis*p.Dot(axis);switch(kind){case 4:var side=axis.Cross(Math.Abs(axis.Y)<.9?Vector3.Up:Vector3.Right).Normalized();double curvature=amount/radius,maximum=Math.Max(.001,Bounds(vertices).Size.Length()*.5);curvature=Math.Clamp(curvature,-.85/maximum,.85/maximum);if(Math.Abs(curvature)>.00001){double axial=p.Dot(axis),across=p.Dot(side),sine=Math.Sin(curvature*axial),cosine=Math.Cos(curvature*axial);p+=axis*(float)(sine/curvature-across*sine-axial)+side*(float)((1-cosine)/curvature+across*(cosine-1));}break;case 9:p+=axis*(float)(amount*Math.Pow(Math.Clamp(1-radial.Length()/radius,0,1),Math.Max(.1,Get(operation,"falloff",2).AsDouble())));break;case 10:p=new Basis(axis,(float)(amount*t))*p;break;case 11:p+=axis*(float)(p.Dot(axis)*Math.Max(-.9,amount)*Math.Exp(-radial.LengthSquared()/(2*radius*radius)));break;}vertices[i]=p+point;}mesh.Set("vertices",vertices);next.Add(mesh);
+                    next.Add(Deform(part, kind, point, axis, radius, amount, Get(operation, "falloff", 2).AsDouble()));
                 }
             }
             parts=next;if(parts.Count>48)return Failure("Damage exceeded the 48-piece safety limit; reduce cut or fracture detail.");
         }
         foreach(var part in parts)if(_meshes.validate(part,true).Length>0)return Failure("The operation produced degenerate geometry. Adjust its position or amount; original geometry was preserved.");var result=new GArray();foreach(var part in parts)result.Add(part);return new Settings{["error"]="",["parts"]=result,["detached"]=detached};
     }
+
+    private Resource Deform(Resource part, int kind, Vector3 point, Vector3 axis, double radius, double amount, double falloff)
+    {
+        var mesh = _meshes.copy_mesh(part);
+        if (kind is 4 or 9)
+        {
+            for (int pass = 0; pass < 2 && mesh.Get("vertices").AsVector3Array().Length < 2000; pass++)
+                mesh = _geometry.subdivide(mesh, Array.Empty<int>());
+        }
+
+        var vertices = mesh.Get("vertices").AsVector3Array();
+        if (kind == 4)
+        {
+            var side = axis.Cross(Math.Abs(axis.Y) < .9 ? Vector3.Up : Vector3.Right).Normalized();
+            // Compute the curvature limit from the incoming mesh once, before any vertices move.
+            double halfDiagonal = Math.Max(.001, Bounds(vertices).Size.Length() * .5);
+            double curvature = Math.Clamp(amount / radius, -.85 / halfDiagonal, .85 / halfDiagonal);
+            if (Math.Abs(curvature) > .00001)
+            {
+                for (int i = 0; i < vertices.Length; i++)
+                {
+                    var local = vertices[i] - point;
+                    double axial = local.Dot(axis);
+                    double across = local.Dot(side);
+                    double sine = Math.Sin(curvature * axial);
+                    double cosine = Math.Cos(curvature * axial);
+                    vertices[i] += axis * (float)(sine / curvature - across * sine - axial)
+                        + side * (float)((1 - cosine) / curvature + across * (cosine - 1));
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                var local = vertices[i] - point;
+                double axial = local.Dot(axis);
+                var radial = local - axis * (float)axial;
+                switch (kind)
+                {
+                    case 9:
+                        local += axis * (float)(amount * Math.Pow(Math.Clamp(1 - radial.Length() / radius, 0, 1), Math.Max(.1, falloff)));
+                        break;
+                    case 10:
+                        local = new Basis(axis, (float)(amount * axial / radius)) * local;
+                        break;
+                    case 11:
+                        local += axis * (float)(axial * Math.Max(-.9, amount) * Math.Exp(-radial.LengthSquared() / (2 * radius * radius)));
+                        break;
+                }
+                vertices[i] = local + point;
+            }
+        }
+
+        mesh.Set("vertices", vertices);
+        return mesh;
+    }
+
 }

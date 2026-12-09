@@ -35,6 +35,8 @@ public partial class ModelNaturalUi : RefCounted
             var row = new HBoxContainer(); groups[section].AddChild(row); row.AddChild(new Label { Text = key.Capitalize(), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }); var number = Number(row, minimum, kind == "Plant / Cactus" && key == "branches" ? 5 : maximum, step, parameters.TryGetValue(key, out var value) ? value.AsDouble() : defaults[key].AsDouble()); number.CustomMinimumSize = new Vector2(95, 0);
             number.Connect("interaction_started", new Callable(Session(workspace), "begin")); number.Connect("preview_changed", Callable.From<double>(value => Request(workspace, id, key, value, false))); number.Connect("drag_committed", Callable.From<double>(_ => Finish(workspace))); number.Connect("drag_cancelled", Callable.From(() => Cancel(workspace))); number.Connect("value_changed", Callable.From<double>(value => { if (!number.Get("dragging").AsBool()) Request(workspace, id, key, value, true); }));
         }
+        if (kind.StartsWith("Tree", StringComparison.Ordinal))
+            FoliageControls(workspace, id, kind, groups["Foliage"], parameters, defaults);
         var bake = new Button { Text = "Make editable mesh" }; parent.AddChild(bake); bake.Pressed += () => { var session = Session(workspace); session.Call("begin"); var current = Component(workspace, id); current?.Set("generator", ""); session.Call("commit", "Make natural mesh editable"); };
         if (kind == "Plant / Vine") { var path = new Button { Text = "Edit growth path / attachment…" }; parent.AddChild(path); path.Pressed += () => open_path(workspace, id); }
         var materials = item.Get("surface_materials").AsGodotArray();
@@ -45,11 +47,102 @@ public partial class ModelNaturalUi : RefCounted
         }
         if (kind.StartsWith("Tree", StringComparison.Ordinal)) { var edit = new Button { Text = "Edit individual branches…" }; parent.AddChild(edit); edit.Pressed += () => branches(workspace, id); var reset = new Button { Text = "Reset branch edits" }; parent.AddChild(reset); reset.Pressed += () => Request(workspace, id, "branch_overrides", new Settings(), true); }
     }
+
+    private void FoliageControls(Control workspace, string id, string kind, Node parent, Settings parameters, Settings defaults)
+    {
+        var shape = new OptionButton { Name = "LeafShape", FitToLongestItem = false };
+        parent.AddChild(shape);
+        foreach (string name in new[] { "Species leaf", "Rounded leaf", "Needle", "Palmate leaf", "Scalloped leaf", "Pointed leaf" })
+            shape.AddItem(name);
+        shape.Select(Mathf.Clamp(parameters.GetValueOrDefault("leaf_shape", 0).AsInt32(), 0, shape.ItemCount - 1));
+        shape.ItemSelected += index => Request(workspace, id, "leaf_shape", index, true);
+        string meshName = parameters.GetValueOrDefault("custom_leaf", default).VariantType == Variant.Type.Dictionary
+            ? parameters["custom_leaf"].AsGodotDictionary().GetValueOrDefault("name", "Custom leaf").AsString()
+            : "";
+        shape.Disabled = meshName.Length > 0;
+        var chooseMesh = new Button
+        {
+            Name = "CustomLeafMesh",
+            Text = meshName.Length == 0 ? "Use leaf mesh…" : meshName,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+            TooltipText = "Choose a triangle mesh with the stem at its lowest Y and the tip along +Y. Choose Empty to restore the species leaf."
+        };
+        parent.AddChild(chooseMesh);
+        chooseMesh.Pressed += () =>
+        {
+            var document = Session(workspace).Get("document").As<Resource>();
+            var property = ActorProperty.create("custom_leaf", "Leaf mesh", "");
+            property.options["extensions"] = new[] { "tres", "res", "mesh" };
+            property.options["native_resource_types"] = new[] { "Mesh" };
+            var picker = ActorProjectFilePicker.open(workspace, property, "Choose leaf mesh", false);
+            picker.finished += selected =>
+            {
+                if (!GodotObject.IsInstanceValid(workspace) || selected.Length == 0 ||
+                    Session(workspace).Get("document").As<Resource>() != document || Component(workspace, id) == null)
+                    return;
+                if (selected == ActorProjectFilePicker.EMPTY_RESOURCE)
+                {
+                    Request(workspace, id, "custom_leaf", default, true);
+                    return;
+                }
+                using var mesh = ResourceLoader.Load<Mesh>(ProjectSettings.LocalizePath(selected), cacheMode: ResourceLoader.CacheMode.Ignore);
+                using var snapshot = mesh == null ? null : ModelNaturalLeafMesh.Capture(mesh, selected.GetFile());
+                if (snapshot != null)
+                    Request(workspace, id, "custom_leaf", snapshot, true);
+                else
+                    workspace.Get("status").As<Label>().Text = "Choose a nondegenerate leaf mesh with Y extent, up to 256 vertices and 512 triangles.";
+            };
+        };
+
+        if (Component(workspace, id)?.Get("surface_materials").AsGodotArray() is { Count: > 1 } materials
+            && materials[1].AsGodotObject() is ShaderMaterial shader && shader.HasMeta("kiwi_natural_foliage"))
+        {
+            var row = new HBoxContainer();
+            parent.AddChild(row);
+            row.AddChild(new Label { Text = "Color variation", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var color = (DragNumber)Number(row, 0, 2, .01, parameters.GetValueOrDefault("leaf_color_variation", 1.0).AsDouble());
+            color.CustomMinimumSize = new Vector2(95, 0);
+            color.ValueChanged += next =>
+            {
+                if (!color.Get("dragging").AsBool()) appearance(workspace, id, "leaf_color_variation", next);
+            };
+            color.Connect("drag_committed", Callable.From<double>(next => appearance(workspace, id, "leaf_color_variation", next)));
+        }
+
+        var controls = new (string Key, string Label, double Min, double Max)[]
+        {
+            ("leaf_width", "Width multiplier", .05, 3),
+            ("leaf_curvature", "Curvature", -3, 3),
+            ("leaf_tip_bias", "Tip concentration", 0, 1),
+            ("leaf_branch_alignment", "Follow branch", 0, 1),
+            ("leaf_pitch_variation", "Pitch variation", 0, 2)
+        };
+        foreach (var (key, label, minimum, maximum) in controls)
+        {
+            if (meshName.Length > 0 && key == "leaf_curvature") continue;
+            if (kind == "Tree / Palm" && (key is "leaf_tip_bias" or "leaf_branch_alignment" or "leaf_pitch_variation"))
+                continue;
+            var row = new HBoxContainer();
+            parent.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var input = (DragNumber)Number(row, minimum, maximum, .01, parameters.GetValueOrDefault(key, defaults[key]).AsDouble());
+            input.Name = key;
+            input.CustomMinimumSize = new Vector2(95, 0);
+            input.Connect("interaction_started", new Callable(Session(workspace), "begin"));
+            input.Connect("preview_changed", Callable.From<double>(value => Request(workspace, id, key, value, false)));
+            input.Connect("drag_committed", Callable.From<double>(_ => Finish(workspace)));
+            input.Connect("drag_cancelled", Callable.From(() => Cancel(workspace)));
+            input.ValueChanged += value =>
+            {
+                if (!input.Get("dragging").AsBool()) Request(workspace, id, key, value, true);
+            };
+        }
+    }
     public void appearance(Control workspace, string id, string key, Variant value)
     {
         var session = Session(workspace); session.Call("begin"); var item = Component(workspace, id); if (item != null)
         {
-            var materials = item.Get("surface_materials").AsGodotArray(); if (materials.Count >= 2) { item.Get("parameters").AsGodotDictionary()[key] = value; if (materials[1].As<Material>()?.Duplicate(false) is ShaderMaterial material) { if (key == "wind_strength") material.SetShaderParameter(key, value); else material.SetShaderParameter("leaf_color", new[] { new Color(.14f, .38f, .055f), new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[Mathf.Clamp(value.AsInt32(), 0, 3)]); materials[1] = material; } }
+            var materials = item.Get("surface_materials").AsGodotArray(); if (materials.Count >= 2) { item.Get("parameters").AsGodotDictionary()[key] = value; if (materials[1].As<Material>()?.Duplicate(false) is ShaderMaterial material) { if (key is "wind_strength" or "leaf_color_variation") material.SetShaderParameter(key, value); else material.SetShaderParameter("leaf_color", new[] { new Color(.14f, .38f, .055f), new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[Mathf.Clamp(value.AsInt32(), 0, 3)]); materials[1] = material; } }
         }
         session.Call("commit", "Change natural " + key);
     }

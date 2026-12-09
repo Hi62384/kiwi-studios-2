@@ -8,8 +8,11 @@ using Topology=ModelGeometryOperations.Topology;
 public partial class RoadGeometryOperations : RefCounted
 {
     public Vector3[] sample(Vector3[] points,double spacing)
+        => Sample(points, spacing, 128);
+
+    internal Vector3[] Sample(Vector3[] points,double spacing,int samplesPerSegment)
     {
-        var result=new List<Vector3>();if(points.Length<2)return result.ToArray();for(int index=0;index<points.Length-1;index++){var a=points[Math.Max(0,index-1)];var b=points[index];var c=points[index+1];var d=points[Math.Min(points.Length-1,index+2)];int count=Math.Clamp((int)Math.Ceiling(b.DistanceTo(c)/Math.Max(.25,spacing)),1,128);for(int step=0;step<count;step++){var point=b.CubicInterpolate(c,a,d,(float)step/count);if(result.Count==0||point.DistanceSquaredTo(result[^1])>.000001)result.Add(point);}}result.Add(points[^1]);return result.ToArray();
+        var result=new List<Vector3>();if(points.Length<2)return result.ToArray();for(int index=0;index<points.Length-1;index++){var a=points[Math.Max(0,index-1)];var b=points[index];var c=points[index+1];var d=points[Math.Min(points.Length-1,index+2)];int count=Math.Clamp((int)Math.Ceiling(b.DistanceTo(c)/Math.Max(.25,spacing)),1,samplesPerSegment);for(int step=0;step<count;step++){var point=b.CubicInterpolate(c,a,d,(float)step/count);if(result.Count==0||point.DistanceSquaredTo(result[^1])>.000001)result.Add(point);}}result.Add(points[^1]);return result.ToArray();
     }
     public Vector3[] trim(Vector3[] points,double start,double end)
     {

@@ -12,6 +12,9 @@ public partial class AudioJobsOperations : RefCounted
         if (values.TryGetValue("staged", out var staged) && staged.VariantType == Variant.Type.Object
             && staged.AsGodotObject() is KiwiAudioPortableStage stage)
             stage.release();
+        if (values.TryGetValue("backing", out var backing) && backing.VariantType == Variant.Type.Object
+            && backing.AsGodotObject() is KiwiAudioRecordingBacking recordingBacking)
+            recordingBacking.Release();
     }
 
     public void request(Node owner,string kind,Variant operation,long generation,bool replace)

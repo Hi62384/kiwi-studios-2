@@ -6,9 +6,9 @@ public partial class EnvironmentViewportRuntime
 {
     public bool can_drop_data(Control canvas, Vector2 point, Variant payload)
     {
-        string[] paths = GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/Timeline/timeline_canvas.gd").Call("dropped_paths", payload).AsStringArray(); if (paths.Length != 1) return false;
+        string[] paths = ActorTimelineCanvas.dropped_paths(payload); if (paths.Length != 1) return false;
         string path = paths[0], extension = path.GetExtension().ToLowerInvariant(); if (extension is not ("tres" or "res" or "mesh" or "obj" or "gltf" or "glb")) return false;
-        var source = GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("load_parts", path).AsGodotDictionary(); if (source["error"].AsString().Length > 0) return false;
+        var source = GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("load_parts", path).AsGodotDictionary(); if (source["error"].AsString().Length > 0) return false;
         var hit = pick(canvas, point, true, Array.Empty<string>()); if (hit.Count == 0) return false; var preview = canvas.Get("_drop_preview").As<Node3D>();
         if (preview == null || path != canvas.Get("_drop_path").AsString())
         {

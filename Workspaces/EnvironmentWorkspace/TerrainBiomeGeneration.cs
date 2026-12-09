@@ -40,7 +40,7 @@ public partial class TerrainBiomeOperations
         var errors=validate(owner);if(errors.Length>0)return new Settings {["error"]=string.Join("\n",errors)};
         int n=grid.N,count=n*n;var temperatures=new float[count];var humidities=new float[count];var slopes=new float[count];var roughness=new float[count];var weights=new Dictionary<string,float[]>();var noises=noise_fields(owner,seed,"surface");foreach(var id in noises.Keys)weights[id.AsString()]=new float[count];
         using var climate=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)(1/Math.Max(1,owner.Get("climate_region_size").AsDouble()))};
-        var moisture=Get(grid.Water,"moisture",Array.Empty<float>()).AsFloat32Array();var shore=Get(grid.Water,"shore_distance",Array.Empty<float>()).AsFloat32Array();var sampler=new TerrainBiomeSampler(owner,noises);var features=new Settings {["geology"]=grid.Geology};
+        var moisture=Get(grid.Water,"moisture",Array.Empty<float>()).AsFloat32Array();var shore=Get(grid.Water,"shore_distance",Array.Empty<float>()).AsFloat32Array();var sampler=new TerrainBiomeSampler(owner,noises);using var features=new Settings {["geology"]=grid.Geology};var sampleWeights=new Dictionary<string,double>(StringComparer.Ordinal);
         var latitudeRange=owner.Get("latitude_range").AsVector2();double sea=owner.Get("sea_temperature").AsDouble(),lapse=owner.Get("altitude_lapse").AsDouble(),humidityBase=owner.Get("base_humidity").AsDouble();var spacing=grid.Dimensions/Math.Max(1,n-1);
         for(int z=0;z<n;z++)
         {
@@ -51,7 +51,7 @@ public partial class TerrainBiomeOperations
                 double local=Math.Abs(grid.Height(x-1,z)+grid.Height(x+1,z)-elevation*2)/((double)spacing.X*spacing.X)+Math.Abs(grid.Height(x,z-1)+grid.Height(x,z+1)-elevation*2)/((double)spacing.Y*spacing.Y);
                 double latitude=Mathf.Lerp((double)latitudeRange.X,latitudeRange.Y,z/(double)Math.Max(1,n-1)),temperature=sea-Math.Abs(latitude)*.35-elevation*lapse+climate.GetNoise2Dv(point)*8.0,humidity=Math.Clamp(humidityBase+climate.GetNoise2D((float)(point.X+1731.0),(float)(point.Y-543.0))*.3+(moisture.Length==count?moisture[index]:0)*.35,0,1);
                 temperatures[index]=(float)temperature;humidities[index]=(float)humidity;slopes[index]=(float)slope;roughness[index]=(float)local;
-                foreach(var value in sampler.Sample(point,elevation,slope,temperature,humidity,shore.Length==count?shore[index]:100000,local,index,n,features))weights[value.Key][index]=(float)value.Value;
+                foreach(var value in sampler.Sample(point,elevation,slope,temperature,humidity,shore.Length==count?shore[index]:100000,local,index,n,features,sampleWeights))weights[value.Key][index]=(float)value.Value;
             }
         }
         var fields=new Settings();foreach(var value in weights)fields[value.Key]=value.Value;return new Settings {["weights"]=fields,["temperature"]=temperatures,["humidity"]=humidities,["slope"]=slopes,["roughness"]=roughness,["error"]="",["cancelled"]=false};
@@ -80,11 +80,11 @@ public partial class TerrainBiomeOperations
     {
         var fields=terrain.Get("biome_data").AsGodotDictionary();if(fields.Count==0)return;var grid=new Grid(terrain);int n=grid.N;var shore=Get(grid.Water,"shore_distance",Array.Empty<float>()).AsFloat32Array();
         var weights=fields["weights"].AsGodotDictionary();var buffers=new Dictionary<string,float[]>();foreach(var value in weights)buffers[value.Key.AsString()]=value.Value.AsFloat32Array();
-        var slopes=fields["slope"].AsFloat32Array();var temperatures=fields["temperature"].AsFloat32Array();var humidities=fields["humidity"].AsFloat32Array();var roughness=fields["roughness"].AsFloat32Array();var sampler=new TerrainBiomeSampler(owner,noises);var features=new Settings {["geology"]=grid.Geology};
+        var slopes=fields["slope"].AsFloat32Array();var temperatures=fields["temperature"].AsFloat32Array();var humidities=fields["humidity"].AsFloat32Array();var roughness=fields["roughness"].AsFloat32Array();var sampler=new TerrainBiomeSampler(owner,noises);using var features=new Settings {["geology"]=grid.Geology};var sampleWeights=new Dictionary<string,double>(StringComparer.Ordinal);
         foreach(var value in indices)
         {
             int index=value.AsInt32();if(index<0||index>=n*n)continue;var p=grid.Position(index%n,index/n);
-            foreach(var sample in sampler.Sample(new Vector2(p.X,p.Z),p.Y,slopes[index],temperatures[index],humidities[index],shore.Length==n*n?shore[index]:100000,roughness[index],index,n,features))buffers[sample.Key][index]=(float)sample.Value;
+            foreach(var sample in sampler.Sample(new Vector2(p.X,p.Z),p.Y,slopes[index],temperatures[index],humidities[index],shore.Length==n*n?shore[index]:100000,roughness[index],index,n,features,sampleWeights))buffers[sample.Key][index]=(float)sample.Value;
         }
         foreach(var pair in buffers)weights[pair.Key]=pair.Value;
     }

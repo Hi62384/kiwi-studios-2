@@ -2,7 +2,7 @@ Structural collapse, physical debris and destruction effects
 ============================================================
 Godot 4.6.1. This extends the existing timeline physics, offline collision world,
 material-damage and convex fracture engines. No independent physics process,
-engineering workspace, application export or ProjectBridge ZIP is introduced.
+engineering workspace or application export is introduced.
 
 Build a structure
 -----------------
@@ -152,8 +152,14 @@ Each important physical piece has an internal mesh node, not an ordinary actor;
 visual microdetail is batched. Geometry preparations and collision exclusions are
 cached. Large structures are CPU-heavy and should be baked, not promised 60 FPS.
 
-No arbitrary concave/rigged topology cutting, exact inertia tensor, arbitrary
-joint angular limits/motors, face-painted structural bonds, continuum FEM, cable
+Hinge connections support optional twist limits and a torque-limited target.
+These settings use the actor inspector's undo and keyframe controls. Hinges
+created before these settings remain unrestricted until the controls are enabled.
+The constraint, workspace and architecture suites passed with both renderers
+(queued_hinge_verified_forward_plus.json and queued_hinge_verified_gl_compatibility.json).
+
+No arbitrary concave/rigged topology cutting, exact inertia tensor, general
+joint motors, face-painted structural bonds, continuum FEM, cable
 collision, or realistic heterogeneous welded-solid fracture is added. Different
 playback-speed actors in one constrained assembly are not a calibrated physical
 unit system; prefer a shared playback rate. Discrete fixed-step queries/approximate
@@ -231,3 +237,18 @@ warnings in broad resource/actor-type tests. There are no failing assertions or
 unhandled script errors in the selected final results. Native screenshots include
 structure_workspace.png and debris_effects.png. Temporary validation videos were
 removed. The tests do not certify engineering accuracy or the unsupported cases.
+
+Native solver follow-up
+Dense bends use a single bound derived before vertex deformation. The
+structural constraint passes keep typed poses and lambdas in memory until
+load assessment. Native constraint, progressive collapse, authoring, debris
+and architecture suites passed. A local 128-element/127-joint benchmark
+measured about 646 ms before and 446 ms after. Different concurrent
+workloads make these observations, with no real-time performance guarantee.
+Source update: structural load assessment ignores invalid step timing, loads, transforms, or frame orientation rather than storing non-finite damage and forces. Runtime verification remains outstanding.
+Source update: structural failure assessment rejects non-finite authored strength settings, material-derived strengths, moment arms and utilization before changing saved loads or damage. Runtime verification remains outstanding.
+Source update: structural stepping rejects invalid time intervals, and directed-break debris rejects invalid source transforms, pivots, orientation or velocity before emission. Runtime verification remains outstanding.
+Source update: structural joints skip invalid poses, masses, limits, compliance and non-finite constraint corrections rather than applying them to body transforms. Runtime verification remains outstanding.
+Source update: structural joint and cable corrections check resulting positions and accumulated forces before publishing; non-finite angular corrections are not published. Runtime verification remains outstanding.
+Source update: structural link initialization and updates sanitize non-finite initial or persisted damage and clamp damage to its supported range before constraint processing. Runtime verification remains outstanding.
+Source update: structural support classification ignores invalid or zero contact normals and normalizes valid normals before comparing them with gravity. Runtime verification remains outstanding.

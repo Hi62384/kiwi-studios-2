@@ -30,6 +30,9 @@ public partial class KiwiGrowthMaterial : Resource
     [Export] public Color outline_color { get; set; } = new Color(.015f,.01f,.02f);
     [Export] public Color shaft_color { get; set; } = new Color(.6f,.42f,.22f);
     [Export] public double feather_detail { get; set; } = .2;
+    [Export] public double feather_barb_count { get; set; } = 40;
+    [Export] public double feather_barb_sweep { get; set; } = .24;
+    [Export] public double feather_barb_separation { get; set; }
     [Export] public double iridescence { get; set; } = 0.0;
     [Export(PropertyHint.Enum, "None,Bands,Spots,Edges,Tips,Speckles")] public long feather_pattern { get; set; } = 0;
     [Export] public Color feather_pattern_color { get; set; } = new Color(.08f,.04f,.015f);

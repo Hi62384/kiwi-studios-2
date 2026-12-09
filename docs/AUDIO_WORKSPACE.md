@@ -60,7 +60,7 @@ The exact applied 56-effect cloud checkpoint ran 369 actual render cases: 368 su
 
 Additional cloud tests cover document validation and source-preserving undo, real waveform pitch/time transformations, convolution response, loudness, learned-noise improvement, effect automation, recording/tab races, reversible freeze, and bounded undo retention. A suitable synthetic colored-noise fixture improved from 11.83 to 16.25 dB SNR after learned-profile processing and latency correction. These measurements do not constitute audible inspection.
 
-Use `tools/verify_audio_workspace.ps1` for the memory-gated Windows integration checkpoint. It requires at least 2 GiB free RAM before each Godot process, limits each process to 180 seconds / 1.5 GiB working set, stops on low system memory or errors, and writes logs under `.godot/verification/audio_workspace`. Do not run it concurrently with other heavy project jobs.
+Build `KiwiStudios2.csproj` before running the C# tests. On Windows, `tools/verify_audio_workspace.ps1` runs the audio workspace and related editor checks in Forward+. Use `-Godot` to select a Godot .NET console executable when the project tools folder has none. `tools/verify_audio_runtime.ps1` runs the six headless audio module, document and instrument checks. Both use isolated profiles and write per-scene logs and JSON reports under `.godot/verification`.
 
 ## Optional external providers
 

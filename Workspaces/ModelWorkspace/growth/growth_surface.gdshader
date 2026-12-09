@@ -18,6 +18,9 @@ uniform float outline=0.;
 uniform vec4 outline_color : source_color=vec4(.015,.01,.02,1);
 uniform vec4 shaft_color : source_color=vec4(.6,.42,.22,1);
 uniform float feather_detail=.2;
+uniform float feather_barb_count=40.;
+uniform float feather_barb_sweep=.24;
+uniform float feather_barb_separation=0.;
 uniform float iridescence=0.;
 uniform int feather_pattern=0;
 uniform vec4 feather_pattern_color : source_color=vec4(.08,.04,.015,1);
@@ -67,8 +70,13 @@ vec4 table_value(sampler2D data,int index) {
 	return texelFetch(data,ivec2(index%width,index/width),0);
 }
 mat3 surface_frame(vec3 a,vec3 b,vec3 c) {
-	vec3 tangent=normalize(b-a);
-	vec3 normal=normalize(cross(c-a,b-a));
+	vec3 edge=b-a;
+	float edge_length=length(edge);
+	vec3 tangent=edge_length>0. ? edge/edge_length : vec3(1.,0.,0.);
+	vec3 cross_value=cross(c-a,tangent);
+	float cross_length=length(cross_value);
+	vec3 fallback=abs(tangent.y)<.9 ? vec3(0.,1.,0.) : vec3(1.,0.,0.);
+	vec3 normal=cross_length>0. ? cross_value/cross_length : normalize(cross(fallback,tangent));
 	return mat3(tangent,normal,normalize(cross(tangent,normal)));
 }
 vec3 guide_delta(int root_index,float t) {
@@ -87,7 +95,12 @@ vec3 guide_delta(int root_index,float t) {
 vec3 rotate_between(vec3 value,vec3 from,vec3 to) {
 	vec3 axis=cross(from,to);
 	float sine=length(axis),cosine=clamp(dot(from,to),-1.,1.);
-	if(sine<.00001) return value;
+	if(sine<.00001) {
+		if(cosine>0.) return value;
+		vec3 fallback=abs(from.y)<.9 ? vec3(0.,1.,0.) : vec3(1.,0.,0.);
+		axis=normalize(cross(from,fallback));
+		return 2.*axis*dot(axis,value)-value;
+	}
 	axis/=sine;
 	return value*cosine+cross(axis,value)*sine+axis*dot(axis,value)*(1.-cosine);
 }
@@ -103,8 +116,11 @@ void vertex() {
 		vec3 root=a*CUSTOM2.x+b*CUSTOM2.y+c*CUSTOM2.z;
 		if(growth_guide_motion) {
 			vec3 delta=rest_frame*guide_delta(root_index,UV.y);
-			vec3 derivative=rest_frame*(guide_delta(root_index,min(1.,UV.y+.02))-guide_delta(root_index,max(0.,UV.y-.02)))/max(.001,triangle.w*.04);
-			vec3 next_tangent=normalize(TANGENT+derivative);
+			float t=clamp(UV.y,0.,1.);
+			float t0=max(0.,t-.02),t1=min(1.,t+.02);
+			vec3 derivative=rest_frame*(guide_delta(root_index,t1)-guide_delta(root_index,t0))/max(1e-12,triangle.w*(t1-t0));
+			vec3 tangent_sum=TANGENT+derivative;
+			vec3 next_tangent=length(tangent_sum)>1e-12 ? normalize(tangent_sum) : TANGENT;
 			vec3 side=rotate_between(VERTEX-center,TANGENT,next_tangent);
 			NORMAL=normalize(rotate_between(NORMAL,TANGENT,next_tangent));
 			TANGENT=next_tangent;
@@ -154,7 +170,12 @@ void fragment() {
 	if(feather_pattern==4) marking=smoothstep(1.-feather_pattern_width-.05,1.-feather_pattern_width,UV.y);
 	if(feather_pattern==5) marking=step(1.-feather_pattern_width,noise_hash(floor(vec3(UV*feather_pattern_scale*5.,strand_seed))));
 	color=mix(color,feather_pattern_color.rgb,marking*feather);
-	color*=1.-feather*feather_detail*.3*(.5+.5*sin(UV.y*250.+abs(UV.x-.5)*60.));
+	float across=abs(UV.x-.5);
+	float barb_phase=(UV.y+across*feather_barb_sweep)*max(1.,feather_barb_count);
+	float footprint=max(fwidth(barb_phase),.001);
+	float resolved=1.-smoothstep(.2,.65,footprint);
+	float barb=mix(.5,.5+.5*sin(barb_phase*6.283185),resolved);
+	color*=1.-feather*feather_detail*.3*barb;
 	if(use_albedo_texture) color*=texture(albedo_texture,uv).rgb;
 	if(stylized && outline>0.) color=mix(color,outline_color.rgb,1.-smoothstep(outline,outline+.025,min(UV.x,1.-UV.x)));
 	ALBEDO=color*COLOR.rgb;
@@ -164,6 +185,9 @@ void fragment() {
 	BACKLIGHT=ALBEDO*backlight;
 	if(use_normal_texture) { NORMAL_MAP=texture(normal_texture,uv).rgb; }
 	ALPHA=opacity*(texture(alpha_texture,uv).r*float(use_alpha_texture)+float(!use_alpha_texture));
+	float seam_distance=abs(fract(barb_phase)-.5);
+	float seam=1.-smoothstep(.07,.07+footprint,seam_distance);
+	ALPHA*=1.-feather*feather_barb_separation*resolved*smoothstep(.26,.43,across)*seam;
 	ALPHA*=smoothstep(fract(strand_seed)-.025,fract(strand_seed)+.025,lod_density);
 	ALPHA_SCISSOR_THRESHOLD=.4;
 }

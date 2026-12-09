@@ -8,13 +8,13 @@ using GArray = Godot.Collections.Array;
 public partial class ModelWorkspaceOperations
 {
     private static bool GrowthScriptType(Resource value, string name)
-    { var script = value.GetScript().As<Script>(); while (script != null) { if (script.ResourcePath == "res://Workspaces/ModelWorkspace/growth/" + name + ".gd") return true; script = script.GetBaseScript(); } return false; }
+        => ActorDataOperations.ScriptIs(value, "res://Workspaces/ModelWorkspace/growth/" + name + ".gd");
     private static string[] GrowthStyleNames() => KiwiGrowthStyle.presets().Keys.Select(value => value.AsString()).ToArray();
     private static Resource GrowthProperty(Settings? options = null)
     { var property = new ActorProperty(); property.Set("options", options ?? new Settings { ["extensions"] = new GArray { "tres", "res" } }); return property; }
     private async Task<string> GrowthPick(Control workspace, Resource property, string title)
     {
-        var bridge = GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").New().As<Node>(); workspace.AddChild(bridge); bridge.Call("run", "pick_file", workspace, new GArray { property, title });
+        var bridge = new ModelWorkspaceRequest(); workspace.AddChild(bridge); bridge.Call("run", "pick_file", workspace, new GArray { property, title });
         var result = await ToSignal(bridge, "completed"); return result.Length > 0 && result[0].VariantType == Variant.Type.String ? result[0].AsString() : "";
     }
     private static bool GrowthCurrent(Control workspace, RefCounted session) => GodotObject.IsInstanceValid(workspace) && workspace.IsInsideTree() && Session(workspace) == session;

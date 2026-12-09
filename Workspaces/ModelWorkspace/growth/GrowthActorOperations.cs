@@ -5,7 +5,7 @@ using GArray = Godot.Collections.Array;
 
 public partial class GrowthActorOperations : RefCounted
 {
-    private static readonly string[] Appearance = { "root_color", "tip_color", "highlight_color", "roughness", "specular", "secondary_highlight", "highlight_shift", "backlight", "opacity", "emission", "variation", "pattern_scale", "pattern_rotation", "pattern_mix", "texture_scale", "texture_offset", "texture_rotation", "bands", "edge_softness", "outline", "shaft_color", "feather_detail", "iridescence", "left_vane_color", "right_vane_color", "feather_pattern_color", "feather_pattern_scale", "feather_pattern_width", "shaft_roughness" };
+    private static readonly string[] Appearance = { "root_color", "tip_color", "highlight_color", "roughness", "specular", "secondary_highlight", "highlight_shift", "backlight", "opacity", "emission", "variation", "pattern_scale", "pattern_rotation", "pattern_mix", "texture_scale", "texture_offset", "texture_rotation", "bands", "edge_softness", "outline", "shaft_color", "feather_detail", "feather_barb_count", "feather_barb_sweep", "feather_barb_separation", "iridescence", "left_vane_color", "right_vane_color", "feather_pattern_color", "feather_pattern_scale", "feather_pattern_width", "shaft_roughness" };
     private static Resource Property(string id, string title, Variant value, bool animated)
     {
         var property = new ActorProperty(); property.Set("id", new StringName(id)); property.Set("label", title); property.Set("value_type", (int)value.VariantType); property.Set("animatable", animated); property.Set("options", new Settings { ["default"] = value }); return property;
@@ -28,6 +28,8 @@ public partial class GrowthActorOperations : RefCounted
             if (value.VariantType is Variant.Type.Float or Variant.Type.Int) { options["min"] = 0.0; options["max"] = 1.0; options["step"] = .01; }
             if (field is "pattern_scale" or "pattern_rotation" or "texture_rotation" or "feather_pattern_scale") { options["min"] = -100.0; options["max"] = 100.0; }
             if (field == "bands") { options["min"] = 1; options["max"] = 8; options["step"] = 1; }
+            if (field == "feather_barb_count") { options["min"] = 4; options["max"] = 180; options["step"] = 1; }
+            if (field == "feather_barb_sweep") { options["min"] = -.8; options["max"] = .8; }
             if (field == "highlight_shift") { options["min"] = -.8; options["max"] = .8; } properties.Add(property);
         }
         var mode = Property("growth_rendering_mode", "Rendering mode", 0, false); mode.Set("options", new Settings { ["default"] = 0, ["group"] = "Growth appearance", ["choices"] = new GArray { "Realistic", "Stylized / M2DO", "Custom" }, ["visible_when"] = Visible("is_surface_growth", true), ["refresh_inspector"] = true, ["no_keyframes"] = true }); properties.Add(mode);

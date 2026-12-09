@@ -13,7 +13,18 @@ public partial class AudioComposerOperations : RefCounted
     private static int Mod(int value, int divisor) => (value % divisor + divisor) % divisor;
     private static string Id() { using var crypto = new Crypto(); return Convert.ToHexString(crypto.GenerateRandomBytes(16)).ToLowerInvariant(); }
     public GArray styles() => Json.ParseString(NamesJson).AsGodotArray();
-    public Settings scales() => Json.ParseString(ScaleJson).AsGodotDictionary();
+    public Settings scales()
+    {
+        var scales = new Settings();
+        foreach (var (name, intervals) in Intervals)
+        {
+            var values = new GArray();
+            foreach (int interval in intervals)
+                values.Add(interval);
+            scales[name] = values;
+        }
+        return scales;
+    }
     private static readonly System.Collections.Generic.Dictionary<string,int[]> Intervals = BuildIntervals();
     private static System.Collections.Generic.Dictionary<string,int[]> BuildIntervals() { var result = new System.Collections.Generic.Dictionary<string,int[]>(); foreach(var pair in Json.ParseString(ScaleJson).AsGodotDictionary()) { var values=pair.Value.AsGodotArray(); var items=new int[values.Count];for(int i=0;i<items.Length;++i)items[i]=values[i].AsInt32();result[pair.Key.AsString()]=items;}return result; }
     private static int[] Scale(string name) => Intervals.TryGetValue(name, out var values) ? values : Intervals["major"];

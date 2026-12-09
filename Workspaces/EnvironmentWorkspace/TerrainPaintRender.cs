@@ -10,7 +10,7 @@ public partial class TerrainPaintRender : RefCounted
     public Material? material(Node3D owner,Resource terrain,Material ground,Material paint,Settings revisions)
     {
         if(ground is not BaseMaterial3D baseGround || paint is not BaseMaterial3D basePaint) return null;
-        var dimensions=terrain.Get("dimensions").AsVector2();int resolution=terrain.Get("resolution").AsInt32();var mask=terrain.Get("material_mask").AsFloat32Array();
+        var dimensions=terrain.Get("dimensions").AsVector2();int resolution=terrain.Get("resolution").AsInt32();var mask=TerrainErosionPaint.Mask(terrain);
         long key=unchecked((uint)GD.Hash(new GArray {dimensions,resolution,mask,_assets.content_stamp(ground,new Settings(),0,revisions),_assets.content_stamp(paint,new Settings(),0,revisions)}));
         if(owner.GetMeta("paint_render_key",-1).AsInt64()==key) return owner.GetMeta("paint_render_material").As<Material>();
         var bytes=new byte[checked(mask.Length*sizeof(float))];Buffer.BlockCopy(mask,0,bytes,0,bytes.Length);

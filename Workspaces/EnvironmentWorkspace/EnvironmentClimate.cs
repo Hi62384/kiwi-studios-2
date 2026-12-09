@@ -13,13 +13,20 @@ public partial class EnvironmentClimate : Resource
     [Export] public double latitude { get; set; } = 45.0;
     [Export] public int date_day { get; set; } = 172;
     [Export(PropertyHint.Enum, "Spring,Summer,Autumn,Winter")] public int season { get; set; } = 1;
+    [Export] public bool seasons_follow_calendar { get; set; }
     [Export] public double temperature { get; set; } = 18.0;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double humidity { get; set; } = .45;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double cloud_coverage { get; set; } = .15;
-    [Export(PropertyHint.Enum, "Clear,Cloudy,Rain,Storm,Snow,Fog,Dust")] public int weather { get; set; } = 0;
+    [Export] public bool cloud_sky_enabled { get; set; }
+    [Export(PropertyHint.Range, ".1,8,.01")] public double cloud_sky_scale { get; set; } = 1;
+    [Export(PropertyHint.Range, "0,8,.01")] public double cloud_sky_drift { get; set; } = 1;
+    [Export(PropertyHint.Enum, "Clear,Cloudy,Rain,Storm,Snow,Fog,Dust,Hail")] public int weather { get; set; } = 0;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double weather_intensity { get; set; } = 0.0;
     [Export] public Vector3 wind_direction { get; set; } = new Vector3(1.0f,0.0f,0.0f);
     [Export(PropertyHint.Range, "0.,250.,.01")] public double wind_speed { get; set; } = 2.0;
+    [Export(PropertyHint.Range, "0,1,.01")] public double terrain_wind_influence { get; set; }
+    [Export(PropertyHint.Range, "0,1,.01")] public double building_wind_influence { get; set; }
+    [Export(PropertyHint.Range, "0,1,.01")] public double forest_wind_influence { get; set; }
     [Export(PropertyHint.Range, "0.,1.,.001")] public double gust_strength { get; set; } = .15;
     [Export(PropertyHint.Range, ".05,3600.,.05")] public double gust_period { get; set; } = 7.0;
     [Export] public double visibility { get; set; } = 10000.0;
@@ -31,18 +38,70 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "0.,1.,.001")] public double storm_probability { get; set; } = .08;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double rain_probability { get; set; } = .3;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double snow_probability { get; set; } = .12;
+    [Export(PropertyHint.Range, "0.,1.,.001")] public double hail_probability { get; set; }
+    [Export] public bool lightning_enabled { get; set; } = true;
+    [Export(PropertyHint.Range, "1.,120.,.1")] public double lightning_interval { get; set; } = 8;
+    [Export(PropertyHint.Range, ".06,1.5,.01")] public double lightning_duration { get; set; } = .28;
+    [Export(PropertyHint.Range, "0.,12.,.1")] public double lightning_intensity { get; set; } = 3;
+    [Export] public Color lightning_color { get; set; } = new(.78f, .87f, 1f);
+    [Export] public bool lightning_bolt { get; set; }
+    [Export(PropertyHint.Range, "3.,300.,1.")] public double lightning_height { get; set; } = 28;
+    [Export(PropertyHint.Range, "0.,300.,1.")] public double lightning_spread { get; set; } = 22;
+    [Export] public string thunder_audio { get; set; } = "";
+    [Export(PropertyHint.Range, "0,30,.01")] public double thunder_delay { get; set; } = 1.2;
+    [Export(PropertyHint.Range, "-60,12,.1")] public double thunder_gain { get; set; } = -12;
+    [Export] public bool temperature_precipitation { get; set; }
+    [Export] public bool precipitation_geometry_occlusion { get; set; }
+    [Export(PropertyHint.Range, "0,1,.01")] public double rain_splash_strength { get; set; }
+    [Export] public bool ground_wetness_enabled { get; set; }
+    [Export] public bool roof_wetness_enabled { get; set; }
+    [Export] public double ground_initial_wetness { get; set; }
+    [Export] public double ground_wetting_rate { get; set; } = .35;
+    [Export] public double ground_drying_rate { get; set; } = .12;
+    [Export] public double ground_wet_darkening { get; set; } = .35;
+    [Export] public double ground_wet_roughness { get; set; } = .2;
+    [Export] public bool puddles_enabled { get; set; }
+    [Export] public bool road_puddles_enabled { get; set; }
+    [Export] public double puddle_fill_rate { get; set; } = .65;
+    [Export] public double puddle_drain_rate { get; set; } = .20;
+    [Export] public double puddle_maximum_depth { get; set; } = .25;
+    [Export] public bool ground_snow_enabled { get; set; }
+    [Export] public bool roof_snow_enabled { get; set; }
+    [Export] public double ground_initial_snow { get; set; }
+    [Export] public double ground_snowfall_rate { get; set; } = .4;
+    [Export] public double ground_melt_rate { get; set; } = .15;
+    [Export] public Color ground_snow_color { get; set; } = new(.92f, .96f, 1);
+    [Export] public double ground_snow_roughness { get; set; } = .85;
+    [Export] public bool night_sky_enabled { get; set; }
+    [Export(PropertyHint.Range, "0,4,.01")] public double star_brightness { get; set; } = 1;
+    [Export(PropertyHint.Range, "0,1,.01")] public double star_density { get; set; } = .5;
+    [Export(PropertyHint.Range, "-180,180,.1")] public double moon_azimuth { get; set; } = -12;
+    [Export(PropertyHint.Range, "-89,89,.1")] public double moon_elevation { get; set; } = 28;
+    [Export(PropertyHint.Range, "0,1,.01")] public double moon_phase { get; set; } = .75;
+    [Export(PropertyHint.Range, ".1,12,.01")] public double moon_size { get; set; } = 2.2;
+    [Export(PropertyHint.Range, "0,1,.01")] public double moonlight_energy { get; set; } = .12;
+    [Export] public bool foliage_follows_seasons { get; set; }
+    [Export] public bool foliage_follows_wind { get; set; }
+    [Export(PropertyHint.Range, "0,4,.01")] public double foliage_wind_strength { get; set; } = 1;
+    [Export(PropertyHint.Range, "-10.,10.,.1")] public double snow_line_temperature { get; set; } = 1;
+    [Export(PropertyHint.Range, ".1,12.,.1")] public double sleet_range { get; set; } = 3;
     [Export] public Godot.Collections.Array<Settings> schedule { get; set; } = new();
     [Export] public Godot.Collections.Array<Settings> regions { get; set; } = new();
     [Export] public int version { get; set; } = 1;
     private readonly EnvironmentClimateOperations _operations = new();
-    public static string[] weather_options() => new[] { "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog", "Dust" };
+    public static string[] weather_options() => new[] { "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog", "Dust", "Hail" };
     public static string[] season_options() => new[] { "Spring", "Summer", "Autumn", "Winter" };
     public EnvironmentClimate copy_climate() => (EnvironmentClimate)_operations.copy_climate(this);
     public long signature() => _operations.signature(this);
     public string[] validate() => _operations.validate(this);
-    public Settings evaluate(Vector3 position, double scene_time) => _operations.evaluate(this, position, scene_time, double.NaN, new Settings());
-    public Settings evaluate(Vector3 position, double scene_time, double altitude) => _operations.evaluate(this, position, scene_time, altitude, new Settings());
-    public Settings evaluate(Vector3 position, double scene_time, double altitude, Settings overrides) => _operations.evaluate(this, position, scene_time, altitude, overrides);
+    public Settings evaluate(Vector3 position, double scene_time) => evaluate(position, scene_time, double.NaN);
+    public Settings evaluate(Vector3 position, double scene_time, double altitude)
+    {
+        using var overrides = new Settings();
+        return _operations.Evaluate(this, position, scene_time, altitude, overrides);
+    }
+    public Settings evaluate(Vector3 position, double scene_time, double altitude, Settings overrides) =>
+        _operations.Evaluate(this, position, scene_time, altitude, overrides);
     public Settings apply_environment(Godot.Environment environment, double scene_time) => _operations.apply_environment(this, environment, scene_time, Vector3.Zero, new Settings());
     public Settings apply_environment(Godot.Environment environment, double scene_time, Vector3 position) => _operations.apply_environment(this, environment, scene_time, position, new Settings());
     public Settings apply_environment(Godot.Environment environment, double scene_time, Vector3 position, Settings overrides) => _operations.apply_environment(this, environment, scene_time, position, overrides);

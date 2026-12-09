@@ -19,6 +19,7 @@ public partial class WorldSource : Resource
     [Export] public bool connection_bridges { get; set; } = true;
     [Export] public string connection_road_type { get; set; } = "Rural Road";
     [Export] public Settings connection_overrides { get; set; } = new();
+    [Export] public Settings routing_costs { get; set; } = new();
     [Export] public Godot.Collections.Array<Settings> forests { get; set; } = new();
     [Export] public Godot.Collections.Array<Settings> prop_rules { get; set; } = new();
     [Export] public Godot.Collections.Array<Settings> exclusions { get; set; } = new();

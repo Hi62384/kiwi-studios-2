@@ -48,11 +48,10 @@ public partial class AudioStepControlOperations : RefCounted
             owner.Set("accent_variation", Spin(row, "Accent variation %", 0, 100, 1, v => set_setting(owner, "accent_variation", v / 100, false)));
             owner.Set("seed_input", Spin(row, "Seed", 0, int.MaxValue, 1, v => set_setting(owner, "seed", (long)v, false)));
             var lanes = new HFlowContainer(); owner.AddChild(lanes);
-            var script = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_pattern_canvas.gd");
-            var constants = script.GetScriptConstantMap(); var drums = constants["DRUMS"].AsGodotArray(); var names = constants["DRUM_NAMES"].AsGodotArray(); var controls = owner.Get("lane_controls").AsGodotDictionary();
-            for (int i = 0; i < drums.Count; ++i)
+            var drums = KiwiAudioPatternCanvas.DRUMS; var names = KiwiAudioPatternCanvas.DRUM_NAMES; var controls = owner.Get("lane_controls").AsGodotDictionary();
+            for (int i = 0; i < drums.Length; ++i)
             {
-                int pitch = drums[i].AsInt32(); var lane = new HBoxContainer(); lanes.AddChild(lane); string name = names[i].AsString(); lane.AddChild(new Label { Text = name });
+                int pitch = drums[i]; var lane = new HBoxContainer(); lanes.AddChild(lane); string name = names[i]; lane.AddChild(new Label { Text = name });
                 var mute = new CheckBox { Text = "M", TooltipText = "Mute " + name }; var solo = new CheckBox { Text = "S", TooltipText = "Solo " + name }; lane.AddChild(mute); lane.AddChild(solo);
                 mute.Toggled += v => set_lane(owner, pitch, "mute", v); solo.Toggled += v => set_lane(owner, pitch, "solo", v);
                 controls[pitch.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new Settings { ["mute"] = mute, ["solo"] = solo };

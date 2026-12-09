@@ -1,0 +1,165 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Godot;
+
+internal static class FootageDepthFusion
+{
+    internal sealed record Cloud(FootageDepthMesher.Geometry Geometry, Color[] Colors, int ViewsUsed);
+
+    private struct Sample
+    {
+        public Vector3 Position, Normal;
+        public Color LinearColor;
+        public float Weight, ColorWeight, WeightedConfidence;
+    }
+
+    internal static FootageDepthConsistency.DepthView[] VerifyViews(FootageDepthConsistency.DepthView[] views,
+        Vector2I size, FootageCameraCalibration.Intrinsics lens, CancellationToken cancellation)
+    {
+        var valid = views.Where(view =>
+        {
+            var dimensions = view.PixelSize ?? size;
+            long count = (long)dimensions.X * dimensions.Y;
+            return dimensions.X > 0 && dimensions.Y > 0 && count <= int.MaxValue &&
+                view.Result.Depth.LongLength == count && view.Result.Confidence.LongLength == count &&
+                view.Camera.IsFinite() && Math.Abs(view.Camera.Basis.Determinant()) > 1e-8f;
+        }).ToArray();
+        return valid.Select((view, index) => view with
+        {
+            Result = FootageDepthConsistency.VerifyView(view,
+                valid.Where((_, other) => other != index).ToArray(), size, lens, cancellation)
+        }).ToArray();
+    }
+
+    internal static Cloud? Fuse(FootageDepthConsistency.DepthView[] views, Vector2I size,
+        FootageCameraCalibration.Intrinsics lens, float voxelSize, CancellationToken cancellation)
+    {
+        if (views.Length < 2 || !float.IsFinite(voxelSize) || voxelSize <= 0) return null;
+        var cells = new Dictionary<(long, long, long), Sample>();
+        int used = 0;
+        for (int index = 0; index < views.Length; index++)
+        {
+            var view = views[index];
+            var pixels = view.View.Rgba;
+            var dimensions = view.PixelSize ?? size;
+            var cameraLens = view.Calibration ?? lens;
+            long pixelCount = (long)dimensions.X * dimensions.Y;
+            if (dimensions.X <= 0 || dimensions.Y <= 0 || pixelCount > int.MaxValue / 4 ||
+                pixels == null || pixels.LongLength != pixelCount * 4 ||
+                view.Result.Depth.LongLength != pixelCount || view.Result.Confidence.LongLength != pixelCount) continue;
+            var verified = view.Result;
+            if (verified.ValidPixels == 0) continue;
+            var mask = view.ProjectionMask;
+            bool hasMask = mask != null && mask.LongLength == pixelCount;
+            bool contributed = false;
+            var cameraNormal = view.Camera.Basis.Z.Normalized();
+            var rows = new[] { new Vector3[dimensions.X], new Vector3[dimensions.X], new Vector3[dimensions.X] };
+            var validRows = new[] { new bool[dimensions.X], new bool[dimensions.X], new bool[dimensions.X] };
+            void FillRow(int y)
+            {
+                if (y >= dimensions.Y) return;
+                var rowPoints = rows[y % 3];
+                var valid = validRows[y % 3];
+                for (int x = 0; x < dimensions.X; x++)
+                {
+                    if ((x & 2047) == 0) cancellation.ThrowIfCancellationRequested();
+                    int slot = y * dimensions.X + x;
+                    float depth = verified.Depth[slot];
+                    valid[x] = false;
+                    if (!float.IsFinite(depth) || depth <= 0 || verified.Confidence[slot] == 0) continue;
+                    var ray = FootageCameraCalibration.WorldRay(cameraLens, view.Camera,
+                        new Vector2((x + .5f) / dimensions.X, (y + .5f) / dimensions.Y));
+                    float cosine = ray.Dot(cameraNormal);
+                    if (!ray.IsFinite() || cosine >= -.00001f) continue;
+                    var point = view.Camera.Origin - ray * (depth / cosine);
+                    if (!point.IsFinite()) continue;
+                    rowPoints[x] = point;
+                    valid[x] = true;
+                }
+            }
+            bool Neighbor(int x, int y, float referenceDepth, out Vector3 point)
+            {
+                point = Vector3.Zero;
+                if ((uint)x >= (uint)dimensions.X || (uint)y >= (uint)dimensions.Y) return false;
+                int slot = y * dimensions.X + x;
+                float depth = verified.Depth[slot];
+                // Do not compute a tangent across a depth edge or an invalid
+                // measurement; those edges are commonly occlusions.
+                if (!validRows[y % 3][x] ||
+                    Math.Abs(depth - referenceDepth) > Math.Max(voxelSize * 4, referenceDepth * .05f)) return false;
+                point = rows[y % 3][x];
+                return true;
+            }
+            FillRow(0);
+            for (int y = 0; y < dimensions.Y; y++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                FillRow(y + 1);
+                for (int x = 0; x < dimensions.X; x++)
+                {
+                    int pixel = y * dimensions.X + x;
+                    float depth = verified.Depth[pixel];
+                    if (!validRows[y % 3][x]) continue;
+                    var position = rows[y % 3][x];
+                    var ray = (position - view.Camera.Origin).Normalized();
+                    float cosine = ray.Dot(cameraNormal);
+                    var grid = position / voxelSize;
+                    if (!grid.IsFinite() || Math.Max(Math.Abs(grid.X), Math.Max(Math.Abs(grid.Y), Math.Abs(grid.Z))) > 1e12) continue;
+                    var key = ((long)Math.Floor(grid.X), (long)Math.Floor(grid.Y), (long)Math.Floor(grid.Z));
+                    int colorIndex = pixel * 4;
+                    var color = new Color(pixels[colorIndex] / 255f, pixels[colorIndex + 1] / 255f,
+                        pixels[colorIndex + 2] / 255f, 1).SrgbToLinear();
+                    Vector3 horizontal = Vector3.Zero, vertical = Vector3.Zero;
+                    if (Neighbor(x + 1, y, depth, out var right)) horizontal = right - position;
+                    else if (Neighbor(x - 1, y, depth, out var left)) horizontal = position - left;
+                    if (Neighbor(x, y + 1, depth, out var down)) vertical = down - position;
+                    else if (Neighbor(x, y - 1, depth, out var up)) vertical = position - up;
+                    var normal = horizontal.Cross(vertical);
+                    if (!normal.IsFinite() || normal.LengthSquared() < 1e-14f) normal = cameraNormal;
+                    else
+                    {
+                        normal = normal.Normalized();
+                        if (normal.Dot(view.Camera.Origin - position) < 0) normal = -normal;
+                    }
+                    // A grazing view is more sensitive to depth error and
+                    // projects fewer source pixels onto the actual surface.
+                    float incidence = Math.Clamp(normal.Dot(-ray), .05f, 1f);
+                    float weight = Math.Max(1, (int)verified.Confidence[pixel]) * -cosine * incidence;
+                    cells.TryGetValue(key, out var sample);
+                    sample.Position += position * weight;
+                    sample.Normal += normal * weight;
+                    // Projection masks and source alpha restrict color observations;
+                    // they do not discard otherwise valid depth geometry.
+                    float colorWeight = weight * (pixels[colorIndex + 3] / 255f) * (hasMask ? mask![pixel] / 255f : 1);
+                    sample.LinearColor += color * colorWeight;
+                    sample.ColorWeight += colorWeight;
+                    sample.Weight += weight;
+                    sample.WeightedConfidence += verified.Confidence[pixel] * weight;
+                    cells[key] = sample;
+                    contributed = true;
+                }
+            }
+            if (contributed) used++;
+        }
+        if (used < 2 || cells.Count == 0) return null;
+        var points = new Vector3[cells.Count];
+        var normals = new Vector3[cells.Count];
+        var colors = new Color[cells.Count];
+        var confidence = new byte[cells.Count];
+        int output = 0;
+        foreach (var sample in cells.Values)
+        {
+            points[output] = sample.Position / sample.Weight;
+            normals[output] = sample.Normal.Normalized();
+            confidence[output] = (byte)Math.Clamp(Mathf.RoundToInt(sample.WeightedConfidence / sample.Weight), 0, 255);
+            var color = sample.ColorWeight > 0
+                ? (sample.LinearColor / sample.ColorWeight).LinearToSrgb() : Colors.Transparent;
+            color.A = Math.Clamp(sample.ColorWeight / sample.Weight, 0, 1);
+            colors[output++] = color;
+        }
+        return new Cloud(new FootageDepthMesher.Geometry(points, normals, new Vector2[cells.Count],
+            Array.Empty<int>(), true, confidence), colors, used);
+    }
+}

@@ -36,7 +36,7 @@ public partial class WorldSessionOperations
         CommitWorld(session,root,desired,label,output,generatedDocument,parts,removed,replacement,poses,existing,generatedSettings);return output;
     }
     private static bool IsScatter(Resource? resource)
-    {if(resource==null)return false;var script=resource.GetScript().As<Script>();while(script!=null){if(script.ResourcePath=="res://Workspaces/EnvironmentWorkspace/environment_scatter.gd")return true;script=script.GetBaseScript();}return false;}
+    {if(resource==null)return false;var script=resource.GetScript().As<Script>();while(script!=null){if(script.ResourcePath=="res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentScatter.cs")return true;script=script.GetBaseScript();}return false;}
     private void CommitWorld(RefCounted session,Resource root,Resource desired,string label,Settings output,Resource generatedDocument,GArray parts,Settings removed,Settings replacement,Settings poses,Settings existing,Settings generatedSettings)
     {
         var document=Document(session);string id=root.Get("id").AsString();session.Call("begin");root.Set("parameters",Parameters(Component(generatedDocument,id)!));Parameters(root)["editor_proxy"]=true;var dimensions=desired.Get("dimensions").AsVector2();root.Set("mesh",ModelPrimitives.Box(new Vector3(dimensions.X,.05f,dimensions.Y)).Build());var retained=document.Get("components").AsGodotArray().Duplicate();retained.Clear();var environment=session.Call("environment").As<Resource>();var componentSettings=environment.Get("component_settings").AsGodotDictionary();

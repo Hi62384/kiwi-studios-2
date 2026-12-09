@@ -6,6 +6,7 @@ public partial class SurfaceGrowthGeometry
     public Resource copy_data(Resource source)
     {
         var result = NewResource("growth/surface_growth_data");
+        if (source.HasMeta("growth_skin_seams")) result.SetMeta("growth_skin_seams", source.GetMeta("growth_skin_seams"));
         foreach (string key in new[] { "source_id", "faces", "topology", "source_points", "source_skin", "source_to_rig", "source_valid", "rigid_bone", "rigid_offset", "groom_enabled", "protected_faces", "generation_key", "error", "revision" }) result.Set(key, source.Get(key));
         foreach (string key in new[] { "settings", "individual", "rendering", "groom", "guides" }) result.Set(key, Dict(source, key).Duplicate(true));
         foreach (string key in new[] { "roots", "source_weights", "brush_presets", "surface_triangles", "groom_layers" }) result.Set(key, source.Get(key).AsGodotArray().Duplicate(true));

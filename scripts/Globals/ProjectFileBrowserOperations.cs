@@ -6,7 +6,6 @@ using Array = Godot.Collections.Array;
 public partial class ProjectFileBrowserOperations : RefCounted
 {
     private readonly FileOperationsNative _files = new();
-    private static GDScript Files => GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd");
     private static GodotObject Field(Control owner, string name) => owner.Get(name).AsGodotObject();
     private static Array List(Control owner, string name) => owner.Get(name).AsGodotArray();
     private static string PathOf(GodotObject file) => file.Get("path").AsString();
@@ -14,7 +13,7 @@ public partial class ProjectFileBrowserOperations : RefCounted
     private static Button Main(Control button) => button.Call("get_main_button").As<Button>();
     public void ready(Control owner)
     {
-        Files.Get("node").AsGodotObject().Connect("file_tree_recreated", new Callable(owner, "update_filesystem_display"));
+        LocalProjectFilesystem.node_instance()?.Connect("file_tree_recreated", new Callable(owner, "update_filesystem_display"));
         Field(owner, "file_search_line_edit").Connect("text_changed", new Callable(owner, "_search_changed"));
         Field(owner, "undo_button").Connect("pressed", new Callable(Field(owner, "file_system_callable_actions"), "undo"));
         Field(owner, "redo_button").Connect("pressed", new Callable(Field(owner, "file_system_callable_actions"), "redo"));
@@ -44,7 +43,7 @@ public partial class ProjectFileBrowserOperations : RefCounted
         var container = (Control)Field(owner, "container");
         foreach (Node child in container.GetChildren()) { container.RemoveChild(child); child.QueueFree(); }
         var expanded = List(owner, "_expanded_folders").Duplicate();
-        var rootValue = Files.Get("root_folder");
+        var rootValue = Variant.From(LocalProjectFilesystem.RootFolder);
         if (rootValue.VariantType != Variant.Type.Object || rootValue.AsGodotObject() == null) return;
         var root = rootValue.AsGodotObject();
         List(owner, "_filtered_files_to_display").Clear();

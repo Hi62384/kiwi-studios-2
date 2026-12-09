@@ -10,7 +10,7 @@ public partial class EnvironmentInstanceStream : RefCounted
 {
     private readonly ModelNaturalRender _natural=new();
     private static Variant Get(Settings values,Variant key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
-    private static GDScript Assets()=>GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd");
+    private static CSharpScript Assets()=>GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs");
     private static void Error(Node3D runtime,string text){var values=runtime.Get("errors").AsStringArray().ToList();values.Add(text);runtime.Set("errors",values.ToArray());}
     public void install(Node3D runtime,Node3D node,Settings result,Resource source)
     {var operations=(EnvironmentRuntimeOperations)((MigrationBootstrap)Engine.GetSingleton("KiwiNativeServices")).service("environment_runtime");Install(runtime,node,result,source,operations);}
@@ -47,11 +47,13 @@ public partial class EnvironmentInstanceStream : RefCounted
                 else{int distance=(int)reach;for(int z=center.Y-distance;z<=center.Y+distance;z++)for(int x=center.X-distance;x<=center.X+distance;x++)if(bins.TryGetValue(new Vector2I(x,z),out var values))candidates.AddRange(values.AsGodotArray());}
             }
         }
+        bool changed = false;
         foreach(var key in candidates)
         {
             string identity=key.AsString();var packet=packets[identity].AsGodotDictionary();if(camera!=null&&invertible){var bounds=node.GlobalTransform*packet["bounds"].AsAabb();var closest=position.Clamp(bounds.Position,bounds.End);double threshold=active.ContainsKey(identity)?limit+size*.5:limit;if(closest.DistanceSquaredTo(position)>threshold*threshold)continue;}wanted.Add(identity);if(active.ContainsKey(identity))continue;
-            var poses=packet["poses"].AsGodotArray();var batch=new MultiMeshInstance3D();using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=packet["mesh"].As<Mesh>(),InstanceCount=poses.Count};var center=packet["center"].AsVector3();for(int index=0;index<poses.Count;index++){var pose=poses[index].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(index,pose);}double distance=source.Get("render_distance").AsDouble();batch.Position=center;batch.Multimesh=mesh;batch.LodBias=source.Get("lod_bias").AsSingle();batch.VisibilityRangeEnd=(float)distance;batch.VisibilityRangeEndMargin=(float)(distance*.15);batch.VisibilityRangeFadeMode=GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;node.AddChild(batch);active[identity]=batch;_natural.time(batch,runtime.Get("preview_time").AsDouble(),new Settings());
+            var poses=packet["poses"].AsGodotArray();var batch=new MultiMeshInstance3D();using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=packet["mesh"].As<Mesh>(),InstanceCount=poses.Count};var center=packet["center"].AsVector3();for(int index=0;index<poses.Count;index++){var pose=poses[index].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(index,pose);}double distance=source.Get("render_distance").AsDouble();batch.Position=center;batch.Multimesh=mesh;batch.LodBias=source.Get("lod_bias").AsSingle();batch.VisibilityRangeEnd=(float)distance;batch.VisibilityRangeEndMargin=(float)(distance*.15);batch.VisibilityRangeFadeMode=GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;node.AddChild(batch);active[identity]=batch;changed=true;_natural.time(batch,runtime.Get("preview_time").AsDouble(),new Settings());
         }
-        foreach(var key in active.Keys.ToArray())if(!wanted.Contains(key.AsString())){var batch=active[key].As<MultiMeshInstance3D>();if(GodotObject.IsInstanceValid(batch))batch.Free();active.Remove(key);}
+        foreach(var key in active.Keys.ToArray())if(!wanted.Contains(key.AsString())){var batch=active[key].As<MultiMeshInstance3D>();if(GodotObject.IsInstanceValid(batch))batch.Free();active.Remove(key);changed=true;}
+        if (changed && runtime is KiwiEnvironmentRuntime native) native.Foliage.Invalidate();
     }
 }

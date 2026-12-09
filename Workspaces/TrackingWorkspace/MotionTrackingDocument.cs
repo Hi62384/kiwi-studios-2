@@ -1,0 +1,87 @@
+using Godot;
+using System.Linq;
+using Settings = Godot.Collections.Dictionary;
+
+[GlobalClass]
+public partial class MotionTrackingDocument : Resource
+{
+    [Export] public string title { get; set; } = "Untitled Tracking";
+    [Export] public string footage { get; set; } = "";
+    [Export] public string source_scene_id { get; set; } = "";
+    [Export] public string linked_actor_id { get; set; } = "";
+    [Export] public Godot.Collections.Array<Settings> tracks { get; set; } = new();
+    [Export] public Godot.Collections.Array<Settings> planar_samples { get; set; } = new();
+    [Export] public Godot.Collections.Array<Settings> planar_original_samples { get; set; } = new();
+    [Export] public Settings planar_smoothing_settings { get; set; } = new();
+    [Export] public double[] shot_cuts { get; set; } = System.Array.Empty<double>();
+    [Export] public Rect2 planar_reference { get; set; }
+    [Export] public Rect2 object_region { get; set; }
+    [Export] public double object_reference_time { get; set; }
+    [Export] public int object_model { get; set; } = (int)FootageObjectMotion.Model.Similarity;
+    [Export] public Godot.Collections.Array<Settings> object_samples { get; set; } = new();
+    [Export] public Godot.Collections.Array<MotionObjectTrack> object_tracks { get; set; } = new();
+    [Export] public string selected_object_id { get; set; } = "";
+    [Export] public Godot.Collections.Array<Settings> camera_samples { get; set; } = new();
+    [Export] public Godot.Collections.Array<Settings> camera_original_samples { get; set; } = new();
+    [Export] public Godot.Collections.Array<Settings> camera_original_points { get; set; } = new();
+    [Export] public Settings camera_smoothing_settings { get; set; } = new();
+    [Export] public Godot.Collections.Array<Settings> reconstructed_points { get; set; } = new();
+    [Export] public double camera_fov { get; set; } = 50;
+    [Export] public double camera_aspect { get; set; } = 16.0 / 9;
+    [Export] public Vector2 camera_principal { get; set; } = Vector2.One / 2;
+    [Export] public Vector2 camera_radial { get; set; }
+    [Export] public Vector2 camera_tangential { get; set; }
+    [Export(PropertyHint.Enum, "Rectilinear,Fisheye")] public int camera_projection { get; set; }
+    [Export] public bool metric_scale_known { get; set; }
+    [Export] public Vector2 calibration_size { get; set; } = new(2, 1);
+    [Export] public Transform3D calibration_plane { get; set; } = Transform3D.Identity;
+    [Export] public Settings calibration_report { get; set; } = new();
+    [Export] public Settings planar_proxy_draft { get; set; } = new();
+    [Export] public double cursor { get; set; }
+    [Export] public string selected_track { get; set; } = "";
+    [Export] public long source_modified { get; set; }
+    [Export] public long source_bytes { get; set; }
+    [Export] public Vector2I source_frame_size { get; set; }
+    [Export] public double source_frame_rate { get; set; }
+    [Export] public double source_duration { get; set; }
+
+    public MotionTrackingDocument Snapshot() => new()
+    {
+        ResourceName = ResourceName, ResourceLocalToScene = ResourceLocalToScene,
+        title = title, footage = footage, source_scene_id = source_scene_id, linked_actor_id = linked_actor_id,
+        tracks = tracks.Duplicate(true), planar_samples = planar_samples.Duplicate(true), planar_original_samples = planar_original_samples.Duplicate(true), planar_smoothing_settings = planar_smoothing_settings.Duplicate(true), shot_cuts = (double[])shot_cuts.Clone(),
+        planar_reference = planar_reference, object_region = object_region, object_reference_time = object_reference_time,
+        object_model = object_model, object_samples = object_samples.Duplicate(true),
+        object_tracks = new Godot.Collections.Array<MotionObjectTrack>(object_tracks.Select(track => track.Snapshot())),
+        selected_object_id = selected_object_id, camera_samples = camera_samples.Duplicate(true), camera_original_samples = camera_original_samples.Duplicate(true), camera_original_points = camera_original_points.Duplicate(true), camera_smoothing_settings = camera_smoothing_settings.Duplicate(true),
+        reconstructed_points = reconstructed_points.Duplicate(true), camera_fov = camera_fov, camera_aspect = camera_aspect,
+        camera_principal = camera_principal, camera_radial = camera_radial, camera_tangential = camera_tangential, camera_projection = camera_projection,
+        calibration_size = calibration_size, metric_scale_known = metric_scale_known,
+        calibration_plane = calibration_plane, calibration_report = calibration_report.Duplicate(true),
+        planar_proxy_draft = planar_proxy_draft.Duplicate(true), cursor = cursor, selected_track = selected_track,
+        source_modified = source_modified, source_bytes = source_bytes, source_frame_size = source_frame_size,
+        source_frame_rate = source_frame_rate, source_duration = source_duration
+    };
+
+    internal MotionObjectTrack? ObjectTrack(string id = "")
+    {
+        if (object_tracks.Count == 0) return null;
+        string selected = id.Length == 0 ? selected_object_id : id;
+        return object_tracks.FirstOrDefault(track => track.id == selected) ??
+            (id.Length == 0 ? object_tracks[0] : null);
+    }
+
+    internal MotionObjectTrack? AdoptLegacyObject()
+    {
+        var active = ObjectTrack();
+        if (active != null || !object_region.HasArea()) return active;
+        active = new MotionObjectTrack { title = "Object 1", region = object_region, reference_time = object_reference_time,
+            model = object_model, samples = object_samples };
+        object_tracks.Add(active);
+        selected_object_id = active.id;
+        object_region = default;
+        object_reference_time = 0;
+        object_samples = new();
+        return active;
+    }
+}

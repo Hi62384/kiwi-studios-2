@@ -9,8 +9,19 @@ public partial class ActorTimelineOperations:RefCounted
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     private static void Changed(RefCounted owner)=>owner.EmitSignal("changed");
     public int index_of(RefCounted owner,string id){var clips=Clips(owner);for(int i=0;i<clips.Count;i++)if(clips[i].As<Resource>().Get("id").AsString()==id)return i;return -1;}
-    public Resource? actor_for_id(RefCounted owner,string id){foreach(var value in Actors(owner)){var actor=value.As<Resource>();if(actor.Get("id").AsString()==id)return actor;}return null;}
-    public Resource? clip_for_actor_id(RefCounted owner,string id){var actors=Actors(owner);for(int i=0;i<actors.Count;i++)if(actors[i].As<Resource>().Get("id").AsString()==id)return Clips(owner)[i].As<Resource>();return null;}
+    public Resource? actor_for_id(RefCounted owner,string id)
+    {
+        foreach(var actor in ((ActorTimeline)owner).actors)
+            if(actor.id==id)return actor;
+        return null;
+    }
+    public Resource? clip_for_actor_id(RefCounted owner,string id)
+    {
+        var timeline=(ActorTimeline)owner;
+        foreach(var clip in timeline.clips)
+            if(clip.actor_id==id)return clip;
+        return null;
+    }
     public Resource? selected_actor(RefCounted owner){int index=index_of(owner,owner.Get("selected_id").AsString());return index>=0?Actors(owner)[index].As<Resource>():null;}
     public Resource? selected_clip(RefCounted owner){int index=index_of(owner,owner.Get("selected_id").AsString());return index>=0?Clips(owner)[index].As<Resource>():null;}
     public GArray selected_actors(RefCounted owner){var result=new GArray();foreach(var id in Selected(owner)){int index=index_of(owner,id.AsString());if(index>=0)result.Add(Actors(owner)[index]);}return result;}

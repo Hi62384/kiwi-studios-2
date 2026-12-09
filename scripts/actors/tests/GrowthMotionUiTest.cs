@@ -14,9 +14,9 @@ public partial class GrowthMotionUiTest : Node
         try
         {
             GetTree().Root.Size = new Vector2I(1400, 900); GetTree().Root.GuiEmbedSubwindows = true;
-            var session = GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_session.gd").New().As<RefCounted>(); session.Call("add", "Plane"); using var growth = new SurfaceGrowthGeometry(); growth.add(session, 0);
+            var session = new KiwiModelSession(); session.Call("add", "Plane"); using var growth = new SurfaceGrowthGeometry(); growth.add(session, 0);
             var component = session.Call("primary").As<Resource>(); component.Set("title", "Motion UI hair"); string path = "user://native-growth-motion-ui.tres"; ResourceSaver.Save(session.Get("document").As<Resource>(), path);
-            var editor = GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/Timeline/timeline_editor.gd").New().As<Control>(); AddChild(editor); var viewport = new SubViewport { OwnWorld3D = true, Size = new Vector2I(600, 400) }; AddChild(viewport); var holder = new Node3D(); viewport.AddChild(holder); editor.Set("runtime_holder", holder);
+            var editor = new ActorTimelineEditor(); AddChild(editor); var viewport = new SubViewport { OwnWorld3D = true, Size = new Vector2I(600, 400) }; AddChild(viewport); var holder = new Node3D(); viewport.AddChild(holder); editor.Set("runtime_holder", holder);
             var model = editor.Get("model").As<RefCounted>(); var registry = editor.Get("registry").As<RefCounted>(); model.Call("create_actor", registry.Call("get_definition", new StringName("basic_mesh")), 0, new Settings { [new StringName("mesh_path")] = path }); await Settle();
             var actor = model.Get("actors").AsGodotArray().Select(value => value.As<Resource>()).First(value => value.Get("display_name").AsString() == "Motion UI hair");
             actor.Get("values").AsGodotDictionary()["physics"] = new Settings { ["enabled"] = true, ["gravity"] = 2.0, ["wind"] = new Vector3(1, 0, 0), ["collision"] = false, ["particles"] = 3, ["recovery"] = 5.0, ["radius"] = .01 };

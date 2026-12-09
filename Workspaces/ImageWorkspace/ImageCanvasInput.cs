@@ -59,7 +59,7 @@ public partial class ImageCanvasSelectionOperations
     {
         canvas.Set("_mouse",motion.Position);var point=to_document(canvas,motion.Position);string drag=canvas.Get("_drag").AsString(),mode=canvas.Get("pixel_mode").AsString();bool magnet=canvas.Get("edge_magnet").AsBool(),box=canvas.Get("pixel_box_select").AsBool();if(drag.Length==0&&tool=="pixel_select"&&magnet&&(mode is "brush" or "fill")&&!box&&canvas.Get("smart_selection").AsGodotObject().Get("edges").AsGodotObject()!=null)canvas.Set("_edge_hover_pending",true);
         if(drag=="pan"){canvas.Set("pan",canvas.Get("pan").AsVector2()+motion.Position-canvas.Get("_last").AsVector2());canvas.Set("_last",motion.Position);}
-        else if(drag is "move" or "rotate"||drag.StartsWith("resize",StringComparison.Ordinal))transform(canvas,point,motion.ShiftPressed,motion.CtrlPressed);
+        else if(drag is "move" or "rotate"||drag.StartsWith("resize",StringComparison.Ordinal))((KiwiImageCanvas)canvas)._transform(point,motion.ShiftPressed,motion.CtrlPressed);
         else if(drag=="paint"){set_erase_modifier(canvas,tool=="brush"&&motion.CtrlPressed);var corrector=canvas.Get("_corrector").As<RefCounted>();if(corrector!=null)corrector.Call("_native").As<StrokeCorrectorKernel>().add(point,Time.GetTicksUsec()/1000000.0);else{paint_line(canvas,canvas.Get("_last").AsVector2(),point,true);canvas.EmitSignal("gesture_changed");}canvas.Set("_last",point);}
         else if(drag=="pixel_select"){set_erase_modifier(canvas,motion.CtrlPressed);if((mode is "brush" or "erase")&&!box){canvas.Set("_edge_motion_pending",true);canvas.Set("_edge_motion_point",point);}else{pixel_brush_line(canvas,canvas.Get("_last").AsVector2(),point);canvas.Set("_last",point);update_selection_preview(canvas);}}
         else if(drag=="pixel_box"){set_erase_modifier(canvas,motion.CtrlPressed);canvas.Set("_last",point);update_pixel_box(canvas,point);}
@@ -72,7 +72,15 @@ public partial class ImageCanvasSelectionOperations
         }
         else if(drag.Length>0){canvas.Set("_last",point);if(drag=="lasso_crop"){var points=canvas.Get("_points").AsVector2Array();if(points.Length==0||points[^1].DistanceTo(point)>3/canvas.Get("zoom").AsSingle())AppendPoint(canvas,point);}}canvas.QueueRedraw();
     }
-    public bool can_drop_data(Variant data){if(data.VariantType!=Variant.Type.Dictionary)return false;var payload=data.AsGodotDictionary();return payload.ContainsKey("files")||payload.ContainsKey("paths");}
+    public bool can_drop_data(Variant data)
+    {
+        if(data.VariantType!=Variant.Type.Dictionary)return false;
+        var payload=data.AsGodotDictionary();var values=Get(payload,"files",Get(payload,"paths"));
+        bool ImagePath(string path)=>Godot.FileAccess.FileExists(path)&&Array.IndexOf(new[]{"png","jpg","jpeg","webp","bmp","tga","svg","hdr","exr"},path.GetExtension().ToLowerInvariant())>=0;
+        if(values.VariantType==Variant.Type.PackedStringArray){var paths=values.AsStringArray();if(paths.Length==0)return false;foreach(string path in paths)if(!ImagePath(path))return false;return true;}
+        if(values.VariantType==Variant.Type.Array){var paths=values.AsGodotArray();if(paths.Count==0)return false;foreach(var path in paths)if(path.VariantType!=Variant.Type.String||!ImagePath(path.AsString()))return false;return true;}
+        return false;
+    }
     public void drop_data(Control canvas,Vector2 at,Godot.Collections.Dictionary data)
     {
         var payload=Get(data,"files",Get(data,"paths",new GArray()));string[] paths;if(payload.VariantType==Variant.Type.PackedStringArray)paths=payload.AsStringArray();else{var values=payload.AsGodotArray();paths=new string[values.Count];for(int i=0;i<paths.Length;i++)paths[i]=values[i].AsString();}canvas.EmitSignal("files_dropped",paths,to_document(canvas,at));

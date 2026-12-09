@@ -35,6 +35,15 @@ public partial class ClipboardWindowOperations
         Button(owner, title, "↶", () => Store(owner).Get("history").As<UndoRedo>().Undo(), "Undo clipboard change"); Button(owner, title, "↷", () => Store(owner).Get("history").As<UndoRedo>().Redo(), "Redo clipboard change"); Button(owner, title, "×", () => close(owner), "Close · F8 / Escape");
         var search = Field<LineEdit>(owner, "search"); search.PlaceholderText = "Search names or resource types…"; search.ClearButtonEnabled = true; column.AddChild(search); search.TextChanged += _ => { if (GodotObject.IsInstanceValid(owner)) owner.Call("_refresh_files"); };
         var toolbar = new HBoxContainer(); column.AddChild(toolbar); Button(owner, toolbar, "Save active", () => _service.save_active_document(Service(owner)), "Save an editable snapshot of the active document"); Button(owner, toolbar, "＋ Folder", () => Prompt(owner, "New folder", "", text => _store.create_folder(Store(owner), text, Folder(owner))));
+        if (host is KiwiSuperClipboardService clipboard)
+        {
+            var cancelCopies = Button(owner, toolbar, "Cancel copies", clipboard.CancelPendingCopies,
+                "Cancel unfinished file copies to Super Clipboard.");
+            void RefreshCopyControl() => cancelCopies.Visible = clipboard.HasPendingCopies;
+            clipboard.CopyQueueChanged += RefreshCopyControl;
+            owner.TreeExiting += () => clipboard.CopyQueueChanged -= RefreshCopyControl;
+            RefreshCopyControl();
+        }
         var actions = new MenuButton { Text = "Organize ▾" }; toolbar.AddChild(actions); foreach (string label in new[] { "Rename · F2", "Move to folder…", "Duplicate · Ctrl+D", "Copy · Ctrl+C", "Cut · Ctrl+X", "Paste · Ctrl+V", "Delete to Trash" }) actions.GetPopup().AddItem(label); actions.GetPopup().IdPressed += index => { if (GodotObject.IsInstanceValid(owner)) organize(owner, (int)index); };
         Button(owner, toolbar, "▦", () => { owner.Set("grid", !owner.Get("grid").AsBool()); owner.Call("_refresh_files"); }, "List / thumbnails"); Button(owner, toolbar, "Trash", () => { owner.Set("trash", !Trash(owner)); owner.Call("_refresh_files"); }, "Recover deleted resources");
         var split = new HSplitContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; column.AddChild(split); split.SplitOffsets = new[] { 165 };

@@ -123,3 +123,1037 @@ Remaining major requirements include:
 Do not describe the broad compositing request as finished until those systems
 have working implementations and relevant acceptance tests. Do not export the
 application.
+
+## Native footage, camera reconstruction and compositor follow-up
+
+The Footage Editing tab uses the shared compositor. A video actor opens an
+editable copy of its source timing, and reopening that actor focuses its
+existing tab. Composition tabs retain their current document and undo history.
+The actual Main scene tests exercised footage tab reuse and undoable handoff of
+animated 2D markers, a calibrated camera and grouped reconstructed 3D points.
+
+The footage decoder indexes presentation timestamps and holds a decoded frame
+until the next timestamp. The verified synthetic variable-rate clip included
+distinct images at 0.333, 0.417 and 0.500 seconds. Camera calibration works from
+a measured plane, lens center and radial distortion coefficients. The camera
+runtime reproduces an off-center principal point. Motion Tracking also
+triangulates sparse points with outlier rejection and builds native meshes from
+metric depth while leaving gaps across invalid samples and depth discontinuities.
+
+The compositor supports editable Bezier roto shapes, tangents, feather, opacity
+and additive, subtractive or intersecting paths. Shape animation, history and
+roundtrip passed. Core and exclusion mattes constrain chroma keying. A clean
+plate can replace a masked region from a reference image or video time. A
+separate patch repair fills small defects using neighboring pixels. Planar
+stabilization has smoothing and crop zoom.
+
+Linked Kiwi scenes render on an isolated viewport at the requested time.
+Synthetic checks confirmed actual scene color and transparent pixels before and
+after a clip boundary. Forward+ also read the scene's native depth buffer in
+meters. Compatibility retains the beauty workflow. Depth comparison accepts
+compatible metric data from the scene, a measured plane or an imported map.
+Motion Blur integrates multiple samples across the shutter and preserves edge
+alpha. Glow and Light Wrap operate in the float image pipeline. Lens Correction
+can apply or remove calibrated radial distortion.
+
+The RGB histogram and luma waveform inspect the current output, including an
+extended linear range for HDR. Imported .cube tables support a custom input
+domain and linear or sRGB processing. The table is stored in the composition.
+A synthetic MP4 test confirmed that its source audio starts and ends with a
+trimmed, retimed clip. The decoded mean absolute sample values for the test
+were 0.0 before the clip, 1841.1 during it, and 0.0 after it.
+
+The latest integrated handoff test passed 22 assertions in both renderers.
+Compositing core passed 37 assertions in both renderers. Compositing workspace
+passed 33 in Forward+ and 32 in Compatibility, which omits the native depth
+capture check. Tracking passed 19 on both renderers with the depth mesh. The
+scene workflow passed 126 in Forward+ and Compatibility. The local application
+launch returned exit 0 for both renderers under isolated profiles. Windows
+reported its certificate-store diagnostic and some native scene tests still
+report engine teardown warnings.
+
+Evidence is in .godot/verification/queued_matte_handoff,
+queued_matte_handoff_compat, queued_depth_mesh, queued_depth_mesh_compat,
+queued_lens, queued_temporal_repair, queued_normal_launch and the earlier
+focused batches referenced in queued_requirements.json. The media files created
+by the tests are synthetic footage fixtures. No application package was built.
+
+This follow-up addresses part of the earlier list of outstanding requirements.
+Separate scene shadow, reflection, emission, normals and motion-vector passes,
+production footage validation, rolling-shutter correction, model-assisted
+segmentation and complete temporal denoising remain open.
+
+Verified follow-up
+
+The compositor can inspect view-space normals and roughness, isolate surfaces
+with a direction matte, read metric depth and independent shadow opacity, and
+capture signed motion in pixels to the previous frame. The moving-box fixture
+read approximately (-4.46, -2.68) pixels, and a separate EXR round trip preserved
+the signs. EXR pass sequences carry a JSON manifest with resolution, frame rate,
+channel meanings, color space and depth convention. Geometry passes that use the
+Forward+ render buffers are tested with the project renderer. Compatibility uses
+the applicable subset.
+
+Reflection Catcher actors receive a separate planar contribution in the Scene
+Reflections node. The test verified an angled virtual camera, bounded receivers,
+changes to the selected receiver, and occlusion by an opaque 3D actor at the
+correct clip time. Reflection contributions are limited to planar surfaces.
+Curved surfaces, glass transmission, and full per-material emission passes
+remain open.
+
+Rolling Shutter uses linked planar tracking and row/column exposure times.
+Synthetic tests verified a skewed stripe, reversed and horizontal readout, and
+trimmed and retimed footage. The compositing decoder provides the exact displayed
+frame timestamp to the correction node for variable-rate footage. The workflow
+does not yet estimate readout parameters or arbitrary 3D rolling-shutter motion.
+
+Evidence is in .godot/verification/queued_geometry_exr,
+queued_geometry_exr_compat, queued_geometry_app, queued_readout,
+queued_readout_compat, queued_reflection_occlusion and queued_catchers.
+Forward+ compositing workspace passed 43 checks through the reflection tests,
+compositing core passed 41 on both renderers, motion tracking passed 20 on both,
+and the updated actor picker passed 219 on both. The Windows certificate-store
+diagnostic still appears in isolated profiles.
+
+VFX render baking follow-up
+
+The compositing toolbar bakes a selected composition range into a compressed
+Kiwi sprite-sheet resource. Frame dimensions, grid, padding, crop, pivot,
+playback mode, frame order and transparency are stored with the asset. The
+same sheet is reusable by a 2D Image actor or a 2D GPU particle emitter.
+Both renderers passed the synthetic red, green and blue atlas tests,
+including actual viewport samples from a particle at two scrub times.
+Oversized atlas requests are rejected before allocation.
+
+Evidence is in .godot/verification/queued_particle_sprite and
+queued_particle_sprite_compat. Forward+ passed 47 compositing workspace checks,
+Compatibility passed 36, and both passed 41 compositing core checks. The
+integrated scene, actor picker, motion tracking and app handoff tests passed
+126, 219, 20 and 22 checks respectively on both renderers. Rendering the
+sprite sheet preserves time-sampled pixels. Editable simulation caches and
+full historical emitter and trail reconstruction remain separate work.
+
+Reusable emitter presets
+
+Save the selected emitter or the full emitter stack as a project resource.
+Both include keyed emitter properties. A stack also includes its event graph
+and compiled cue bake. Loading a single preset adds an emitter with new
+identifiers. Loading a stack replaces the current emitters and leaves other
+actor animation tracks intact. Both are undoable. The saved preset identifies
+its 2D or 3D space. Scene actor references and external assets in its graph
+remain linked to their original IDs and paths.
+
+The Mesh volume shape samples interior positions from a closed triangle mesh
+and uses the actor's particle seed. The scene fixture checks native point
+emission, rejection of an open mesh, and restoration of directed surface
+emission on undo. See `.godot/verification/queued_vfx_stack_volume_*`.
+
+The Effect library groups twelve recipes and searches their names and
+categories. Its native 2D or 3D preview has its own viewport and can replay
+without inserting emitters. Applying creates editable emitters and undo
+removes the whole recipe. The two renderer suites verified search, preview
+isolation and cancellation. See `.godot/verification/queued_vfx_library_*`.
+
+The particle graph's Scene event node can use an Environment actor and
+Lightning as its source. Delay and repeat still apply in emitter-local time.
+The event position follows the deterministic strike origin. Frame capture
+resolves graph events before seeking particles, including destruction events.
+Both scene suites verified rewind, clear-weather suppression and offline
+positioned cues. See `.godot/verification/queued_scene_events_*`.
+
+HDR footage and native render pass follow-up
+
+HDR PQ video writes 10-bit HEVC with BT.2020 primaries, ST 2084 transfer
+and BT.2020 nonconstant-luminance matrix metadata. The compositor reads
+the stream tags and decodes the footage into linear RGB. The real FFmpeg
+round trip measured a 203-nit reference patch at about 1.004 linear white
+on both renderers. It also preserves decoded frame timestamps and trims.
+See `.godot/verification/queued_hdr_roundtrip` and its Compatibility counterpart.
+Rec.2100 HLG uses the 1,000-nit reference display conversion. The MP4
+encoder writes Main 10 HEVC with HLG transfer metadata. Encoded fixtures
+cover reference white, a shadow patch and a saturated patch in both HDR
+profiles. See `.godot/verification/queued_media_final_*`.
+
+Forward+ also captures separate specular and standard-material emission.
+The native fixture sampled highlights at 0.054 and emission at
+`(2.0, 0.102, 0.0, 1.0)`, with a transparent background.
+The custom spatial shader fixture retained its authored uniform, timeline
+time and opaque coverage, yielding `(0.0, 2.299, 0.100, 1.0)` in the
+emission pass. The Forward+ workspace passed 57 checks and Compatibility
+passed its 42 applicable checks. See `.godot/verification/queued_quads`.
+Custom shaders that use includes, transparent coverage and additional
+scene configurations still need acceptance.
+
+Scene object selection pass
+
+**Scene Object IDs** captures an actor identity per visible pixel from the
+linked scene in Forward+. Connect **Object Matte** and pick an actor to create
+a mask that follows its clip and the rendered scene. The EXR pass saves
+the packed RGB IDs together with the actor-to-ID map.
+
+The native tests in `.godot/verification/queued_object_id_roundtrip` verified
+exact ID decoding, transparent background, clip boundaries, the actor picker
+and the EXR pixel and metadata round trip. The compositor passed 61 checks
+in Forward+ and the 42 applicable checks in Compatibility. Complex transparent
+and custom shader silhouettes need additional acceptance.
+
+Scene material selection pass
+
+**Scene Material IDs** captures the material per visible pixel in Forward+.
+Actors sharing an authored material use the same ID. The EXR includes the
+packed IDs and the material-to-ID table for use downstream.
+
+`.godot/verification/queued_material_pass` verifies distinct materials, shared
+IDs across actors and the EXR metadata round trip. The compositor passed 63
+checks in Forward+ and 42 applicable checks in Compatibility. Partial-coverage
+IDs and volumetric contributions still need validation.
+
+Native shader silhouettes and volumetrics
+
+Object and material IDs follow vertex displacement and fragment cutouts in
+supported spatial shaders. A rendered fixture matched all 72 covered pixels,
+including timeline-driven vertex motion. The identity pass chooses one ID per
+pixel. Multi-object transparency and indirect shader includes remain open.
+
+**Scene Volumetrics** records the scene-linear difference with and without
+native volumetric fog in Forward+. The pass preserves signed RGB so you can
+recover both scattered light and attenuation. Its EXR metadata names the signed
+channels. The native fixture checked colored fog, attenuation, the end of the
+clip, and a negative EXR value after reopening.
+
+Graph arrangement and clipboard
+
+**Arrange** puts sources before their connected downstream nodes in one undoable
+edit. **Frame** centers the selected nodes or fits the complete graph. Copy and
+paste preserve node settings and links inside the selection and assign the new
+nodes fresh IDs. The paste is one undoable edit. Comment frames organize selected
+nodes, store their title, tint and membership in the document, and keep the nodes
+when the frame is deleted. Arrange, frame, copy, paste, comment persistence and
+undo were verified in both renderers. The workspace passed 81 checks in Forward+
+and 55 applicable checks in Compatibility. The core suite passed 45 in each.
+See `.godot/verification/queued_graph_final_forward_plus.json` and
+`.godot/verification/queued_graph_final_gl_compatibility.json`.
+
+Synchronized scene and footage audio
+
+MP4 output mixes visible source footage with the audio actors from linked
+Scene Render layers. Each linked layer can include or mute its audio and set a
+gain. Audio follows scene offset, composition clip boundaries, and playback
+speed, and uses the actors' authored gain, pitch, pan, fades, and mute settings.
+Scene Render layers include audio by default. VFX layers require opting in to
+avoid adding the same scene's audio twice when used as a separate visual pass.
+
+The native workspace suite decoded the resulting soundtrack and checked the
+sample timing, stereo pan, and mute in both renderers. See
+`.godot/verification/queued_scene_audio_forward_plus.json` and
+`.godot/verification/queued_scene_audio_gl_compatibility.json`. See the
+nested composition section below for the keyed audio acceptance checks.
+
+Footage tracking and lens correction
+
+The radial lens inverse now resolves strong barrel and pincushion distortion
+on the physical lens curve. Observations outside that curve leave no ray for
+reconstruction. Camera calibration and footage correction use the same lens
+math. **Recover short gaps** looks ahead up to eight source frames using the
+last reliable feature. Lost frames remain marked and break the displayed trail.
+Tracked points sent to the scene get editable visibility keys that hide the
+marker during those gaps.
+
+The native tracking suite passed 25 checks in Forward+ and Compatibility.
+The application handoff fixture sampled the transferred marker's visibility
+between keys. See `.godot/verification/queued_tracking_recovery_*`.
+Automatic face and body landmark tracking and long-gap appearance
+re-identification remain open.
+
+Adapt to rotation can recover turning feature patches. With Adapt to zoom
+also enabled, weak matches try combined rotation and scale. Forward and
+backward checks still validate each match. The native tests recovered a
+45-degree turn in both directions and a separate 30-degree turn combined with
+39 percent enlargement. See `.godot/verification/queued_rotation_combined_*`.
+
+Auto-track points detects and tracks multiple separated features from the
+playhead using one decode. Existing points remain editable and the generated
+tracks undo as a batch. Extend camera track uses at least six reconstructed
+landmarks to solve additional source timestamps around an existing camera
+solve. It fits position and orientation against the calibrated lens, refines
+after removing outliers, and leaves poorly constrained observations unsolved.
+The native test recovers a nonlinear pose with three mismatches, skips a
+degenerate frame, and verifies undo and reopening. Refine camera solve
+then improves the cameras and landmarks together with two
+fixed anchor poses. Both renderers recovered deliberately perturbed poses and
+landmarks and reverted the refinement in one undo. The optional shared-lens
+fit now updates vertical FOV, principal point and radial coefficients along
+with the poses and landmarks. It requires static observations in several
+solved frames with sufficient image coverage. The lens fit awaits runtime
+verification. Dense reconstruction acceptance remains open. The two-view dialog can search tracked timestamps
+for an initialization pair and report which frames it chose. The reprojection
+overlay draws measured-to-predicted residuals and shows the current RMS in
+source pixels. The application handoff test checks the actual Scene camera
+transform at a trimmed and retimed frame. See
+`.godot/verification/queued_picker_final_*` and `.godot/verification/queued_camera_handoff_*`.
+
+Save lens preset stores the field of view, center and distortion in a
+project resource. The calibration and two-view dialogs can load it when
+the footage has a matching frame aspect ratio. Lens Correction accepts
+the same preset and refreshes linked previews when the file changes.
+The Save As action for
+tracking documents now reads the project picker's save result. Both save
+paths await runtime verification.
+
+The camera calibration dialog can estimate vertical FOV and lens center
+from four manually tracked corners of a measured rectangular board.
+The estimate uses several views in the current shot and requires enough
+change in viewpoint. Automatic detection of calibration patterns remains
+open. This fit awaits runtime verification.
+
+Camera lookup and camera-track extension stay within the current authored
+shot. The automatic two-view solver searches the shot at the playhead.
+Camera to Scene bakes a step between shots, with a key at the cut when it
+falls inside the linked clip. Runtime verification was deferred.
+
+**Align ground** uses three reconstructed points to set the origin, right
+direction and ground plane. The optional measured distance calibrates scale.
+**Align to shot** takes manually matched points from another saved tracking
+document. It previews the number of consistent matches, residual error and
+scale before applying. With at least five matches it can discard mismatches
+when a majority agrees. Both tools transform the solved cameras, sparse
+landmarks and reference plane together in one undo action. Source-image
+positions and lens settings are preserved. The native fixture reopens the
+ground-aligned document, checks every landmark's projection, and registers a
+second coordinate frame with a known scale and rotation.
+See `.godot/verification/queued_alignment_final_*`.
+
+The Object tracking controls support independently named and timed regions
+with translation, translation and scale, similarity, affine and perspective
+models. Draw a region around the subject on its reference frame, then choose
+Track object forward or Track object backward. The viewport shows the solved
+outline and confidence. Correct frame updates the chosen sample and protects
+that correction when the same range is retracked. Additional tracks keep
+their own IDs, motion models, regions and samples.
+
+Object to Scene creates editable position, size, rotation and visibility
+keys at the mapped source timestamps. The compositor's Follow object mode
+links a specific track ID, applies the full image-space projection and hides
+the layer during lost frames. Export data preserves matrices, timestamps,
+camera poses and landmark data in JSON. CSV remains available for point
+coordinates. Both renderers passed the two-object decoded-video fixture,
+manual correction, undo, reopening and the Scene handoff. See
+`.godot/verification/queued_multiple_objects_*`.
+
+Nested composition audio and shader includes
+
+Linked Composition layers carry their audio into the parent using the same
+source offset, rate, and clip bounds as the image. The layer inspector can
+choose the linked document, mute its descendants, and set a gain. The
+workspace suite decoded the stereo output and checked the remapped clip
+boundaries and relative gain in both renderers.
+
+Linked scene audio also evaluates keyed gain, pan and mute before clipping
+the nested result. The fixture decodes the final MP4 and measures the
+attenuated left channel, the louder right channel, and the muted tail after
+the nested layer retimes and trims its source scene. See
+`.godot/verification/queued_scene_events_*`.
+
+Compositing graph presets
+
+Choose **Nodes** and **Graph Presets** to build one of fifteen connected
+graphs from layers already in the composition. Each preset prompts for the
+sources it needs. Depth, shadow and reflection presets require a linked
+scene layer for the corresponding pass. The generated graph is editable,
+preserves existing graphs, and enters undo history as a single change.
+
+The Color Match node uses alpha-weighted samples in linear color to transfer
+channel means and optionally contrast. The strength blends the matched color
+with the source and preserves alpha. The native checks validate every
+preset's ports, render green-screen and color-match inputs, and exercise
+source validation and undo in the workspace. See
+`.godot/verification/queued_graph_presets_*`.
+
+Saving a linked child refreshes the preview at the same playhead, including
+when another saved composition sits between the source and the preview.
+Each parent keeps its own layer settings. Both core suites verified this
+through two levels of linked documents. See
+`.godot/verification/queued_linked_update_*_compositing_core_test.log`.
+
+Scene shader runtime copies expand supported relative and absolute shader
+includes, including nested includes. The authored files keep their directives.
+The Forward+ compositor fixture verified timeline-controlled vertex displacement,
+fragment cutouts, and equality between the rendered shader silhouette and the
+Object ID pass. See `.godot/verification/queued_composite_followup_*`.
+Live invalidation of edited include dependencies and layered transparency
+identities remain open.
+
+Optical finish
+
+The editable graph includes **Grain**, **Vignette**, and **Chromatic
+Aberration**. Grain controls pattern size, color variation, seed and
+frame-to-frame motion. Vignette has a movable center, feathered radius and
+roundness control. Chromatic Aberration offsets red and blue radially while
+using alpha-weighted sampling at transparent edges. All three process linear
+HDR values and preserve alpha.
+
+The native core suite checked the three results in both renderers, including
+rewind, a fixed grain pattern, and the alpha of partially transparent edges.
+See `.godot/verification/queued_optical_*_compositing_core_test.log`.
+
+Pass-through groups
+
+Group layers can use **Isolated** or **Pass Through**. Pass-through children
+blend with the layers below and can adjust that backdrop. Group opacity and
+the group matte control the combined change using premultiplied coverage.
+Isolated mode retains the authored group transform and group blend mode.
+The core suite checked both compositing rules, and the workspace suite
+verified that switching modes updates the inspector and is undoable.
+
+Tracking through zoom
+
+**Adapt to zoom** checks several smaller and larger feature patches when the
+normal point match is weak. The candidate still must meet the selected
+confidence threshold and pass a backward check. The synthetic tracking fixture
+followed a 39 percent enlargement and the reverse change within one pixel
+in both renderers. See `.godot/verification/queued_attach_*_motion_tracking_test.log`.
+
+Camera reconstruction from two views
+
+**Solve two views** uses at least eight matching static features and the
+known lens model. The chosen travel distance sets the reconstruction scale.
+The solver estimates the second camera pose, rejects inconsistent tracks,
+and keeps points that reproject into both views. The first camera is the
+world origin. An arbitrary travel distance gives an arbitrary scene scale.
+
+The native fixtures recovered 22 points after rejecting two mismatches,
+checked the second camera pose and initial frame times, and undid and redid
+the solve in the workspace. See
+`.godot/verification/queued_relative_final_*_motion_tracking_test.log`.
+The result covers the two chosen frames. Continuous camera solving across an
+arbitrary shot and dense geometry from unmeasured footage remain open.
+
+Editable depth and point surfaces
+
+**Build Mesh from Depth** writes a project mesh from a depth image and the
+calibrated camera at the playhead. **Mesh from 3D Points** triangulates
+visible reconstructed landmarks with a choice of maximum triangle edge and
+depth gap. Both preserve camera-aligned UVs and save a reusable ArrayMesh.
+The native tracking test opened each mesh from disk, checked projected UVs
+against the solved camera, and verified that float EXR depth produced a
+triangulated surface. See the `queued_sparse_surface_*` reports.
+
+Both mesh tools can embed the selected source frame as an editable unshaded
+material with mipmaps. The save-and-reopen test checked native fixture size,
+texture color and UV alignment. Frames larger than 8.5 megapixels are
+resampled for the embedded texture. High dynamic range footage is converted
+to a display-range texture during this single-frame projection.
+
+Automatic stabilization crop
+
+**Auto crop stabilization** finds a safe field of view using the stabilized
+homography and recenters if the frame center falls beyond the source.
+The rendered-pixel test verified that all four output corners stayed inside
+the source after a translation. A separate perspective check verifies that
+crop still succeeds with the original output center outside the frame.
+See the `queued_crop_spin_*` reports.
+
+The crop smoothing window starts changing zoom before a tighter frame and
+relaxes after it. The maximum zoom caps the combined manual and automatic
+crop. An extreme shot can expose borders at that limit. The layered
+compositor preserves the uncropped behavior for older compositions unless
+the automatic crop setting is enabled.
+
+Ground detection and moving tracks
+
+**Detect ground** fits the dominant near-horizontal plane in the selected
+tolerance and tilt range. The fit preview reports inliers and residual
+distance before applying the transform. Applying it changes the camera,
+reference plane and landmarks together while preserving reprojection. Use
+manual ground anchors to choose the origin, direction or a measured scale.
+
+Toggle **Use in camera solve** off for a point on a moving subject. The point
+keeps its tracking samples and stays usable outside the camera solve. Its
+static landmark is removed, existing camera poses stay available, and
+subsequent camera solves skip it. The new tracking checks, including undo,
+passed in both renderers in the `queued_static_tracking_*` reports.
+
+From Object Tracking, **Exclude points from camera** finds feature tracks
+that stay inside the moving object's tracked region in most matched frames.
+The confirmation reports how many points will be excluded. Undo restores
+the entire action. The proof in `queued_moving_regions_*` tracked two
+independent subjects and preserved the background track.
+
+Depth from calibrated footage
+
+**Estimate Depth from Footage** uses the solved camera at the playhead and
+two or three nearby poses with enough parallax. It tests inverse-depth
+hypotheses against the decoded views, requires agreement from two views,
+and excludes textureless or ambiguous patches. The float EXR stores
+camera-forward depth in the calibrated scene's units, with zero for
+unknown pixels. Its optional green channel stores match confidence.
+Build Mesh from Depth can use that EXR at the same frame and exclude
+samples below a minimum confidence.
+
+**Cross-check depth in nearby views** solves independent witness maps and
+checks the recovered points against each view. It excludes inconsistent
+or unsupported measurements and keeps nearer occluders from counting as
+contradictions. The synthetic fixture preserved the known wall and
+rejected an injected false match in both renderers. See
+`queued_depth_consistency_*`.
+
+Both renderers passed a known-depth fixture with rotated cameras, lens
+distortion, a textureless region and an occluded view. The project picker
+also saved and reopened the depth EXR. See the `queued_depth_sweep_*`
+reports. The EXR output reconstructs depth for one reference frame.
+
+**Fused color point cloud** estimates depth from the reference and from
+nearby viewpoints. It cross-checks the views, merges duplicate samples in
+3D cells using match confidence and viewing angle, and saves real points
+with footage colors. Set Voxel spacing to trade detail for fewer points.
+Both renderers saved and reopened a 4,514-point cloud from the known
+calibrated plane in the `queued_depth_fusion_*_motion_tracking_test.log`
+tests.
+
+**Fused color surface mesh** samples the verified depth fields in a
+bounded 3D grid, contours the shared surface, and saves welded triangles
+with area-weighted normals and vertex colors. The reconstruction leaves
+gaps where fewer than two calibrated views agree. Both renderers saved
+and reopened the color mesh from a calibrated moving-camera fixture in
+`queued_lens_surface_color_*`. The workflow reconstructs a local set of
+views from one clip.
+
+**Fused textured surface mesh** saves the same surface with a UV atlas and
+embedded color texture. Per-texel projection checks measured surface depth
+and combines compatible source colors based on view angle and confidence.
+The bake estimates exposure differences from overlapping, depth-verified
+midtones and corrects compatible views before blending them.
+Both renderers reopened the textured mesh from the calibrated footage
+fixture and verified that a nearer occluder cannot paint the background
+surface. See `queued_vfx_amount_verified_*` for the geometry, occlusion and
+exposure checks. Continuous multi-shot fusion and larger adjustable atlas
+layouts remain.
+
+Lens correction and Camera Calibration accept tangential P1/P2 offsets
+alongside radial coefficients and an off-center lens. The unsymmetric
+shift, inverse, metric reconstruction, and saved calibration passed in both
+renderers in `queued_lens_surface_color_*`.
+**Refine tangential distortion** optionally estimates P1/P2 during camera
+and landmark refinement. It rejects ill-conditioned changes and only
+accepts a lower reprojection error. The multi-camera fixture recovered
+the known offsets despite a false observation and kept the anchor poses.
+See `queued_tangential_refine_*` for both renderers.
+
+**Fit Planar Proxy** uses the visible reconstructed landmarks to fit a
+wall or floor, report its agreement, and save a rectangular mesh with
+optional padding and the same camera-projected material. The native
+tracking fixture saved a wall plane at the expected depth while ignoring
+an off-plane point. See `queued_planar_proxy_*`.
+
+Choose **Point cloud** in Build Mesh from Depth to save individual
+back-projected points without joining them into triangles. The same
+confidence threshold filters samples. The footage option stores source
+colors on each point. The native save-and-reopen fixture checked the
+point topology, material and source colors in `queued_goal_links_*`.
+
+**Automatic camera motion** in the Temporal Denoise node estimates frame
+alignment using matched image features. It uses a perspective transform
+when supported by the matches and uses translation when the evidence
+supports that simpler motion. It skips unrelated neighbors, including
+shots across a cut. Both renderers passed the translated noisy texture
+and scene-cut checks in the `queued_auto_denoise_*` reports.
+
+**Match Light to Shadow** in Tracking uses a calibrated frame, a marker at
+the base of a vertical reference, a marker at its shadow tip, and known
+ground and object heights. It adds a native directional light to the linked
+footage scene with editable tint, energy and orientation. Both renderers
+verified the dialog, clip timing, actual light direction and undo in the
+`queued_checkout_final_*` application handoff test. The direction comes
+from the measured geometry. Tint and intensity are set in the dialog.
+
+**Track forward** and **Track backward** in the Rotoscope dialog follow
+features inside the selected outline. Individual anchors can follow different
+motion, and the neighboring edges guide tangent movement. Tracking stops when
+the source disappears or a saved key is reached. The current pass can be stopped
+without committing its intermediate poses. Apply stores all generated poses in
+one undoable edit. The native core tests cover a deforming contour and a lost
+subject. Both workspace fixtures follow an animated image by 16 pixels
+and confirm the generated keys survive undo and redo. See
+`queued_roto_wave_render_*` and `queued_road_roto_workflows_*`.
+### Local subject suggestions in Rotoscope
+
+**Suggest subject…** uses a locally installed ONNX Runtime and a user-selected
+U²-Net-compatible ONNX model. Set `KIWI_ONNX_RUNTIME` to the native runtime
+library when it is outside the application library search path. The model
+needs one RGB float32 NCHW input and a first output with one float32 matte.
+
+Analyze the full preview or enable **Shape bounds** to analyze a padded region
+around the current shape. Adjust the threshold, then replace an unkeyed
+outline or add an outline alongside existing keyed shapes. The adopted outline
+can be edited and tracked as usual. Apply commits the operation to undo history.
+The displayed peak score comes from the selected model.
+
+The `queued_subject_region` workspace tests use an offline synthetic ONNX
+fixture to verify inference, region coordinates, editable contour adoption,
+and undo in both renderers. Real-footage model quality, soft candidate mattes,
+and separate disconnected subject contours were outside that first pass.
+
+**Preview soft alpha** shows the model's fractional scores over the
+current frame. **Add Soft Mask Layer** embeds that alpha as a reusable
+layer matte while preserving the editable roto outlines. A cropped
+suggestion places transparent coverage outside the analyzed region.
+The native `queued_mask_and_mirror` tests verify that the composed
+alpha matches the stored fractional scores and that one undo removes
+the added layer. Pretrained model quality and temporal propagation
+require separate validation.
+
+### Local face and body landmarks
+
+**Body landmarks…** accepts a MoveNet SinglePose-compatible ONNX model.
+Choose a new subject or update an existing one. The tracker stores 17 editable
+points at actual source presentation times and marks low-scoring joints lost.
+It can use the full frame or the selected object's reference region.
+
+**Face landmarks…** accepts an OpenVINO 35-landmark-compatible ONNX model.
+Draw the face region with Object Tracking. Running Object Tracking first lets
+the face crop follow the tracked subject and marks occluded or lost frames.
+The overlay shows facial features, head roll and lip opening. These measurements
+use the track geometry. The landmark model supplies coordinates.
+
+An optional OpenVINO-compatible head-pose model supplies camera-relative
+yaw, pitch, and roll from the same tracked region. The tracking document
+and JSON preserve those samples and their gaps. **Head pose to Scene**
+creates a Point 3D with editable rotation keys retimed to the matching
+video clip. It holds the last usable orientation across a lost frame.
+Use the Point 3D as a parent for an accessory. Position, scale, and the
+reference frame can be set in the scene. Automatic translation and
+detector-derived expression coefficients remain open.
+
+Linked landmarks stay separate from the camera solve by default. Both tools
+use the existing point correction and scene handoff. Updating a subject keeps
+manual corrections. The `queued_face_landmarks` test uses two local synthetic
+models to verify the full UI, source timestamps, confidence or lost frames,
+and saved tracks. The `queued_subject_alpha` targeted tests also verify
+the named pose outputs with an offline fixture and the scene handoff,
+including rotation axes, clip timing, and undo. Automatic multi-person
+association and production footage quality remain open.
+
+### Depth reconstruction from aligned shots or one frame
+
+**Fuse aligned depth maps…** combines two to four calibrated frames in the
+same coordinate system. Pick the tracking documents, frames and camera
+Z-depth EXRs. A confidence threshold can use the EXR green channel. The
+tool projects every observation using that frame's lens, compares depth
+in overlapping views and saves a colored point cloud, a color surface,
+or a surface with an embedded texture atlas. Camera registration and
+source edits remain separate. The `queued_aligned_depth` tests verified
+different image sizes and lenses, outlier rejection, atlas colors, and a
+failure result for non-overlapping views in Forward+ and Compatibility.
+
+**Estimate Relative Depth…** uses a local Depth Anything-compatible ONNX
+model with a float32 RGB input and single-plane float32 inverse-depth
+output. It previews the chosen footage frame's relative depth then maps
+it into an adjustable near/far range when saving an EXR. The preview
+labels the result as approximate. Metric scale and camera alignment
+come from separate calibration. The workspace tests use a
+synthetic local ONNX model to verify frame selection, preview, range
+validation and the floating-point save. Real footage quality with
+pretrained models remains open.
+
+### Object track corrections
+
+Use Correct frame to redraw the object's bounds. The left and right
+From correction controls start at that frame and track toward the next
+manual correction or the configured range. Other ranges and object
+tracks keep their previous samples. Clear correction restores the
+original automatic observation for newly authored corrections. Older
+manual samples that lack an original observation become lost when
+cleared and can be retracked. Both renderer runs in
+`queued_object_repair` verified retaining the correction, propagating it
+into decoded frames, clearing it, and undo.
+
+### Reusable depth assets
+
+Save a floating-point EXR for interchange or a native Depth Map resource
+to preserve the decoded timestamp, camera, lens, confidence and depth
+method. A native aligned multiview map supplies its saved camera and
+lens when reopening it through Fuse Aligned Depth Maps. The mesh and
+Compositing Depth Map tools accept native maps too. Compositing keeps
+approximate monocular ranges separate from calibrated depth comparisons.
+The file manager shows depth previews for native maps. Both renderer
+suites in `queued_depth_color` verified an aligned native map mixed
+with a raw EXR and native resource reuse in the compositor.
+
+### Temporal clean plates
+
+The Clean Plate node can sample 3, 5, or 7 frames across a source
+range. It uses the recorded presentation times, merges duplicate
+timestamps, and combines visible reference colors inside the repair
+matte. Select a range where the background is visible in most samples.
+Planar tracking can align the samples when the camera moves. The manual
+reference image remains available through the node's reference input.
+Native `queued_temporal_clean` tests used decoded footage with a
+temporary occluder. They verified the repaired color, the pixels outside
+the matte, and rejection of ranges containing one unique frame. The
+same tests verify that green despill changes edge color while
+preserving the corrected alpha.
+
+
+### Color scopes and neutral balance
+
+RGB Parade keeps the picture's horizontal position and draws separate red,
+green and blue traces. The HDR range extends each scale to four times
+reference white. The vectorscope uses Rec.709 chroma and skips transparent
+pixels. It displays a bounded Rec.709 preview of the composition.
+https://www.itu.int/rec/R-REC-BT.709-6-201506-I/en
+
+Adjustment layers and Color Grade nodes accept a Neutral reference swatch.
+Use the picker on a surface that should be neutral, then set White balance
+mix. The correction applies scene-linear channel gains before the grade.
+It retains the reference luminance, black, and alpha in the tested fixture.
+Both `queued_scope_balance` reports passed all three scenes. The checks
+include rendered scope pixels, the neutral swatch undo, and repeated
+thumbnail reads from the original floating-point depth asset.
+
+Viewer navigation and comparison
+
+Use the wheel to zoom at the pointer and middle drag to pan. Fit restores
+the full frame. The 1:1 button evaluates the canvas at its actual size
+within the preview budget. Previous and next step to source presentation
+frames on the composition timeline and pause playback. Color, alpha,
+and individual RGB channel views use the same float result.
+
+Compare opens a compact set of preview controls. Capture A freezes the
+current preview. Reference A and Live B switch views. Wipe A / B places the
+saved reference on the left and the current frame on the right. The slider
+moves the divider without evaluating the layers again. The reference,
+divider and navigation settings survive switching tabs. Both
+queued_composite_viewer runs passed the core and workspace scenes,
+including GPU-rendered comparison pixels.
+
+The viewer's source menu can follow the current tab, lock to the final
+composition, inspect the selected layer, or show the graph output. A
+selected adjustment shows the composition through that adjustment. A
+selected mask shows its effective grayscale coverage. The source setting
+leaves the authored layer visibility alone. In queued_merged_vfx_preview,
+the workspace suite passed 131 checks in Forward+ and 104 in Compatibility.
+
+Fit also applies the composition's pixel aspect ratio. The 1:1 control
+shows the underlying raster directly. The checkerboard toggle changes
+the viewer background behind transparent pixels. Both renderers passed
+native framebuffer checks in queued_composite_pixelview.
+
+Depth thumbnails cache sampled preview bytes and return an independent texture
+to each consumer. Opening a depth resource again reuses the loaded resource
+while refreshing its content. Eight queued_depth_lifetime runs across Forward+
+and Compatibility passed 154 checks apiece, including thumbnail reloads with
+forced garbage collection and overwriting and rereading the same depth file.
+
+A Blur graph node accepts an optional typed mask. The filter reads the
+covered rectangle and its clipped kernel margin, then blends the result
+by the mask's luminance and alpha. Pixels outside the mask retain their
+source values. The two `queued_masked_blur` core tests passed 83 checks
+each, including comparison to a full-frame blur and a wired matte node.
+Other filters and effects still use their existing sampling paths.
+Preview caching
+---------------
+The compositor keeps a bounded cache of recently used frames when seeking.
+Moving graph nodes and adding comments preserve cached pixels. Processing
+changes and source-file replacements refresh the affected result. A grade
+change can reuse decoded images or linked scene passes from upstream
+source nodes. Other processing nodes are evaluated again as needed.
+
+The native core tests in `queued_source_cache_*` verify changes in pixel
+values, least-recently-used eviction, source overwrites, and cached source
+reuse under a changed grade in Forward+ and Compatibility.
+
+Supported image-processing nodes also cache their branches by input ports,
+sampled parameters, and referenced sources. A grade change on one input
+can reuse an independently graded input. Both `queued_mesh_branch_retry_*`
+core tests verified the cache hit and pixel changes after editing each input.
+Hover the preview status to inspect evaluated resolution, channel layout,
+precision, color space, timing, cache hits, and estimated cache memory.
+
+Roto edge controls
+------------------
+Select a spline point to override its feather width. Use Shape Feather
+restores the shape-wide width for that point. Feather Falloff reshapes the
+transition. Positive Edge Offset expands the matte and negative values
+contract it. These settings can vary across keys. View Matte shows the
+draft alpha in the Rotoscope editor, and Apply records one undoable edit.
+
+The native `queued_live_matte` workspace tests verified the controls,
+rendered draft alpha, and undo. The core tests compared different edges,
+animated widths, edge offsets, and feathering across a split segment.
+
+Roto keys can use Linear, Smooth, or Hold interpolation toward the next
+key. Hold retains the outgoing pose until the next key's exact time.
+The `queued_low_impact_compositing_core_test` run passed 97 checks,
+including curve interpolation and the variable-feather rasterizer.
+
+Footage repair
+--------------
+Select a video layer and click Add Deflicker to insert the operation before
+the graph output. Exposure correction and color correction have separate
+strengths. The node compares nearby frames in linear light and rejects
+samples across detected cuts or outside the configured change in stops.
+Use Reference Mask to measure a stable area and Mask to limit the correction.
+The native tests in `queued_deflicker_core` and `queued_deflicker_workspace`
+passed 102 and 107 checks. They cover alternating exposure, color casts,
+mask coverage, flash and cut rejection in synthetic fixtures, and undo.
+
+Add Deblock targets low-contrast seams on a configurable compression grid.
+Ringing reduction and chroma smoothing are independently adjustable.
+The isolated pixel test compiled the production filter and checked seam
+reduction, halo reduction, chroma, and protection of detail and alpha.
+The combined build and workspace test for Deblock are still pending.
+
+Use Add Frame Repair in the video inspector to initialize a single-frame
+repair at the playhead. The graph can replace that frame with either
+neighbor, blend two intact neighbors, align and blend tracked regions,
+use a connected replacement image, or mark the frame transparent. Set
+both ends to repair a short range. Blend modes reject anchors separated
+by a cut. Motion alignment uses a planar frame estimate. It does not
+estimate independent motion for every object or reconstruct occluded detail.
+
+The video inspector has Original, Auto, Top field first, and Bottom
+field first decode choices. Auto uses the source flags. Forced field
+order uses FFmpeg's single-rate field reconstruction without changing
+the document time or audio. The menu tooltip shows the probed field order.
+
+Add Sharpen provides radius, threshold, halo suppression and directional
+enhancement. Color Grade and adjustment layers expose gamma and luminance,
+and the Color Grade graph node also exposes temperature and tint.
+
+Stuck Pixels checks a candidate against neighboring frames at the same
+sensor coordinate. Show candidates highlights the pixels it would repair.
+For manual repair, Patch Repair supports inpainting or cloning with a
+fractional X/Y offset and an animated matte.
+
+In Compare, Original footage, Footage wipe and Footage difference show
+the selected video at the same playhead time. Previous frame difference
+shows changes between consecutive source frames. Footage frame stepping
+uses indexed presentation timestamps when available and respects trims.
+
+Draft caps the preview canvas at 512 pixels on its longest side and limits
+selected temporal effects. Balanced and Detailed cap it at 1024 and 2048.
+The 1:1 option still uses the full-resolution preview budget. These controls
+only change the viewing copy of the document.
+
+Footage Cleanup in Graph Presets wires Deblock, Deflicker and Sharpen
+into an editable graph. Relink footage replaces the file reference while
+retaining the layer's timing, masks, and graph.
+
+These changes are implemented in source and await build and runtime checks.
+
+Footage identity follow-up (source only)
+----------------------------------------
+Temporal matte, frame repair, sensor-defect repair and channel combination now
+compare footage paths using the same normalized source identity as relinking.
+Equivalent project and native paths should no longer be treated as different
+clips. This has not been runtime-verified.
+Sensor-defect repair now rescans candidates instead of retaining a potentially
+image-sized list for noisy, high-resolution footage. This trades additional
+CPU scanning for lower peak memory and awaits runtime verification.
+Frame Repair now orders reversed repair-range endpoints and rejects invalid or
+non-distinct anchor times before interpolation. Source-only and unverified.
+Temporal tools on adjustment or mask layer graphs now retain their owner's
+active interval while looking for a single video source for shot boundaries
+and variable-rate sampling. Ambiguous graphs still need an explicit video
+layer. This is source-only and has not been runtime-verified.
+Frame Blend, Temporal Smooth, Echo Trails and Frame Difference now normalize
+premultiplied and sRGB inputs to straight linear color before accumulation,
+and label their processed output accordingly. Source-only and unverified.
+Shutter-sampled motion blur follows the same straight-linear input and output
+handling, including premultiplied sources. This is source-only and unverified.
+Spatial Denoise, Deblock, Vignette, Color Fringing and Glow now also normalize
+premultiplied inputs and mark processed results as straight linear color.
+No-op paths retain the original buffer. Runtime verification is outstanding.
+PNG output and flattened linear EXR output now unpremultiply associated color
+before applying their output transform or background. Matte-only and raw data
+passes retain their existing handling. Source-only and unverified.
+RGB channel previews now account for the buffer's alpha association and color
+space, including the comparison view. Alpha and matte views keep their existing
+coverage semantics. This is source-only and has not been runtime-verified.
+Histogram, waveform, parade and vectorscopes now unpremultiply associated
+color before measuring it, matching the viewer's straight-color readout.
+This is source-only and has not been runtime-verified.
+The compositor workspace source contained two legacy-encoded punctuation
+bytes among UTF-8 text; these have been converted to UTF-8. Build verification
+remains deferred.
+
+Depth and tracked plane occlusion
+--------------------------------
+Choose Tracked Plane Occlusion from the graph presets to combine a calibrated
+CGI scene with footage whose tracking project has a solved camera and a
+metric reference plane. The graph follows the footage layer's source timing,
+compares depth in rectified coordinates, and applies the footage lens before
+compositing over the plate.
+
+Depth Compare's Visibility mask output shows computed visibility independent
+of the foreground image's alpha. Choose it under Preview output or connect it
+to another mask input. The node reports unknown depth, rejected confidence,
+and differing display aspect ratios. This workflow awaits runtime checks.
+
+Scene footage links and repair inspection
+-----------------------------------------
+The Source section of 2D and 3D video actors can link a saved Footage
+Editing document. Footage Editing can also link its output to the actor
+that opened it. A link uses the actor's existing source clip offset and
+speed to find the corresponding frame in the edit. Scene audio continues
+to come from its linked audio actor. Footage documents that depend on
+scene render passes or nested compositions are outside this actor path.
+
+Clean Plate supports depth-aware reprojection from a camera solve, an
+optional donor depth comparison, and a foreground protection matte.
+Its Uncovered Area port shows where the requested repair has no reliable
+donor. Frame Repair supports adjustable anchor blending, local motion
+refinement, and an interpolation uncertainty output. Inspect can compare
+before and after, show where a repair flickers, and display the estimated
+global motion over the comparison.
+
+Motion-vector passes carry their direction, units, source and composition
+sample intervals, and coordinate domain. Baked motion sequences use a
+typed motion connection and preserve signed values during import.
+These additions have source checks only. Build, visual verification, and
+runtime tests remain pending.
+
+Editable matte assets
+---------------------
+Save editable matte in a mask layer's inspector creates a separate editable
+composition resource. It retains the selected matte's timing, source
+references, and processing dependencies. Link editable matte samples the
+saved mask layer in another composition. Unlink restores the local mask.
+Linked mattes refresh when their files change. Duplicating processing graphs
+remaps the layer references used by matte, keying, and repair nodes.
+These additions await build and runtime verification.
+
+Temporal graph controls
+-----------------------
+Frame Blend, Temporal Smooth, Echo Trails, and Frame Difference use signed
+frame offsets or bounded neighborhoods. An explicit video layer can supply
+shot boundaries when the graph has more than one video source. Motion Blur
+can use a connected Scene Motion pass for signed pixel-vector sampling.
+The unwired node retains shutter-time sampling.
+
+Temporal samples accumulate in linear light with alpha weighting. Draft
+quality reduces the neighborhood and vector sample count. Runtime
+verification was deferred.
+
+Temporal mattes and shot cuts
+------------------------------
+Temporal Matte smooths fractional mask edges across nearby frames.
+Connect a Guide image for planar alignment. The node rejects mismatched
+footage and large matte changes. Protect solid areas bypasses black and
+white regions. Stabilized Green Screen wires the keyed alpha through this
+node and restores it onto the keyed color with Replace alpha.
+Chroma Key can adapt its key color from a chosen source region. It samples
+colors near the original key hue, ignores protected areas, and uses the
+median to limit the effect of foreground pixels and isolated noise.
+
+Shot cuts in the video inspector use source timestamps. Motion Tracking
+has a cut editor and saves authored boundaries with the tracking project.
+Suggest cuts scans reduced previews in bounded batches and leaves the
+suggestions in the dialog for review. Apply saves them as one undoable edit.
+The compositor uses cuts from linked tracking when it belongs to the
+same source file. Denoise, deflicker, matte smoothing, blur, frame repair,
+stuck-pixel repair, stabilization and clean plates limit their sample
+ranges to the current shot when they have a video layer to reference.
+Planar and object sample lookup also respect cuts saved in tracking.
+These additions are source-only pending build and runtime verification.
+
+Footage output and key diagnostics
+----------------------------------
+Output Settings can set a separate media frame rate without changing
+the composition frame rate. Denoise, Deflicker, Temporal Matte, Frame
+Repair and Stuck Pixels use indexed source presentation times when
+their video input and frame index are available.
+
+Matte Sequence writes one linear grayscale PNG per output frame. It
+uses the selected graph pass, selected mask layer, or composition alpha.
+The 8-bit or 16-bit setting applies, and a JSON file records the sequence
+timing and format. A cancelled matte job does not publish partial frames.
+For a stabilized video layer, Save stabilization transforms writes
+timestamped homographies and marks frames with missing tracking samples.
+
+Select a Chroma Key node and choose Chroma distance or Spill region in
+the viewer's channel menu to inspect the key. The diagnostics are preview
+views and do not change the graph or the rendered footage.
+
+Select a mask layer and choose Matte difference to see changes in
+coverage since the previous composition frame. The view evaluates the
+mask at the selected preview quality and is independent of export.
+
+These changes are implemented in source and await build and runtime checks.
+Nested composition audio now excludes orphaned layer hierarchies and invalid
+ancestor timing, matching the visual traversal's root-only behavior. This is
+source-only and unverified.
+
+
+Object-follow compositing rejects observations marked lost or identity-uncertain. Valid samples remain active until the next recorded sample, preserving variable-frame-rate frame durations. This change awaits runtime verification.
+
+Matte combine/refine/transform and temporal smoothing now read premultiplied inputs without multiplying their coverage by alpha a second time. Other matte consumers still need an association audit. This source change awaits runtime verification.
+
+Temporal Matte now writes canonical straight-alpha mask coverage even when smoothing is bypassed or makes no change. Surface receiver masks also respect premultiplied input metadata. These source changes await runtime verification.
+
+Spatial and temporal denoise now receive mask alpha-association metadata and avoid applying premultiplied mask alpha twice. This source change awaits runtime verification.
+
+Deflicker now carries alpha-association metadata for its effect, reference and protection masks, including the low-resolution exposure probe. This source change awaits runtime verification.
+
+Depth Compare occlusion, confidence and bypass maps and Light Wrap edge masks now respect premultiplied mask metadata. These source changes await runtime verification.
+
+Patch Repair and Clean Plate now normalize premultiplied effect, protection and sampled reference masks to straight coverage before shifting, feathering or combining them. This source change awaits runtime verification.
+
+Normalized repair masks are marked as linear coverage before any translation, preventing their values from being color-converted a second time. This source change awaits runtime verification.
+
+Repair mask inspection now respects premultiplied alpha metadata, matching the mask used by the repair operations. This source change awaits runtime verification.
+
+Camera preview 2D mirrors are recreated when a clip's actor resource or type changes, preventing stale previews after replacement or undo. This source change awaits runtime verification.
+
+Scene viewport display transforms now fall back safely during zero-sized or invalid layout states, avoiding division by zero in viewport interaction. This source change awaits runtime verification.
+
+Removed camera-preview 2D mirrors now hide their canvas layer immediately before deferred cleanup, avoiding a stale overlay frame. This source change awaits runtime verification.
+
+Source update: depth-of-field reuses precomputed hexagonal and octagonal aperture samples across frames and ignores invalid color or alpha samples. Runtime verification remains outstanding.
+Source update: depth-of-field adds triangular, square and pentagonal aperture shapes. Existing saved bokeh indices are preserved, and sample tables are reused. Runtime verification is outstanding.
+Source update: depth-of-field polygonal bokeh shapes have an editable rotation angle; saved scenes without the setting retain zero rotation. Runtime verification remains outstanding.
+Source update: malformed non-finite roto opacity now falls back to full opacity instead of propagating invalid values through the matte. Runtime verification remains outstanding.
+Source update: Matte Refine adds Levels and Smooth Levels to remap matte coverage between editable bounds, preserving existing operation indices. Equal bounds produce a threshold. Runtime verification is outstanding.
+Source update: Matte Refine Levels and Smooth Levels expose a midtone gamma adjustment with a neutral default, preserving existing graph behavior at 1. Runtime and cache verification remain outstanding.
+Source update: Matte Refine offers Preserve frame edges for feather, expand and contract, avoiding boundary-induced fading or erosion. The default retains the previous outside-zero behavior. Runtime and cache verification remain outstanding.
+Source update: Matte Combine has a mix control that interpolates from input A to the combined result, with a default of 1. Node dependency keys include the complete evaluated settings dictionary, so the new matte gamma, boundary and mix settings participate in cache keys. Runtime verification remains outstanding.
+Source update: Matte Transform exposes normalized X/Y pivot coordinates for scale and rotation, including pivots outside the frame; defaults retain the centered behavior. Runtime verification remains outstanding.
+Source update: Matte Transform can extend the nearest source-edge coverage outside the frame; the default remains transparent outside. Runtime verification remains outstanding.
+Source update: Matte Transform offers nearest-neighbor sampling in addition to the default bilinear mode, and rejects non-finite computed pivots. Runtime verification remains outstanding.
+Source update: Temporal Matte can use past frames only, future frames only, or both, with both as the existing default. Invalid frame times and non-finite strength, tolerance, or cut settings are handled before sampling. Runtime verification remains outstanding.
+Source update: Temporal Matte exposes distance falloff for neighboring frame weights; the default preserves the prior inverse-distance weighting. Runtime verification remains outstanding.
+Source update: Temporal Matte allocates accumulation buffers only after a neighboring sample contributes, avoiding those full-frame arrays when no adjustment is made. Runtime memory and output verification remain outstanding.
+Source update: Temporal Matte rejects a neighboring frame when its alignment leaves less than one quarter of the sampled frame in bounds, instead of accepting a nearly empty overlap as a reliable match. Runtime verification remains outstanding.
+Source update: Temporal Denoise now falls back to neutral finite settings when malformed values are non-finite and rejects aligned neighbors with less than one-quarter valid overlap. Runtime output and memory behavior remain unverified.
+Source update: Temporal Denoise allocates its accumulation image and weights only when a neighboring pixel contributes, and returns the original input when none do. Non-finite computed weights are ignored. Runtime memory and output verification remain outstanding.
+Source update: Temporal Denoise now supports past-only, future-only or two-sided samples and adjustable distance falloff; defaults retain the earlier two-sided inverse-distance behavior. Runtime verification remains outstanding.
+Source update: Temporal Denoise, Spatial Denoise and Deflicker sample differently sized effect/protection masks bilinearly, preserving soft edges instead of nearest-pixel blocks. Equal-size masks use the original samples directly. Runtime verification remains outstanding.
+Source update: Spatial Denoise and Deflicker use finite defaults for malformed numeric settings. Deflicker also offers past-only, future-only, or two-sided neighboring frames, with the existing two-sided default. Runtime verification remains outstanding.
+Source update: Temporal and Spatial Denoise offer Protect masked area to invert the connected mask while preserving fractional edges. With no mask connected, the full frame remains eligible. Runtime verification remains outstanding.
+Source update: Spatial and Temporal Denoise return the unchanged source before allocating filter buffers or reading neighbor frames when their connected mask fully excludes the image, including inverted protection masks. Runtime verification remains outstanding.
+Source update: Temporal Denoise skips per-pixel accumulation where the connected or inverted mask fully excludes the pixel, while retaining neighboring samples needed for shot and motion decisions. Runtime output and performance remain unverified.
+Source update: the Mask graph node now avoids multiplying premultiplied matte coverage by alpha twice. Layer masks are converted to straight coverage before use by adjustment and blend operations when their source is premultiplied. Runtime verification remains outstanding.
+Source update: masked and unmasked Color Grade normalize associated/sRGB inputs to straight linear color; premultiplied grade masks use canonical coverage. Adjustment layers and pass-through groups mix straight-linear inputs, and blend masks no longer allow unmasked pixels outside a smaller mask. Runtime and tiled/full-frame comparison remain outstanding.
+Source update: masked and unmasked Blur normalize source color to straight linear; Blur masks and Chroma Key exclude/core masks now handle premultiplied coverage without multiplying alpha twice. Runtime and tiled/full-frame verification remain outstanding.
+Source update: blur sampling clamps alpha coverage and ignores non-finite color samples before premultiplied averaging, preventing malformed pixels from contaminating neighboring output. Runtime verification remains outstanding.
+Source update: Frame Blend, Temporal Smooth, Echo Trails and Frame Difference use finite defaults for invalid strength, decay and gain and prevent invalid input color/alpha values from spreading across temporal samples. Runtime verification remains outstanding.
+Source update: Temporal Smooth offers both-sided, earlier-only or later-only sampling and an adjustable distance falloff. Defaults retain the previous two-sided inverse-distance behavior. Runtime and cache verification remain outstanding.
+Source update: Frame Blend, Temporal Smooth and Echo Trails stop at footage-source changes and offer an optional sampled visual cut threshold. Threshold zero leaves visual detection disabled; comparison uses a small bounded set of pixels. Runtime and cut-detection verification remain outstanding.
+Source update: Temporal Smooth offers optional automatic feature-based motion alignment, with a configurable search radius. It excludes samples outside the warped frame from per-pixel averaging and cut detection. This is a global planar/translation approximation; independently moving objects still require further work. Runtime and visual verification remain outstanding.
+Source update: Temporal Smooth offers optional per-pixel motion rejection, reducing the contribution of neighbors whose color or coverage differs from the accumulated reference. Rejected samples are excluded from per-pixel normalization. Default zero keeps the previous behavior. This is a heuristic, not optical flow, and awaits runtime verification.
+Source update: Temporal Smooth motion rejection now has an optional soft transition, allowing partially differing samples to fade out instead of switching abruptly. Zero softness preserves hard rejection. Runtime verification remains outstanding.
+Source update: temporal cut detection compares premultiplied color and alpha, and motion rejection ignores hidden RGB when either sample is transparent. Runtime verification remains outstanding.
+Source update: roto feature selection filters candidate corners against the shape before spacing suppression, reducing interference from strong background corners outside concave shapes. Tracking also validates control-handle counts and finite stroke settings before following a contour. Runtime accuracy and performance remain unverified.
+Source update: roto feature detection now applies the contour restriction before selecting per-cell winners, so outside features cannot hide valid corners in the same cell. A scanline filter avoids testing every contour edge for every sampled pixel. Runtime accuracy and performance remain unverified.
+Source correction: tracked Temporal Denoise uses the shared footage resolver when matching a tracking document to a video layer, so equivalent project-relative and absolute paths are handled consistently with other compositor tools. Runtime verification remains outstanding.
+Source correction: automatic temporal alignment builds its luma proxy using alpha coverage, preventing hidden RGB in transparent areas from being treated as visible tracking features. Runtime and visual verification remain outstanding.
+Source correction: temporal alignment associates alpha before downsampling the proxy, avoiding hidden-color bleed at soft edges. Roto tracking identifies already-associated images so they are not multiplied twice. Runtime and visual verification remain outstanding.
+Source correction: clean-plate alignment and stabilization border fill use the shared footage matcher for project-relative and absolute source paths, consistent with other tracking-driven compositor tools. Runtime verification remains outstanding.
+Source update: automatic Temporal Denoise offers optional local motion correction on top of its global alignment, using the existing bounded feature-based residual field. Uncertain areas fade back to global motion; this is not dense optical flow. Runtime, visual and performance verification remain outstanding.
+Source correction: automatic Temporal Denoise can use an unwarped neighbor when feature matching fails but the frames agree closely, allowing low-texture static shots to denoise. Locally warped frames also retain the minimum-overlap rejection used for global warps. Runtime verification remains outstanding.
+Source update: automatic Temporal Smooth similarly accepts a closely matching unwarped neighbor when static or low-texture frames cannot produce a reliable feature fit. Runtime verification remains outstanding.
+Source correction: temporal frame agreement now accounts for changes in alpha coverage, so a subject disappearing into transparency is not treated as an unchanged frame merely because no opaque pixels overlap. Runtime verification remains outstanding.
+Source correction: compositor pixel-filter numeric settings now fall back when their serialized value is nonnumeric, non-finite or outside the float range. Color grading also recomputes luminance after tonal color bias before applying saturation and hue operations. Runtime verification remains outstanding.
+Source update: Matte Refine feathering offers one to three smoothing passes, using smaller separable filters for a smoother feather while retaining the single-pass default for existing projects. Not built or tested.
+Source update: the Chroma Key edge feather also offers up to three smoothing passes, with the existing one-pass result as the default and fine-detail protection retained. Not built or tested.
+Source update: repeated feather passes reuse one temporary raster instead of allocating another full-frame buffer per pass, reducing temporary memory use for Matte Refine and Chroma Key. Not built or tested.

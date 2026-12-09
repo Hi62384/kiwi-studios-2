@@ -27,6 +27,8 @@ public partial class BasicActorRuntime : ActorRuntime
     public bool _particle_emitting { get; set; } = true;
     public long _particle_settings_hash { get; set; } = -1;
     public FogMaterial? fog_material { get; set; }
+    internal FogExclusionProfile? FogExclusion { get; set; }
+    internal FogExclusionProjection? FogProjection { get; set; }
     public ShaderMaterial? fog_shader_material { get; set; }
     public string fog_shader_key { get; set; } = "";
     public ShaderMaterial? camera_shader_material { get; set; }

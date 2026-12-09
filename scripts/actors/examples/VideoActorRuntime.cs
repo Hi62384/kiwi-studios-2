@@ -12,6 +12,7 @@ public partial class VideoActorRuntime : ActorRuntime
     public double _time { get; set; }
     public Settings _values { get; set; } = new();
     public string _path { get; set; } = "";
+    public string _footage_path { get; set; } = "";
     private readonly VideoActorOperations _operations = new();
     public override void _Process(double _delta)
     {

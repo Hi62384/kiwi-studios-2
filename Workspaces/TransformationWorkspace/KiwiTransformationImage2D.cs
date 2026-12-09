@@ -9,6 +9,10 @@ public partial class KiwiTransformationImage2D : Resource
     [Export] public Vector2I canvas_size { get; set; } = new Vector2I(1280,720);
     [Export] public double duration { get; set; } = 3.0;
     [Export] public Godot.Collections.Array<KiwiTransformationComponent> components { get; set; } = new();
+    // Live-paint regions in component artwork refer to templates by ID. Keep
+    // the templates with the animation so saving, undo, and state editing do
+    // not leave those regions pointing into a different image document.
+    [Export] public Godot.Collections.Array<KiwiLiveMaterialTemplate> live_materials { get; set; } = new();
     [Export] public Settings workspace_state { get; set; } = new();
     [Export] public Settings metadata { get; set; } = new();
     [Export] public byte[] preview_png { get; set; } = Array.Empty<byte>();

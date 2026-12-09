@@ -2,7 +2,6 @@ using Godot;
 using System;
 using System.Threading.Tasks;
 using Settings=Godot.Collections.Dictionary;
-using GArray=Godot.Collections.Array;
 
 public partial class ShaderBrowserJob : Node
 {
@@ -13,7 +12,7 @@ public partial class ShaderBrowserJob : Node
     {
         bool thumbnail=kind=="thumbnail";try
         {
-            var operations=new ShaderBrowserOperations();if(kind=="select")
+            using var operations=new ShaderBrowserOperations();if(kind=="select")
             {
                 long revision=operations.BeginSelection(owner,entry);while(owner.Get("_thumbnail_busy").AsBool()){await ToSignal(tree,SceneTree.SignalName.ProcessFrame);if(!Current(owner)||revision!=owner.Get("_selection_revision").AsInt64())return;}var live=owner.Get("live").As<ShaderSamplePreview>();string error=live.show_entry(owner.Get("selected").AsGodotDictionary());live.set_active(owner.IsVisibleInTree()&&error.Length==0);for(int frame=0;frame<3;frame++){await ToSignal(tree,SceneTree.SignalName.ProcessFrame);if(!Current(owner)||revision!=owner.Get("_selection_revision").AsInt64())return;}operations.FinishSelection(owner);return;
             }
@@ -25,7 +24,7 @@ public partial class ShaderBrowserJob : Node
                 }
                 preview.set_active(false);if(error.Length>0)owner.Get("_failures").AsGodotDictionary()[key]=error;var cards=owner.Get("_cards").AsGodotDictionary();if(cards.TryGetValue(entry["id"].AsString(),out var value)){var card=value.AsGodotDictionary();var textures=owner.Get("_textures").AsGodotDictionary();if(textures.TryGetValue(key,out var texture))card["image"].As<TextureRect>().Texture=texture.As<Texture2D>();card["message"].As<Label>().Text=error.Length==0?"Rendered preview":"Preview unavailable";card["card"].As<Button>().TooltipText=error.Length==0?entry["description"].AsString():error;}return;
             }
-            var bridge=GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").New().As<Node>();AddChild(bridge);var waiting=ToSignal(bridge,"completed");bridge.Call("run","resource_save",owner,new GArray {"Create shader copy",entry["id"].AsString(),"gdshader",new[]{"gdshader"},default(Variant)});var values=await waiting;if(!Current(owner)||values.Length==0||values[0].VariantType!=Variant.Type.Dictionary)return;var result=values[0].AsGodotDictionary();if(!result.TryGetValue("cancelled",out var cancelled)||cancelled.AsBool())return;string path=result.TryGetValue("path",out var selected)?selected.AsString():"";if(path.Length==0)return;var saved=operations.write_shader_copy(path,entry["source"].AsString());if(saved!=Error.Ok){owner.Get("status").As<Label>().Text="Could not create shader file: "+saved.ToString();return;}operations.mark_used(owner);owner.Get("status").As<Label>().Text="Created "+path;
+            var save=ActorProjectResourceSaveDialog.open(owner,"Create shader copy",entry["id"].AsString(),"gdshader",false,new[]{"gdshader"},default);var values=await ToSignal(save,ActorProjectResourceSaveDialog.SignalName.finished);if(!Current(owner)||values.Length==0||values[0].VariantType!=Variant.Type.Dictionary)return;var result=values[0].AsGodotDictionary();if(!result.TryGetValue("cancelled",out var cancelled)||cancelled.AsBool())return;string path=result.TryGetValue("path",out var selected)?selected.AsString():"";if(path.Length==0)return;var saved=operations.write_shader_copy(path,entry["source"].AsString());if(saved!=Error.Ok){owner.Get("status").As<Label>().Text="Could not create shader file: "+saved.ToString();return;}operations.mark_used(owner);owner.Get("status").As<Label>().Text="Created "+path;
         }
         catch(Exception error){GD.PushError(error.ToString());}
         finally{if(thumbnail&&Current(owner))owner.Set("_thumbnail_busy",false);if(GodotObject.IsInstanceValid(this)&&IsInsideTree())QueueFree();}

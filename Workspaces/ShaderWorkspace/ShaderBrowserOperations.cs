@@ -36,7 +36,18 @@ public partial class ShaderBrowserOperations : RefCounted
     public void toggle_favorite(Control owner)
     {var selected=Data(owner,"selected");if(selected.Count==0)return;load_preferences(owner);string id=selected["id"].AsString();var favorites=Strings(owner.Get("favorites")).ToList();if(!favorites.Remove(id))favorites.Add(id);owner.Set("favorites",favorites.ToArray());Node<Button>(owner,"favorite").SetPressedNoSignal(favorites.Contains(id));save_preferences(owner);if(Node<OptionButton>(owner,"collection_filter").Selected==1)refresh(owner);}
     public void copy(Control owner)
-    {var selected=Data(owner,"selected");if(selected.Count==0)return;DisplayServer.ClipboardSet(selected["source"].AsString());mark_used(owner);Status(owner,"Complete shader copied.");}
+    {
+        using var selected = Data(owner, "selected");
+        if (selected.Count == 0) return;
+        var write = owner is ShaderSampleBrowser browser ? browser.CopyText : ClipboardText.TryCopy;
+        if (!write(selected["source"].AsString()))
+        {
+            Status(owner, "Clipboard is busy. Try Copy again.");
+            return;
+        }
+        mark_used(owner);
+        Status(owner, "Complete shader copied.");
+    }
     public void open(Control owner)
     {var selected=Data(owner,"selected");if(selected.Count==0)return;mark_used(owner);owner.EmitSignal("open_requested",selected.Duplicate(true));}
     public void refresh_apply(Control owner)

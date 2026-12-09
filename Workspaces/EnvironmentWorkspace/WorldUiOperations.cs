@@ -8,7 +8,7 @@ public partial class WorldUiOperations : RefCounted
     private static readonly string[] StateKeys={"world_section","world_road_index","world_settlement_index","world_region_index","world_forest_index","world_prop_index","world_connection_index","world_district_index","world_block_index"};
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     internal static RefCounted Session(Control owner)=>owner.Get("session").As<RefCounted>();
-    internal static Resource? Source(Control owner,string id)=>GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_edit.gd").Call("source",Session(owner),id).As<Resource>();
+    internal static Resource? Source(Control owner,string id)=>GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/WorldEdit.cs").Call("source",Session(owner),id).As<Resource>();
     private static bool Fresh(Node node,Control owner)
     {if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree()||!GodotObject.IsInstanceValid(node)||!node.IsInsideTree())return false;for(Node? current=node;current!=null;current=current.GetParent())if(current.IsQueuedForDeletion())return false;return true;}
     private static void Value(Control owner,Node parent,string title,double value,double minimum,double maximum,double step,Action<double> changed)

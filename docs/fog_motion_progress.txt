@@ -51,13 +51,13 @@ Evidence actually obtained
 Limits / remaining motion acceptance
 - CPU reference implementation; larger grids may be slow. No GPU transport backend
   or production-scale performance guarantee. Native fog rendering still uses GPU.
-- One-way obstacle coupling. Fog does not push rigid bodies. Primitive and convex
-  proxy flow is approximate; concave mesh obstacles require convex compounds.
+- Obstacle coupling is one-way. Primitive and convex proxy flow is approximate.
+  Static triangle colliders use the boundary voxelization described below.
 - No unconfigured visible-mesh collision is silently generated. Enable the normal
   actor physics collider or use shared character/deformable proxies.
-- Domains are cubic in cell count with physical anisotropic dimensions. Structural
-  size/resolution changes restart concentration with a warning. No grid-resize
-  remapping or adaptive world streaming.
+- Domains are cubic in cell count with physical anisotropic dimensions. Resizing
+  conservatively resamples density and flow within the overlapping volume. Density
+  cropped by a smaller domain is counted as outflow. The grid remains finite.
 - Fixed-grid diffusion smooths features. Native fog/froxel filtering further limits
   thin detail. Custom shaders must opt into the sampler interface.
 - Sparse source count/influence count is bounded to four each. There is no unlimited
@@ -68,3 +68,172 @@ Limits / remaining motion acceptance
   actors. Ordinary fog bakes work; do not claim portable fog assembly replay.
 
 No application export, ZIP, branch, commit or push was made.
+
+Native transport follow-up
+Force fields read their typed settings once per substep. Pressure iterations
+alternate reusable work arrays, and uniform dissipation computes its
+multiplier once. The native 13-check solver suite passed including combined
+field forces and disabled fields. The timeline, obstacle, rendered transport
+and scene-video fixture suites also passed in queued_fog_retry.
+
+Animated boundaries
+The grid carries the simulation clock and one-shot emitter history through size
+and resolution changes. The 18-check solver fixture covers expansion, cropping,
+flow and trapped density. The 12-check timeline fixture covers continuous emission,
+rewind and scene bake across a keyed resize. The moving obstacle fixture passed
+10 checks, including a keyed rotation with opposite boundary velocities on each
+side of the pivot and user control over the airflow coupling. Forward+ evidence
+is recorded in `queued_wave_physics_retry_forward_plus_fog_*.log`.
+
+Static triangle collision
+-------------------------
+Fog transport marks cells intersected by static triangle colliders. Mesh
+openings remain open at the grid's resolution. The voxelization uses the
+collider's triangles as a boundary surface. Shape and grid edits invalidate
+the footprint. Each collider is bounded to 16,384 triangles and one million
+triangle-cell candidates per rebuild. Larger meshes need to be split or
+simplified. Volumetric display requires Forward+. Compatibility retains
+transport, timeline seeking, and baking.
+
+Both `queued_mesh_preview_*` obstacle fixtures verified a two-triangle wall
+blocking flow, a mesh opening restoring flow, and undo restoring the closed
+boundary. The timeline tests also verified replay and bake in both renderers.
+
+Watertight static meshes also occupy their enclosed cells. Open triangle
+surfaces keep their openings and use boundary cells. The single headless
+`queued_low_impact_fog_motion_obstacles_test.log` run passed all 14 checks,
+including the watertight interior, free exterior, mesh replacement and Undo.
+
+Moving-domain obstacle follow-up (source only)
+----------------------------------------------
+Obstacle velocity is measured against the previous fog-domain transform, so a
+stationary collider has relative motion when the domain translates or rotates.
+This is not runtime-verified and does not complete moving-domain transport.
+Source velocity inheritance also compares source motion in consecutive domain
+frames, avoiding artificial injection when a source moves with its domain.
+Continuous source emission integrates over clip-local time directly, avoiding
+double application of playback speed for retimed fog actors.
+The transport step also includes moving obstacle velocity when choosing its
+stability substeps; the existing eight-substep limit still applies.
+
+Convex collision follow-up (source only)
+----------------------------------------
+Convex obstacle occupancy now uses cached hull face half-spaces instead of its
+axis-aligned bounds. Cell padding is projected against each face. Hull changes
+invalidate the cache; degenerate or over-budget hulls produce a warning.
+This has not been built or runtime-verified. Hull construction is limited to
+4096 input points and 8192 triangular faces.
+
+Compound obstacle history follow-up (source only)
+-------------------------------------------------
+Fog now stores previous world transforms per collider piece, with separate
+keys for physical bodies and character/deformable proxies. Animated compound
+offsets contribute to boundary velocity, and newly enabled pieces do not
+generate a spurious wake from missing history. This is not runtime-verified.
+
+Obstacle displacement follow-up (source only)
+---------------------------------------------
+Density newly covered by a thick obstacle is routed to the nearest available
+air cell using a bounded grid traversal instead of staying invisible inside
+the obstacle. Directly adjacent air cells still share displaced density. When
+the entire grid is solid, density remains trapped until air becomes available.
+This preserves the stored amount but is an approximation of displacement;
+it has not been built or runtime-verified.
+
+Boundary response follow-up (source only)
+----------------------------------------
+Expansion is applied before pressure projection so it cannot immediately
+reintroduce flow into an obstacle after the boundary constraint. An optional
+surface-drag control blends tangential air velocity toward moving obstacle
+velocity before projection; zero retains free-slip behavior. The stability
+speed cap and grid-based boundary remain approximations. Runtime verification
+is still needed.
+
+Turbulence follow-up (source only)
+----------------------------------
+Simulated fog exposes up to four turbulence detail octaves, a directional
+bias, and opt-in vorticity confinement. Confinement estimates curl and its
+gradient on the existing grid, then applies the resulting force before the
+pressure projection. The default detail and zero vorticity preserve earlier
+behavior. Cost, stability and timeline behavior have not been runtime-verified.
+
+Expansion follow-up (source only)
+---------------------------------
+Expansion acceleration now scales by elapsed substep time instead of being
+added once per substep, preventing stability-driven substep counts from
+multiplying the authored force. A keyframeable directional bias is transformed
+from world space into the fog domain. This changes the magnitude of existing
+nonzero expansion settings and needs runtime and scene-compatibility checks.
+
+Local dissipation follow-up (source only)
+-----------------------------------------
+Simulated fog exposes a dissipation enable switch, an optional reusable fog
+field mask, and deterministic spatial/time variation. The solver receives the
+sampled mask as a decay multiplier and accounts for dissipated concentration
+in its loss statistics. Existing scenes default to enabled with no mask or
+variation. Inspector, keyframing, masks and seek behavior await verification.
+Disabled field masks now act as no mask; no field is sampled when the decay
+rate is zero, and invalid mask samples cannot introduce non-finite density.
+Ground-following cloud fields used as masks also receive the current domain's
+ground sampler, matching their use in initial fog density; source-only.
+
+Obstacle rasterization now ignores invalid collider transforms and motion values and preserves the previous field when the fog domain is invalid, avoiding non-finite obstacle velocities. This source change awaits runtime verification.
+
+Source update: fog source injection rejects invalid grid/domain/source transforms, dimensions, and timing before inverse transforms or allocation; non-finite velocity and spread fall back safely. Runtime verification remains outstanding.
+Source update: fog stepping checks domain and force-field transforms before using them, filters invalid event impulses and wind, and supplies finite fallbacks to transport parameters. Runtime verification remains outstanding.
+Source update: fog transport checks grid array sizes before stepping, reports invalid grids separately from velocity clamping, and sanitizes invalid density, velocity, boundary and sink samples. Runtime verification remains outstanding.
+Source update: vortex velocity influences expose an axial-flow ratio, allowing helical upward or downward fog motion alongside rotation. Existing fields default to zero axial flow. Runtime verification remains outstanding.
+Source update: vortex velocity influences now support inward/outward radial flow and an optional independent height for an ellipsoidal influence, while zero defaults preserve spherical fields. Changes await runtime verification.
+Source update: interpolation between cached fog states now rejects non-finite fractions and mismatched or incomplete grid buffers, avoiding out-of-range accesses when grid state differs. Runtime verification remains outstanding.
+
+Source-only: Fog motion now checks domain, source and moving obstacle transforms relative to their basis scale, and validates inverse transforms. Small nondegenerate primitive bounds are no longer rejected by approximate-zero comparisons. Runtime behavior remains unverified; builds and tests were skipped as requested.
+Source-only: Mesh obstacle voxelization keeps small nondegenerate triangles and scales projection tolerance to the geometry instead of adding a fixed world-space thickness. Runtime verification remains outstanding.
+Source-only: Moving primitive and mesh obstacles retain small pose changes when computing boundary velocity instead of discarding them with approximate transform equality. Runtime verification remains outstanding.
+Source-only: Obstacle boundary velocities now reject non-finite results, and grid resizing preserves velocity and overlap contributions at small nonzero mass and volume rather than applying fixed cutoffs. Runtime verification remains outstanding.
+Source-only: Fog injection mixes inflow by its actual density fraction, avoiding artificial damping for dilute sources; invalid weights, velocities, grid buffers and overflowed additions are skipped, and emitted mass counts accepted additions. Runtime verification remains outstanding.
+Source-only: Velocity sampling validates grid inputs and renormalizes all nonzero open-cell weights without a fixed cutoff, preventing artificial damping next to obstacles. Runtime verification remains outstanding.
+Source-only: Fog transport checks pressure-grid size and representable timesteps before processing, ignores non-finite wind, and sanitizes retained pressure before projection. Runtime verification remains outstanding.
+Source-only: Fog grid resize accumulates momentum and flow in double precision and ignores invalid prior cell data, preserving averages across a wider range of density and volume. Runtime verification remains outstanding.
+Source-only: Cached fog interpolation now validates compatible grids, poses and times before changing the display frame, preventing a mismatched discrete grid from being shown in an interpolated pose. Runtime verification remains outstanding.
+Source-only: Fog preview checks density-buffer dimensions and domain transforms before creating textures, clears stale simulation preview on invalid input, and replaces invalid density values before upload. Runtime verification remains outstanding.
+Source-only: Fog preview recreates missing, freed or incorrectly sized cached simulation textures even when the density hash is unchanged. Runtime verification remains outstanding.
+Source-only: Procedural fog integrates gusts for positive and negative frequency with a stable small-angle calculation, and disables procedural motion for invalid time, transform or movement inputs. Runtime verification remains outstanding.
+Source-only: Fog preview clears cached simulation and shadow data when rendering is unsupported, density is missing, or the current material cannot display the simulation. Runtime verification remains outstanding.
+Source-only: CPU fog field preparation reports missing or oversized field and nested mask textures; initial density and dissipation paths surface the warning. Runtime verification remains outstanding.
+Source-only: Initial fog density skips unavailable fields or nested masks rather than treating missing sampled data as an authored zero. Runtime verification remains outstanding.
+Source-only: An unavailable dissipation mask disables dissipation for that step and avoids evaluating a missing field for every cell, while preserving the warning. Runtime verification remains outstanding.
+Source-only: Disabled fog velocity fields are skipped before linked actor pose evaluation, avoiding unnecessary work while preserving their inactive behavior. Runtime verification remains outstanding.
+Source-only: Fog solver skips zero-strength and unrepresentably large force fields before evaluating them for every cell. Runtime verification remains outstanding.
+Source-only: Fog pressure projection no longer drops nonzero divergence solely because it falls below a fixed absolute threshold. Runtime verification remains outstanding.
+Source-only: Fog speed-clamping diagnostics reset at the start of each solver step, so an earlier transient limit does not remain flagged indefinitely. Runtime verification remains outstanding.
+Source-only: Fog transport rejects grid dimensions whose computed cell sizes underflow to zero, avoiding division by zero in advection and projection. Runtime verification remains outstanding.
+Source-only: Fog source velocity inheritance validates the previous pose and representable timestep before dividing. Runtime verification remains outstanding.
+Source-only: Fog injection accounts for the density actually representable in each cell when mixing velocity and tracking emitted mass. Runtime verification remains outstanding.
+Source-only: Fog obstacle updates validate the grid resolution and array sizes before indexing topology neighbors. Runtime verification remains outstanding.
+Source-only: Fog simulation reports and stops the current step when obstacle grid validation fails, before source injection or solver error reset. Runtime verification remains outstanding.
+Source-only: Fog obstacle updates reject invalid grid resolution before generating grid topology. Runtime verification remains outstanding.
+Source-only: Invalid obstacle-domain transforms and dimensions now stop the current fog step through the shared transport error path. Runtime verification remains outstanding.
+Source-only: Fog initialization resets source and obstacle domain histories to the new pose along with their per-object histories. Runtime verification remains outstanding.
+Source-only: Fog initialization rejects non-finite time, invalid transforms and non-finite dimensions before constructing a grid. Runtime verification remains outstanding.
+Source-only: Rejected fog initialization clears the initialized flag, and resize recovery stops if reinitialization fails, preventing playback from treating missing grid data as ready. Runtime verification remains outstanding.
+Source-only: Timeline stepping does not schedule fog simulation until fog initialization succeeds; subsequent steps can retry initialization when the actor becomes valid. Runtime verification remains outstanding.
+Source-only: Fog mass diagnostics validate grid data and ignore non-finite or negative stored density instead of propagating invalid totals. Runtime verification remains outstanding.
+Source-only: Initial fog simulation reports closed-mesh boundary preparation errors rather than silently starting with an empty boundary. Runtime verification remains outstanding.
+Source-only: Mesh-shaped fog sources skip grid scanning when their boundary data is unavailable, preserving the existing warning. Runtime verification remains outstanding.
+Source-only: Fog source cell weighting uses the actual nonzero cell padding instead of a fixed world-space cutoff. Runtime verification remains outstanding.
+Source-only: Point fog sources on the positive domain boundary are assigned to the nearest boundary cell instead of being excluded by a half-open box check. Runtime verification remains outstanding.
+Source-only: Fog emission ignores non-finite source timing before changing burst state. Runtime verification remains outstanding.
+Source-only: Invalid fog source grid, timestep or domain data is reported and stops the current simulation step before the solver clears its error. Runtime verification remains outstanding.
+Source-only: Initial fog obstacle or source errors now leave the simulation uninitialized and report the error, allowing a later retry. Runtime verification remains outstanding.
+Verified 2026-11-30: simulated fog exposes an undoable Clear bake action. Clearing restores live physics, a backward/forward seek reproduces its original density, and undo restores the baked cache and its exact density. Fog motion timeline suite passes 16 checks; the single-threaded project build succeeds with seven unrelated warnings. No application export was performed.
+Verified 2026-11-30: the simulated-fog inspector exposes Clear bake, and the actual button clears it; live replay, undo restoring the bake, freeze at the current baked frame, seeking while frozen, and undoing freeze all pass. The fog timeline suite passes 20 checks.
+Verified 2026-11-30: a verified fog bake interval can be recalculated without changing unchanged density, and a newly restored scene actually replays the saved fog grid at the expected time. The fog timeline suite passes 23 checks; no application export was performed.
+Verified 2026-11-30: canceling a fog rebake keeps the previous valid cache. The fog timeline suite passes 24 checks, including interval rebaking, scene reload and replay, clear/undo, and freeze. No application export was performed.
+Verified 2026-11-30: Clear bake is disabled when no bake exists, and its action cannot change simulation mode or undo history in that state. Fog timeline suite passes 25 checks; the project builds with seven unrelated warnings.
+Verified 2026-11-30: fog timeline suite passes 25 checks in both headless and Forward+, including cancellation, partial rebake, saved-scene replay, the inspector clear action, empty-clear safety, undo, and freeze.
+Verified 2026-11-30: baked fog has keyframeable playback speed and time-offset controls, including holding the bake endpoint and slow playback past the original interval without changing the physical bake signature. Retimed density reaches the renderer and persists after scene reload. Frame-boundary sampling is robust to floating-point rounding. Fog timeline suite passes 32 checks headless and Forward+; shared bake interval regression passes 7 checks. No application export was performed.
+Verified 2026-11-30: a closed mesh fog boundary is now rasterized into the simulation solid grid independently of optional scene obstacles. Animated actor boundaries provide relative boundary velocity; displaced density uses the existing conservative obstacle handling. Tests cover containment, moving-boundary velocity, backward replay, mass accounting, source-actor collider exclusion, and a missing-source warning. Fog timeline suite passes 43 checks headless and Forward+; obstacle suite passes 14 and solver suite passes 18. Mesh boundary sampling uses a cached compact voxel buffer. No application export was performed.
+Verified 2026-11-30: scene mesh boundaries constrain the simulation as moving solid exteriors and can contain multiple closed components. Fog timeline suite passes 44 checks, including initialization in multiple components, moving-boundary replay and source-collider exclusion. The project builds with seven unrelated warnings; no application export was performed.
+Verified 2026-11-30: duplicating or instancing fog remaps its boundary actor together with source attachments, and releases missing external references. Obstacle suite passes 14 checks. No application export was performed.
+Verified 2026-11-30: mesh-file boundaries constrain the solver, and a former actor boundary returns to ordinary collision after changing fog shape. Moving-boundary influence also applies to mesh enclosures; zero keeps them solid without injecting motion. Fog timeline suite passes 48 checks.
+Verified 2026-11-30: a rotating mesh enclosure produces opposite boundary velocities, and zero motion influence keeps it solid without driving flow. Mesh-file boundaries also constrain the solver. Fog timeline suite passes 49 checks; no application export was performed.

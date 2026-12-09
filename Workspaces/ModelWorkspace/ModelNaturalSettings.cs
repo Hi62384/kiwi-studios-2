@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Settings = Godot.Collections.Dictionary;
 
@@ -38,16 +39,23 @@ public partial class ModelNaturalSettings : RefCounted
             case "Stalagmite": Set(("height", 1.4), ("radius", .4)); break;
             case "Cactus": Set(("branches", 3)); break;
         }
+        if (tree)
+            Set(("leaf_shape", 0), ("leaf_width", 1.0), ("leaf_curvature", 1.0),
+                ("leaf_tip_bias", 0.0), ("leaf_branch_alignment", 0.0), ("leaf_pitch_variation", 1.0),
+                ("leaf_color_variation", 1.0));
         return p;
     }
     public Godot.Collections.Array<Material> materials(string kind, Settings settings)
     {
-        var engine = GD.Load<GDScript>("res://scripts/materials/natural_material_engine.gd"); Material bark = engine.Call("create_spatial_material", engine.Call("defaults", "wood/tree_bark")).As<Material>();
-        if (kind.StartsWith("Rock", StringComparison.Ordinal)) { string name = kind.Split(" / ")[1].ToLowerInvariant().Replace(' ', '_'); if (!new[] { "granite", "limestone", "sandstone", "slate" }.Contains(name)) name = "granite"; var rock = engine.Call("defaults", "stone/" + name).AsGodotDictionary(); rock["mapping"] = "triplanar"; bark = engine.Call("create_spatial_material", rock).As<Material>(); }
+        Material bark = NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("wood/tree_bark"));
+        if (kind.StartsWith("Rock", StringComparison.Ordinal)) { string name = kind.Split(" / ")[1].ToLowerInvariant().Replace(' ', '_'); if (!new[] { "granite", "limestone", "sandstone", "slate" }.Contains(name)) name = "granite"; var rock = NaturalMaterialEngine.defaults("stone/" + name); rock["mapping"] = "triplanar"; bark = NaturalMaterialEngine.create_spatial_material(rock); }
         Color leafColor = new(.14f, .38f, .055f);
         if (kind.StartsWith("Plant", StringComparison.Ordinal) && kind != "Plant / Bush") { var stem = new StandardMaterial3D { AlbedoColor = new Color(.14f, .3f, .06f), Roughness = .8f }; bark = stem; if (kind == "Plant / Mushroom") { stem.AlbedoColor = new Color(.75f, .67f, .5f); leafColor = new Color(.55f, .18f, .035f); } }
         var flower = new StandardMaterial3D { AlbedoColor = new Color(.9f, .22f, .45f), CullMode = BaseMaterial3D.CullModeEnum.Disabled };
         var foliage = new ShaderMaterial { Shader = GD.Load<Shader>("res://Workspaces/ModelWorkspace/natural_leaf.gdshader") }; foliage.SetMeta("kiwi_natural_foliage", true);
-        int season = Mathf.Clamp(settings.TryGetValue("season", out var s) ? s.AsInt32() : 0, 0, 3); foliage.SetShaderParameter("leaf_color", new[] { leafColor, new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[season]); foliage.SetShaderParameter("wind_strength", Mathf.Clamp(settings.TryGetValue("wind_strength", out var wind) ? wind.AsDouble() : 0, 0, 1)); return new() { bark, foliage, flower };
+        foliage.SetShaderParameter("deciduous", kind is "Tree / Oak" or "Tree / Maple" or "Tree / Birch" or "Tree / Willow"
+            or "Tree / Cherry Blossom" or "Tree / Acacia");
+        int season = Mathf.Clamp(settings.TryGetValue("season", out var s) ? s.AsInt32() : 0, 0, 3); foliage.SetShaderParameter("leaf_color", new[] { leafColor, new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[season]); foliage.SetShaderParameter("wind_strength", Mathf.Clamp(settings.TryGetValue("wind_strength", out var wind) ? wind.AsDouble() : 0, 0, 1)); foliage.SetShaderParameter("leaf_color_variation", Mathf.Clamp(settings.GetValueOrDefault("leaf_color_variation", 1.0).AsDouble(), 0, 2));
+        return new() { bark, foliage, flower };
     }
 }

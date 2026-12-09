@@ -14,7 +14,7 @@ public partial class EnvironmentSessionOperations
     public Resource? environment(RefCounted session) => ScriptType(Doc(session), "res://Workspaces/EnvironmentWorkspace/environment_document.gd") ? Doc(session) : null;
     public void commit(RefCounted session, string label)
     {
-        if (Dict(session, "_gesture").Count > 0) GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/architecture/building_foundation.gd").Call("refresh_links", session); _history.commit(session, label);
+        if (Dict(session, "_gesture").Count > 0) GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/BuildingFoundation.cs").Call("refresh_links", session); _history.commit(session, label);
     }
     public long signature(Resource source)
     {
@@ -22,8 +22,11 @@ public partial class EnvironmentSessionOperations
         foreach (var pair in Dict(source, "component_settings"))
         {
             var settings = pair.Value.AsGodotDictionary(); var terrain = Get(settings, "terrain").As<Resource>(); var copy = settings.Duplicate(); copy.Remove("terrain"); copy.Remove("scatter");
-            fields.Add(new GArray { pair.Key, copy, terrain != null && ScriptType(terrain, "res://Workspaces/EnvironmentWorkspace/environment_terrain.gd") ? terrain.Call("signature") : 0 });
-            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && ScriptType(scatter, "res://Workspaces/EnvironmentWorkspace/environment_scatter.gd")) fields.Add(scatter.Call("signature"));
+            fields.Add(new GArray { pair.Key, copy, terrain != null && ScriptType(terrain, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentTerrain.cs") ? terrain.Call("signature") : 0 });
+            if (terrain is KiwiEnvironmentTerrain puddles &&
+                (puddles.puddle_mask_path.Length > 0 || puddles.puddle_surface != 0 || puddles.puddle_shore_distance > 0))
+                fields.Add(new GArray { puddles.puddle_mask_path, puddles.puddle_mask_threshold, puddles.puddle_surface, puddles.puddle_shore_distance });
+            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && ScriptType(scatter, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentScatter.cs")) fields.Add(scatter.Call("signature"));
         }
         var climate = source.Get("climate").As<Resource>(); return unchecked((uint)GD.Hash(new GArray { basis, fields, source.Get("title"), source.Get("sunlight"), source.Get("atmosphere"), source.Get("environment_source"), source.Get("random_seed"), climate != null && climate.HasMethod("signature") ? climate.Call("signature") : 0 }));
     }
@@ -43,9 +46,18 @@ public partial class EnvironmentSessionOperations
             string current = pair.Key; var visited = new HashSet<string>(StringComparer.Ordinal);
             while (visited.Add(current) && lookup.TryGetValue(current, out var item)) { if (selection.Contains(current)) { included.Add(pair.Key); break; } current = item.Get("parent_id").AsString(); }
         }
-        foreach (string id in included.ToArray())
+        var dependencies = new Queue<string>(included);
+        void Include(string id)
         {
-            var scatter = Scatter(session, id); if (scatter != null) included.Add(scatter.Get("terrain_id").AsString());
+            if (lookup.ContainsKey(id) && included.Add(id)) dependencies.Enqueue(id);
+        }
+        while (dependencies.TryDequeue(out string? id))
+        {
+            if (Scatter(session, id) is KiwiEnvironmentScatter scatter)
+            {
+                Include(scatter.terrain_id);
+                Include(scatter.ecology_layer);
+            }
             if (lookup.TryGetValue(id, out var item) && Get(Dict(item, "parameters"), "world_source").As<Resource>() is Resource world && world.GetScript().As<Script>()?.ResourcePath == "res://Workspaces/EnvironmentWorkspace/world/WorldSource.cs")
             { string terrainId = world.Get("terrain_id").AsString(); if (source.Call("terrain", terrainId).As<Resource>() != null) included.Add(terrainId); }
         }
@@ -57,6 +69,13 @@ public partial class EnvironmentSessionOperations
         }
         result.Set("components", retained); result.Set("environment_id", Guid.NewGuid().ToString("N")); result.Set("title", session.Call("primary").As<Resource>()?.Get("title").AsString() ?? "Environment component"); result.Set("workspace_state", new Settings()); result.Set("environment_source", ""); result.Set("atmosphere", default(Variant)); result.Set("sunlight", new Settings { ["enabled"] = false }); return result;
     }
+    private static void RemapScatter(KiwiEnvironmentScatter? scatter, Settings ids, bool isolated)
+    {
+        if (scatter == null) return;
+        scatter.terrain_id = Get(ids, scatter.terrain_id, scatter.terrain_id).AsString();
+        scatter.ecology_layer = Get(ids, scatter.ecology_layer, isolated ? "" : scatter.ecology_layer).AsString();
+    }
+
     public string insert_environment(RefCounted session, Resource? source, Vector3 origin)
     {
         if (source == null || source.Call("validate").AsStringArray().Length > 0) return "The environment component is invalid.";
@@ -68,7 +87,7 @@ public partial class EnvironmentSessionOperations
             {
                 var item = value.As<Resource>(); string old = item.Get("id").AsString(); item.Set("id", ids[old].AsString()); item.Set("parent_id", Get(ids, item.Get("parent_id"), root.Get("id")).AsString()); document.Get("components").AsGodotArray().Add(item);
                 var metadata = Get(Dict(copy, "component_settings"), old, new Settings { ["kind"] = "group" }).AsGodotDictionary(); Dict(document, "component_settings")[item.Get("id")] = metadata; _remap.component(item, ids); _remap.terrain(Get(metadata, "terrain").As<Resource>(), ids);
-                var scatter = Get(metadata, "scatter").As<Resource>(); if (scatter != null) scatter.Set("terrain_id", Get(ids, scatter.Get("terrain_id"), scatter.Get("terrain_id")).AsString());
+                RemapScatter(Get(metadata, "scatter").As<KiwiEnvironmentScatter>(), ids, true);
             }
             SelectOnly(session, root.Get("id").AsString());
         }); return "";

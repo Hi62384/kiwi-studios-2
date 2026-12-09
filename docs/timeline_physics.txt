@@ -20,6 +20,11 @@ Pick pins in viewport. Click a simulation point to pin it; Ctrl-click removes a
 pin and Esc finishes picking. Pins can stay in world space or follow the chosen
 actor/bone attachment. The numeric point picker is also available.
 
+For Cloth, open Actor > Physics > Collision and enable Cloth self-collision.
+Minimum point separation sets the contact distance between nonadjacent points
+on the same garment. Pinned points stay fixed. This uses coarse simulation-point
+contacts, so sparse meshes still need adequate subdivision to resolve folds.
+
 Rope: choose Rope on a Point 3D or mesh actor. Set length, visible radius and point
 count. Attach either or both ends to actors/bones, or leave them free. Explicit
 point pins can hold intermediate rope points. The source mesh supplies the rope
@@ -127,12 +132,12 @@ are projected constraints, not native Jolt joints.
 
 Skeleton contacts use bone-tip spheres and angular constraints, not automatically
 fitted full anatomical collision capsules. Soft bodies use elastic distance/bend
-constraints and shape recovery, not volumetric finite-element physics. Cloth and
-rope collide against enabled rigid colliders; they do NOT push those rigid bodies
-back, collide with one another, or support self-collision, true knotting, frictional
-wrapping or automatic clothing/dressing. Those features need additional solver
-work. Physics influence blends the display; use Animated mode when a rigid body
-should instead act as an animation-controlled collider.
+constraints and shape recovery. Cloth and rope collide against enabled rigid
+colliders. Cloth self-contact is optional and point-based. Two-way rigid
+response, contacts between different garments, cloth triangle contact, rope
+self-contact, knotting and frictional wrapping remain outside this solver.
+Physics influence blends the display. Animated mode leaves a rigid body under
+the control of its actor animation.
 
 Replay is tested with Godot 4.6.1/Jolt on the same machine. Bit-exact unbaked replay
 across different engines, physics backends or hardware is not promised. Keep saved
@@ -148,3 +153,18 @@ scripts/actors/tests/physics_workspace_test.gd
 Run these with scripts/actors/tests/run_regressions.py and Godot 4.6.1, using the
 forward_plus renderer for native viewport and video checks. Reports and preview
 screenshots go to .godot/verification/. No application package is exported.
+
+Source update: cloth point-to-face self-contact stores actual excluded neighbor pairs instead of allocating a point-count-squared table. This reduces memory growth on larger simulation meshes; runtime verification remains outstanding.
+Source update: cloth edge self-contact now stores only adjacent edge pairs instead of a quadratic point table. Point-to-face contacts also guard invalid thickness and use the current face orientation when the previous triangle is degenerate. Runtime verification remains outstanding.
+Source update: rigid-contact feedback rejects non-finite collider pose, dimensions, mass, speed, contact arm, and velocity before calculating impulses. This shared coupling change awaits runtime verification.
+Source update: one-way point contacts for cloth, rope, and growth guides resolve velocity relative to moving rigid/debris colliders, including angular motion and clip-speed conversion. Segment-sweep contacts still use their existing response; runtime verification is outstanding.
+Source update: rope and growth-guide segment sweeps now apply their contact velocity correction relative to moving rigid or debris colliders, sharing the point-contact velocity conversion. Runtime verification remains outstanding.
+Source update: debris impacts on dynamic rigid bodies and other fragments use contact-point linear and angular velocity, effective inverse inertia, clip-speed conversion, and a reciprocal torque impulse. Static/kinematic fallback remains approximate. Runtime verification remains outstanding.
+Source update: animated kinematic bodies record angular velocity from consecutive poses in clip time. Debris one-way contacts use collider linear and angular velocity with playback-speed conversion. Mirrored or degenerate bases fall back to zero angular velocity. Runtime verification remains outstanding.
+Source update: active animated colliders with simulation mode off now retain timeline-derived linear and angular motion for one-way contacts; newly activated actors start with zero measured velocity. Runtime verification remains outstanding.
+Source update: rigid contacts compute relative velocity at the contact point, include approximate angular inertia in normal impulse and impact energy, and send reciprocal impulses and torque to dynamic rigid/debris targets in their own clip time. Friction remains approximate. Runtime verification is outstanding.
+Source update: rigid and debris impact friction applies bounded tangential impulses and torque to both dynamic participants, using effective contact inertia and clip-time conversion. Coupled normal/tangent response remains approximate. Runtime verification is outstanding.
+Source update: rigid impact and friction use a scalar inertia estimated from the actor collision bounds and scale rather than a fixed mass-only coefficient. The estimate remains approximate; runtime verification is outstanding.
+Source update: checkpoint budgeting evicts old intermediate snapshots before duplicating the current state, preserving the initial checkpoint and reducing transient memory peaks. Fluid wave hit records are included in the estimate. Not built or tested.
+Source update: the selected-camera preview renders at a maximum of roughly 30 frames per second and updates immediately when enabled, reducing duplicated scene-rendering load. Its 2D preview clones are synchronized on the same cadence. Runtime visual verification remains outstanding.
+Source update: selected-camera preview render targets now scale to at most twice the displayed card size while preserving the camera aspect, reducing GPU memory and rendering work. The existing portrait-preview assertion was updated for the new size policy; no tests were run.

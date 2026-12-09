@@ -5,24 +5,46 @@ public partial class CompositeLayerTree : RefCounted
 {
     public void refresh(Tree tree, Resource document, string selected)
     {
-        tree.Clear(); var root = tree.CreateItem(); root.SetText(0, document.Get("title").AsString());
-        var items = new Dictionary<string, TreeItem>(); var pending = new List<Resource>();
-        foreach (Variant value in document.Get("layers").AsGodotArray()) { var layer = value.As<Resource>(); if (layer != null) pending.Add(layer); }
-        while (pending.Count > 0)
+        var collapsed = new HashSet<string>();
+        var oldItems = new Stack<TreeItem>();
+        if (tree.GetRoot() is { } oldRoot) oldItems.Push(oldRoot);
+        while (oldItems.TryPop(out var old))
         {
-            bool progressed = false;
-            for (int i = pending.Count - 1; i >= 0; i--)
+            if (old.Collapsed && old.GetMetadata(0).AsString() is { Length: > 0 } id) collapsed.Add(id);
+            for (var child = old.GetFirstChild(); child != null; child = child.GetNext()) oldItems.Push(child);
+        }
+        tree.Clear();
+        var root = tree.CreateItem();
+        root.SetText(0, document.Get("title").AsString());
+        var children = new Dictionary<string, List<Resource>>();
+        using var layers = document.Get("layers").AsGodotArray();
+        foreach (var value in layers)
+        {
+            if (value.As<Resource>() is not { } layer) continue;
+            string parentId = layer.Get("parent_id").AsString();
+            if (!children.TryGetValue(parentId, out var siblings)) children[parentId] = siblings = new List<Resource>();
+            siblings.Add(layer);
+        }
+        var pending = new Stack<(string Id, TreeItem Item)>();
+        var visited = new HashSet<string> { "" };
+        pending.Push(("", root));
+        while (pending.TryPop(out var parent))
+        {
+            if (!children.TryGetValue(parent.Id, out var siblings)) continue;
+            for (int index = siblings.Count - 1; index >= 0; index--)
             {
-                var layer = pending[i]; string parentId = layer.Get("parent_id").AsString(), id = layer.Get("id").AsString();
-                TreeItem parent = root;
-                if (parentId.Length > 0 && !items.TryGetValue(parentId, out parent!)) continue;
-                var item = tree.CreateItem(parent); string name = layer.Get("name").AsString();
+                var layer = siblings[index];
+                string id = layer.Get("id").AsString();
+                if (!visited.Add(id)) continue;
+                var item = tree.CreateItem(parent.Item);
+                string name = layer.Get("name").AsString();
                 item.SetText(0, (layer.Get("locked").AsBool() ? "🔒 " : layer.Get("visible").AsBool() ? "◉ " : "○ ") + name);
-                item.SetMetadata(0, id); item.SetSelectable(0, true); items[id] = item;
+                item.SetMetadata(0, id);
+                item.SetSelectable(0, true);
+                item.Collapsed = collapsed.Contains(id);
                 if (id == selected) item.Select(0);
-                pending.RemoveAt(i); progressed = true;
+                pending.Push((id, item));
             }
-            if (!progressed) break;
         }
     }
 

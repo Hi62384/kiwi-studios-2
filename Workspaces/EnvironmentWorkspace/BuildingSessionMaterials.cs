@@ -9,7 +9,7 @@ public partial class BuildingSessionOperations
     public void set_material(RefCounted session,string id,int slot,Material? material)
     {
         var document=Document(session);var root=_documents.component(document,id);var current=source(root);if(current==null||root==null||slot<0||slot>6)return;var next=_sources.copy(current);var nextMaterials=next.Get("materials").AsGodotArray();while(nextMaterials.Count<=slot)nextMaterials.Add(nextMaterials.Count==6&&nextMaterials.Count>1?nextMaterials[1]:nextMaterials.Count>0?nextMaterials[0]:default);nextMaterials[slot]=material!=null?Variant.From(material):default;
-        if(Environment(document)&&document.Call("component_kind",id).AsString()=="building"){GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/architecture/building_edit.gd").Call("request",session,id,next,"Assign building material");return;}
+        if(Environment(document)&&document.Call("component_kind",id).AsString()=="building"){GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/BuildingEdit.cs").Call("request",session,id,next,"Assign building material");return;}
         if(current.Get("materials").AsGodotArray().Count<7&&slot>=5){update(session,id,next,"Assign building material",false,false,new Settings());return;}
         Action(session,"Assign building material",()=>
         {

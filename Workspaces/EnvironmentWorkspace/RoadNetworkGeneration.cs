@@ -10,13 +10,8 @@ public partial class RoadNetworkOperations
     private static Settings Stopped()=>new() {["document"]=default,["errors"]=Array.Empty<string>(),["warnings"]=Array.Empty<string>(),["cancelled"]=true};
     private static Settings Failed(string[] errors,string[]? warnings=null)=>new() {["document"]=default,["errors"]=errors,["warnings"]=warnings??Array.Empty<string>()};
     public Settings generate(Resource source,Settings cancellation,Resource? development)=>Generate(source,cancellation,development);
-    internal Settings Generate(Resource source,Settings cancellation,Resource? development)=>GenerateCore(source,cancellation,development,Cancellation(cancellation));
+    internal Settings Generate(Resource source,Settings cancellation,Resource? development)=>Generate(source,Cancellation(cancellation),development);
     internal Settings Generate(Resource source,Func<bool> cancelled,Resource? development=null)
-    {
-        var state=new Settings {["enabled"]=true,["callback"]=Callable.From(cancelled)};
-        try{return GenerateCore(source,state,development,cancelled);}finally{state.Clear();}
-    }
-    private Settings GenerateCore(Resource source,Settings cancellation,Resource? development,Func<bool> cancelled)
     {
         var errors=source.Call("validate").AsStringArray();if(errors.Length>0)return Failed(errors);if(cancelled())return Stopped();
         var document=development??new KiwiModelDocument();
@@ -38,7 +33,7 @@ public partial class RoadNetworkOperations
         foreach(var value in graphData["edges"].AsGodotArray())
         {
             if(cancelled())return Stopped();var edge=value.AsGodotDictionary();double start=realJunctions.ContainsKey(edge["from"])?edge["width"].AsDouble():0,end=realJunctions.ContainsKey(edge["to"])?edge["width"].AsDouble():0;
-            var points=_geometry.trim(edge["points"].AsVector3Array(),start,end);var sectionSource=edge.Duplicate();sectionSource["distance_start"]=Get(edge,"distance_start",0.0).AsDouble()+start;var generated=section.build(points,sectionSource,cancellation);
+            var points=_geometry.trim(edge["points"].AsVector3Array(),start,end);var sectionSource=edge.Duplicate();sectionSource["distance_start"]=Get(edge,"distance_start",0.0).AsDouble()+start;var generated=section.Build(points,sectionSource,cancelled);
             if(Get(generated,"cancelled",false).AsBool())return Stopped();if(generated["errors"].AsStringArray().Length>0)return Failed(generated["errors"].AsStringArray());
             string id=owner+":road:"+edge["id"].AsString();var road=item(document,id,Get(edge,"name","Road").AsString(),owner,generated["surface"].As<Resource>(),section.material(source,edge,"surface"),"");var parameters=road.Get("parameters").AsGodotDictionary();parameters["world_road"]=edge["id"];var midpoint=points[points.Length/2];parameters["world_region"]=source.Call("region_at",new Vector2(midpoint.X,midpoint.Z));parameters["road_type"]=Get(edge,"type","Residential Street");if(edge.ContainsKey("connection"))parameters["world_connection"]=edge["connection"];
             foreach(var regionValue in source.Get("regions").AsGodotArray()){var region=regionValue.AsGodotDictionary();if(region["id"].AsString()==parameters["world_region"].AsString())road.Set("visible",Get(region,"enabled",true));}
@@ -47,8 +42,16 @@ public partial class RoadNetworkOperations
             foreach(string detail in new[]{"shoulders","sidewalks","curbs","markings"})if(generated.ContainsKey(detail)&&(mode=="Ground"||detail=="markings"))Detail(item(document,id+":"+detail,detail.Capitalize(),id,generated[detail].As<Resource>(),section.material(source,edge,detail),owner),detail);
             if(mode=="Bridge")
             {
-                var field=source.Get("terrain_field").As<RefCounted>();var ground=new Settings {["enabled"]=Get(edge,"auto_piers",false)};ground["callback"]=Callable.From<Vector2,Settings>(point=>field==null?new Settings():field is WorldTerrainField native?native.sample(point):field.Call("sample",point).AsGodotDictionary());
-                var structure=structures.bridge(points,edge["width"].AsDouble(),Get(edge,"pier_height",8.0).AsDouble(),ground,Get(edge,"_cross_sections",new Settings()).AsGodotDictionary());ground.Clear();road.Set("mesh",structure["deck"]);var mesh=structure["deck"].As<Resource>();parameters["world_mesh_key"]=unchecked((uint)GD.Hash(new GArray {mesh.Get("vertices"),mesh.Get("faces")}));
+                var field = source.Get("terrain_field").As<RefCounted>();
+                Settings Sample(Vector2 point) => field is WorldTerrainField native ? native.sample(point) : field!.Call("sample", point).AsGodotDictionary();
+                Func<Vector2, Settings>? ground = field != null && Get(edge, "auto_piers", false).AsBool() ? Sample : null;
+                using var sections = Get(edge, "_cross_sections", new Settings()).AsGodotDictionary();
+                using var exclusions = Get(edge, "pier_clearances", new GArray()).AsGodotArray();
+                var clearances = exclusions.Select(value => value.AsRect2()).ToArray();
+                using var structure = structures.BuildBridge(points, edge["width"].AsDouble(), Get(edge, "pier_height", 8.0).AsDouble(),
+                    Get(edge, "pier_spacing", 6.0).AsDouble(), ground, sections,
+                    clearances.Length > 0 ? point => clearances.Any(rect => rect.Grow(.51f).HasPoint(point)) : null);
+                road.Set("mesh",structure["deck"]);var mesh=structure["deck"].As<Resource>();parameters["world_mesh_key"]=unchecked((uint)GD.Hash(new GArray {mesh.Get("vertices"),mesh.Get("faces")}));
                 foreach(string part in new[]{"railings","supports"}){var geometry=structure[part].As<Resource>();if(geometry.Get("faces").AsGodotArray().Count>0)Detail(item(document,id+":"+part,part.Capitalize(),id,geometry,source.Get("shoulder_material").As<Material>()??source.Get("road_material").As<Material>(),owner));}
             }
             for(int side=0;side<2;side++){var nodeId=edge[side==0?"from":"to"];if(!realJunctions.ContainsKey(nodeId))continue;if(!junctions.ContainsKey(nodeId))junctions[nodeId]=new GArray();junctions[nodeId].AsGodotArray().Add(new Settings {["point"]=side==0?points[0]:points[^1],["direction"]=(side==0?points[1]-points[0]:points[^2]-points[^1]).Normalized(),["width"]=edge["width"],["road"]=edge});}

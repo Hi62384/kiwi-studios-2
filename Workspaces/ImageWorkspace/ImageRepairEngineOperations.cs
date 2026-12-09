@@ -25,7 +25,7 @@ public partial class ImageRepairEngineOperations:RefCounted
     public Settings work(Node owner,Settings job)
     {
         bool Cancelled()=>job["generation"].AsInt64()!=owner.Get("_generation").AsInt64();
-        var cancellation=owner.Call("_cancellation",job);
+        Variant cancellation=Callable.From<bool>(Cancelled);
         string mode=job["kind"].AsString();
         if(mode=="generate"){using var generator=new ImageProceduralTextureOperations();return new Settings{["image"]=generator.generate(job["recipe"].As<Resource>(),job["size"].AsVector2I(),cancellation,true),["kind"]="generate",["target"]=Get(job,"target","")};}
         var original=job["original"].As<Image>();var sample=job["sample"].As<Image>();var settings=job["settings"].AsGodotDictionary().Duplicate();settings["cancelled"]=cancellation;

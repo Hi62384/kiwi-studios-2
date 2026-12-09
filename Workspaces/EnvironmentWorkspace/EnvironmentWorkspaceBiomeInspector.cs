@@ -9,7 +9,30 @@ public partial class EnvironmentWorkspaceOperations
     private readonly TerrainBiomeOperations _biomes=new();
     private static readonly string[] BiomeNames={"Grassland","Forest","Desert","Tropical","Jungle","Savanna","Swamp","Snow / tundra","Alpine","Rocky mountains","Badlands","Volcanic","Coastal beach","Rocky coast"};
     internal void EditBiomes(Control owner,string id,Action<Resource> edit)
-    {var terrain=_documents.terrain(Document(Session(owner)),id);if(terrain==null)return;var next=terrain.Get("biomes").As<Resource>()?.Duplicate(true)??GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_biomes.gd").New().As<Resource>();edit(next);regenerate_terrain(owner,id,new Settings {["biomes"]=next},false,false);}
+    {var terrain=_documents.terrain(Document(Session(owner)),id);if(terrain==null)return;var next=terrain.Get("biomes").As<Resource>()?.Duplicate(true)??new KiwiTerrainBiomes();edit(next);regenerate_terrain(owner,id,new Settings {["biomes"]=next},false,false);}
+    internal void SetBiomeMaterial(Control owner, string terrainId, Resource expected, int biomeIndex, int materialIndex, string path)
+    {
+        var session = Session(owner);
+        var terrain = _documents.terrain(Document(session), terrainId);
+        if (terrain == null || terrain.Get("biomes").As<Resource>() != expected || MissingAsset(path)) return;
+        var next = expected.DuplicateDeep(Resource.DeepDuplicateMode.None);
+        using var definitions = next.Get("definitions").AsGodotArray();
+        if ((uint)biomeIndex >= definitions.Count) { next.Dispose(); return; }
+        using var definition = definitions[biomeIndex].AsGodotDictionary();
+        using var materials = Get(definition, "materials", new GArray()).AsGodotArray();
+        if (materialIndex >= materials.Count) { next.Dispose(); return; }
+        if (materialIndex < 0) materials.Add(path);
+        else if (materials[materialIndex].VariantType == Variant.Type.Dictionary)
+        {
+            using var slot = materials[materialIndex].AsGodotDictionary();
+            slot["source"] = path;
+        }
+        else materials[materialIndex] = path;
+        definition["materials"] = materials;
+        session.Call("begin");
+        terrain.Set("biomes", next);
+        session.Call("commit", materialIndex < 0 ? "Add biome material" : "Relink biome material");
+    }
     public void edit_biomes(Control owner,string id,Settings edit)=>EditBiomes(owner,id,next=>owner.Call("_invoke_source_edit",edit,next));
     public void biome_properties(Control owner,Resource item,Resource terrain)
     {
@@ -23,7 +46,28 @@ public partial class EnvironmentWorkspaceOperations
             var name=new LineEdit {Text=definition["name"].AsString()};parent.AddChild(name);name.TextSubmitted+=value=>EditBiomes(owner,terrainId,next=>Definition(next)["name"]=value);foreach(var spec in new[]{("Frequency","frequency",0.0,1.0,.01),("Region size","region_size",1.0,100000.0,1.0),("Transition","transition",.001,1.0,.01),("Suitability weight","weight",0.0,100.0,.1)})Number(parent,spec.Item1,Get(definition,spec.Item2,1.0).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>EditBiomes(owner,terrainId,next=>Definition(next)[spec.Item2]=value));
             string[] ranges={"temperature","humidity","altitude","slope","shore_distance","roughness"};if(cave)ranges=ranges.Concat(new[]{"cave_depth","submersion"}).ToArray();foreach(string key in ranges)for(int axis=0;axis<2;axis++){int component=axis;Number(parent,key.Capitalize()+(axis==0?" min":" max"),Get(definition,key,new Vector2(-100000,100000)).AsVector2()[axis],-100000,100000,.1,value=>EditBiomes(owner,terrainId,next=>{var target=Definition(next);var limits=Get(target,key,new Vector2(-100000,100000)).AsVector2();limits[component]=(float)value;target[key]=limits;}));}
             Button(parent,"Use as fallback",()=>EditBiomes(owner,terrainId,next=>next.Set(cave?"cave_fallback_id":"fallback_id",id)));if(!cave)Button(parent,"Paint biome mask",()=>{canvas.Get("biome_tool").As<RefCounted>().Set("biome_id",id);canvas.Set("environment_tool","Paint biome");refresh_context(owner);canvas.GrabFocus();});else{string[] faces={"any","floor","wall","ceiling"};var face=MenuChoice(parent,faces.Select(value=>value.Capitalize()).ToArray(),Math.Max(0,Array.IndexOf(faces,Get(definition,"surface_type","any").AsString())),which=>EditBiomes(owner,terrainId,next=>Definition(next)["surface_type"]=faces[which]));face.FitToLongestItem=false;for(int which=0;which<faces.Length;which++)face.SetItemMetadata(which,faces[which]);}
-            Button(parent,"Add surface material…",()=>{var job=new EnvironmentWorkspaceFileJob();owner.AddChild(job);job.start(owner,"biome",terrainId,slot);});var materials=Get(definition,"materials",new GArray()).AsGodotArray();for(int material=0;material<materials.Count;material++){int targetSlot=material;var value=materials[material];string path=value.VariantType==Variant.Type.Dictionary?Get(value.AsGodotDictionary(),"source","").AsString():value.VariantType==Variant.Type.String?value.AsString():"";var materialRow=new HBoxContainer();parent.AddChild(materialRow);materialRow.AddChild(new Label {Text=value.VariantType is Variant.Type.String or Variant.Type.Dictionary?path.GetFile():"Surface material",TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});Button(materialRow,"×",()=>EditBiomes(owner,terrainId,next=>Definition(next)["materials"].AsGodotArray().RemoveAt(targetSlot)));}
+            void PickSurface(int targetSlot)
+            {
+                var job = new EnvironmentWorkspaceFileJob();
+                owner.AddChild(job);
+                job.start(owner, "biome", terrainId, slot, targetSlot);
+            }
+            Button(parent, "Add surface material…", () => PickSurface(-1));
+            using var materials = Get(definition, "materials", new GArray()).AsGodotArray();
+            for (int material = 0; material < materials.Count; material++)
+            {
+                int targetSlot = material;
+                var value = materials[material];
+                string path = value.VariantType == Variant.Type.Dictionary
+                    ? Get(value.AsGodotDictionary(), "source", "").AsString()
+                    : value.VariantType is Variant.Type.String or Variant.Type.StringName ? value.AsString() : "";
+                var materialRow = new HBoxContainer();
+                parent.AddChild(materialRow);
+                bool missing = MissingAsset(path);
+                LinkedAssetLabel(materialRow, path.Length > 0 ? path.GetFile() : "Surface material", path, missing);
+                Button(materialRow, missing ? "Locate…" : "Change…", () => PickSurface(targetSlot));
+                Button(materialRow, "×", () => EditBiomes(owner, terrainId, next => Definition(next)["materials"].AsGodotArray().RemoveAt(targetSlot)));
+            }
             Menu(parent,"+ Biome landform",Landforms,selected=>EditBiomes(owner,terrainId,next=>{var target=Definition(next);var layers=Get(target,"landforms",new GArray()).AsGodotArray();layers.Add(new Settings {["type"]=Landforms[selected],["height"]=2.0,["width"]=5.0,["length"]=terrain.Get("dimensions").AsVector2().Y*.5,["center"]=Vector2.Zero});target["landforms"]=layers;}));
             var landforms=Get(definition,"landforms",new GArray()).AsGodotArray();for(int layer=0;layer<landforms.Count;layer++){int targetLayer=layer;var settings=landforms[layer].AsGodotDictionary();Heading(parent,Get(settings,"type","Landform").AsString());foreach(var spec in new[]{("Height","height",-10000.0,10000.0,.1),("Width","width",.1,100000.0,.1),("Length","length",.1,100000.0,.1),("Direction","direction",-360.0,360.0,1.0)})Number(parent,spec.Item1,Get(settings,spec.Item2,0.0).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>EditBiomes(owner,terrainId,next=>Definition(next)["landforms"].AsGodotArray()[targetLayer].AsGodotDictionary()[spec.Item2]=value));Button(parent,"Remove landform",()=>EditBiomes(owner,terrainId,next=>Definition(next)["landforms"].AsGodotArray().RemoveAt(targetLayer)));}
         }

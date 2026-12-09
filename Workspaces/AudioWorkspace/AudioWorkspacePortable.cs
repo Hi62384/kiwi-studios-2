@@ -6,7 +6,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class AudioWorkspaceOperations
 {
     private static string SafeCopyName(string value){using var expression=new Expression();if(expression.Parse("value.validate_filename()",new[]{"value"})==Error.Ok){var result=expression.Execute(new GArray{value},null,false);if(!expression.HasExecuteFailed())value=result.AsString();}return ScalarPrefix(value,64);}
-    private static string ProjectRootDirectory()=>GD.Load<GDScript>("res://scripts/actors/core/actor_project_file_picker.gd").Call("root_directory").AsString();
+    private static string ProjectRootDirectory()=>GD.Load<CSharpScript>("res://scripts/actors/core/ActorProjectFilePicker.cs").Call("root_directory").AsString();
     public bool portable_current(Control o,long token)
     {
         var context=Dict(o,"_portable_context");return context.Count>0&&context["token"].AsInt64()==token&&token==o.Get("_portable_generation").AsInt64()&&o.IsInsideTree()&&o.IsVisibleInTree()&&context["owner"].AsGodotObject()==Session(o)&&context["document"].AsGodotObject()==Document(o)&&context["revision"].AsInt64()==Session(o).Get("revision").AsInt64()&&Session(o).Get("_before").VariantType==Variant.Type.Nil&&!Field<Node>(o,"recorder").Get("recording").AsBool()&&!o.Get("_record_busy").AsBool()&&!Recording(o).Get("active").AsBool()&&!Recording(o).Call("has_pending").AsBool();

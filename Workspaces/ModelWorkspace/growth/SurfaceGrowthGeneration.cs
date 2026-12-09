@@ -7,7 +7,86 @@ using GArray = Godot.Collections.Array;
 
 public partial class SurfaceGrowthGeometry
 {
-    private readonly record struct GeneratedRoot(Settings Data, Vector3I Cell, int Id);
+    private readonly record struct GeneratedRoot(Settings Data, (long X, long Y, long Z) Cell, int Id);
+    private static bool RootCell(Vector3 point, double size, out (long X, long Y, long Z) cell)
+    {
+        cell = default;
+        if (!point.IsFinite() || !double.IsFinite(size) || size <= 0) return false;
+        double x = Math.Floor(point.X / size), y = Math.Floor(point.Y / size), z = Math.Floor(point.Z / size);
+        const double margin = 4096;
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z) ||
+            x <= long.MinValue + margin || x >= long.MaxValue - margin ||
+            y <= long.MinValue + margin || y >= long.MaxValue - margin ||
+            z <= long.MinValue + margin || z >= long.MaxValue - margin) return false;
+        cell = ((long)x, (long)y, (long)z);
+        return true;
+    }
+    private static double RootDistanceSquared(Vector3 a, Vector3 b)
+    {
+        double x = (double)a.X - b.X, y = (double)a.Y - b.Y, z = (double)a.Z - b.Z;
+        return x * x + y * y + z * z;
+    }
+    private static (KiwiModelMesh Mesh, Godot.Collections.Array<Settings> Weights) GrowthSkinMesh(Mesh source)
+    {
+        // Keep each imported vertex identity, including coincident vertices
+        // across skin seams, so a root follows the weights of its own face.
+        var mesh = new KiwiModelMesh();
+        var positions = new List<Vector3>();
+        var materials = new List<int>();
+        var skinWeights = new Godot.Collections.Array<Settings>();
+        for (int surface = 0; surface < source.GetSurfaceCount(); surface++)
+        {
+            if (source is ArrayMesh array && array.SurfaceGetPrimitiveType(surface) != Mesh.PrimitiveType.Triangles) continue;
+            using var arrays = source.SurfaceGetArrays(surface);
+            if (arrays.Count <= (int)Mesh.ArrayType.Index || arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array) continue;
+            var vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.PackedInt32Array
+                ? arrays[(int)Mesh.ArrayType.Index].AsInt32Array() : Array.Empty<int>();
+            var uvs = arrays[(int)Mesh.ArrayType.TexUV].VariantType == Variant.Type.PackedVector2Array
+                ? arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array() : Array.Empty<Vector2>();
+            var bones = arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.PackedInt32Array
+                ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array() : Array.Empty<int>();
+            var weights = arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.PackedFloat32Array
+                ? arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array() : Array.Empty<float>();
+            int width = vertices.Length > 0 && weights.Length % vertices.Length == 0 && weights.Length == bones.Length
+                ? weights.Length / vertices.Length : 0;
+            var remap = new int[vertices.Length];
+            Array.Fill(remap, -1);
+            int vertexCount = indices.Length > 0 ? indices.Length : vertices.Length;
+            for (int at = 0; at + 2 < vertexCount; at += 3)
+            {
+                int a = indices.Length > 0 ? indices[at] : at;
+                int b = indices.Length > 0 ? indices[at + 1] : at + 1;
+                int c = indices.Length > 0 ? indices[at + 2] : at + 2;
+                if ((uint)a >= (uint)vertices.Length || (uint)b >= (uint)vertices.Length || (uint)c >= (uint)vertices.Length ||
+                    !vertices[a].IsFinite() || !vertices[b].IsFinite() || !vertices[c].IsFinite() ||
+                    vertices[a] == vertices[b] || vertices[b] == vertices[c] || vertices[c] == vertices[a]) continue;
+                int[] sourceIndices = { a, b, c }; var face = new int[3]; var faceUv = new Vector2[3];
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    int index = sourceIndices[corner];
+                    if (remap[index] < 0)
+                    {
+                        remap[index] = positions.Count;
+                        positions.Add(vertices[index]);
+                        var influences = new Settings();
+                        for (int k = 0; k < width; k++)
+                        {
+                            int slot = index * width + k;
+                            if (bones[slot] >= 0 && float.IsFinite(weights[slot]) && weights[slot] > 0)
+                                influences[bones[slot]] = influences.GetValueOrDefault(bones[slot], 0f).AsSingle() + weights[slot];
+                        }
+                        skinWeights.Add(influences);
+                    }
+                    face[corner] = remap[index];
+                    faceUv[corner] = index < uvs.Length && uvs[index].IsFinite() ? uvs[index] : Vector2.Zero;
+                }
+                mesh.faces.Add(face); mesh.uv.Add(faceUv); materials.Add(surface);
+            }
+        }
+        mesh.vertices = positions.ToArray(); mesh.materials = materials.ToArray();
+        return (mesh, skinWeights);
+    }
     private readonly ModelModifiers _modifiers = new();
     private readonly ModelMeshOperations _meshes = new();
     private readonly ModelDocumentOperations _documents = new();
@@ -66,10 +145,54 @@ public partial class SurfaceGrowthGeometry
         }
         if (source == null || source == item || source.Get("growth").AsGodotObject() != null) { data.Set("source_valid", false); return "The source mesh is missing or is another growth system."; }
         Transform3D world = _documents.world_transform(document, source);
-        if (Get(settings, "direction_mode", 0).AsInt32() == 1 && data.Get("source_to_rig").AsTransform3D() != world) { data.Set("source_to_rig", world); data.Set("revision", data.Get("revision").AsInt64() + 1); data.Set("render_cache", default(Variant)); }
         ulong start = Time.GetTicksUsec(); Resource editableResource = _modifiers.evaluate(source), meshResource = editableResource;
         var binding = source.Get("binding").As<Resource>(); Mesh? skinMesh = source.Get("skin_mesh").As<Mesh>() ?? binding?.Get("source_mesh").As<Mesh>();
-        if (skinMesh != null) meshResource = _meshes.from_mesh(skinMesh);
+        void SyncAttachment()
+        {
+            var skin = source.Get("skin").As<Skin>();
+            var toRig = binding != null ? binding.Get("mesh_to_rig").AsTransform3D() : world;
+            int boneIndex = -1;
+            var offset = Transform3D.Identity;
+            string boneId = binding?.Get("rigid_bone_id").AsString() ?? "";
+            if (boneId.Length > 0 && document.Call("component", source.Get("skeleton_id")).As<Resource>() is Resource armature)
+            {
+                var bones = armature.Get("bones").AsGodotArray();
+                for (int i = 0; i < bones.Count; i++)
+                    if (bones[i].AsGodotDictionary()["id"].AsString() == boneId)
+                    { boneIndex = i; offset = binding!.Get("attachment_offset").AsTransform3D(); break; }
+            }
+            bool changed = data.Get("source_skin").As<Skin>() != skin ||
+                data.Get("source_to_rig").AsTransform3D() != toRig ||
+                data.Get("rigid_bone").AsInt32() != boneIndex ||
+                data.Get("rigid_offset").AsTransform3D() != offset ||
+                item.Get("skeleton_id").AsString() != source.Get("skeleton_id").AsString();
+            data.Set("source_skin", skin); data.Set("source_to_rig", toRig);
+            data.Set("rigid_bone", boneIndex); data.Set("rigid_offset", offset);
+            item.Set("skeleton_id", source.Get("skeleton_id"));
+            if (changed) { data.Set("render_cache", default(Variant)); data.Set("revision", data.Get("revision").AsInt64() + 1); }
+        }
+        Godot.Collections.Array<Settings>? importedWeights = null;
+        bool preserveSkinSeams = skinMesh != null && (data.Get("topology").AsInt64() == 0 || data.GetMeta("growth_skin_seams", false).AsBool());
+        if (preserveSkinSeams)
+        {
+            var skinned = GrowthSkinMesh(skinMesh!);
+            meshResource = skinned.Mesh;
+            importedWeights = skinned.Weights;
+        }
+        else if (skinMesh != null)
+        {
+            meshResource = _meshes.from_mesh(skinMesh);
+            long savedTopology = data.Get("topology").AsInt64();
+            var points = meshResource.Get("vertices").AsVector3Array();
+            using var currentSignature = new GArray { meshResource.Get("faces"), points.Length };
+            if (savedTopology != 0 && Hash(currentSignature) != savedTopology)
+            {
+                var legacy = _meshes.from_legacy_mesh(skinMesh);
+                var legacyPoints = legacy.Get("vertices").AsVector3Array();
+                using var legacySignature = new GArray { legacy.Get("faces"), legacyPoints.Length };
+                if (Hash(legacySignature) == savedTopology) meshResource = legacy;
+            }
+        }
         var mesh = new ModelMeshOperations.Snapshot(meshResource);
         if (mesh.Faces.Length > 100000 || mesh.Vertices.Length > 100000) return "Growth sources support up to 100,000 vertices/faces. Use a lower-resolution surface.";
         int[] selectedFaces = data.Get("faces").AsInt32Array();
@@ -79,6 +202,17 @@ public partial class SurfaceGrowthGeometry
         if (key == data.Get("generation_key").AsInt64() && existing.Count > 0)
         {
             data.Set("source_valid", true); data.Set("error", "");
+            // Skin weights can change without changing the mesh topology or
+            // the identity of the source mesh resource. Keep existing groom
+            // roots and edits, but refresh their skin attachment when that
+            // happens instead of retaining the original weights indefinitely.
+            if (importedWeights != null && Hash(importedWeights) != Hash(data.Get("source_weights")))
+            {
+                data.Set("source_weights", importedWeights);
+                data.Set("render_cache", default(Variant));
+                data.Set("revision", data.Get("revision").AsInt64() + 1);
+            }
+            SyncAttachment();
             if (!data.Get("source_points").AsVector3Array().SequenceEqual(mesh.Vertices))
             {
                 data.Set("source_points", mesh.Vertices); data.Set("render_cache", default(Variant)); Dict(data, "candidate_grid").Clear(); data.Set("revision", data.Get("revision").AsInt64() + 1);
@@ -93,11 +227,50 @@ public partial class SurfaceGrowthGeometry
         {
             var editable = new ModelMeshOperations.Snapshot(editableResource); var lookup = new Dictionary<string, int>();
             Transform3D transform = binding != null && binding.Get("rigid_bone_id").AsString().Length == 0 ? binding.Get("mesh_to_rig").AsTransform3D() : Transform3D.Identity;
+            var minimum = Vector3.Zero; var maximum = Vector3.Zero; bool firstVertex = true;
+            foreach (var vertex in mesh.Vertices)
+            {
+                if (!vertex.IsFinite()) continue;
+                if (firstVertex) { minimum = maximum = vertex; firstVertex = false; continue; }
+                minimum = new Vector3(Math.Min(minimum.X,vertex.X),Math.Min(minimum.Y,vertex.Y),Math.Min(minimum.Z,vertex.Z));
+                maximum = new Vector3(Math.Max(maximum.X,vertex.X),Math.Max(maximum.Y,vertex.Y),Math.Max(maximum.Z,vertex.Z));
+            }
+            if (firstVertex) { const string message = "The skinned surface has no finite vertices."; data.Set("error", message); return message; }
+            double extent = Math.Max((double)maximum.X - minimum.X, Math.Max((double)maximum.Y - minimum.Y, (double)maximum.Z - minimum.Z));
+            double fallbackTolerance = extent > 0 ? extent * 1e-6 : 1e-12;
+            static double AxisTolerance(double extent, double fallback) => extent > 0 ? extent * 1e-6 : fallback;
+            double toleranceX=AxisTolerance((double)maximum.X-minimum.X,fallbackTolerance);
+            double toleranceY=AxisTolerance((double)maximum.Y-minimum.Y,fallbackTolerance);
+            double toleranceZ=AxisTolerance((double)maximum.Z-minimum.Z,fallbackTolerance);
+            string CoordinateKey(double value)
+            {
+                double rounded = Math.Round(value);
+                // Formatting negative zero separately would make equivalent
+                // transformed vertices fall into different matching keys.
+                return (rounded == 0 ? 0 : rounded).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            string VertexKey(Vector3 point) => string.Join(",", new[] {
+                CoordinateKey(((double)point.X - minimum.X) / toleranceX),
+                CoordinateKey(((double)point.Y - minimum.Y) / toleranceY),
+                CoordinateKey(((double)point.Z - minimum.Z) / toleranceZ) });
+            string FaceKey(Vector3 a, Vector3 b, Vector3 c)
+            {
+                string[] keys = { VertexKey(a), VertexKey(b), VertexKey(c) };
+                Array.Sort(keys, StringComparer.Ordinal);
+                return string.Join(":", keys);
+            }
             for (int f = 0; f < editable.Faces.Length; f++)
             {
-                int[] corners = editable.Triangles(f), face = editable.Faces[f]; for (int i = 0; i < corners.Length; i += 3) lookup[triangle_key(transform * editable.Vertices[face[corners[i]]], transform * editable.Vertices[face[corners[i + 1]]], transform * editable.Vertices[face[corners[i + 2]]])] = f;
+                int[] corners = editable.Triangles(f), face = editable.Faces[f];
+                for (int i = 0; i < corners.Length; i += 3)
+                {
+                    var a = transform * editable.Vertices[face[corners[i]]];
+                    var b = transform * editable.Vertices[face[corners[i + 1]]];
+                    var c = transform * editable.Vertices[face[corners[i + 2]]];
+                    if (a.IsFinite() && b.IsFinite() && c.IsFinite()) lookup[FaceKey(a,b,c)] = f;
+                }
             }
-            for (int f = 0; f < mesh.Faces.Length; f++) { int[] face = mesh.Faces[f]; mapping[f] = lookup.GetValueOrDefault(triangle_key(mesh.Vertices[face[0]], mesh.Vertices[face[1]], mesh.Vertices[face[2]]), -1); }
+            for (int f = 0; f < mesh.Faces.Length; f++) { int[] face = mesh.Faces[f]; mapping[f] = lookup.GetValueOrDefault(FaceKey(mesh.Vertices[face[0]], mesh.Vertices[face[1]], mesh.Vertices[face[2]]), -1); }
         }
         var triangles = new Godot.Collections.Array<Settings>(); var cumulative = new List<double>(); double area = 0; var faceMask = new HashSet<int>(selectedFaces);
         for (int f = 0; f < mesh.Faces.Length; f++)
@@ -106,15 +279,23 @@ public partial class SurfaceGrowthGeometry
             int[] corners = mesh.Triangles(f), face = mesh.Faces[f];
             for (int i = 0; i < corners.Length; i += 3)
             {
-                var ids = new Vector3I(face[corners[i]], face[corners[i + 1]], face[corners[i + 2]]); Vector3 a = mesh.Vertices[ids.X], b = mesh.Vertices[ids.Y], c = mesh.Vertices[ids.Z]; double size = (b - a).Cross(c - a).Length() * .5;
-                if (size < .00000001) continue; area += size; cumulative.Add(area); triangles.Add(new Settings { ["indices"] = ids, ["face"] = faceId, ["normal"] = mesh.Normal(f) });
+                var ids = new Vector3I(face[corners[i]], face[corners[i + 1]], face[corners[i + 2]]); Vector3 a = mesh.Vertices[ids.X], b = mesh.Vertices[ids.Y], c = mesh.Vertices[ids.Z];
+                if (!a.IsFinite() || !b.IsFinite() || !c.IsFinite()) continue;
+                double ux=(double)b.X-a.X,uy=(double)b.Y-a.Y,uz=(double)b.Z-a.Z;
+                double vx=(double)c.X-a.X,vy=(double)c.Y-a.Y,vz=(double)c.Z-a.Z;
+                double nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+                double size=Math.Sqrt(nx*nx+ny*ny+nz*nz)*.5;
+                if (!double.IsFinite(size) || size <= 0) continue; area += size; cumulative.Add(area); triangles.Add(new Settings { ["indices"] = ids, ["face"] = faceId, ["normal"] = mesh.Normal(f) });
             }
         }
         if (triangles.Count == 0) { const string message = "The selected surface contains no usable triangles."; data.Set("error", message); return message; }
-        double requested = Math.Ceiling(area * Math.Max(0, Get(settings, "density", 35).AsDouble())), count = Math.Ceiling(requested * Math.Clamp(Get(settings, "candidate_multiplier", 2).AsDouble(), 1, 4));
+        double density=Get(settings,"density",35).AsDouble(),multiplier=Get(settings,"candidate_multiplier",2).AsDouble();
+        if(!double.IsFinite(area)||!double.IsFinite(density)||density<0||!double.IsFinite(multiplier))
+        { const string message="Growth density and surface area must be finite.";data.Set("error",message);return message; }
+        double requested = Math.Ceiling(area * density), count = Math.Ceiling(requested * Math.Clamp(multiplier, 1, 4));
         if (count > 20000) { string message = $"Requested {count:0} candidate roots; the limit is 20000. Lower density or reserve multiplier."; data.Set("error", message); return message; }
         int candidates = (int)count; using var rng = new RandomNumberGenerator { Seed = unchecked((ulong)Get(settings, "seed", 31).AsInt64()) };
-        var roots = new List<GeneratedRoot>(); float gridSize = data.Get("grid_size").AsSingle(); double spacing = Get(settings, "spacing", 0).AsDouble(); var grid = new Dictionary<Vector3I, List<Vector3>>();
+        var roots = new List<GeneratedRoot>(); float gridSize = data.Get("grid_size").AsSingle(); double spacing = Get(settings, "spacing", 0).AsDouble(); var grid = new Dictionary<(long X,long Y,long Z), List<Vector3>>();
         bool ordered = Get(settings, "arrangement", 0).AsInt32() == 1; Aabb bounds = _meshes.bounds(meshResource); Vector3 rowNormal = triangles[0]["normal"].AsVector3();
         int depth = (int)rowNormal.Abs().MaxAxisIndex(), uAxis = (depth + 1) % 3, vAxis = (depth + 2) % 3, rows = Math.Max(1, Get(settings, "rows", 4).AsInt32()), columns = Math.Max(1, (int)Math.Ceiling((double)candidates / rows));
         if (ordered && (long)candidates * triangles.Count > 2000000) return "Ordered rows exceed the two-million-triangle-query budget. Reduce density or use a smaller face region.";
@@ -136,44 +317,62 @@ public partial class SurfaceGrowthGeometry
                 }
                 if (!found) continue;
                 Vector3 a = mesh.Vertices[ids.X], b = mesh.Vertices[ids.Y] - a, c = mesh.Vertices[ids.Z] - a, offset = point - a;
-                double denominator = (double)b.Dot(b) * c.Dot(c) - (double)b.Dot(c) * b.Dot(c);
-                double y = ((double)c.Dot(c) * offset.Dot(b) - (double)b.Dot(c) * offset.Dot(c)) / denominator, z = ((double)b.Dot(b) * offset.Dot(c) - (double)b.Dot(c) * offset.Dot(b)) / denominator;
+                static double Dot(Vector3 left, Vector3 right) => (double)left.X*right.X+(double)left.Y*right.Y+(double)left.Z*right.Z;
+                double bb=Dot(b,b),cc=Dot(c,c),bc=Dot(b,c),ob=Dot(offset,b),oc=Dot(offset,c);
+                double denominator = bb * cc - bc * bc;
+                if(!double.IsFinite(denominator)||denominator<=bb*cc*1e-12)continue;
+                double y = (cc*ob-bc*oc)/denominator, z = (bb*oc-bc*ob)/denominator;
                 bary = new Vector3((float)(1 - y - z), (float)y, (float)z);
             }
             bool allowed = true;
-            if (spacing > .00001)
+            if (spacing > 0)
             {
-                var cell = (Vector3I)(point / (float)spacing).Floor();
+                if (!RootCell(point, spacing, out var cell))
+                {
+                    const string message = "Root spacing is too small for the surface coordinates.";
+                    data.Set("error", message);
+                    return message;
+                }
                 for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
-                    if (grid.TryGetValue(cell + new Vector3I(x, y, z), out var nearby)) foreach (Vector3 other in nearby) if (other.DistanceSquaredTo(point) < spacing * spacing) allowed = false;
+                    if (grid.TryGetValue((cell.X+x,cell.Y+y,cell.Z+z), out var nearby)) foreach (Vector3 other in nearby) if (RootDistanceSquared(other, point) < spacing * spacing) allowed = false;
                 if (allowed) { if (!grid.TryGetValue(cell, out var nearby)) grid[cell] = nearby = new List<Vector3>(); nearby.Add(point); }
             }
             var random = new Vector4(rng.Randf(), rng.Randf(), rng.Randf(), rng.Randf());
-            if (allowed) roots.Add(new GeneratedRoot(new Settings { ["id"] = i, ["triangle"] = ids, ["face"] = triangle["face"], ["bary"] = bary, ["normal"] = triangle["normal"], ["random"] = random, ["position"] = point, ["density_rank"] = rng.Randf() }, (Vector3I)(point / gridSize).Floor(), i));
+            if (allowed) { RootCell(point, gridSize, out var rootCell); roots.Add(new GeneratedRoot(new Settings { ["id"] = i, ["triangle"] = ids, ["face"] = triangle["face"], ["bary"] = bary, ["normal"] = triangle["normal"], ["random"] = random, ["position"] = point, ["density_rank"] = rng.Randf() }, rootCell, i)); }
         }
         roots.Sort((a, b) => { int result = a.Cell.X.CompareTo(b.Cell.X); if (result == 0) result = a.Cell.Y.CompareTo(b.Cell.Y); if (result == 0) result = a.Cell.Z.CompareTo(b.Cell.Z); return result == 0 ? a.Id.CompareTo(b.Id) : result; });
-        data.Set("surface_triangles", triangles); data.Set("roots", new Godot.Collections.Array<Settings>(roots.Select(root => root.Data))); data.Set("topology", signature); data.Set("source_points", mesh.Vertices); data.Set("generation_key", key); data.Set("source_skin", source.Get("skin")); data.Set("source_to_rig", binding != null ? binding.Get("mesh_to_rig") : world);
-        var sourceWeights = new Godot.Collections.Array<Settings>();
-        if (skinMesh != null)
+        data.Set("surface_triangles", triangles); data.Set("roots", new Godot.Collections.Array<Settings>(roots.Select(root => root.Data))); data.Set("topology", signature); data.Set("source_points", mesh.Vertices); data.Set("generation_key", key);
+        var sourceWeights = importedWeights ?? new Godot.Collections.Array<Settings>();
+        if (skinMesh != null && importedWeights == null)
         {
-            var lookup = new Dictionary<Vector3I, Settings>();
+            // Keep the prior vertex layout for existing grooms so their root
+            // triangle indices and edits remain stable until regeneration.
+            var lookup = new Dictionary<Vector3, Settings>();
             for (int surface = 0; surface < skinMesh.GetSurfaceCount(); surface++)
             {
-                var arrays = skinMesh.SurfaceGetArrays(surface); Vector3[] vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-                float[] weights = arrays[(int)Mesh.ArrayType.Weights].VariantType != Variant.Type.Nil ? arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array() : Array.Empty<float>();
-                int[] bones = arrays[(int)Mesh.ArrayType.Bones].VariantType != Variant.Type.Nil ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array() : Array.Empty<int>(); int width = weights.Length / Math.Max(1, vertices.Length);
-                for (int index = 0; index < vertices.Length; index++) { var influences = new Settings(); for (int k = 0; k < width; k++) if (weights[index * width + k] > 0) influences[bones[index * width + k]] = weights[index * width + k]; lookup[Quantize(vertices[index])] = influences; }
+                using var arrays = skinMesh.SurfaceGetArrays(surface);
+                if (arrays.Count <= (int)Mesh.ArrayType.Index || arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array) continue;
+                var vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                var bones = arrays[(int)Mesh.ArrayType.Bones].VariantType == Variant.Type.PackedInt32Array ? arrays[(int)Mesh.ArrayType.Bones].AsInt32Array() : Array.Empty<int>();
+                var weights = arrays[(int)Mesh.ArrayType.Weights].VariantType == Variant.Type.PackedFloat32Array ? arrays[(int)Mesh.ArrayType.Weights].AsFloat32Array() : Array.Empty<float>();
+                int width = vertices.Length > 0 && weights.Length % vertices.Length == 0 && weights.Length == bones.Length ? weights.Length / vertices.Length : 0;
+                for (int index = 0; index < vertices.Length; index++)
+                {
+                    if (!vertices[index].IsFinite()) continue;
+                    var influences = new Settings();
+                    for (int k = 0; k < width; k++)
+                    {
+                        int slot = index * width + k;
+                        if (bones[slot] >= 0 && float.IsFinite(weights[slot]) && weights[slot] > 0)
+                            influences[bones[slot]] = influences.GetValueOrDefault(bones[slot], 0f).AsSingle() + weights[slot];
+                    }
+                    lookup[vertices[index]] = influences;
+                }
             }
-            foreach (Vector3 point in mesh.Vertices) sourceWeights.Add(lookup.GetValueOrDefault(Quantize(point), new Settings()));
+            foreach (var vertex in mesh.Vertices) sourceWeights.Add(lookup.TryGetValue(vertex, out var influences) ? influences : new Settings());
         }
-        data.Set("source_weights", sourceWeights); item.Set("skeleton_id", source.Get("skeleton_id")); data.Set("source_valid", true); Dict(data, "candidate_grid").Clear(); data.Set("render_cache", default(Variant)); data.Set("error", ""); data.Set("generated_usec", Time.GetTicksUsec() - start); data.Set("rigid_bone", -1);
-        if (binding != null && binding.Get("rigid_bone_id").AsString().Length > 0)
-        {
-            var armature = document.Call("component", source.Get("skeleton_id")).As<Resource>(); if (armature != null)
-            {
-                var bones = armature.Get("bones").AsGodotArray(); for (int i = 0; i < bones.Count; i++) if (bones[i].AsGodotDictionary()["id"].AsString() == binding.Get("rigid_bone_id").AsString()) { data.Set("rigid_bone", i); data.Set("rigid_offset", binding.Get("attachment_offset")); }
-            }
-        }
+        data.Set("source_weights", sourceWeights); data.SetMeta("growth_skin_seams", preserveSkinSeams); data.Set("source_valid", true); Dict(data, "candidate_grid").Clear(); data.Set("render_cache", default(Variant)); data.Set("error", ""); data.Set("generated_usec", Time.GetTicksUsec() - start);
+        SyncAttachment();
         return "";
     }
 }

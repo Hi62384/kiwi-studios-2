@@ -5,8 +5,8 @@ using Settings = Godot.Collections.Dictionary;
 public partial class ActorTransformImage2DRuntime : ActorUIRuntime
 {
     // These remaining transformation workspace state bridges are tracked separately.
-    public Node renderer { get; set; } = GD.Load<GDScript>("res://Workspaces/TransformationWorkspace/transformation_renderer.gd").New().As<Node>();
-    public RefCounted session { get; set; } = GD.Load<GDScript>("res://Workspaces/TransformationWorkspace/transformation_session.gd").New().As<RefCounted>();
+    public Node renderer { get; set; } = new KiwiTransformationRenderer();
+    public RefCounted session { get; set; } = new KiwiTransformationSession();
     public ShaderMaterial premultiplied { get; set; } = new();
     private readonly TransformImageActorOperations _transformOperations = new();
     public override void _Ready() { base._Ready(); _transformOperations.ready(this); }

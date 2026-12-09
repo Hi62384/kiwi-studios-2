@@ -14,7 +14,16 @@ public partial class ModelReferenceRemap : RefCounted
     }
     public void component(Resource item,Settings mapping)
     {
+        foreach (var modifier in item.Get("modifiers").AsGodotArray<Settings>())
+        {
+            if (modifier.TryGetValue("cutter_id", out var cutter)
+                && mapping.TryGetValue(cutter.AsString(), out var mappedCutter))
+                modifier["cutter_id"] = mappedCutter;
+        }
         var parameters=item.Get("parameters").AsGodotDictionary();var originalParameters=parameters.Duplicate(true);originalParameters.Remove("_module_bindings");
+        if (parameters.TryGetValue("retopology_reference", out var reference) &&
+            mapping.TryGetValue(Text(reference), out var mappedReference))
+            parameters["retopology_reference"] = mappedReference;
         if(parameters.TryGetValue("_module_bindings",out var modules)&&modules.VariantType==Variant.Type.Dictionary)
         {
             var remapped=new Settings();foreach(var pair in modules.AsGodotDictionary())

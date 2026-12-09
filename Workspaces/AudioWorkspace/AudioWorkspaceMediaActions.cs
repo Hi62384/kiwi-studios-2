@@ -26,7 +26,7 @@ public partial class AudioWorkspaceOperations
     public Settings prepare_preview_save(Control o){if(!preview_matches_controls(o)){Field<Label>(o,"status").Text="Wait for the current generator preview before saving audio.";return new Settings();}return new Settings{["session"]=Session(o),["payload"]=Dict(o,"_preview_payload").Duplicate(true)};}
     public void complete_preview_save(Control o,Settings request,Settings target)
     {
-        if(Session(o)!=request["session"].AsGodotObject()){notice(o,"The document changed while choosing a file. Repeat this action in the intended document.");return;}if(target.Count==0)return;string destination=Get(target,"path","").AsString();var value=request["payload"].AsGodotDictionary()["stream"].As<AudioStreamWav>();Work(o,"save_preview",0,_=>{var property=audio_property();var success=GD.Load<GDScript>("res://scripts/actors/core/actor_media_export.gd").Call("write",value,destination,property);return new Settings{["success"]=success,["path"]=destination,["duration"]=value.GetLength()};});
+        if(Session(o)!=request["session"].AsGodotObject()){notice(o,"The document changed while choosing a file. Repeat this action in the intended document.");return;}if(target.Count==0)return;string destination=Get(target,"path","").AsString();var value=request["payload"].AsGodotDictionary()["stream"].As<AudioStreamWav>();Work(o,"save_preview",0,_=>{var property=audio_property();var success=ActorMediaExport.write(value,destination,(ActorProperty)property);return new Settings{["success"]=success,["path"]=destination,["duration"]=value.GetLength()};});
     }
     public void remove_preview_file(string file)
     {

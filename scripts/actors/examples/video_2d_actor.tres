@@ -63,6 +63,21 @@ options = {
 "refresh_inspector": true
 }
 
+[sub_resource type="Resource" id="footage_edit"]
+script = ExtResource("2")
+id = &"footage_edit"
+label = "Footage Edit"
+value_type = 4
+options = {
+"default": "",
+"extensions": PackedStringArray("tres", "res"),
+"file_picker": true,
+"native_resource_types": PackedStringArray("CompositingDocument"),
+"group": "Source",
+"no_keyframes": true,
+"refresh_inspector": true
+}
+
 [sub_resource type="Resource" id="linked_audio_actor"]
 script = ExtResource("2")
 id = &"linked_audio_actor"
@@ -90,6 +105,14 @@ options = {
 "group": "Appearance"
 }
 
+[sub_resource type="Resource" id="compositing_plate"]
+script = ExtResource("2")
+id = &"compositing_plate"
+label = "Compositing Reference Plate"
+value_type = 1
+animatable = false
+options = {"default": false, "group": "Source", "no_keyframes": true}
+
 [resource]
 script = ExtResource("1")
 type_id = &"video_2d"
@@ -97,5 +120,5 @@ display_name = "2D Video"
 category = "Video"
 description = "Screen-space video with editable pixel transforms."
 icon = ExtResource("4")
-properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("size"), SubResource("video"), SubResource("linked_audio_actor"), SubResource("canvas_material")])
+properties = Array[ExtResource("2")]([SubResource("position"), SubResource("rotation"), SubResource("scale"), SubResource("size"), SubResource("video"), SubResource("footage_edit"), SubResource("compositing_plate"), SubResource("linked_audio_actor"), SubResource("canvas_material")])
 runtime_scene = ExtResource("3")

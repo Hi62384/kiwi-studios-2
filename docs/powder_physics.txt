@@ -157,16 +157,13 @@ use lower resolution or baking. No GPU granular solver is included. Native colli
 queries and CPU contact work would still require synchronization/readback with a
 GPU path; the tested CPU path was preferred over a disconnected GPU visual effect.
 
-Other limitations: spherical grains have no independent orientation/spin/shape mesh
-collision; rolling is an effective resistance, not true nonspherical tumbling.
-Rigid feedback uses approximate inertia and stabilized aggregate impulses, not a
-monolithic rigid/grain constraint solve. Contacts have finite timestep/iteration
-accuracy. Fluid coupling is particle-resolution dependent and approximate, with
-safety velocity caps; it is not high-fidelity porous-flow/erosion/wetness simulation.
-No chemical mixing, absorption, mud or advanced continuous bulk-surface rendering
-is claimed. Grain-resolution deposition/transport and reusable materials are now
-described in powder_materials_and_destruction.txt. Extremely small grains remain
-limited by native collision skin/precision.
+Rigid feedback uses approximate inertia and stabilized aggregate impulses.
+Contacts have finite timestep and iteration accuracy. Fluid coupling varies
+with particle resolution and uses safety velocity caps. Chemical mixing,
+absorption and mud remain open.
+Grain-resolution deposition, transport and reusable materials are described
+in powder_materials_and_destruction.txt. Extremely small grains remain
+limited by native collision skin and precision.
 
 Verification (Godot 4.6.1, Windows, Ryzen 7 6800H / RTX 3060 Laptop)
 -----------------------------------------------------------------
@@ -192,6 +189,11 @@ Historical source/solver measurements before the material/transport extension
 - Sand/water test: coupled grains descend more slowly and alter liquid trajectories;
   shared replay exactly reproduces the recorded grain and liquid arrays.
 
+The C# pair-solver regression covers deterministic spatial buckets and per-batch
+typed contact settings. The local 512-grain comparison recorded 194 ms before
+and 79 ms after at the same 10,136 neighbor checks. Runs had different concurrent
+workloads, so the timings are comparative observations with no speed guarantee.
+
 Machine-readable results and screenshots are in .godot/verification/. See the
 powder_acceptance, powder_regressions and final edge-case reports for the actual
 tested revision/results. Existing Fluid/rigid/soft/cloth/rope, timeline, inspector,
@@ -204,3 +206,82 @@ The broad actor_types_test passes its assertions but still emits the previously
 observed SkyShaderRD/texture/resource shutdown warnings; targeted powder runs do
 not emit those warnings. The Windows test environment also prints an unrelated
 root-certificate-store warning during engine startup.
+
+Fractional timeline sampling matches grains by stable ID across reordered or
+compacted frames. Removed grains keep their last known position until the
+next committed sample. A new grain enters at its recorded birth position
+and moves toward its next sampled position. Bakes made before deposition
+support default to active grains when they lack phase and settling arrays.
+The solver, timeline, transport and workspace suites passed in both
+renderers. See `.godot/verification/queued_powder_id_*` and
+`.godot/verification/queued_object_handoff_*_powder_solver_test.log`.
+
+The optional Simulate Grain Rotation setting tracks angular velocity and
+orientation through spherical grain contacts. Angular slip transfers motion
+between grains. Rolling resistance and angular damping reduce spin, and
+deposited grains retain their final visual orientation. Packed rotations
+interpolate by stable grain ID and survive a bake and reload. The angular motion,
+bake, transport and playback checks passed in both renderers in the
+`queued_angular_grains_*` and `queued_crop_spin_*` reports.
+
+**Grain elongation** is an optional physical property. A value of 1 uses
+spheres. Larger values use capsules with the authored radius at the ends.
+Capsule pairs contact along their oriented spines. Boundaries use bounded
+sphere sweeps along those spines, so very fine obstacles have sampling
+limits. Finite sources align spacing and new grain orientation to the
+source axis. The native checks covered side clearance, end contacts,
+upright and sideways settling heights, mass, actual preview geometry,
+source spacing and orientation at birth in both renderers. See
+`queued_nested_and_source_*_powder_solver_test.log`. Arbitrary mesh
+contacts and a GPU granular solver remain open.
+
+**Bulk rendering** reconstructs a density surface from the simulated grain
+positions and radii. It offers surface-only and combined surface/grain views.
+The smoothing radius and density threshold change the mesh without changing
+the physical state. The same material applies to the surface. The mesher uses
+a 4,096-grain cap and a bounded density grid, with individual grains available
+when the result exceeds those limits. It approximates elongated grains by
+radial density kernels.
+
+The native powder material fixture verified the generated mesh and Undo/Redo
+while preserving the simulation fingerprint. The fluid solver, grain source,
+and grain timeline fixtures also exercised the shared mesher build in both
+renderers. See `queued_powder_bulk_*`.
+
+Use **Save Bulk Mesh** to capture the current surface as a mesh resource with
+its material. The snapshot can be loaded and edited independently of the
+source grains. Native mesh snapshot tests in both renderers verified the
+saved geometry and material in `queued_bulk_snapshots_*`.
+Deposited-grain transform follow-up (source only)
+------------------------------------------------
+Deposits now use inverse-transpose normal transforms for scaled deformable
+proxies, reject invalid owner poses, and safely parse proxy particle indices.
+These changes have not been built or runtime-verified.
+Granular collision feedback also validates deformable proxy indices before
+reading velocity or position arrays. This is source-only and unverified.
+Moving granular emitters can now transfer rotational as well as translational
+motion at each sampled emission position. Invalid birth poses are skipped.
+This behavior has not been runtime-verified.
+Emitter orientation now determines launch velocity without multiplying speed
+by actor scale. Source geometry and grain radius still use the authored scale.
+Existing scaled emitters may need their speed adjusted; source-only.
+
+
+Powder-fluid neighbor grids now skip invalid particle samples and reject mismatched particle arrays or invalid spacing before computing cell positions. Invalid query positions return no neighbors. This source change awaits runtime verification.
+
+Powder-fluid drag and buoyancy now use each grain's stored mass and displaced volume, matching contact and momentum transfer instead of assuming the current global density. Mismatched grain arrays are skipped. This source change awaits runtime verification.
+
+Powder-fluid force and contact passes now skip invalid grain samples and mismatched grain arrays before indexing or applying corrections. This source change awaits runtime verification.
+
+Source update: powder reaction impulses no longer move pinned deformable points; pins are resolved at the current timeline time. Runtime verification remains outstanding.
+Source update: powder reaction resolves pinned deformable points once per actor per simulation step instead of once for every contacted proxy. Runtime verification is outstanding.
+Source update: powder collision proxy exclusion lists are cached per powder actor for one solver step, avoiding repeated scans of all proxies for every grain. Runtime verification remains outstanding.
+Source update: character-bone proxy contacts estimate hit-point motion from cached current and previous bone transforms, including rotation. Reactions are not queued for character proxies without a simulation state. Runtime verification is outstanding.
+Source update: powder–liquid drag and buoyancy estimate local fluid occupancy using each neighboring particle's stored mass and fluid density rather than assuming all particles have one spacing-derived volume. Runtime verification is outstanding.
+Source update: character contacts use previous shared-proxy motion when available so simulated bone movement contributes to grain contact velocity. Cache resets on rewind; runtime verification remains outstanding.
+Source update: granular neighbor search rejects invalid cell sizes and non-finite or out-of-range particle coordinates instead of converting them into invalid integer grid cells. The existing maximum radius already includes elongated grain aspect. Runtime verification remains outstanding.
+Source update: granular solver stepping checks particle-array lengths and finite step timing before indexing, and ignores invalid boundary or reaction inputs rather than forwarding non-finite impulses. Runtime verification remains outstanding.
+Source update: granular neighbor search stops with a diagnostic after 20 million candidate checks per solve, limiting worst-case work even when candidates do not become contacts. This introduces a bounded work limit; runtime behavior remains unverified.
+Source update: granular stepping validates finite particle positions, velocities and radii, positive finite density, and representable particle mass before deriving step sizes or forces. Runtime verification remains outstanding.
+Source update: each granular batch reads its radii once for validation and solver setup instead of making repeated packed-array conversions. Runtime memory impact remains unverified.
+Source update: granular step sizing rejects unrepresentable particle speeds and bounds adaptive substep calculation before integer conversion, avoiding overflow at extreme inputs. Runtime verification remains outstanding.

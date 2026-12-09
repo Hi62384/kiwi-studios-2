@@ -5,7 +5,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class ImageValueOperations:RefCounted
 {
     private static Variant Get(Settings d,string key,Variant fallback=default)=>d.TryGetValue(key,out var value)?value:fallback;
-    private static readonly (string Key,double Default)[] Basics={("brightness",0),("contrast",1),("saturation",1),("exposure",0),("gamma",1),("hue",0),("temperature",0),("tint",0)};
+    internal static readonly (string Key,double Default)[] Basics={("brightness",0),("contrast",1),("saturation",1),("exposure",0),("gamma",1),("hue",0),("temperature",0),("tint",0)};
     private sealed class Operand
     {
         public string Kind="pixel";public float Scalar;public Vector4 Values=Vector4.Zero;public readonly int[] Channels={-1,-1,-1,-1};

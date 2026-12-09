@@ -24,6 +24,14 @@ uniform sampler2D scene_ground_height:filter_linear,repeat_disable;
 uniform vec3 sun_direction=vec3(0.0,1.0,0.0);
 uniform vec4 sun_color:source_color=vec4(0.0);
 uniform vec3 viewer_position=vec3(0.0);
+uniform bool haze_enabled=false;
+uniform float haze_visibility_distance=1000.0;
+uniform vec4 haze_color:source_color=vec4(0.72,0.79,0.86,1.0);
+uniform float haze_height=0.0;
+uniform float haze_height_falloff=0.01;
+uniform float haze_horizon_blend=0.35;
+uniform float haze_scattering=1.0;
+uniform float haze_sky_influence=0.0;
 uniform vec4 base_color:source_color=vec4(1.0);
 uniform vec4 secondary:source_color=vec4(1.0);
 uniform vec4 third_color:source_color=vec4(1.0);
@@ -37,8 +45,19 @@ uniform vec3 gradient_direction=vec3(0.0,1.0,0.0);
 uniform vec3 gradient_range=vec3(0.0,1.0,1.0);
 uniform bool world_mapping=false;
 uniform mat4 world_to_local;
+uniform bool has_exclusion = false;
+uniform mat4 exclusion_to_local;
+uniform int exclusion_shape = 0;
+uniform vec3 exclusion_size = vec3(1.0);
+uniform vec3 exclusion_bounds_min = vec3(0.0);
+uniform vec3 exclusion_bounds_size = vec3(1.0);
+uniform float exclusion_softness = 0.05;
+uniform float exclusion_strength = 1.0;
+uniform sampler3D exclusion_mesh : filter_linear, repeat_disable;
 uniform vec3 volume_dimensions=vec3(4.0,2.0,4.0);
 uniform bool has_simulation=false;
+// Editor-only source preview while a density field is being painted.
+uniform bool editor_paint_preview=false;
 uniform bool has_source_field=false;
 uniform sampler3D simulation_density:filter_linear,repeat_disable;
 uniform mat4 simulation_to_unit;
@@ -97,10 +116,20 @@ uniform float edge_fade=0.1;
 uniform bool global_volume=false;
 uniform bool has_boundary=false;
 uniform sampler3D boundary_map:filter_linear,repeat_disable;
+uniform bool boundary_actor=false;
+uniform mat4 boundary_world_to_unit;
 
+vec4 sample_mapped_2d(sampler2D tex,vec2 p){
+	if(!texture_tiling){vec2 half_texel=0.5/vec2(textureSize(tex,0));p=clamp(p,half_texel,vec2(1.0)-half_texel);}
+	return textureLod(tex,p,0.0);
+}
+vec3 volume_coordinates(sampler3D tex,vec3 p){
+	if(!texture_tiling){vec3 half_texel=0.5/vec3(textureSize(tex,0));return clamp(p,half_texel,vec3(1.0)-half_texel);}
+	return p;
+}
 vec4 mapped_2d(sampler2D tex,vec3 p){
-	if(texture_mapping==0){return textureLod(tex,p.xy,0.0);}
-	return (textureLod(tex,p.xy,0.0)+textureLod(tex,p.yz,0.0)+textureLod(tex,p.zx,0.0))/3.0;
+	if(texture_mapping==0){return sample_mapped_2d(tex,p.xy);}
+	return (sample_mapped_2d(tex,p.xy)+sample_mapped_2d(tex,p.yz)+sample_mapped_2d(tex,p.zx))/3.0;
 }
 float ramp(float v,vec3 range){return pow(clamp((v-range.x)/max(0.0001,range.y-range.x),0.0,1.0),max(0.01,range.z));}
 float shape_distance(vec3 p,vec4 shape){
@@ -120,19 +149,111 @@ float combine_field(float a,float b,int mode,float strength){
 	if(mode==4){return max(0.0,a-b*strength);}
 	return mix(a,b,clamp(strength,0.0,1.0));
 }
-float cloud_concentration(vec3 world){
-	vec3 p=(world_to_local*vec4(world,1.0)).xyz/max(volume_dimensions,vec3(0.0001))+vec3(0.5);
-	if(has_simulation){p=(simulation_to_unit*vec4(world,1.0)).xyz;}
-	if(any(lessThan(p,vec3(0.0)))||any(greaterThan(p,vec3(1.0)))){return 0.0;}
-	if(has_simulation){return textureLod(simulation_density,p,0.0).r;}
-	if(has_source_field&&field_mode[0].x>0.5&&field_mode[0].w<0.5){
-		vec3 q=(field_direction[0].w>0.5?world:p)*field_scale[0].xyz+field_offset[0].xyz;
-		float f=field_value[0];
-		if(field_mode[0].y>3.5){f=pow(max(0.0,textureLod(field_0,q,0.0).r-field_threshold[0]),field_offset[0].w);}
-		if(field_scale[0].w>0.5){f=1.0-f;}
-		return max(0.0,combine_field(1.0,f,int(field_mode[0].z),field_params[0].x));
+float exclusion_transmission(vec3 world){
+	if(!has_exclusion){return 1.0;}
+	vec3 local=(exclusion_to_local*vec4(world,1.0)).xyz;
+	float inside=0.0;
+	if(exclusion_shape==6){
+		vec3 q=(local/exclusion_size-exclusion_bounds_min)/exclusion_bounds_size;
+		if(all(greaterThanEqual(q,vec3(0.0)))&&all(lessThanEqual(q,vec3(1.0)))){
+			vec3 edge_distance=min(q,vec3(1.0)-q)*exclusion_bounds_size*exclusion_size;
+			float border=smoothstep(0.0,exclusion_softness,min(edge_distance.x,min(edge_distance.y,edge_distance.z)));
+			inside=border*textureLod(exclusion_mesh,q,0.0).r;
+		}
+	}else{
+		inside=smoothstep(0.0,exclusion_softness,-shape_distance(local,vec4(exclusion_size,float(exclusion_shape))));
 	}
-	return 1.0;
+	return 1.0-inside*exclusion_strength;
+}
+float sample_field(int i,vec3 p,vec3 unit,vec3 world){
+	int mode=int(field_mode[i].y);
+	float f=field_value[i];
+	if(mode==1){f=p.y;}
+	if(mode==2){f=1.0-length(p-vec3(0.5))*2.0;}
+	if(mode==3){f=dot(p,normalize(field_direction[i].xyz+vec3(0.000001)));}
+	if(mode==4||mode==5||mode==7||mode==8){
+		if(i==0){f=textureLod(field_0,p,0.0).r;}
+		else if(i==1){f=textureLod(field_1,p,0.0).r;}
+		else if(i==2){f=textureLod(field_2,p,0.0).r;}
+		else if(i==3){f=textureLod(field_3,p,0.0).r;}
+		else{f=textureLod(field_4,p,0.0).r;}
+		if(i==0&&mode==8&&cloud_lod){float blend=smoothstep(cloud_detail_distance,cloud_detail_distance*1.5,length(world-viewer_position));f=mix(f,textureLod(cloud_low,p,0.0).r,blend);}
+		if(mode==8&&field_cloud_ground[i].x>3.5){
+			float ground=field_cloud_ground[i].y;
+			if(i==0&&scene_ground){ground=textureLod(scene_ground_height,unit.xz,0.0).r;}
+			float height_falloff=exp(-max(0.0,world.y-ground)/max(0.01,field_cloud_ground[i].z));
+			f=field_cloud_ground[i].x>4.5?height_falloff:f*height_falloff;
+		}
+		f=pow(max(0.0,f-field_threshold[i]),field_offset[i].w);
+		if(mode==7&&(any(lessThan(p,vec3(0.0)))||any(greaterThan(p,vec3(1.0))))){f=0.0;}
+	}else if(mode==6){
+		vec4 q=field_rotation[i];vec3 point=p-vec3(0.5);point+=2.0*cross(-q.xyz,cross(-q.xyz,point)+q.w*point);
+		f=smoothstep(0.0,max(0.0001,field_edge[i]),-shape_distance(point,field_shape[i]));
+	}else if(mode>0){f=ramp(f,vec3(field_params[i].yz,field_params[i].w));}
+	if(field_scale[i].w>0.5){f=1.0-f;}
+	return f;
+}
+float sample_field_mask(int i,vec3 unit){
+	if(field_has_mask[i]<0.5){return 1.0;}
+	if(i==0){return textureLod(mask_0,unit,0.0).r;}
+	if(i==1){return textureLod(mask_1,unit,0.0).r;}
+	if(i==2){return textureLod(mask_2,unit,0.0).r;}
+	if(i==3){return textureLod(mask_3,unit,0.0).r;}
+	return textureLod(mask_4,unit,0.0).r;
+}
+float actor_boundary_transmission(vec3 world){
+	if(!boundary_actor){return 1.0;}
+	if(!has_boundary){return 0.0;}
+	vec3 point=(boundary_world_to_unit*vec4(world,1.0)).xyz;
+	if(any(lessThan(point,vec3(0.0)))||any(greaterThan(point,vec3(1.0)))){return 0.0;}
+	return textureLod(boundary_map,point,0.0).r;
+}
+float cloud_concentration(vec3 world,vec3 object_position){
+	vec3 local=(world_to_local*vec4(world,1.0)).xyz;
+	vec3 unit=local/max(volume_dimensions,vec3(0.0001))+vec3(0.5);
+	if(any(lessThan(unit,vec3(0.0)))||any(greaterThan(unit,vec3(1.0)))){return 0.0;}
+	float concentration=base_density;
+	if(has_simulation&&!editor_paint_preview){
+		vec3 sim=(simulation_to_unit*vec4(world,1.0)).xyz;
+		if(any(lessThan(sim,vec3(0.0)))||any(greaterThan(sim,vec3(1.0)))){return 0.0;}
+		concentration*=textureLod(simulation_density,sim,0.0).r;
+	}
+	vec3 moving_unit=unit;vec3 moving_world=world;
+	if(procedural_motion){
+		moving_unit=motion_rotation*(unit-vec3(0.5))+vec3(0.5)-motion_unit_offset;
+		moving_world=motion_rotation*(world-object_position)+object_position-motion_world_offset;
+		vec3 q=local/max(0.001,motion_scale);
+		vec3 displacement=(sin(q.zxy+vec3(motion_phase))-sin(q.zxy+vec3(motion_seed)))*motion_turbulence;
+		moving_unit+=displacement/volume_dimensions;moving_world+=displacement;
+	}
+	for(int i=0;i<5;i++){
+		if(field_mode[i].x<0.5||field_mode[i].w>=0.5){continue;}
+		if(has_simulation&&!editor_paint_preview&&has_source_field&&i==0){continue;}
+		vec3 p=(field_direction[i].w>0.5?moving_world:moving_unit)*field_scale[i].xyz+field_offset[i].xyz;
+		float f=sample_field(i,p,unit,world);
+		float influence=field_params[i].x*sample_field_mask(i,unit);
+		concentration=combine_field(concentration,f,int(field_mode[i].z),influence);
+	}
+	vec3 position=world_mapping?world:unit;
+	vec3 uv=texture_rotation*(position*texture_scale)+texture_offset;
+	if(!texture_tiling){uv=clamp(uv,vec3(0.001),vec3(0.999));}
+	if(has_density){concentration*=mix(1.0,pow(max(0.0,mapped_2d(density_map,uv).r),texture_contrast),texture_strength);}
+	if(has_detail){concentration*=mix(1.0,pow(max(0.0,mapped_2d(detail_map,uv).r),texture_contrast),texture_strength);}
+	if(has_mask){concentration*=mapped_2d(mask_map,uv).r;}
+	if(has_density_volume){concentration*=textureLod(density_volume,volume_coordinates(density_volume,uv),0.0).r;}
+	float boundary=1.0;
+	if(!global_volume){
+		int primitive=0;
+		if(shape_kind==0){primitive=2;}
+		else if(shape_kind==1){primitive=4;}
+		else if(shape_kind==2){primitive=3;}
+		else if(shape_kind==5){primitive=1;}
+		else if(shape_kind==6){primitive=5;}
+		float inside=-shape_distance(local,vec4(volume_dimensions,float(primitive)));
+		boundary=smoothstep(0.0,max(0.0001,edge_fade),inside);
+		if(shape_kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
+	}
+	return clamp(pow(max(0.0,concentration+density_offset-threshold),contrast)*density_multiplier*opacity*(1.0+absorption),0.0,maximum_density)*boundary*actor_boundary_transmission(world);
 }
 void fog(){
 	vec3 local=(world_to_local*vec4(WORLD_POSITION,1.0)).xyz;
@@ -141,7 +262,7 @@ void fog(){
 	vec3 uv=texture_rotation*(pos*texture_scale)+texture_offset;
 	if(!texture_tiling){uv=clamp(uv,vec3(0.001),vec3(0.999));}
 	float density=base_density;
-	if(has_simulation){vec3 sample_point=(simulation_to_unit*vec4(WORLD_POSITION,1.0)).xyz;density*=textureLod(simulation_density,clamp(sample_point,vec3(0.0),vec3(1.0)),0.0).r;}
+	if(has_simulation&&!editor_paint_preview){vec3 sample_point=(simulation_to_unit*vec4(WORLD_POSITION,1.0)).xyz;density*=textureLod(simulation_density,clamp(sample_point,vec3(0.0),vec3(1.0)),0.0).r;}
 	vec3 moving_unit=unit;vec3 moving_world=WORLD_POSITION;
 	if(procedural_motion){
 		moving_unit=motion_rotation*(unit-vec3(0.5))+vec3(0.5)-motion_unit_offset;
@@ -163,43 +284,10 @@ void fog(){
 	vec3 emitted=emission_color.rgb*emission_energy;
 	for(int i=0;i<5;i++){
 		if(field_mode[i].x<0.5){continue;}
-		if(has_simulation&&has_source_field&&i==0&&field_mode[i].w<0.5){continue;}
+		if(has_simulation&&!editor_paint_preview&&has_source_field&&i==0&&field_mode[i].w<0.5){continue;}
 		vec3 p=(field_direction[i].w>0.5?moving_world:moving_unit)*field_scale[i].xyz+field_offset[i].xyz;
-		int mode=int(field_mode[i].y);
-		float f=field_value[i];
-		if(mode==1){f=p.y;}
-		if(mode==2){f=1.0-length(p-vec3(0.5))*2.0;}
-		if(mode==3){f=dot(p,normalize(field_direction[i].xyz+vec3(0.000001)));}
-		if(mode==4||mode==5||mode==7||mode==8){
-			if(i==0){f=textureLod(field_0,p,0.0).r;}
-			else if(i==1){f=textureLod(field_1,p,0.0).r;}
-			else if(i==2){f=textureLod(field_2,p,0.0).r;}
-			else if(i==3){f=textureLod(field_3,p,0.0).r;}
-			else{f=textureLod(field_4,p,0.0).r;}
-			if(i==0&&mode==8&&cloud_lod){float blend=smoothstep(cloud_detail_distance,cloud_detail_distance*1.5,length(WORLD_POSITION-viewer_position));f=mix(f,textureLod(cloud_low,p,0.0).r,blend);}
-			if(mode==8&&field_cloud_ground[i].x>3.5){
-				float ground=field_cloud_ground[i].y;
-				if(i==0&&scene_ground){ground=textureLod(scene_ground_height,unit.xz,0.0).r;}
-				float height_falloff=exp(-max(0.0,WORLD_POSITION.y-ground)/max(0.01,field_cloud_ground[i].z));
-				f=field_cloud_ground[i].x>4.5?height_falloff:f*height_falloff;
-			}
-			f=pow(max(0.0,f-field_threshold[i]),field_offset[i].w);
-			if(mode==7&&(any(lessThan(p,vec3(0.0)))||any(greaterThan(p,vec3(1.0))))){f=0.0;}
-		}else if(mode==6){
-			vec4 q=field_rotation[i];vec3 point=p-vec3(0.5);point+=2.0*cross(-q.xyz,cross(-q.xyz,point)+q.w*point);
-			f=smoothstep(0.0,max(0.0001,field_edge[i]),-shape_distance(point,field_shape[i]));
-		}else if(mode>0){f=ramp(f,vec3(field_params[i].yz,field_params[i].w));}
-		if(field_scale[i].w>0.5){f=1.0-f;}
-		float influence=field_params[i].x;
-		if(field_has_mask[i]>0.5){
-			float mask=1.0;
-			if(i==0){mask=textureLod(mask_0,unit,0.0).r;}
-			else if(i==1){mask=textureLod(mask_1,unit,0.0).r;}
-			else if(i==2){mask=textureLod(mask_2,unit,0.0).r;}
-			else if(i==3){mask=textureLod(mask_3,unit,0.0).r;}
-			else{mask=textureLod(mask_4,unit,0.0).r;}
-			influence*=mask;
-		}
+		float f=sample_field(i,p,unit,WORLD_POSITION);
+		float influence=field_params[i].x*sample_field_mask(i,unit);
 		if(field_mode[i].w<0.5){density=combine_field(density,f,int(field_mode[i].z),influence);}
 		else if(field_mode[i].w<1.5){tint=mix(tint,field_color[i].rgb,clamp(f*influence,0.0,1.0));}
 		else{emitted+=field_color[i].rgb*f*influence;}
@@ -208,8 +296,8 @@ void fog(){
 	if(has_density){density*=mix(1.0,pow(max(0.0,mapped_2d(density_map,uv).r),texture_contrast),texture_strength);}
 	if(has_detail){density*=mix(1.0,pow(max(0.0,mapped_2d(detail_map,uv).r),texture_contrast),texture_strength);}
 	if(has_mask){density*=mapped_2d(mask_map,uv).r;}
-	if(has_density_volume){density*=textureLod(density_volume,uv,0.0).r;}
-	if(has_color_volume){tint*=textureLod(color_volume,uv,0.0).rgb;}
+	if(has_density_volume){density*=textureLod(density_volume,volume_coordinates(density_volume,uv),0.0).r;}
+	if(has_color_volume){tint*=textureLod(color_volume,volume_coordinates(color_volume,uv),0.0).rgb;}
 	float boundary=1.0;
 	if(!global_volume){
 		float distance_inside=-SDF;
@@ -217,14 +305,15 @@ void fog(){
 		if(shape_kind==5){distance_inside=min(SIZE.x,min(SIZE.y,SIZE.z))*0.5-length(local);}
 		if(shape_kind==6){vec3 q=local;float r=min(SIZE.x,SIZE.z)*0.5;q.y-=clamp(q.y,-max(0.0,SIZE.y*0.5-r),max(0.0,SIZE.y*0.5-r));distance_inside=r-length(q);}
 		boundary=smoothstep(0.0,max(0.0001,edge_fade),distance_inside);
-		if(shape_kind==7){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
+		if(shape_kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
 	}
 	density=pow(max(0.0,density+density_offset-threshold),contrast)*density_multiplier;
 	if(cloud_lighting||render_style>0){
 		float optical_depth=0.0;
 		float distance_step=min(volume_dimensions.x,min(volume_dimensions.y,volume_dimensions.z))/6.0;
 		for(int sample_index=1;sample_index<=6;sample_index++){
-			optical_depth+=cloud_concentration(WORLD_POSITION+sun_direction*distance_step*float(sample_index))*distance_step*max(0.0,base_density)*density_multiplier*opacity;
+			vec3 sample_world=WORLD_POSITION+sun_direction*distance_step*float(sample_index);
+			optical_depth+=cloud_concentration(sample_world,OBJECT_POSITION)*exclusion_transmission(sample_world)*distance_step;
 		}
 		float transmission=exp(-optical_depth*cloud_shadow_strength);
 		float shade=transmission;
@@ -238,7 +327,18 @@ void fog(){
 		float edge=exp(-density*2.0)*(1.0-exp(-density*8.0));
 		emitted+=sun_color.rgb*silver_lining*backlight*edge*transmission;
 	}
-	DENSITY=clamp(density*opacity*(1.0+absorption),0.0,maximum_density)*boundary;
-	ALBEDO=clamp(tint*scattering/(1.0+absorption),vec3(0.0),vec3(1.0));
+	boundary*=exclusion_transmission(WORLD_POSITION)*actor_boundary_transmission(WORLD_POSITION);
+	float haze_density=0.0;
+	if(haze_enabled){
+		float distance_to_camera=length(WORLD_POSITION-viewer_position);
+		float height_density=exp(-max(0.0,WORLD_POSITION.y-haze_height)*haze_height_falloff);
+		float horizontal_view=1.0-abs(normalize(WORLD_POSITION-viewer_position+vec3(0.000001)).y);
+		float horizon=smoothstep(0.45,1.0,horizontal_view)*haze_horizon_blend;
+		haze_density=(2.9957323/max(1.0,haze_visibility_distance))*height_density*(1.0+horizon)*(1.0-haze_sky_influence);
+	}
+	float total_density=max(0.0,density)+haze_density;
+	vec3 total_scattering=total_density>0.000001?(tint*scattering*max(0.0,density)+haze_color.rgb*haze_scattering*haze_density)/total_density:vec3(0.0);
+	DENSITY=clamp(total_density*opacity*(1.0+absorption),0.0,maximum_density)*boundary;
+	ALBEDO=clamp(total_scattering/(1.0+absorption),vec3(0.0),vec3(1.0));
 	EMISSION=emitted*opacity*boundary;
 }

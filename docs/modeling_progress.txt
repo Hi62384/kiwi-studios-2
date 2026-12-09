@@ -1,0 +1,364 @@
+Source update: retopology boundary-edge snapping now finds the closest screen-space location and accounts for perspective depth, improving point placement on long or oblique edges. Runtime verification is outstanding.
+Source update: mesh smoothing in vertex, edge, and face modes now changes only the selected vertices and retains the selection; object mode continues to smooth the mesh. Retopology edge snapping uses perspective-correct interpolation. These changes await runtime verification.
+Source update: selected-element smoothing can now relax ordinary open-boundary vertices along their boundary neighbors; branch and endpoint boundaries remain fixed, and existing whole-mesh and sculpt behavior is preserved. Runtime verification remains outstanding.
+Source update: weld searches adjacent spatial cells and uses actual vertex distance, so points near cell boundaries can merge without merging distant points in one cell. Component-mode weld is limited to selected vertices. Weighted object-mode weld uses the same distance search. Runtime verification remains outstanding.
+Source update: native soft-bound meshes can use Flip Normals in object mode through the existing skin-weight transfer and undo workflow. Imported skins, blend shapes, live modifiers and locked bone influences remain subject to the existing weighted-edit restrictions. Runtime verification remains outstanding.
+Source update: transform edge snapping now chooses the closest visible screen-space point with perspective correction, and vertex snapping skips points behind the camera. Runtime verification remains outstanding.
+Source update: constrained transforms retain their axis or plane when snapping to targets, and typed values take precedence over target snapping. Sculpt smoothing now applies strength once, pinch supports inverse strokes, and invalid brush or transform values are ignored. Runtime verification remains outstanding.
+Source update: sculpt strokes interpolate bounded pointer samples based on the projected brush radius, reducing gaps during fast pointer movement. Each input event is capped at 16 samples. Runtime performance and behavior remain unverified.
+Source update: Escape or right-click cancels an in-progress sculpt gesture and restores its pre-stroke document state. Runtime verification remains outstanding.
+Source update: automatic rig-name matching recognizes pipe-separated DCC paths and common abbreviated upper/lower limb names while retaining side and uniqueness safeguards. Runtime verification remains outstanding.
+Source update: sculpt interpolation scales its maximum samples per input event to the mesh vertex count, bounding repeated full-mesh scans on dense models. Runtime performance and stroke quality remain unverified.
+Source update: grid snapping for axis and plane constraints uses the active gizmo basis, preserving local-axis constraints; snapped interactive scale no longer rounds down to zero. Runtime verification remains outstanding.
+Source update: component-mode Move, Rotate and Scale offer local X/Y/Z mirror pairing for matching vertices, with center-plane vertices held to the plane. The toggle is saved with viewport state and matching is spatially indexed at gesture start. This does not yet mirror topology operations or guarantee pairing on asymmetric meshes; runtime verification remains outstanding.
+Source update: mirrored transforms support an editable local plane offset and apply a consistent mirrored result when both paired sides are selected. Plane offset persists with viewport state. Runtime verification remains outstanding.
+Source update: component-mode transform symmetry shows a colored outline of the local mirror plane around the mesh and updates it when the plane settings change. Runtime verification remains outstanding.
+Source update: mirrored transforms now also reflect proportional falloff across matched vertices, choosing the more strongly influenced side when falloff regions overlap. Pairing is created at gesture start after the existing proportional-work limit check. Runtime verification remains outstanding.
+Source update: mirrored transform pairing reports unmatched selected vertices and guards non-finite or extreme geometry in its spatial index. Runtime verification remains outstanding.
+Source update: the transform mirror setting expands matching vertex, edge, and face selections for supported mesh commands, including extrusion, inset, subdivision, weld, smooth, normal flip, edge collapse, and triangle-to-quad conversion. Ambiguous duplicate faces are not guessed. Weighted Flip Normals is now allowed through the workspace command gate. Live preview, undo, topology behavior and runtime verification remain outstanding.
+Source update: symmetry selection expansion also applies to viewport push/pull, keyboard deletion, and supported duplicate, separation, bevel, and delete commands. Unsupported exact-count operations retain their existing selection behavior. Runtime verification remains outstanding.
+Source update: mirrored topology commands now stop with a notice if selected geometry lacks an unambiguous counterpart; coincident ambiguous vertex matches are not guessed. Direct transforms still warn and move unmatched selected vertices independently. Runtime verification remains outstanding.
+Source update: mirrored vertex matching stores spatial-cell chains in flat arrays and uses a compact visited array, reducing per-vertex allocations on dense meshes. Runtime memory and performance remain unverified.
+Source update: viewport push/pull snapshots the original selection before expanding mirrored faces, so cancelling or undoing the gesture can restore the pre-gesture selection. Runtime verification remains outstanding.
+Source update: mirrored live-preview operation dialogs retain the original selection for cancellation and capture it in the undo gesture on apply; an operation error cancels that gesture. Runtime verification remains outstanding.
+Source update: immediate mirrored mesh edits now capture the original selection before expansion for undo, and cancel any open gesture if the edit cannot be performed. Runtime verification remains outstanding.
+Source update: keyboard and menu deletion, duplication, and separation capture the original selection for undo when symmetry expands it, and cancel an uncommitted gesture on failure. Runtime verification remains outstanding.
+Source update: viewport push/pull retains the originally selected face as the drag-direction reference after mirror selection expands, instead of using the first face in sorted expanded selection. Runtime verification remains outstanding.
+Source update: weighted Flip Normals can retain locked bone influences, but now requires exact source-corner matches and cancels rather than interpolating any unmatched weights. Runtime verification remains outstanding.
+Source update: viewport mirror-plane bounds are cached with the mesh point data instead of being recomputed on every redraw. Runtime performance remains unverified.
+Source update: sculpt symmetry now supports an editable local plane offset, with the mirrored brush preview and deformation using the same plane. The setting persists in viewport state. Runtime verification remains outstanding.
+Source update: live retopology fitting now calculates projection normals using corner-angle-weighted face normals, reducing bias from uneven triangulation. Degenerate or non-finite corners are skipped. Runtime fitting and deformation quality remain unverified.
+Source update: live retopology fitting has a saved Fit strength control that blends authored vertex positions with the fitted surface; zero bypasses projection and one preserves the earlier full-fit behavior. The setting participates in evaluated-mesh dependency keys and undo actions. Runtime verification remains outstanding.
+Source update: live retopology fitting can search along normals, opposite normals, or choose the closest hit on either side. The default preserves the prior two-sided search; the saved choice participates in mesh dependency keys and undo. Runtime verification remains outstanding.
+Source update: retopology projection normal weighting now accounts for reflex corners on concave faces and skips non-finite projection inputs before intersection queries. Runtime fitting remains unverified.
+Source update: live retopology fitting can reject reference hits that differ from the retopology normal by more than a chosen angle. Each side is filtered before selecting the nearest valid hit; 90 degrees preserves the previous behavior. The saved setting participates in evaluated-mesh keys. Runtime verification remains outstanding.
+Source update: Copy Pose can optionally transfer rest-relative translations for matched non-root joints, transforming them into target rest axes and scaling by bone length. Root movement remains a separate option; existing behavior is the default. Runtime verification and retargeting across different hierarchies remain outstanding.
+Source update: Copy Pose can target the whole destination rig, the selected bone, or that bone and its descendants; other target bones remain untouched. This applies to the existing name-matched pose transfer and remains unverified at runtime.
+Source update: when Copy Pose targets a single selected destination bone, the source bone may be selected explicitly instead of name-matched. This supports differently named bones and duplicate imported names for that operation; it is not a full reusable retarget map. Runtime verification remains outstanding.
+Source update: Copy Pose can map a selected destination branch from a manually chosen source root. Direct children are matched by unique exact or normalized names, with a single-child fallback where both sides are unambiguous; unmatched/ambiguous branches are left unchanged. This is a one-time hierarchical transfer, not full reusable retargeting, and remains unverified at runtime.
+Source update: copied bone translation now follows the destination bone role (root or joint) when a manually matched source is at a different hierarchy depth. It still uses local rest-relative axes and bone-length scaling; full retargeting and runtime verification remain outstanding.
+Source update: Copy Pose has an influence control that blends the copied rotation using quaternion interpolation and blends selected translation/scale channels from the destination pose. Zero leaves the pose unchanged; one keeps the previous full transfer. Runtime verification remains outstanding.
+Source update: scene rig-animation transfer chooses root versus joint translation settings according to the mapped destination bone, matching the pose-transfer behavior when mapped bones have different hierarchy depths. Runtime verification and general hierarchical retargeting remain outstanding.
+Source update: copied separated bone-animation channels preserve step interpolation during intervals where all contributing component tracks hold, rather than always turning those intervals into linear transitions. Mixed step/continuous components remain sampled at the existing rate. Runtime verification remains outstanding.
+Source update: animation transfer adds a close pre-jump hold sample for mixed stepped and continuous component tracks when there is enough key spacing, reducing the visible pre-jump ramp. Very closely spaced jumps retain the existing sampled approximation. Runtime timing and editor behavior remain unverified.
+Source update: scene rig-animation transfer exposes a configurable sampling rate for rotations and separated component curves, retaining 60 samples/second by default. Lower rates can reduce copied key counts for long clips; exceeding the key budget reports how to reduce it. Runtime verification remains outstanding.
+Source update: scene rig-animation transfer can save and reload a per-source bone mapping on the destination actor. Saved mappings include both rig signatures, validate indices and one-to-one targets on load, and are saved through timeline undo history. This supports reuse within the scene; asset-level reusable maps and runtime verification remain outstanding.
+Source update: scene rig-animation mappings can also be saved to and loaded from a native mapping resource in project files. The resource uses rig structure/rest signatures without actor-specific bone IDs, verifies one-to-one indices and rejects changed structures before applying to the current animated bones. Runtime file picker, serialization, undo and cross-scene compatibility remain unverified.
+Source update: portable rig-mapping files identify ordered bone names and parent relationships rather than requiring identical rest transforms and lengths, allowing a mapping to be reused on proportionally different versions of the same hierarchy. Runtime cross-scene and retarget verification remain outstanding.
+Source update: the rig-animation mapping dialog can include all source bones, including currently unanimated ones, when preparing a reusable mapping. Switching the view preserves existing choices, and loaded mappings retain entries for unanimated bones. Source-only; UI, persistence and runtime behavior remain unverified.
+Source correction: the project file picker recognizes KiwiRigRetargetMap resources when filtering the mapping load dialog, including generic scripted resource headers. Runtime file discovery remains unverified.
+Source update: portable rig mappings now also store uniquely named hierarchy paths and resolve them on load, allowing matched bones to be reordered or unrelated branches to differ. Ambiguous or missing paths are rejected. Older index-only mapping files still require matching hierarchy signatures. Runtime and cross-scene verification remain outstanding.
+Source update: portable mapping files can load matching unique bone paths when some other saved bones are absent or ambiguous; skipped pairs are counted and reported, and malformed or duplicate paths are rejected. Runtime verification remains outstanding.
+Source update: portable rig maps also store source and target bone names. When a saved hierarchy path no longer exists, loading can match that pair by unique exact names on both rigs, provided neither bone is already assigned; the UI reports these fallback matches and skipped ambiguous pairs. Runtime verification remains outstanding.
+Source update: portable rig-map fallback can match unique imported-name aliases after exact-name matching, while requiring uniqueness in both the saved mapping and current rigs and retaining one-to-one assignments. Ambiguous pairs are skipped. Runtime verification remains outstanding.
+Source correction: rig mapping files are loaded with localized resource paths and without a stale resource cache, following the project graph-asset loading convention. Runtime picker and reload behavior remain unverified.
+Source update: rig mappings can be authored and saved even when the source rig has no animation yet. The dialog opens in all-bones mode for such rigs, prevents empty mapping saves, and keeps copying disabled until mapped animation exists. Runtime verification remains outstanding.
+Source update: scene duplication and instantiation remap the source-actor IDs used by saved rig-animation mappings alongside other rig links. External mappings follow the existing clear-external policy. Runtime copy/instantiate, persistence and undo remain unverified.
+Source correction: saved rig mapping metadata is read directly from authored actor values rather than through sampled animation previews, including during actor-link remapping. Runtime verification remains outstanding.
+Source correction: retopology face placement snaps to boundary vertices and edges rather than interior vertices, reducing accidental non-manifold joins; the boundary edge list is reused for both checks. Runtime interaction and topology verification remain outstanding.
+Source update: angle-filtered live retopology fitting can skip up to eight rejected intersections on each side to find a better-aligned reference surface behind them. Search remains bounded and the nearest accepted hit is used. Runtime fitting and performance verification remain outstanding.
+Source correction: the live retopology fit dialog refuses to enable fitting against a missing, self-referencing or unsupported bound reference, while still permitting fitting to be disabled. Runtime UI and undo verification remain outstanding.
+Source update: portable rig-map loading preserves an exact hierarchy-path match on either side when the other side needs a unique-name fallback. Duplicate names on the already-resolved side no longer unnecessarily prevent that pair from loading. Runtime mapping-file verification remains outstanding.
+Source correction: animation transfer and reusable mapping signatures read authored rig-bone metadata directly, avoiding transient animation previews when comparing or retargeting rigs. Runtime mapping and animation verification remain outstanding.
+Source update: live retopology fitting checks transform singularity relative to axis scale and advances past rejected intersections using a scale-aware distance. This removes fixed world-unit cutoffs that rejected otherwise valid small-scale models. Not built or tested.
+Source update: connecting vertices now checks diagonal intersections in a face-relative normalized coordinate frame and no longer rejects small faces solely because of a fixed world-unit size. Not built or tested.
+Source update: plane cutting now reuses intersections by source edge rather than snapping all positions to a fixed grid; cut and mirror cap checks use mesh-relative tolerances, and mirror welding respects small mesh scale. Closed-loop caps still do not support holes or branching boundaries. These changes have not been built or tested.
+Source update: plane cuts now track seam vertices directly while constructing geometry and expose seam faces to the Mirror modifier, avoiding reclassification of rounded intersections at large coordinates. Existing coplanar seam faces remain included. Not built or tested.
+Source update: the Mirror modifier restricts welding to vertices at the mirror seam, avoiding the previous global weld that could merge unrelated nearby vertices elsewhere in the mesh. Not built or tested.
+Source update: Mirror carries the cut seam through face removal and pairs it with the corresponding reflected vertices before welding. Weld spatial cells use a local origin, improving small-distance operation on meshes positioned far from the origin. Not built or tested.
+
+2026-12-01 verification: the current modeling and animation sources were built
+successfully with the constrained .NET command documented in the handoff. All
+17 focused model, rig, Transformation Image 2D, transform-actor and morph
+regression suites passed under Compatibility rendering; five geometry, rig,
+and morph render suites passed under Forward+. Reports are
+`.godot/verification/four_model_final.json` and
+`.godot/verification/four_model_forward.json`. The extra rig test covers safe
+automatic matching of duplicate child-bone names within uniquely matched
+branches. Current cap code supports multiple disjoint holes and nested
+alternating islands/openings. Open, branching, or non-manifold cut boundaries
+remain explicitly incomplete; arbitrary retopology workflows are not complete,
+and exact custom-normal preservation across every topology edit is not
+guaranteed.
+
+Follow-up geometry work (2026-12-01): plane cuts now triangulate a single-hole
+cap as an annulus, preserving the opening while keeping the clipped mesh
+watertight. Multiple holes within one outline and branching/non-manifold cut
+boundaries remain unsupported. The torus-hole geometry regression and the
+expanded Quick Rig geometry-fit regression pass in both renderers; see
+`.godot/verification/model_annulus_compat.json`,
+`.godot/verification/model_annulus_forward.json`,
+`.godot/verification/four_model_latest_compat.json`, and
+`.godot/verification/four_model_latest_forward.json`.
+
+Cut-boundary safety follow-up (2026-12-01): open or branched boundary chains
+now leave `clip_plane_cap_complete` false even when other closed loops were
+successfully capped. The Mirror modifier therefore rejects incomplete cuts
+instead of treating the absent cap as valid. Added an open-surface regression;
+the model geometry suite passes in Compatibility and Forward+ under
+`.godot/verification/modeling_boundary_status_model_geometry_test.log` and
+`.godot/verification/modeling_boundary_status_forward_model_geometry_test.log`.
+
+Quick Rig follow-up (2026-12-01): geometry sampling now conservatively suggests
+and surface-fits the editable Quadruped template for balanced four-legged
+silhouettes. A horizontal principal-axis fit supports X, Z, and diagonal body
+orientations. Tests cover all three orientations, the existing humanoid
+suggestion, and the Quick Rig UI. The rig-core suite passes under Compatibility
+and Forward+; the UI suite passes under Compatibility. Reports are
+`.godot/verification/rig_quadruped_oriented_rig_authoring_core_test.log`,
+`.godot/verification/rig_quadruped_oriented_forward_rig_authoring_core_test.log`,
+and `.godot/verification/rig_quick_ui_oriented_rig_ui_test.log`.
+
+Full four-task regression checkpoint (2026-12-01): all 17 model, rig,
+Transformation Image 2D, and morph suites pass under Compatibility after the
+cut-boundary and Quick Rig changes. See
+`.godot/verification/four_model_updated.json` and its per-suite logs.
+
+Saved-rig fitting follow-up (2026-12-01): loading a reusable rig with a mesh
+selected now fits it to that mesh's bounded world-space surface samples after
+the bounds fit. Loading without a selected mesh preserves the preset's authored
+pose instead of fitting to the default unit bounds. A regression covers both
+cases, but this source and the fixture are not yet verified: two constrained
+build attempts terminated in Roslyn out-of-memory while the desktop was under
+high memory pressure. The last verified state is the 17/17 checkpoint above.
+Source update: the single-hole plane-cut annulus zipper now validates the candidate triangles before adding them. It rejects non-finite or scale-relative negligible coverage, area mismatch, triangle centroids outside the retained region, and boundary crossings; the torus regression now also requires the cap-complete status. This remains unbuilt and unverified. Multiple nested holes are still explicitly reported incomplete rather than incorrectly capped.
+Source update: contour resampling for component morphs now rejects non-finite and collapsed input, requires a usable sample count, skips repeated zero-length edges, and checks every generated sample. The advanced morph suite now includes repeated-vertex and degenerate-contour assertions. Not built or run per the low-memory/no-tests instruction.
+Source update: automatic internal color-feature correspondence now uses a bounded minimum-cost one-to-one assignment instead of greedy edge sorting, with dummy unmatched slots for features lacking a plausible counterpart. This reduces order-dependent pairings on ambiguous multicolor art. The advanced morph suite includes a greedy-trap pairing regression; it has not been built or run.
+Source update: editable model meshes now store imported normals per polygon corner, retain them through resource copies, and use them during preview rendering. Mesh append transforms the normals with the inverse-transpose basis and reverses corner order when mirrored. Topology operations carry exact values for corners that retain source-face identity; points inserted along a source edge interpolate its endpoint normals, while generated interior corners use calculated shading. Native regressions cover import, weld pass, face splitting, copy, save/reopen and render. Broader remapped topology interpolation and runtime verification remain open.
+Source update: plane-cut caps now bridge multiple separated holes into one weakly-simple contour and ear-clip it. The generated patch is validated for containment, boundary crossings and area coverage before any cap faces are added; contours above 256 merged vertices remain explicitly incomplete to bound interactive work. A two-hole regression fixture was added, but the implementation and fixture have not been built or run.
+Source update: the non-destructive Subdivision modifier now applies Catmull-Clark face, edge and vertex rules, including the two-neighbor boundary rule and marked-crease edge splitting. The edit-mode Subdivide command remains a topology split. A single-quad regression fixture was added; build and runtime checks remain outstanding.
+
+Source update: imported rig bones now receive deterministic IDs from their
+skeleton-node and named hierarchy paths; legacy saved model documents backfill
+missing IDs from component identity and hierarchy. Scene pose tracks use those
+IDs, migrate legacy numeric tracks and pose dictionaries on the first undoable
+edit, and resolve both addressing formats in scene playback, physics bone
+sampling and animation transfer. Reordering bones while retaining their names
+and hierarchy now keeps scene tracks attached to the same bone. Re-resting,
+reparenting, deleted or renamed bones still need explicit retargeting; this update
+has not been built or runtime-verified.
+
+Source update: direct vertex-mode Move/Rotate/Scale now allows supported native
+soft-bound meshes. While dragging, the viewport displays the edited rest mesh;
+on release, weights and locked influences are transferred back to the same skin
+and the edit commits as one undoable action. Unsupported imported/morph/live-
+modifier skins remain blocked with an explanation. This source change has not
+been built or runtime-verified.
+
+Source update: Quick Rig now detects conservative six/eight-legged silhouettes
+from paired lateral limb regions around a central body, in addition to the
+existing humanoid and quadruped suggestions. Suggested insect, spider, bird and
+fish templates align to the sampled horizontal principal axis and receive the
+same bounded surface fit. Ambiguous meshes keep the generic-chain/manual path.
+This source change has not been built or runtime-verified.
+
+Source update: component morph analysis now retains source detail up to 256 px
+for Standard quality and 320 px for High (previously 128/192 px). Guided
+implicit-topology correspondence grids increased to 48/72 subdivisions. Pair
+preparation remains single-worker; the prepared-pair cache was reduced from 24
+to 16 entries and the signed-distance basis cache from 8 to 4 entries to keep
+memory bounded as analysis resolution rises. Morph correspondence is still
+approximate and detail beyond the analysis cap can still be lost. Build/runtime
+verification was skipped.
+
+Source update: morph landmark extraction now preserves disconnected regions of
+the same quantized color as separate spatial features instead of collapsing
+them into one color-wide centroid. Feature extraction uses a linear connected
+component pass and retains at most the 64 largest regions, bounding assignment
+cost and memory. This should improve repeated details of the same color; the
+feature matching remains approximate and this change is unbuilt/unverified.
+
+Source update: feature assignment now performs two bounded refinements using
+pairwise distances among the provisional landmark matches. This discourages
+same-color details from swapping independently when the silhouette scales or
+rotates, while leaving color/area eligibility and explicit correction guides
+in place. The refinement is approximate and remains unbuilt/unverified.
+Feature coordinates use the alpha centroid and isotropic RMS contour radius,
+avoiding axis-aligned bounding-box distortion under rotation.
+
+Source update: closed-contour correspondence now scores each cyclic phase and
+winding after a temporary least-squares 2D rotation, translation, and uniform
+scale fit. The fit only selects point pairing; returned samples retain their
+authored positions so the real pose change still interpolates. Added regression
+coverage for translated, rotated, and scaled copies. Not built or tested.
+
+Source update: imported blend-shape meshes can now use face-atlas and seam UV
+unwrap edits when the triangle topology and vertex positions are unchanged.
+The rebuild maps the authored UVs through exact triangle/corner correspondence
+while preserving morph vertex channels, and regenerates base and morph tangent
+bases from the updated UVs. Topology-changing edits remain guarded. Added
+regression coverage for UV/tangent transfer with a blend shape; not built or
+tested.
+
+Source update: bridging two boundary edges now carries authored split normals
+from the corresponding endpoint corners on both source faces into the bridge
+face. If the source has no custom corner normals, the bridge keeps normal
+calculation on the ordinary mesh shading path. A targeted regression was added;
+not built or tested.
+
+Source update: automatic rig-pose matching now has a structural fallback for
+unmatched children of already paired bones. It pairs only unique eight-level
+descendant-count signatures, with precomputed child adjacency, and leaves
+repeated/symmetric branches unmatched for explicit mapping. A scale-normalized
+bone-length and parent-offset check now rejects structurally unique but
+geometrically dissimilar candidates. Scene animation transfer applies the same
+bounded structural and geometry fallback when mapping keyed bone tracks. It
+still does not infer anatomy from arbitrary unmatched roots or constitute full
+animation retargeting. Build/runtime verification was skipped.
+
+Source update: plane clipping validates plane controls and source corner/index arrays before processing geometry. A non-finite plane, zero-length normal, or malformed mesh now returns a full resource copy instead of dropping faces or indexing invalid corners. This guard has not been built or runtime-verified.
+Single-loop plane-cut caps now validate projected contours for finite nonzero area, duplicate edges, and self-intersections before adding a face. Invalid caps mark the result incomplete for modifiers. This source change has not been built or runtime-verified.
+Source update: retopology boundary snapping now compares projected edge interiors even when an endpoint was also within the snap radius. This prevents a nearby endpoint from suppressing a closer edge hit and leaving T-junctions on long edges. Perspective-correct edge placement and the existing surface-distance guard are retained. Runtime verification is outstanding.
+Source update: retopology vertex reuse and duplicate-point rejection now use pair-local tolerances tied to the coordinates' floating-point precision, avoiding fixed thresholds and preventing distant geometry from inflating local merge radii. Runtime verification is outstanding.
+Source update: retopology polygon boundary stitching uses pair-local floating-point tolerances for edge-length checks and collinearity, so small-scale boundaries are not skipped and distant geometry does not inflate local edge thresholds. Runtime verification is outstanding.
+Source correction: plane-cap sibling-hole validation now checks every contour pair for containment instead of only adjacent pairs. Nested loops remain assigned by the outer loop's parity hierarchy; the bridge routine rejects ambiguous nested sibling contours. Added a source regression with the nested pair separated in list order. Not built or tested per the current instruction.
+Source update: automatic rig pose matching now uses a unique single-root pair as a fallback anchor when imported wrapper names and descendant structures differ. Multi-root rigs still require name or structural evidence, and unmatched descendants remain untouched. Added regression coverage for the single-root case. Not built or tested per the current instruction.
+Source update: Transformation Image 2D analysis now retains up to 128 internal color-region landmarks (previously 64), and the matcher can pair that full bounded set. A regression covers 96 distinct features to guard against the former truncation. Per-pair refinement remains cubic but bounded to 128 features; not built or tested per the current instruction.
+Source update: automatic rig matching can follow unique semantic bone names through up to eight levels of single-child helper nodes on either rig. Matching stops at branches, preserves one-to-one assignments and leaves unmatched helpers untouched. Added a regression for an exported helper inserted above an elbow; not built or tested per the current instruction.
+Source update: Catmull-Clark subdivision now propagates valid authored face-corner normals to retained corners and interpolates them across newly generated edge and face corners. Faces without complete authored normals continue using source-face interpolation. Added a custom-normal subdivision regression; not built or tested per the current instruction.
+Source correction: Catmull-Clark now retains valid authored corners on partially populated normal arrays instead of discarding every authored normal on that face. Generated edge normals use the available endpoint value when the other endpoint has no custom normal; a sparse-normal regression was added. Not built or tested per the current instruction.
+Source update: morph feature analysis lowers its per-region mass floor after alpha thresholding, so small visible low-alpha islands can remain landmarks; the 128-feature heap still bounds matching work. Added a regression for a faint isolated detail next to a larger component. Not built or tested per the current instruction.
+Source correction: morph analysis and signed-distance field generation now share one 128-feature limit. This removes a stale 64-feature validation that could reject palettes emitted by the expanded analyzer; a regression builds a field with a 96-feature palette. Not built or tested per the current instruction.
+Source update: signed-distance novelty classification now uses a compact 6-bit RGB lookup table instead of comparing every image pixel with every palette feature. Duplicate palette colors are collapsed first, preserving the 128-feature correspondence limit without multiplying per-pixel work by that limit. Not built or tested per the current instruction.
+Source regression: the novelty lookup is compared with the former exact color-distance formula on a sample near the transition threshold; the accepted error is bounded to 0.005. Not built or tested per the current instruction.
+Source verification fixture: plane cap classification now has a regression for alternating nested contours (outer island, opening, nested island, nested opening), checking the complete parity area and all four hard boundaries. Implementation already handled this hierarchy; the former summary that nested cap loops were unsupported was stale. Not built or tested per the current instruction.
+Source update: plane-cut meshes now store a concrete cap failure reason for open endpoints, branch vertices, degenerate chains, or invalid/over-budget contours. The Mirror modifier propagates this reason instead of showing a generic cap message, and the open-surface fixture checks its diagnostic. Not built or tested per the current instruction.
+
+Source update: rig bones now expose an optional semantic role in Edit mode. Pose transfer matches unique roles before names within corresponding branches, including through single-child helper chains; duplicate role labels remain unmatched. Role edits are undoable and stored with the bone dictionary, so existing rigs default to no role. Not built or tested per instruction.
+
+Source follow-up: Scene Workspace's keyed-animation retarget matcher now reads the same optional semantic-role metadata as the Modeling Workspace pose copier. Exact bone-name matches retain priority; roles only fill remaining one-to-one matches and duplicate role labels stay unresolved. Not built or tested per instruction.
+
+Source follow-up: skeleton actor reimport now remaps unmatched bones by unique authored semantic role before geometric fallback and carries the role onto the refreshed bone when the source does not define a replacement role. Explicit roles on the refreshed source remain authoritative. Not built or tested per instruction.
+
+Source correction: modeling pose transfer now reserves globally unique exact-name pairs before seeding unique semantic-role matches across unrelated root hierarchies. This keeps explicit labels useful for renamed bones without allowing them to displace a unique exact-name assignment. Not built or tested per instruction.
+
+Source follow-up: retarget-map rig signatures now include non-empty semantic roles, so editing authored role identity makes a saved mapping stale and prompts remapping. Role-less rigs retain their previous signature representation for compatibility. Not built or tested per instruction.
+
+Source update: bound soft-skin meshes now support the Quadrangulate operation in Object and Face modes. It uses the requested angle threshold and transfers authored vertex weights from the preserved corners; selected face pairs remain selected after the edit. Imported blend-shape or modifier-driven skins retain the existing guard. Not built or tested per instruction.
+
+Source polish: the rig editor rejects assigning a semantic role already used by another bone in that rig, with feedback in the rig inspector. This keeps authored cross-rig roles unambiguous for both pose and keyed-animation transfer. Not built or tested per instruction.
+
+Source optimization: signed-distance morph fields now store normalized distance, nearest-source UV and novelty in RGBA half-float instead of RGBA full-float. This halves retained field-image bytes while preserving shader channel layout; precision and Compatibility/Forward+ rendering remain unverified because builds and tests are skipped.
+
+Source correction: the Quadrangulate operation dialog now treats bound soft-skin quadrangulation as a non-preview weighted edit, avoiding the unsupported live-preview path while retaining its apply/undo workflow.
+
+Source correction: reusable modeling-workspace retarget-map capture now detects semantic-role edits while its file dialog is open, using the same backward-compatible non-empty-role signature extension as Scene Workspace. This prevents saving a mapping against stale automatic correspondences.
+Source UX correction: automatic pose-copy failure messaging now refers to bone pairs and directs artists to semantic roles or an explicit map instead of implying name-only matching.
+Source optimization: retopology face validation now indexes existing undirected edges and their directed-use counts once per face operation. Winding alignment and non-manifold edge rejection use constant-time lookups instead of rescanning every mesh face for every drafted edge. Not built or tested per the current low-resource instruction.
+Retopology follow-up: reviewed the directed-edge index and confirmed it preserves the prior orientation rule (reverse only when all shared edges agree with the draft) and rejects edges already used twice or used in the same direction. Static inspection only; build and runtime behavior remain unverified.
+Rigging correction: Automatic soft-weight method selection now measures mesh bounds after the mesh-to-rig transform and compares bone directions in rig space. This avoids choosing a long-axis diffusion method from local bounds that disagree with the posed rig coordinate system under rotation or non-uniform scale. Not built or tested per the current low-resource instruction.
+Retopology scale correction: splitting an existing boundary edge now uses the same pair-local floating-point tolerance as vertex reuse and boundary snapping. Tiny meshes no longer skip edge splitting due to a fixed world-unit threshold, and large coordinates do not expand the tolerance based on unrelated geometry. Not built or tested.
+Morph matching optimization: Hungarian correspondence assignment now reuses its augmenting-path scratch arrays across rows rather than allocating two arrays per feature. Matching results are unchanged; this reduces transient allocation churn during each bounded feature solve. Not built or tested.
+Modeling attribute preservation: editable model meshes now store imported vertex colors per polygon corner, render them, copy/append them, include them in mesh-cache and undo signatures, interpolate colors for generated points on source faces, retain them through plane clipping and Solidify, and account for their history memory. This is an initial complete core path; topology-generating operations outside these paths still need an audit for authored color propagation. Not built or tested.
+
+Model attribute follow-up: audited additional topology edits for corner-color loss. Compaction, weld rebuilding, Catmull-Clark and linear subdivision now preserve/interpolate source colors; bevel walls/caps, face-region inset walls, edge extrusion walls, bridge faces, and paired retopology quads carry endpoint/source color data. This remains a partial color-propagation audit (other modeling generators may need review) and is unbuilt/unverified.
+Model cut/cap follow-up: clipped-surface caps now derive per-corner colors from adjacent cut-boundary faces, including triangulated caps with holes; bevel-generated faces carry interpolated source-edge colors and reverse colors with winding. The color-preservation audit now covers more cut and bevel paths, but does not claim every generated modeling operation is covered. Static inspection only; no build or tests were run.
+Model bevel corner patch follow-up: small gap-fill triangles now sample colors from neighboring bevel faces and blend the center color from the loop, avoiding white patches on imported vertex-colored meshes. This remains static-only and the project still has not been built or tested.
+Model bevel-cap follow-up: when selected-edge beveling fills a small corner gap, those generated triangles now blend colors from adjacent faces and use an averaged loop color at the fan center. A lightweight whitespace check (`git diff --check`) passed for the touched source files; no build or tests were run.
+Rig post-bind edit audit: mesh-edit sessions route topology outputs through RigWeightTransfer, including explicit source-origin maps for extrusion and boundary-edge extrusion. The transfer maps exact source corners first, then restricts nearest-surface barycentric transfer by source surface; locked bone channels fail closed if they cannot be preserved. This code-path review is static and does not establish runtime correctness; acceptance workflows remain unverified because builds/tests are currently skipped.
+Vertex-color preservation audit follow-up: voxel remeshing now samples the source polygon's corner colors at each remeshed triangle corner using the source-face provenance already tracked for UV/material transfer. This closes the identified color-loss path for the voxel remesh tool; static whitespace check only, no build or test run.
+Vertex-color rendering follow-up: imported/edited vertex colors are now enabled as albedo for BaseMaterial3D surfaces using duplicated materials, leaving original shared material resources unchanged. Colored meshes without an explicit material receive a standard material configured to display vertex colors; custom shader materials remain untouched. Static whitespace check only; no build or tests run.
+Mesh data-integrity follow-up: KiwiModelMesh.add_face now appends neutral optional custom-normal and vertex-color corner arrays whenever those channels are active, keeping their per-face counts aligned after API-driven face creation. The caller can replace the defaults with authored channel values. Static whitespace check only; no build or tests run.
+
+Vertex-color audit continuation: plane clipping, face splitting, face inset, Catmull-Clark retained faces, edge collapse, retopology untouched faces, and weld rebuilding now preserve/interpolate authored corner colors. Welded duplicate corners combine authored colors by their arithmetic mean. Static source review and whitespace check only; builds/tests remain intentionally skipped, so broader runtime acceptance is still open.
+Corner-color path audit update: also preserved colors through connect-edge midpoint insertion, bevel replacement faces, and split-face diagonal insertion; every topology SetFace/AddFace mutation in the audited geometry edit/cut/retopology files now explicitly carries source colors or samples generated corners. Static inspection and git diff --check only; no build or runtime tests.
+Rigging correction: weighted UV unwrap now has a position-exact fallback when UVs change. Coincident source vertices must have identical influence slots, weights and per-vertex locks; ambiguous seam weights remain a hard failure. Matching stays surface-scoped and preserves locked-channel coverage. Static source inspection and whitespace check only; builds/tests remain skipped.
+
+Morph correction follow-up: correspondence controls now support genuine unpairing. Unpair preserves both editable landmarks, suppresses only their deformation correspondence, and Pair restores it; deletion/reset and serialized key copies maintain the pairing state, and legacy keys with no pairing array remain fully paired. This is source-only and not built or tested.
+
+Model attribute preservation: Voxel Remesh now transfers authored per-corner normals by barycentrically sampling each output vertex's nearest source triangle, then reorients samples to the output face. Missing/invalid source normals fall back to geometric normals; meshes without authored normals keep the prior generated-normal path. Source-only, not built or tested.
+
+Model modifier attribute preservation: Solidify now computes flat custom normals for generated side walls from their output winding instead of serializing zero normal vectors; cap normals still follow/reverse the source face normals. Source-only and not built or tested.
+
+Model modifier attribute preservation: Twist and Taper now update authored corner normals using the inverse-transpose of their local deformation instead of leaving pre-deformation normals attached to changed vertices. Removed the early exit that previously skipped normal updates. Source-only, not built or tested.
+
+Model topology attribute preservation: generated side walls from face extrusion, single-face and region inset, and boundary-edge extrusion now receive flat geometric corner normals when the source mesh has authored normals. This prevents zero custom normals on new walls while keeping the generated-normal path unchanged for ordinary meshes. Source-only, not built or tested.
+
+Model cut and bevel normal follow-up: planar cut caps, hole-triangulated cap faces and bevel faces without a source face now receive correctly oriented flat corner normals when the source mesh has custom normals. Ordinary meshes retain their existing generated-normal path. Source-only, not built or tested.
+
+Model bevel normal follow-up: edge-bevel strips, endpoint caps and small corner-gap patch triangles now also receive flat geometric normals when authored source normals are present. Source-only, not built or tested.
+
+Model hierarchy: groups now carry an explicit serialized identity, and Ungroup restores direct children under the group's former parent while preserving their world transforms. Grouping sibling components keeps the new group under their common parent; duplicate groups preserve the group marker. Locked or hidden children and singular transforms are rejected before editing. Source-only, not built or tested.
+
+Rig cleanup clarification: Limit influences now reports vertices it cannot cap because locked influences already exceed the requested maximum, separately from malformed/unrepairable skips. Source-only; no builds or tests run.
+AnimationPlayer import UX: the import dialog now offers optional per-source-bone retarget overrides and displays the conservative matcher's current target (or unmatched status). Automatic mapping remains the default; users can explicitly skip a bone or select a destination bone. A shared target selector avoids O(source-bones × target-bones) repeated menu entries; duplicate target assignments are avoided, and a changed destination rig invalidates stale open-dialog indices. Static review only; builds/tests remain skipped.
+Modeling sculpt responsiveness: Smooth and Relax now build a vertex-neighbor/boundary graph once per brush stroke and reuse it for the intermediate dabs while reading the current vertex positions each time. This avoids repeating the edge-map and neighbor-list allocations for each smoothing sample. The brush also reuses the snapshot's vertex buffer instead of making a second vertex copy. Graphs are released on commit, cancel, or stroke error. Source-only; builds and tests remain skipped.
+Morph correction capacity: manual source/destination correspondence guides now support up to 64 pairs instead of 24. The insertion API, document validation, runtime preparation, editor feedback, and transformation-workspace docs use the same shared limit. Source-only; builds and tests remain skipped.
+Rig cleanup input hardening: influence cleanup now clamps programmatic thresholds and maximum influence counts to the supported range before processing; the locked-influence skip reason is surfaced to the user. Static diff check only.
+
+Smooth modifier shading fix: when smoothing imported meshes with authored corner normals, the evaluated modifier output now recomputes area-weighted normals from the moved face fans and splits the fan across hard edges. Applied to full and selected-mesh smoothing; corner colors and UV data remain on existing topology path. Optimized face-area calculation to avoid repeated work. Static whitespace check only; not built/tested.
+Smooth-normal update refinement: replaced per-vertex dictionary allocations and captured union-find helpers with reusable valence-sized buffers/static fan operations to reduce allocation pressure on dense meshes. Diff whitespace check passed; no build/tests.
+
+Viewport framing follow-up: Frame selected now zooms to selected vertices, edge endpoints, or face geometry in component modes. Object/model framing uses the currently displayed evaluated mesh bounds when available, so modifier output is included; source mesh bounds remain a fallback before viewport sync. Static whitespace check only; no builds/tests.
+Viewport frame fallback: stale/invalid component-mode selection indices no longer send the camera to the origin; framing falls back to the selected visible mesh when no selected element contributes a point. Non-finite points are ignored. Static diff check only.
+Smooth-normal memory follow-up: replaced per-vertex incident-face List objects with a compact prefix-offset integer buffer, lowering allocation count and object overhead for dense smoothed meshes. Static diff whitespace check only; no build/tests.
+Retopology attribute preservation: splitting a target boundary edge to stitch a new surface now interpolates the affected face's custom corner normals and authored corner colors at every inserted vertex, alongside its UVs. Static diff check only; no build/tests.
+Retopology color continuity: newly stitched faces now sample their per-corner colors from the nearest existing colored boundary edge instead of retaining the white default appended by the mesh API. Static diff check only; no build/tests.
+Retopology refit coverage: full-mesh refitting now casts in both directions along each source vertex normal and chooses the nearest reference-surface hit, falling back to the viewport ray where the normal misses. This allows back-side and occluded retopology vertices to reach the reference while retaining the all-vertices coverage guard. The two-direction loop avoids per-vertex temporary array allocations. Source-only; no build/tests.
+Retopology draft invalidation: the draft surface signature includes evaluated mesh state; a cheap live visual signature is now checked on every point placement/commit so animated transforms or replaced preview meshes invalidate the draft even when authored model revision is unchanged. Source-only; no build/tests.
+Rigged mesh LOD preservation: skin-mesh generation now copies source surface LOD index buffers; mirrored mesh-to-rig transforms reverse each LOD triangle's winding to match the transformed base surface. Source-only; no build/tests.
+AnimationPlayer import correction: matched bone-pose channels are now converted through each source and target bone rest frame and relative bone length before storage on the rig actor. This avoids copying source-local transforms unchanged onto differently oriented or proportioned target bones. Import remains limited to matching bone names and direct position/rotation/scale channels; source-only, not built or tested.
+AnimationPlayer import performance follow-up: cached source bone-length estimates per Skeleton3D and deduplicated merged destination key times with a hash set, avoiding repeated skeleton-wide scans and quadratic key-array searches. Source-only; no build or tests.
+AnimationPlayer import undo correction: imported keys and any destination-clip extension now commit as one history action, so a single undo restores both. Sample-count preflight now rejects non-finite/over-budget results before converting to an integer. Source-only; no build or tests.
+AnimationPlayer rotation continuity: sampled and rest-frame-retargeted Euler keys are unwrapped relative to their preceding sample, preventing ±180-degree representation jumps from turning a short rotation into a full spin. Source-only; no build or tests.
+AnimationPlayer import parenting follow-up: when importing extends a rig actor, timeline children linked to it receive the corresponding timing adjustment in the same undoable action; unlinked clips keep the normal overlap preflight. Source-only; no build or tests.
+AnimationPlayer retarget matching: imports now use the shared conservative rig matcher, preferring unique exact/normalized names and then unambiguous hierarchy/rest-shape correspondences for renamed bones. Ambiguous source branches remain unmapped. Source-only; no build or tests.
+AnimationPlayer import diagnostics: partial retarget imports now report how many source bones had no unambiguous target, including the no-match case, so omitted animation is visible to the user. Source-only; no build or tests.
+Rigging suggestion follow-up: Quick Rig now recommends the existing Fish template for an elongated horizontal silhouette with a dense central body and geometry at both ends; ambiguous or sparse meshes still use generic/manual rigging. Source-only; builds and tests remain skipped.
+Rigging suggestion follow-up: Quick Rig now detects a strongly elongated narrow mesh with continuous sample coverage along its principal axis and suggests the Snake chain; the template is aligned to the detected horizontal direction before fitting. This remains heuristic and unverified; builds and tests skipped.
+Model attribute integrity: regular and rig-weighted Flip normals now keep face-corner UVs, custom normals, colors and UV pin flags aligned while reversing winding; authored normals are negated. Shared source helper added. Source-only; no builds or tests.
+Model UV integrity: Make winding consistent reverses flattened UV pin flags per flipped face so pins stay attached to their original corners. Shared normal-flip handling also preserves normals/colors/pins for regular and weighted Flip normals. Source-only; no builds or tests.
+Model shading follow-up: authored corner normals now follow face rotations through component transforms, sculpt strokes, vertex projection and live retopology fit. The per-face quaternion update preserves hard-corner splits. Source-only; builds and tests remain skipped.
+Normal-follow memory refinement: deformation snapshots only one face normal per polygon, and skips this allocation when custom corner normals are absent. Source-only; no build or tests.
+Growth surface attribute preservation: attaching another component now transforms through ModelMeshOperations.append_mesh, preserving authored normals, mirrored winding, per-corner colors, UV pins/seams and hard edges instead of rewriting only vertex positions. Source-only; builds and tests remain skipped.
+Morph/rig source audit: fixed the feature matcher refinement to snapshot its bounded baseline cost matrix before spatial reassignment; the existing refinement referenced an undeclared matrix. Also routed Quick Rig Snake creation through the geometry-fitted template path and clarified the bird-fit feedback. Source-only; no build or tests run.
+Retopology shading: newly stitched faces now sample interpolated custom corner normals from the nearest boundary edge, with geometric-normal fallback for missing/invalid samples; boundary color and normal sampling share one edge traversal per corner. Source-only; no build/tests.
+Retopology UV preservation: splitting a target boundary edge now inserts corresponding flattened UV pin flags, propagates an existing UV seam to each split segment, and generic mesh face creation appends new unpinned corner flags when pins are present. Source-only; no build/tests.
+Mesh validation now checks flattened UV pin cardinality and rejects malformed, duplicate, or non-edge UV seam pairs; this guards the retopology pin/seam transfer and catches stale corner metadata before save/commit. Source-only; no build/tests.
+Morph correction capacity consistency: topology preparation now uses the shared 64-pair correction limit used by the editor, deformation path and document validator; it no longer silently rejects guides 25–64. Source-only; no build/tests.
+Mesh validation allocation: hard-edge and UV-seam validation now share a lazily built topology edge set instead of duplicating the full edge hash set on meshes that contain both metadata types. Source-only; no build/tests.
+Rig transfer safety: the shared pose-transfer builder now rejects out-of-range or non-one-to-one explicit retarget maps and invalid manual source/target indices before matching, rather than silently falling back to automatic mapping. Source-only; no build/tests.
+
+Transformation undo memory accounting: the retained-history budget now includes artwork masks and live-paint coverage/raster textures, deduplicated by texture instance along with the base artwork. This prevents image-heavy paint history from bypassing the 256 MiB cap. Source-only; builds and tests skipped.
+
+Retopology refit normal precision: per-vertex projection normals now accumulate translation-relative triangle area vectors in double precision instead of summing cross products of large absolute coordinates. Extreme face weights are capped before conversion to float to avoid overflow while retaining area-weighted behavior in normal ranges. Source-only; builds and tests skipped.
+
+Weighted rig editing cleanup: EditWeightedMesh now disposes a transferred skin binding when rig validation rejects it, matching the cleanup behavior of neighboring weighted-edit paths. Source-only; builds and tests skipped.
+Source update: auto-fitted animal rigs now build from a canonical body frame, infer height from animal-specific extent ordering, and orient the frame using a bounded PCA over the plane perpendicular to height. This preserves the usual Y-up layout while supporting rotated and Z-up/X-up meshes more consistently; source-only, runtime and build verification remain outstanding.
+Source update: Auto Rig template suggestion now classifies humanoid lateral anatomy and animal body regions in PCA frames instead of assuming world X/Z. The animal classifier tests a separate narrow-axis height frame for bird wingspan, while the existing conservative geometry thresholds remain. Source-only; build/runtime classification verification is outstanding.
+Rigging source correction: replaced axis-aligned 2D PCA with a bounded 3D Jacobi principal-axis frame for Auto Rig suggestion and fitting. Humanoid, animal, and bird classifications now use projections in that frame, and generated template bases are oriented to its full 3D axes. This handles arbitrary rigid model rotation more directly than dominant-world-axis selection; source-only, not built or tested.
+Auto Rig humanoid correction: instead of assuming the largest 3D principal axis is height, suggestion evaluates each axis in both directions and scores normalized torso, head, paired-arm and paired-leg regions. The selected detection frame is reused for the generated humanoid template, including T-pose meshes whose span exceeds height. Source-only; builds/tests remain skipped.
+Retopology draft invalidation now includes the source mesh corner normals, flattened UV pins, and UV seams in its surface signature. A draft face is discarded if any authored corner shading or chart metadata changes while points are being placed, avoiding commits based on stale surface attributes. Source-only; build/runtime verification is outstanding.
+Weighted inset transfer now anchors every generated inset-cap vertex to its source corner, for both single-face and region insets. This lets the existing skin transfer reuse the correct source corner weights and locked influences instead of guessing from a nearest surface triangle when an inset shifts a vertex near another body region. The transfer map omits ambiguous coincident target positions through the shared PositionOrigins helper. Source-only; builds and runtime verification remain outstanding.
+Rig transfer now consumes explicit source-position anchors independently of UVs when all coincident donor corners have identical weights and influence locks. This makes inset/extrude anchors exact across generated UV changes while preserving conservative seam behavior; ambiguous seams still use the material-scoped triangle interpolation path. Source-only; builds and runtime verification remain outstanding.
+Topology mesh building now fills missing or zero custom-normal corners on generated faces from that output face's geometric normal whenever the mesh has authored corner normals. This closes a zero-normal serialization path for topology operations that add faces without a donor face, while leaving complete interpolated/authored normals intact. Source-only; builds and tests remain skipped.
+Proportional-edit geodesic caches now use an explicit 64 MB working-set budget (including per-vertex buffers, adjacency arrays, and queue headroom) and reject oversized meshes before allocating the large buffers. The UI reports the actual budget and fallback action. Source-only; builds and tests remain skipped.
+Surface-sketch prism generation now rejects malformed/non-finite outlines and invalid extrusion depths before emitting vertices; depth preview ignores non-finite values rather than writing an invalid component transform. Source-only; builds and tests remain skipped.
+Quad-remesh authored-normal sampling now evaluates barycentric weights at the nearest point on the associated source triangle instead of extrapolating from a voxel vertex outside that triangle. This avoids unstable or inverted interpolated shading normals along remeshed borders. Source-only; builds and tests remain skipped.
+Imported skin editing: the explicit Adopt Imported Skin path now accepts only unchanged, modifier-free meshes with compatible rest bindings and no blend shapes, marks the resulting binding as adopted, and releases its geometry-source override so the existing weighted topology transfer can edit it. Blend-shape imports remain guarded. Source-only; builds and runtime checks skipped.
+Imported blend-shape vertex transform follow-up: direct component-mode transforms on unchanged, unbound imported meshes now rebuild the imported surface and carry the same vertex displacement into each blend-shape target. The commit path validates the original source hash and exact face topology, and cancels on stale data, modifiers, skin binding, or unsupported correspondence rather than silently dropping shape targets. This does not extend to topology edits or imported bound blend-shape meshes. Source-only; builds and runtime checks skipped.
+Morph analysis memory follow-up: the exact signed-distance transform now stores temporary nearest-seed coordinates as linear pixel indices instead of Vector2 values, reducing peak scratch memory by 16 MiB at the four-million-pixel analysis cap without changing its separable Euclidean distance algorithm. Source-only; runtime equivalence and performance remain unverified.
+Custom-normal audit follow-up: single-face inset and multi-face region inset walls now receive flat geometric corner normals when the source mesh has authored custom normals. Previously their source-face interpolation mixed cap normals into wall faces; generated walls now match the existing extrude and boundary-edge-extrude policy. Source-only; no build or runtime tests run.
+Custom-normal deformation follow-up: Slide Edge now rotates authored per-corner normals with each changed face normal after the topology edit, using the same face-following rule as direct viewport deformation. Source-only; no build or runtime tests run.
+Rig retarget matching follow-up: hierarchy-shape fallback now compares sorted child-degree patterns across the first eight levels, preventing structurally different branches with identical per-level node totals from colliding. Ambiguous/symmetric branches and subtrees above the bounded 512-node analysis budget are left for explicit mapping. Source-only; no build or runtime tests run.
+Transformation playback sampling: per-component preview sampling now finds the nearest keyframes in one pass without duplicating and sorting the key collection on every frame. This preserves before-first, between-key, after-last, Step, and easing behavior for unsorted authored keys. Source-only; builds and tests remain skipped.
+Plane-cut cap safety: CapPlaneLoops now rejects crossing projected contours before parent/child loop classification, avoiding independent caps that overlap when first-point containment fails to reveal an intersection. The cross-loop predicate budget is capped at two million edge pairs and reports the cap as incomplete on overflow. Source-only; builds/tests skipped.
+Plane-cut cap precision: loop projection now subtracts a shared point on the cut plane before float dot products, preserving small contour details on models far from the world origin. Cap inputs now reject non-finite loop points and safely normalize large finite plane normals before classification. Source-only; builds/tests skipped.
+Plane-cut cap boundary collection: clipped cut-plane edges are now counted directly from face loops, and only one-use edges are added to the cap adjacency graph. This avoids constructing the general all-mesh edge index and its per-edge face lists. Source-only; builds/tests skipped.
+Transformation Image component reorder: corrected Tree in-between drop direction so dropping above inserts before the target and dropping below inserts after it. Drops also validate session/component IDs and safely ignore stale drag metadata after document changes. Source-only; builds/tests skipped.
+Rig retargeting performance: manual branch matching now indexes source and target child lists once and traverses those lists, replacing a full-rig scan for every matched joint. This changes the branch walk from quadratic bone lookup to a bounded traversal of the selected subtree. Source-only; builds/tests skipped.
+Plane-cut cap attributes: single-loop and hole-bridged caps now receive normalized UVs in the cap plane instead of the auto-generated world-axis projection. Hole bridging also projects relative to a local boundary origin, preserving the large-world-offset precision improvement through triangulation. Source-only; builds/tests skipped.
+Plane-cut cap material: newly created simple and hole-bridged cap faces now inherit the most frequent material among their adjacent cut-boundary edges, with a stable lowest-index tie break. Boundary material is collected alongside existing boundary color sampling. Source-only; builds/tests skipped.
+Plane-cut cap color seam: boundary color interpolation and cap-material voting now use only exact edges in the cap contours. They no longer average unrelated one-use edges just because both endpoints belong to some contour, preventing cross-contour color bleed at cap boundaries. Source-only; builds/tests skipped.
+
+Component split performance: region detachment now checks the existing split-mask union and applies the selection alpha through contiguous RGBA buffers instead of per-pixel GetPixel/SetPixel engine calls. It preserves partial selection alpha and rejects overlap; source-only, builds/tests skipped.
+
+Morphing memory reduction: removed an unused full-resolution Vector2 buffer from signed-distance field generation, saving 32 MiB at the existing 4,194,304-pixel analysis limit per field build. Source-only; builds/tests skipped.
+
+Rig retarget matching: added branch-local interpretation of the ambiguous DCC bone label 'Leg' using its already-matched parent and foot/ankle continuation. This lets lower-leg aliases match shin/calf and upper-leg aliases match thigh without making 'leg' a global risky synonym. Source-only; builds/tests skipped.
+
+Rig retarget follow-up: contextual retargeting now resolves the otherwise ambiguous 'Leg' label inside paired branches, inferring thigh versus shin from its parent and foot/ankle continuation and retaining unique-match plus geometry checks. Source-only; builds/tests skipped.
+
+Retargeting safety: globally matched semantic roles now skip destinations already matched by exact name, avoiding a duplicate-key exception and preserving exact-name priority. Source-only; builds/tests skipped.
+
+Retarget mapping: reserve a manually selected donor before automatic matches, reject repeated source use, and claim donors only after a valid pose is produced. Source-only; builds/tests skipped.

@@ -3,6 +3,8 @@ using System;
 using GArray=Godot.Collections.Array;
 public partial class ImageCanvasSelectionOperations
 {
+    private ulong _previewMaskId;
+    private Rect2I _previewMaskBounds;
     private static bool HasWarp(Control canvas,bool inverse=false)=>canvas.Call("_has_selection_warp",inverse).AsBool();
     private static Vector2 Map(Control canvas,Vector2 point,bool inverse=false)
     {
@@ -23,9 +25,57 @@ public partial class ImageCanvasSelectionOperations
         canvas.Set("selection_texture",ImageTexture.CreateFromImage(selection));canvas.Set("pixel_selection_bounds",new Rect2(rect.Position.Floor(),rect.Size.Ceil()));canvas.EmitSignal("hint_changed","Selection ready · Paint inside it, or choose Selection → Mask / Copy / Clear");
     }
     public void clear_selection(Control canvas){canvas.Set("_selection_preview_size",Vector2.Zero);ClearMapping(canvas);canvas.Set("selection",default(Variant));canvas.Set("selection_texture",default(Variant));canvas.Set("pixel_selection_bounds",new Rect2());Overlay(canvas);}
-    public void update_selection_preview(Control canvas)
+    public void update_selection_preview(Control canvas) => UpdateSelectionPreview(canvas, null);
+
+    private void UpdateSelectionPreview(Control canvas, Rect2I? changed)
     {
-        var selection=canvas.Get("selection").As<Image>();if(selection==null)return;if(HasWarp(canvas)&&HasWarp(canvas,true)){update_warped_selection_preview(canvas);return;}canvas.Set("_selection_preview_size",Vector2.Zero);((ShaderMaterial)canvas.Get("_selection_overlay").As<Control>().Material).SetShaderParameter("warped",false);var texture=canvas.Get("selection_texture").As<ImageTexture>();if(texture!=null&&texture.GetSize()==(Vector2)selection.GetSize())texture.Update(selection);else canvas.Set("selection_texture",ImageTexture.CreateFromImage(selection));canvas.Set("selection_preview_origin",Vector2.Zero);var used=selection.GetUsedRect();canvas.Set("pixel_selection_bounds",canvas.Get("selection_transform").AsTransform2D()*(Rect2)used);Overlay(canvas);
+        var selection = canvas.Get("selection").As<Image>();
+        if (selection == null) return;
+        if (HasWarp(canvas) && HasWarp(canvas, true))
+        {
+            update_warped_selection_preview(canvas);
+            return;
+        }
+        ulong maskId = selection.GetInstanceId();
+        Rect2I used;
+        if (changed is { } dirty && maskId == _previewMaskId)
+        {
+            used = _previewMaskBounds;
+            if (!used.Encloses(dirty))
+            {
+                using var patch = selection.GetRegion(dirty);
+                var added = patch.GetUsedRect();
+                if (added.HasArea())
+                {
+                    added.Position += dirty.Position;
+                    used = used.HasArea() ? used.Merge(added) : added;
+                }
+            }
+        }
+        else used = selection.GetUsedRect();
+        _previewMaskId = maskId;
+        _previewMaskBounds = used;
+        canvas.Set("pixel_selection_bounds", canvas.Get("selection_transform").AsTransform2D() * (Rect2)used);
+        canvas.Set("_selection_preview_size", Vector2.Zero);
+        ((ShaderMaterial)canvas.Get("_selection_overlay").As<Control>().Material).SetShaderParameter("warped", false);
+        if (!used.HasArea())
+        {
+            canvas.Set("selection_texture", default(Variant));
+            canvas.Set("selection_preview_origin", Vector2.Zero);
+            Overlay(canvas);
+            return;
+        }
+        const int block = 128;
+        var origin = new Vector2I(used.Position.X / block * block, used.Position.Y / block * block);
+        var end = new Vector2I((used.End.X + block - 1) / block * block, (used.End.Y + block - 1) / block * block);
+        var region = new Rect2I(origin, end - origin).Intersection(new Rect2I(Vector2I.Zero, selection.GetSize()));
+        using var cropped = region.Size == selection.GetSize() ? null : selection.GetRegion(region);
+        var preview = cropped ?? selection;
+        var texture = canvas.Get("selection_texture").As<ImageTexture>();
+        if (texture != null && texture.GetSize() == (Vector2)preview.GetSize()) texture.Update(preview);
+        else canvas.Set("selection_texture", ImageTexture.CreateFromImage(preview));
+        canvas.Set("selection_preview_origin", (Vector2)region.Position);
+        Overlay(canvas);
     }
     public void update_warped_selection_preview(Control canvas)
     {

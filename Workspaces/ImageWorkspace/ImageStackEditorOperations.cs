@@ -8,14 +8,12 @@ public partial class ImageStackEditorOperations:RefCounted
     private readonly ImageDocumentOperations _documents=new();private readonly ImageValueOperations _values=new();
     private static Control Workspace(Window owner)=>owner.Get("workspace").As<Control>();
     private static bool Adjustments(Window owner)=>owner.Get("adjustments").AsBool();
-    private static Settings Constants=>GD.Load<GDScript>("res://Workspaces/ImageWorkspace/image_stack_editor.gd").GetScriptConstantMap();
-    private static Settings MathConstants=>GD.Load<GDScript>("res://Workspaces/ImageWorkspace/image_values.gd").GetScriptConstantMap();
     private static Variant Get(Settings d,string key,Variant fallback=default)=>d.TryGetValue(key,out var value)?value:fallback;
-    private static bool IsMath(string kind){foreach(var item in MathConstants["TYPES"].AsGodotArray())if(item.AsString()==kind)return true;return false;}
+    private static bool IsMath(string kind) => Array.IndexOf(ImageValues.Types, kind) >= 0;
     private static void Action(Window owner,System.Action callback)=>Workspace(owner).Call("_action",Callable.From(callback));
     private static Button Button(Window owner,Node parent,string text,System.Action action,string tip="",string icon="")=>Workspace(owner).Call("_button",parent,text,Callable.From(action),tip,icon).As<Button>();
     private static void Clear(Window owner,Node parent)=>Workspace(owner).Call("_clear",parent);
-    public Vector3 adjustment_range(string kind){var constants=Constants;return Get(constants["EXTRA_RANGES"].AsGodotDictionary(),kind,Get(constants["RANGES"].AsGodotDictionary(),kind,new Vector3(-16,64,1))).AsVector3();}
+    public Vector3 adjustment_range(string kind){return Get(ImageStackEditor.EXTRA_RANGES,kind,Get(ImageStackEditor.RANGES,kind,new Vector3(-16,64,1))).AsVector3();}
     public Resource? layer(Window owner)=>_documents.layer_for_id(Workspace(owner).Get("document").As<Resource>(),owner.Get("layer_id").AsString());
     public GArray entries(Window owner)
     {
@@ -43,7 +41,7 @@ public partial class ImageStackEditorOperations:RefCounted
     }
     public void rebuild_library(Window owner)
     {
-        var library=owner.Get("library").As<VBoxContainer>();Clear(owner,library);var constants=Constants;var groups=constants[Adjustments(owner)?"CATEGORIES":"EFFECT_CATEGORIES"].AsGodotDictionary();var search=owner.Get("search").As<LineEdit>();string query=search.Text.ToLowerInvariant();var collapsed=owner.Get("_category_collapsed").AsGodotDictionary();
+        var library=owner.Get("library").As<VBoxContainer>();Clear(owner,library);var groups = Adjustments(owner) ? ImageStackEditor.CATEGORIES : ImageStackEditor.EFFECT_CATEGORIES;var search=owner.Get("search").As<LineEdit>();string query=search.Text.ToLowerInvariant();var collapsed=owner.Get("_category_collapsed").AsGodotDictionary();
         if(groups.Count>0)
         {
             foreach(var pair in groups)
@@ -54,7 +52,7 @@ public partial class ImageStackEditorOperations:RefCounted
             }
             return;
         }
-        foreach(var item in constants["EFFECTS"].AsGodotArray()){string kind=item.AsString(),caption=kind.Replace("_"," ").Capitalize();if(query.Length>0&&!caption.ToLowerInvariant().Contains(query,StringComparison.Ordinal))continue;var button=Button(owner,library,caption,()=>add_entry(owner,kind),"Add "+caption,kind);button.Alignment=HorizontalAlignment.Left;button.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;}
+        foreach(var item in ImageStackEditor.EFFECTS){string kind=item.AsString(),caption=kind.Replace("_"," ").Capitalize();if(query.Length>0&&!caption.ToLowerInvariant().Contains(query,StringComparison.Ordinal))continue;var button=Button(owner,library,caption,()=>add_entry(owner,kind),"Add "+caption,kind);button.Alignment=HorizontalAlignment.Left;button.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;}
         if(!Adjustments(owner)&&(query.Length==0||"canvas shader".Contains(query,StringComparison.Ordinal)))Button(owner,library,"Canvas shader…",()=>Workspace(owner).Call("_choose_shader_effect"),"Load a canvas shader effect","shader");
     }
     public void rebuild_stack(Window owner)

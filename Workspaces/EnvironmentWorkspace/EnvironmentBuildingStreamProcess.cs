@@ -44,7 +44,7 @@ public partial class EnvironmentBuildingStreamOperations
             {
                 entry["used"]=Time.GetTicksUsec();var detail=Get(entry,"detail").As<Node3D>();if(!Live(detail))
                 {
-                    detail=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_runtime.gd").New().As<Node3D>();detail.Name="BuildingDetail";detail.Set("progressive",true);detail.Set("priority_camera",camera!=null?Variant.From(camera):default);detail.Set("upload_budget_usec",500);entry["node"].As<Node3D>().AddChild(detail);detail.Call("configure",source);detail.SetProcess(false);detail.Set("preview_time",runtime.Get("preview_time"));entry["detail"]=detail;state.Set("cache_hits",state.Get("cache_hits").AsInt64()+1);
+                    detail=new KiwiEnvironmentRuntime();detail.Name="BuildingDetail";detail.Set("progressive",true);detail.Set("priority_camera",camera!=null?Variant.From(camera):default);detail.Set("upload_budget_usec",500);entry["node"].As<Node3D>().AddChild(detail);detail.Call("configure",source);detail.SetProcess(false);detail.Set("preview_time",runtime.Get("preview_time"));entry["detail"]=detail;state.Set("cache_hits",state.Get("cache_hits").AsInt64()+1);
                 }
                 if(detail!.Get("pending_assets").AsGodotDictionary().Count>0&&(!uploaded||Time.GetTicksUsec()-uploadStarted<2000)){detail.Set("preview_time",runtime.Get("preview_time"));detail.Call("_process",0.0);uploaded=true;}
                 bool complete=detail.Get("pending_assets").AsGodotDictionary().Count==0&&detail.Get("pending_chunks").AsGodotDictionary().Count==0;detail.Visible=near&&complete;entry["shell"].As<MeshInstance3D>().Visible=!near||!complete;

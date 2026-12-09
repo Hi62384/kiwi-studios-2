@@ -35,7 +35,7 @@ public partial class EnvironmentWorkspaceOperations
                 string id=value.As<Resource>().Get("id").AsString();var terrain=_documents.terrain(Document(session),id);if(terrain==null)continue;bool valid=terrain.Call("water_valid").AsBool()&&_terrain.biomes_valid(terrain)&&_terrain.volumes_valid(terrain)&&_terrain.cave_biomes_valid(terrain);
                 if(!valid&&Get(State(owner,"_failed_volumes"),id,-1L).AsInt64()!=_terrain.signature(terrain)){regenerate_terrain(owner,id,new Godot.Collections.Dictionary(),false,true);break;}
             }
-            if(jobs.Count==0)GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_dependencies.gd").Call("poll",owner);
+            if(jobs.Count==0)GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/KiwiWorldDependencies.cs").Call("poll",owner);
         }
         if(!owner.Get("_refresh_pending").AsBool()||!owner.IsVisibleInTree()||gesture)return;owner.Set("_refresh_pending",false);owner.Get("title").As<Label>().Text="ENVIRONMENT  /  "+Document(session).Get("title").AsString();owner.Call("_refresh_tree");owner.Call("_refresh_context");owner.Call("_refresh_properties");var errors=renderer.Get("errors").AsStringArray();if(errors.Length>0)Status(owner,errors[0]);
     }

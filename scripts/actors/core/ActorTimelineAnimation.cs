@@ -44,5 +44,38 @@ public partial class ActorTimelineOperations
     public void edit_keyframe(RefCounted owner,Resource actor,string id,Settings changes){var before=animation_snapshot(actor);if(preview_keyframe(owner,actor,id,changes))commit_animation_edit(owner,actor,before,animation_snapshot(actor),"Edit Keyframe");}
     public void delete_keyframes(RefCounted owner,Resource actor,GArray ids){var before=animation_snapshot(actor);var after=animation_snapshot(actor);foreach(var item in after){var keys=item.As<Resource>().Get("keys").AsGodotArray();for(int i=keys.Count-1;i>=0;i--)if(ids.Contains(keys[i].As<Resource>().Get("id")))keys.RemoveAt(i);}for(int i=after.Count-1;i>=0;i--)if(after[i].As<Resource>().Get("keys").AsGodotArray().Count==0)after.RemoveAt(i);commit_animation_edit(owner,actor,before,after,"Delete Keyframes");}
     public void commit_animation_edit(RefCounted owner,Resource actor,GArray before,GArray after,string label){if(!Actors(owner).Contains(actor))return;if(owner.Get("property_batch_active").AsBool()){restore_animation(owner,actor,after);return;}History(owner,label,"restore_animation",new GArray{actor,after},"restore_animation",new GArray{actor,before});}
+    public void commit_animation_import(RefCounted owner,Resource actor,GArray before,GArray after,Resource clip,double start,double duration,double offset,string label)
+    {
+        if(!Actors(owner).Contains(actor)||clip==null)return;
+        double leftDelta=start-clip.Get("start_time").AsDouble();
+        double rightDelta=start+duration-clip.Get("start_time").AsDouble()-clip.Get("duration").AsDouble();
+        var timingStates=new Settings();
+        var linked=linked_clip_ids(owner,new GArray{clip.Get("id").AsString()});
+        if(linked.Count==0)linked.Add(clip.Get("id").AsString());
+        foreach(string id in linked)
+        {
+            var current=clip_for_actor_id(owner,id);if(current==null)continue;
+            double oldStart=current.Get("start_time").AsDouble(),oldDuration=current.Get("duration").AsDouble(),oldOffset=current.Get("source_offset").AsDouble();
+            double nextStart=id==clip.Get("id").AsString()?start:oldStart+leftDelta;
+            double nextDuration=id==clip.Get("id").AsString()?duration:oldDuration+rightDelta-leftDelta;
+            double nextOffset=id==clip.Get("id").AsString()?offset:oldOffset+leftDelta*current.Get("playback_speed").AsDouble();
+            timingStates[id]=new Settings{
+                ["before"]=new Settings{["start"]=oldStart,["duration"]=oldDuration,["offset"]=oldOffset},
+                ["after"]=new Settings{["start"]=nextStart,["duration"]=nextDuration,["offset"]=nextOffset}};
+        }
+        if(owner.Get("property_batch_active").AsBool()){restore_animation_import_state(owner,actor,after,timingStates,true);return;}
+        History(owner,label,"_restore_animation_import_state",new GArray{actor,after,timingStates,true},"_restore_animation_import_state",new GArray{actor,before,timingStates,false});
+    }
+    public void restore_animation_import_state(RefCounted owner,Resource actor,GArray tracks,Settings timingStates,bool useAfter)
+    {
+        var copy=tracks.Duplicate();var target=actor.Get("animation_tracks").AsGodotArray();target.Clear();foreach(var item in copy)target.Add(_tracks.copy_track(item.As<Resource>()));
+        foreach(var entry in timingStates)
+        {
+            var clip=clip_for_actor_id(owner,entry.Key.AsString());if(clip==null)continue;
+            using var state=entry.Value.AsGodotDictionary();using var timing=state[useAfter?"after":"before"].AsGodotDictionary();
+            clip.Set("start_time",timing["start"]);clip.Set("duration",timing["duration"]);clip.Set("source_offset",timing["offset"]);clip.EmitChanged();
+        }
+        actor.EmitChanged();Changed(owner);
+    }
     public void restore_animation(RefCounted owner,Resource actor,GArray tracks){var copy=tracks.Duplicate();var target=actor.Get("animation_tracks").AsGodotArray();target.Clear();foreach(var item in copy)target.Add(_tracks.copy_track(item.As<Resource>()));actor.EmitChanged();Changed(owner);}
 }

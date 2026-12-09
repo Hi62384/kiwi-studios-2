@@ -21,7 +21,10 @@ public partial class EnvironmentLightingInspector : RefCounted
         color.ColorChanged+=value=>{if(owner.Get("session").As<RefCounted>().Get("document").As<Resource>()!=document)return;Sun(document)["color"]=value;owner.Get("canvas").As<Control>().Call("request_sync");};
         color.PopupClosed+=()=>{if(owner.Get("session").As<RefCounted>().Get("document").As<Resource>()!=document)return;Sun(document)["color"]=original;if(color.Color!=original)Edit(owner,document,"Change sun color",()=>Sun(document)["color"]=color.Color);original=color.Color;};
         for(int axis=0;axis<3;axis++){int component=axis;Number(parent,"Sun rotation "+new[]{"X","Y","Z"}[axis],Get(Sun(document),"rotation",new Vector3(-45,-30,0)).AsVector3()[axis],-360,360,.1,value=>Edit(owner,document,"Rotate environment sun",()=>{var rotation=Get(Sun(document),"rotation",new Vector3(-45,-30,0)).AsVector3();rotation[component]=(float)value;Sun(document)["rotation"]=rotation;}));}
-        var choose=new Button {Text="World / sky resource…"};parent.AddChild(choose);choose.Pressed+=()=>owner.Call("_choose_world");string path=document.Get("environment_source").AsString();
-        if(path.Length>0){parent.AddChild(new Label {Text=path.GetFile(),TooltipText=path,TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis});var clear=new Button {Text="Use editor preview background"};parent.AddChild(clear);clear.Pressed+=()=>Edit(owner,document,"Clear world resource",()=>document.Set("environment_source",""));}
+        string path = document.Get("environment_source").AsString();
+        bool missing = EnvironmentWorkspaceOperations.MissingAsset(path);
+        if (path.Length > 0) EnvironmentWorkspaceOperations.LinkedAssetLabel(parent, path.GetFile(), path, missing);
+        var choose=new Button {Text=missing ? "Locate world / sky resource…" : "World / sky resource…"};parent.AddChild(choose);choose.Pressed+=()=>owner.Call("_choose_world");
+        if(path.Length>0){var clear=new Button {Text="Use editor preview background"};parent.AddChild(clear);clear.Pressed+=()=>Edit(owner,document,"Clear world resource",()=>document.Set("environment_source",""));}
     }
 }

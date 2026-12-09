@@ -44,7 +44,7 @@ public partial class TerrainHydrologyOperations : RefCounted
         internal double D(string key)=>Parameters[key].AsDouble();
         internal int I(string key)=>Parameters[key].AsInt32();
         internal bool B(string key)=>Parameters[key].AsBool();
-        internal bool Cancelled()=>Get(Cancellation,"enabled",false).AsBool()&&GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_erosion.gd").Call("_cancel_requested",Cancellation).AsBool();
+        internal bool Cancelled()=>Get(Cancellation,"enabled",false).AsBool()&&WorldGenerationCallbacks.Cancelled(Cancellation);
         internal Vector3 Point(int index)=>new((float)((index%N/(double)Math.Max(1,N-1)-.5)*Dimensions.X),Ground[index],(float)((index/N/(double)Math.Max(1,N-1)-.5)*Dimensions.Y));
         internal int Cell(Vector2 point){var p=(point/Dimensions+Vector2.One*.5f)*(N-1);var cell=(Vector2I)p.Round();return Math.Clamp(cell.X,0,N-1)+Math.Clamp(cell.Y,0,N-1)*N;}
         internal double Sample(float[] values,Vector2 point)
@@ -56,18 +56,14 @@ public partial class TerrainHydrologyOperations : RefCounted
     }
     public Settings generate(Resource owner,float[] source,int n,Vector2 dimensions,long seed,Settings cancellation)
     {
-        ulong started=Time.GetTicksUsec();var context=new Context(owner,source,n,dimensions,cancellation);owner.Set("_n",n);owner.Set("_dimensions",dimensions);owner.Set("_spacing",context.Spacing);owner.Set("_ground",source);int count=checked(n*n);var filled=(float[])source.Clone();var downstream=new int[count];Array.Fill(downstream,-1);var visited=new byte[count];var order=new List<int>();var heap=new PriorityQueue<int,(float,int)>();var accumulation=new float[count];var levels=new float[count];Array.Fill(levels,(float)Dry);var kinds=new byte[count];var delta=new float[count];var flow=new Vector2[count];var warnings=new List<string>();
+        ulong started=Time.GetTicksUsec();var context=new Context(owner,source,n,dimensions,cancellation);owner.Set("_n",n);owner.Set("_dimensions",dimensions);owner.Set("_spacing",context.Spacing);owner.Set("_ground",source);int count=checked(n*n);var filled=new float[count];var downstream=new int[count];var order=new List<int>(count);var accumulation=new float[count];var levels=new float[count];Array.Fill(levels,(float)Dry);var kinds=new byte[count];var delta=new float[count];var flow=new Vector2[count];var warnings=new List<string>();
         if(!context.B("enabled"))return new Settings {["delta"]=delta,["levels"]=levels,["depth"]=new float[count],["flow"]=flow,["paths"]=new GArray(),["mesh"]=new Settings(),["warnings"]=Array.Empty<string>(),["cancelled"]=false,["milliseconds"]=0.0};
         var errors=validate(owner);if(errors.Length>0)return new Settings {["error"]=string.Join("\n",errors)};
         var rivers=context.Parameters["manual_rivers"].AsGodotArray();var lakes=context.Parameters["manual_lakes"].AsGodotArray();
         foreach(var entry in rivers)foreach(var point in Get(entry.AsGodotDictionary(),"points",Array.Empty<Vector3>()).AsVector3Array())if(Math.Abs(point.X)>dimensions.X*.5||Math.Abs(point.Z)>dimensions.Y*.5)return new Settings {["error"]="River control points must remain inside their terrain."};
         foreach(var entry in lakes){var center=Get(entry.AsGodotDictionary(),"center",Vector2.Zero).AsVector2();if(Math.Abs(center.X)>dimensions.X*.5||Math.Abs(center.Y)>dimensions.Y*.5)return new Settings {["error"]="Lake centers must remain inside their terrain."};}
-        for(int z=0;z<n;z++)for(int x=0;x<n;x++){if(x!=0&&z!=0&&x!=n-1&&z!=n-1)continue;int index=x+z*n;visited[index]=1;heap.Enqueue(index,(source[index],index));}
-        while(heap.Count>0)
-        {
-            if(order.Count%128==0&&context.Cancelled())return new Settings {["cancelled"]=true};int index=heap.Dequeue();order.Add(index);var point=new Vector2I(index%n,index/n);
-            foreach(var direction in Directions){var next=point+direction;if(next.X<0||next.Y<0||next.X>=n||next.Y>=n)continue;int neighbor=next.X+next.Y*n;if(visited[neighbor]!=0)continue;visited[neighbor]=1;downstream[neighbor]=index;filled[neighbor]=Math.Max(source[neighbor],filled[index]);heap.Enqueue(neighbor,(filled[neighbor],neighbor));}
-        }
+        if(!TerrainDrainage.Fill(source,n,context.Cancelled,filled,downstream,order))
+            return new Settings {["cancelled"]=true};
         using var rain=new FastNoiseLite {Seed=unchecked((int)(seed+197)),Frequency=.1f};
         for(int index=0;index<count;index++){int x=index%n,z=index/n;double area=(double)context.Spacing.X*context.Spacing.Y*(x==0||x==n-1?.5:1)*(z==0||z==n-1?.5:1);var point=context.Point(index);accumulation[index]=(float)(Math.Max(0,context.D("rainfall"))*area*Math.Max(0,1+rain.GetNoise2Dv(new Vector2(point.X,point.Z))*Math.Clamp(context.D("rainfall_variation"),0,1)));}
         for(int position=order.Count-1;position>=0;position--){int index=order[position],parent=downstream[index];if(parent>=0)accumulation[parent]+=accumulation[index];}

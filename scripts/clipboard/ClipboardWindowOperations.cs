@@ -40,15 +40,29 @@ public partial class ClipboardWindowOperations : RefCounted
         long token = owner.Get("_listing").AsInt64() + 1; owner.Set("_listing", token);
         var files = Field<ItemList>(owner, "files"); files.Clear(); Field<Button>(owner, "default_button").Disabled = true;
         bool grid = owner.Get("grid").AsBool(); files.MaxColumns = grid ? 0 : 1; files.IconMode = grid ? ItemList.IconModeEnum.Top : ItemList.IconModeEnum.Left; files.FixedIconSize = grid ? new Vector2I(72, 56) : new Vector2I(20, 20); files.FixedColumnWidth = grid ? 120 : 0;
-        return new Settings { ["token"] = token, ["entries"] = Map(Data(owner), "entries").Duplicate(true), ["ids"] = new GArray(Map(Data(owner), "entries").Keys), ["index"] = 0, ["count"] = 0, ["query"] = Field<LineEdit>(owner, "search").Text.Trim().ToLowerInvariant(), ["trash"] = Trash(owner), ["folder"] = Folder(owner), ["default"] = Data(owner)["default_slot"] };
+        var ids = new GArray(Map(Data(owner), "entries").Keys);
+        if (Trash(owner)) foreach (var id in Map(Data(owner), "folders").Keys) ids.Add(id);
+        return new Settings { ["token"] = token, ["entries"] = Map(Data(owner), "entries").Duplicate(true), ["folders"] = Map(Data(owner), "folders").Duplicate(true), ["ids"] = ids, ["index"] = 0, ["count"] = 0, ["query"] = Field<LineEdit>(owner, "search").Text.Trim().ToLowerInvariant(), ["trash"] = Trash(owner), ["folder"] = Folder(owner), ["default"] = Data(owner)["default_slot"] };
     }
     public bool continue_listing(Control owner, Settings state)
     {
         if (state["token"].AsInt64() != owner.Get("_listing").AsInt64()) return false;
-        var ids = state["ids"].AsGodotArray(); var entries = state["entries"].AsGodotDictionary(); int index = state["index"].AsInt32(), count = state["count"].AsInt32(); string query = state["query"].AsString(), folder = state["folder"].AsString(); bool trash = state["trash"].AsBool(); var files = Field<ItemList>(owner, "files"); int added = 0;
+        var ids = state["ids"].AsGodotArray(); var entries = state["entries"].AsGodotDictionary(); int index = state["index"].AsInt32(), count = state["count"].AsInt32(); string query = state["query"].AsString(), folder = state["folder"].AsString(); bool trash = state["trash"].AsBool(); var files = Field<ItemList>(owner, "files"); int added = 0, scanned = 0;
         while (index < ids.Count)
         {
-            string id = ids[index++].AsString(); var entry = entries[id].AsGodotDictionary(); if (Get(entry, "deleted", false).AsBool() != trash) continue;
+            if (scanned++ == 200) { state["index"] = index; state["count"] = count; return true; }
+            string id = ids[index++].AsString();
+            if (!entries.ContainsKey(id))
+            {
+                var folders = state["folders"].AsGodotDictionary(); var deletedFolder = folders[id].AsGodotDictionary();
+                if (!trash || !Get(deletedFolder, "deleted", false).AsBool()) continue;
+                string name = Get(deletedFolder, "name", "Folder").AsString();
+                if (query != "" && !(name + " folder").ToLowerInvariant().Contains(query)) continue;
+                files.AddItem(name, GD.Load<Texture2D>("uid://h5xgw3ns54ys")); files.SetItemMetadata(files.ItemCount - 1, id); files.SetItemTooltip(files.ItemCount - 1, "Deleted folder · " + name); count++; added++;
+                if (added == 200) { state["index"] = index; state["count"] = count; return true; }
+                continue;
+            }
+            var entry = entries[id].AsGodotDictionary(); if (Get(entry, "deleted", false).AsBool() != trash) continue;
             if (query == "" && folder != "" && entry["folder"].AsString() != folder && !trash) continue;
             if (query != "" && !(entry["name"].AsString() + " " + entry["type"].AsString()).ToLowerInvariant().Contains(query)) continue;
             files.AddItem((state["default"].AsString() == id ? "★ " : "") + entry["name"].AsString(), _store.icon(Store(owner), id)); files.SetItemMetadata(files.ItemCount - 1, id); files.SetItemTooltip(files.ItemCount - 1, entry["type"].AsString() + " · " + entry["name"].AsString()); count++; added++;
@@ -63,7 +77,7 @@ public partial class ClipboardWindowOperations : RefCounted
         for (int index = 0; index < files.ItemCount; index++)
         {
             var rectangle = files.GetItemRect(index); rectangle.Position -= new Vector2(0, (float)files.GetVScrollBar().Value); if (!rectangle.Intersects(new Rect2(Vector2.Zero, files.Size))) continue;
-            string id = files.GetItemMetadata(index).AsString(); if (thumbnails.TryGetValue(id, out var texture)) files.SetItemIcon(index, texture.As<Texture2D>()); else jobs.Add(new Settings { ["id"] = id, ["index"] = index, ["generation"] = owner.Get("_listing") });
+            string id = files.GetItemMetadata(index).AsString(); if (!Map(Data(owner), "entries").ContainsKey(id)) continue; if (thumbnails.TryGetValue(id, out var texture)) files.SetItemIcon(index, texture.As<Texture2D>()); else jobs.Add(new Settings { ["id"] = id, ["index"] = index, ["generation"] = owner.Get("_listing") });
         }
     }
     public void process(Control owner)
@@ -88,7 +102,8 @@ public partial class ClipboardWindowOperations : RefCounted
     {
         long token = owner.Get("_generation").AsInt64() + 1; owner.Set("_generation", token); var ids = selected(owner); Field<TextureRect>(owner, "preview").Texture = null; Field<Button>(owner, "default_button").Disabled = ids.Length != 1 || Trash(owner);
         if (ids.Length != 1) { Field<Label>(owner, "details").Text = ids.Length + " resources selected"; return new Settings(); }
-        var entry = Map(Map(Data(owner), "entries"), ids[0]); Field<Label>(owner, "details").Text = entry["name"].AsString() + "\n" + entry["type"].AsString(); string path = _store.entry_path(Store(owner), ids[0], Trash(owner));
+        if (!Map(Data(owner), "entries").ContainsKey(ids[0])) { Field<Button>(owner, "default_button").Disabled = true; Field<Label>(owner, "details").Text = Get(Map(Map(Data(owner), "folders"), ids[0]), "name", "Folder").AsString() + "\nDeleted folder · select Restore to recover"; return new Settings(); }
+        var entry = Map(Map(Data(owner), "entries"), ids[0]); Field<Label>(owner, "details").Text = entry["name"].AsString() + "\n" + entry["type"].AsString() + " · ." + Get(entry, "extension", "").AsString() + "\nID: " + ids[0]; string path = _store.entry_path(Store(owner), ids[0], Trash(owner));
         return path != "" && _snapshot.safe_resource(path, new Settings()) ? new Settings { ["path"] = path, ["token"] = token } : new Settings();
     }
     public void finish_preview(Control owner, Settings plan, Texture2D? texture)

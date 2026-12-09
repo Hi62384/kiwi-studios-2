@@ -1,14 +1,171 @@
 using Godot;
 using System;
 using System.Collections.Generic;
-using GArray=Godot.Collections.Array;
-using Settings=Godot.Collections.Dictionary;
-public partial class FluidSurfaceOperations:RefCounted
+using GArray = Godot.Collections.Array;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class FluidSurfaceOperations : RefCounted
 {
-    private static readonly Vector3I[] Corners={new(0,0,0),new(1,0,0),new(1,1,0),new(0,1,0),new(0,0,1),new(1,0,1),new(1,1,1),new(0,1,1)};private static readonly int[][] Tets={new[]{0,5,1,6},new[]{0,1,2,6},new[]{0,2,3,6},new[]{0,3,7,6},new[]{0,7,4,6},new[]{0,4,5,6}};
-    private static Vector3 Vector(Vector3I value)=>new(value.X,value.Y,value.Z);private static Vector3I Truncate(Vector3 value)=>new((int)value.X,(int)value.Y,(int)value.Z);
-    public Settings build(Vector3[] points,float[] foam,Settings values)
+    private static readonly Vector3I[] Corners =
+    [
+        new(0, 0, 0), new(1, 0, 0), new(1, 1, 0), new(0, 1, 0),
+        new(0, 0, 1), new(1, 0, 1), new(1, 1, 1), new(0, 1, 1)
+    ];
+
+    private static readonly int[][] Tetrahedra =
+    [
+        [0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6],
+        [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]
+    ];
+
+    private readonly record struct Sample(double Density, Vector3 Gradient, double Foam, Vector3 TextureSum);
+    private readonly record struct Vertex(Vector3 Point, Vector3 Normal, double Foam, Vector3 TexturePosition);
+
+    private static Vector3I Truncate(Vector3 value) => new((int)value.X, (int)value.Y, (int)value.Z);
+
+    public Settings build(Vector3[] points, float[] foam, Settings values) => Build(points, foam, values, null);
+
+    internal Settings Build(Vector3[] points, float[] foam, Settings values, float[]? supports, int fieldBudget = 180000, Vector3[]? textureOrigins = null)
     {
-        ulong started=Godot.Time.GetTicksUsec();double cell=values["cell"].AsDouble(),radius=values["spacing"].AsDouble()*1.65;var field=new Dictionary<Vector3I,double>();var gradients=new Dictionary<Vector3I,Vector3>();var froth=new Dictionary<Vector3I,double>();var cells=new HashSet<Vector3I>();var orderedCells=new List<Vector3I>();string error="";for(int i=0;i<points.Length;i++){var low=Truncate((points[i]-Vector3.One*(float)radius)/(float)cell)-Vector3I.One;var high=Truncate((points[i]+Vector3.One*(float)radius)/(float)cell)+Vector3I.One;for(int x=low.X;x<=high.X;x++)for(int y=low.Y;y<=high.Y;y++)for(int z=low.Z;z<=high.Z;z++){var key=new Vector3I(x,y,z);var delta=Vector(key)*(float)cell-points[i];double q=1-delta.LengthSquared()/(radius*radius);if(q<=0)continue;double weight=q*q*q;field[key]=field.GetValueOrDefault(key)+weight;gradients[key]=gradients.GetValueOrDefault(key)+delta*(float)(6*q*q/(radius*radius));froth[key]=froth.GetValueOrDefault(key)+weight*(i<foam.Length?foam[i]:0);}if(field.Count>180000){error="Surface budget exceeded. Increase spacing or choose Fast quality.";break;}}var mesh=new ArrayMesh();if(error.Length>0)return new Settings{["mesh"]=mesh,["error"]=error,["microseconds"]=Godot.Time.GetTicksUsec()-started};double iso=values["fluid_surface_level"].AsDouble();foreach(var entry in field){if(entry.Value<iso)continue;foreach(var offset in Corners){var key=entry.Key-offset;if(cells.Add(key))orderedCells.Add(key);}}var vertices=new List<Vector3>();var normals=new List<Vector3>();var colors=new List<Color>();var uv=new List<Vector2>();foreach(var key in orderedCells){var positions=new Vector3[8];var samples=new double[8];var normal=new Vector3[8];var white=new double[8];for(int i=0;i<8;i++){var at=key+Corners[i];double density=field.GetValueOrDefault(at);positions[i]=Vector(at)*(float)cell;samples[i]=density;normal[i]=gradients.GetValueOrDefault(at);white[i]=froth.GetValueOrDefault(at)/Math.Max(.00001,density);}foreach(var tet in Tets){var inside=new List<int>();var outside=new List<int>();foreach(int index in tet)if(samples[index]>=iso)inside.Add(index);else outside.Add(index);if(inside.Count==0||outside.Count==0)continue;var cuts=new List<(Vector3 Point,Vector3 Normal,double Foam)>();foreach(int a in inside)foreach(int b in outside){double t=Math.Clamp((iso-samples[a])/(samples[b]-samples[a]),0,1);cuts.Add((positions[a].Lerp(positions[b],(float)t),normal[a].Lerp(normal[b],(float)t).Normalized(),Mathf.Lerp(white[a],white[b],t)));}var triangles=cuts.Count==3?new[]{new[]{0,1,2}}:new[]{new[]{0,1,2},new[]{1,3,2}};foreach(var triangle in triangles){var cross=(cuts[triangle[1]].Point-cuts[triangle[0]].Point).Cross(cuts[triangle[2]].Point-cuts[triangle[0]].Point);var tri=triangle;if(cross.Dot(cuts[triangle[0]].Normal)>0)tri=new[]{triangle[0],triangle[2],triangle[1]};foreach(int index in tri){var cut=cuts[index];vertices.Add(cut.Point);normals.Add(cut.Normal);colors.Add(new Color((float)cut.Foam,0,0,1));uv.Add(new Vector2(cut.Point.X,cut.Point.Z));}}}}if(vertices.Count>0){var arrays=new GArray();arrays.Resize((int)Mesh.ArrayType.Max);arrays[(int)Mesh.ArrayType.Vertex]=vertices.ToArray();arrays[(int)Mesh.ArrayType.Normal]=normals.ToArray();arrays[(int)Mesh.ArrayType.Color]=colors.ToArray();arrays[(int)Mesh.ArrayType.TexUV]=uv.ToArray();mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);}return new Settings{["mesh"]=mesh,["error"]=error,["microseconds"]=Godot.Time.GetTicksUsec()-started,["vertices"]=vertices.Count,["grid"]=field.Count};
+        ulong started = Time.GetTicksUsec();
+        float cell = values["cell"].AsSingle();
+        double defaultRadius = values["spacing"].AsDouble() * 1.65;
+        double level = values["fluid_surface_level"].AsDouble();
+        var field = new Dictionary<Vector3I, Sample>();
+        var mesh = new ArrayMesh();
+        Settings BudgetError() => new() { ["mesh"] = mesh, ["error"] = "Surface budget exceeded. Increase spacing or choose Fast quality.",
+            ["microseconds"] = Time.GetTicksUsec() - started };
+        if (!float.IsFinite(cell) || cell <= 0 || fieldBudget <= 0)
+            return new Settings { ["mesh"] = mesh, ["error"] = "Surface cell size must be positive and finite.",
+                ["microseconds"] = Time.GetTicksUsec() - started };
+        if (!double.IsFinite(level) || level <= 0)
+            return new Settings { ["mesh"] = mesh, ["error"] = "Surface level must be positive and finite.",
+                ["microseconds"] = Time.GetTicksUsec() - started };
+        for (int index = 0; index < points.Length; index++)
+        {
+            double radius = supports == null || index >= supports.Length ? defaultRadius : supports[index];
+            if (!double.IsFinite(radius) || radius <= 0 || !points[index].IsFinite()) continue;
+            double radiusSquared = radius * radius;
+            if (!double.IsFinite(radiusSquared) || radiusSquared <= 0) continue;
+            Vector3 point = points[index], extent = Vector3.One * (float)radius;
+            var minimum = (point - extent) / cell;
+            var maximum = (point + extent) / cell;
+            // Bound each particle's rasterization before entering three nested
+            // loops; checking only after the particle can freeze on bad input.
+            if (!minimum.IsFinite() || !maximum.IsFinite() || !double.IsFinite(radiusSquared) ||
+                minimum.X < int.MinValue + 2d || minimum.Y < int.MinValue + 2d || minimum.Z < int.MinValue + 2d ||
+                maximum.X > int.MaxValue - 2d || maximum.Y > int.MaxValue - 2d || maximum.Z > int.MaxValue - 2d)
+                return BudgetError();
+            var low = Truncate(minimum) - Vector3I.One;
+            var high = Truncate(maximum) + Vector3I.One;
+            double cells = ((double)high.X - low.X + 1) * ((double)high.Y - low.Y + 1) * ((double)high.Z - low.Z + 1);
+            if (!double.IsFinite(cells) || cells > Math.Max(1000d, fieldBudget * 8d)) return BudgetError();
+            float foamWeight = index < foam.Length ? foam[index] : 0;
+            if (!float.IsFinite(foamWeight)) foamWeight = 0;
+            Vector3 texturePosition = textureOrigins != null && index < textureOrigins.Length && textureOrigins[index].IsFinite()
+                ? textureOrigins[index] : point;
+            for (int x = low.X; x <= high.X; x++)
+            for (int y = low.Y; y <= high.Y; y++)
+            for (int z = low.Z; z <= high.Z; z++)
+            {
+                var key = new Vector3I(x, y, z);
+                var delta = (Vector3)key * cell - point;
+                double q = 1 - delta.LengthSquared() / radiusSquared;
+                if (q <= 0) continue;
+                double weight = q * q * q;
+                var previous = field.GetValueOrDefault(key);
+                field[key] = new Sample(previous.Density + weight,
+                    previous.Gradient + delta * (float)(6 * q * q / radiusSquared),
+                    previous.Foam + weight * foamWeight,
+                    textureOrigins == null ? Vector3.Zero : previous.TextureSum + texturePosition * (float)weight);
+                if (field.Count > fieldBudget) return BudgetError();
+            }
+        }
+
+        var visited = new HashSet<Vector3I>();
+        var vertices = new List<Vector3>();
+        var normals = new List<Vector3>();
+        var colors = new List<Color>();
+        var uv = new List<Vector2>();
+        var uv2 = new List<Vector2>();
+        var positions = new Vector3[8];
+        var samples = new Sample[8];
+        Span<int> inside = stackalloc int[4];
+        Span<int> outside = stackalloc int[4];
+        Span<Vertex> cuts = stackalloc Vertex[4];
+        foreach (var (point, sample) in field)
+        {
+            if (sample.Density < level) continue;
+            foreach (var corner in Corners)
+            {
+                var origin = point - corner;
+                if (!visited.Add(origin)) continue;
+                for (int i = 0; i < Corners.Length; i++)
+                {
+                    var at = origin + Corners[i];
+                    positions[i] = (Vector3)at * cell;
+                    samples[i] = field.GetValueOrDefault(at);
+                }
+                foreach (var tetrahedron in Tetrahedra)
+                {
+                    int inner = 0, outer = 0;
+                    foreach (int index in tetrahedron)
+                    {
+                        if (samples[index].Density >= level) inside[inner++] = index;
+                        else outside[outer++] = index;
+                    }
+                    if (inner == 0 || outer == 0) continue;
+                    int count = 0;
+                    foreach (int a in inside[..inner])
+                    foreach (int b in outside[..outer])
+                    {
+                        Sample first = samples[a], second = samples[b];
+                        double t = Math.Clamp((level - first.Density) / (second.Density - first.Density), 0, 1);
+                        var normal = first.Gradient.Lerp(second.Gradient, (float)t).Normalized();
+                        double froth = Mathf.Lerp(first.Foam / Math.Max(.00001, first.Density),
+                            second.Foam / Math.Max(.00001, second.Density), t);
+                        var firstTexture = first.Density > 1e-8 ? first.TextureSum / (float)first.Density : positions[a];
+                        if (!firstTexture.IsFinite()) firstTexture = positions[a];
+                        var secondTexture = second.Density > 1e-8 ? second.TextureSum / (float)second.Density : firstTexture;
+                        if (!secondTexture.IsFinite()) secondTexture = firstTexture;
+                        cuts[count++] = new Vertex(positions[a].Lerp(positions[b], (float)t), normal, froth,
+                            firstTexture.Lerp(secondTexture, (float)t));
+                    }
+                    Triangle(cuts[0], cuts[1], cuts[2]);
+                    if (count == 4) Triangle(cuts[1], cuts[3], cuts[2]);
+                }
+            }
+        }
+        if (vertices.Count > 0)
+        {
+            using var arrays = new GArray();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = vertices.ToArray();
+            arrays[(int)Mesh.ArrayType.Normal] = normals.ToArray();
+            arrays[(int)Mesh.ArrayType.Color] = colors.ToArray();
+            arrays[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
+            if (textureOrigins != null) arrays[(int)Mesh.ArrayType.TexUV2] = uv2.ToArray();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        }
+        return new Settings { ["mesh"] = mesh, ["error"] = "", ["microseconds"] = Time.GetTicksUsec() - started,
+            ["vertices"] = vertices.Count, ["grid"] = field.Count };
+
+        void Triangle(Vertex a, Vertex b, Vertex c)
+        {
+            var cross = (b.Point - a.Point).Cross(c.Point - a.Point);
+            if (cross.Dot(a.Normal) > 0) (b, c) = (c, b);
+            AddVertex(a);
+            AddVertex(b);
+            AddVertex(c);
+        }
+
+        void AddVertex(Vertex value)
+        {
+            vertices.Add(value.Point);
+            normals.Add(value.Normal);
+            colors.Add(new Color((float)value.Foam, 0, 0, 1));
+            uv.Add(textureOrigins == null ? new Vector2(value.Point.X, value.Point.Z) : new Vector2(value.TexturePosition.X, value.TexturePosition.Y));
+            if (textureOrigins != null) uv2.Add(new Vector2(value.TexturePosition.Z, 0));
+        }
     }
 }

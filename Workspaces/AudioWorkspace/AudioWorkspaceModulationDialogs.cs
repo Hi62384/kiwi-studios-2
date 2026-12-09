@@ -6,7 +6,7 @@ public partial class AudioWorkspaceOperations
 {
     private Control NewCurveEditor(Control o,GodotObject? clip)
     {
-        var editor=GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_automation_canvas.gd").New().As<Control>();editor.Set("session",Session(o));string track=Session(o).Get("selected_track").AsString();editor.Set("owner_kind",clip!=null?"clip":track.Length>0?"track":"master");editor.Set("owner_id",clip!=null?clip.Get("id").AsString():track);editor.Set("duration",Math.Max(1,clip!=null?clip.Get("duration").AsDouble():Document(o).Call("duration").AsDouble()));return editor;
+        var editor=new KiwiAudioAutomationCanvas();editor.Set("session",Session(o));string track=Session(o).Get("selected_track").AsString();editor.Set("owner_kind",clip!=null?"clip":track.Length>0?"track":"master");editor.Set("owner_id",clip!=null?clip.Get("id").AsString():track);editor.Set("duration",Math.Max(1,clip!=null?clip.Get("duration").AsDouble():Document(o).Call("duration").AsDouble()));return editor;
     }
     public void automation_dialog(Control o)
     {

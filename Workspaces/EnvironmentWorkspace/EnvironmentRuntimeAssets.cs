@@ -34,7 +34,12 @@ public partial class EnvironmentRuntimeOperations
     }
     public void world_render(Node3D runtime,Resource item,Node3D node)
     {
-        var parameters=item.Get("parameters").AsGodotDictionary();string id=Get(parameters,"world_owner", "").AsString();var owner=Get(State(runtime,"component_index"),id).As<Resource>();if(owner==null)return;var source=Get(owner.Get("parameters").AsGodotDictionary(),"world_source");if(source.VariantType!=Variant.Type.Object||source.AsGodotObject() is not Resource settings)return;
+        var parameters=item.Get("parameters").AsGodotDictionary();
+        node.SetMeta(EnvironmentRoofSnow.RoofTag, Get(parameters, "architecture_type", "").AsString() == "roof");
+        string roadDetail = Get(parameters, "road_detail", "").AsString();
+        node.SetMeta("kiwi_road_drainage_detail", roadDetail);
+        node.SetMeta("kiwi_road_drainage_parent", roadDetail is "shoulders" or "curbs" ? item.Get("parent_id").AsString() : "");
+        node.SetMeta("kiwi_road_wetness",parameters.ContainsKey("world_road"));string id=Get(parameters,"world_owner", "").AsString();var owner=Get(State(runtime,"component_index"),id).As<Resource>();if(owner==null)return;var source=Get(owner.Get("parameters").AsGodotDictionary(),"world_source");if(source.VariantType!=Variant.Type.Object||source.AsGodotObject() is not Resource settings)return;
         foreach(var child in node.GetChildren())if(child is GeometryInstance3D geometry&&child is not MultiMeshInstance3D){geometry.VisibilityRangeEnd=(float)Math.Max(0,settings.Get("render_distance").AsDouble());geometry.VisibilityRangeEndMargin=geometry.VisibilityRangeEnd*.1f;geometry.VisibilityRangeFadeMode=geometry.VisibilityRangeEnd>0?GeometryInstance3D.VisibilityRangeFadeModeEnum.Self:GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;}
     }
     public Mesh lod_mesh(Mesh source,Settings cache)

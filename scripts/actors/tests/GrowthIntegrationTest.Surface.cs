@@ -1,0 +1,156 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class GrowthIntegrationTest
+{
+    private async Task SurfaceGrowth()
+    {
+        using var session = new KiwiModelSession();
+        var source = session.add("Sphere", new Settings { ["radius"] = 1.0, ["segments"] = 12, ["rings"] = 6 })!;
+        session.mode = "Face";
+        session.elements = new[] { 2, 3, 4 };
+        Check(KiwiSurfaceGrowth.add(session, 0).Length == 0, "Hair generates on a selected face region");
+        var item = session.primary()!;
+        var data = item.growth!;
+        Check(data.roots.Count > 0 && data.roots.All(root =>
+        {
+            var bary = root["bary"].AsVector3();
+            return data.faces.Contains(root["face"].AsInt32()) && Math.Abs(bary.X + bary.Y + bary.Z - 1) < 0.00001;
+        }), "Roots use barycentric coordinates on the selected face mask");
+        using var original = ((Godot.Collections.Array)data.roots).Duplicate(true);
+        bool SameRoots() => ((Godot.Collections.Array)data.roots).RecursiveEqual(original);
+        var vertices = source.mesh!.vertices.ToArray();
+        using var hair = KiwiSurfaceGrowth.render(data);
+        Check(hair.GetSurfaceCount() > 0 && hair.SurfaceGetArrayLen(0) > data.roots.Count, "Hair uses actual tapered strand geometry in one batch");
+        data.settings["length"] = 1.2;
+        data.revision++;
+        session.document.prepare_growth();
+        Check(SameRoots(), "Length and appearance edits preserve the roots");
+        data.generation_key = 0;
+        session.document.prepare_growth();
+        Check(SameRoots(), "Rebuilding the same seed reproduces roots exactly");
+        data.settings["seed"] = 99;
+        session.document.prepare_growth();
+        Check(!SameRoots(), "Changing the seed changes the root distribution");
+        data.settings["seed"] = 31;
+        session.document.prepare_growth();
+        Check(SameRoots(), "Restoring the seed restores the original roots");
+        int count = data.roots.Count;
+        data.settings["density"] = data.settings["density"].AsDouble() * 2;
+        session.document.prepare_growth();
+        Check(data.roots.Count > count, "Density changes the number of sampled roots");
+        Check(source.mesh.vertices.SequenceEqual(vertices), "Growth leaves source mesh coordinates untouched");
+
+        using var sampling = new KiwiModelSession();
+        var unequal = new KiwiModelComponent { id = ActorData.new_id(), mesh = new KiwiModelMesh() };
+        unequal.mesh.vertices = new[] { Vector3.Zero, Vector3.Right, Vector3.Back,
+            Vector3.Right * 3, Vector3.Right * 6, new Vector3(3, 0, 3) };
+        unequal.mesh.add_face(new[] { 0, 1, 2 });
+        unequal.mesh.add_face(new[] { 3, 4, 5 });
+        sampling.document.components.Add(unequal);
+        sampling.selected.Add(unequal.id);
+        KiwiSurfaceGrowth.add(sampling, 1);
+        var rows = sampling.primary()!.growth!;
+        double fraction = (double)rows.roots.Count(root => root["face"].AsInt32() == 1) / Math.Max(rows.roots.Count, 1);
+        Check(fraction is > 0.85 and < 0.95, "Sampling weights source triangles by area");
+        rows.settings["arrangement"] = 1;
+        rows.settings["density"] = 5;
+        rows.settings["rows"] = 3;
+        sampling.document.prepare_growth();
+        Check(rows.roots.Count > 0 && rows.roots.Select(root => Mathf.Snapped(root["position"].AsVector3().Z, 0.0001f))
+            .Distinct().Count() <= 3, "Ordered rows project onto the selected surface");
+        data.settings["type"] = 1;
+        data.revision++;
+        using var fur = KiwiSurfaceGrowth.render(data);
+        data.settings["type"] = 2;
+        data.revision++;
+        using var feather = KiwiSurfaceGrowth.render(data);
+        Check(feather.SurfaceGetArrayLen(0) > fur.SurfaceGetArrayLen(0), "Feathers have separate shaft and vane geometry");
+        var previous = session.document.world_transform(item);
+        source.transform = new Transform3D(Basis.FromEuler(new Vector3(0.2f, 0.4f, 0.1f)) * Basis.FromScale(new Vector3(2, 1, 1)),
+            new Vector3(3, 2, 1));
+        Check(session.document.world_transform(item) == source.transform && previous != source.transform,
+            "Growth inherits the source transform");
+
+        string path = $"user://growth_{ActorData.new_id()}.tres";
+        string portable = ProjectSettings.GlobalizePath($"user://growth clipboard {ActorData.new_id()}.tres");
+        try
+        {
+            Error saved = ResourceSaver.Save(session.document, path);
+            Check(saved == Error.Ok, "Procedural growth saves inside the model resource");
+            using var reopened = ResourceLoader.Load<KiwiModelDocument>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            var restored = reopened.components[^1].growth!;
+            Check(reopened.validate().Length == 0 && restored.faces.SequenceEqual(data.faces) && restored.roots.Count == data.roots.Count &&
+                restored.roots.Zip(data.roots).All(pair =>
+                    pair.First["id"].AsString() == pair.Second["id"].AsString() &&
+                    pair.First["bary"].AsVector3().IsEqualApprox(pair.Second["bary"].AsVector3())),
+                "Reopen preserves identities, masks and barycentric coordinates");
+            var runtime = reopened.instantiate_model();
+            try { Check(runtime.FindChildren("*", "MeshInstance3D", owned: false).Count == 2, "A full growth component needs only one mesh instance"); }
+            finally { runtime.Free(); }
+            using var registry = new ActorRegistry();
+            BasicActors.register_all(registry);
+            using var scene = reopened.actor_scene(registry, path);
+            Check(scene.actors.Count == 2 && scene.actors[^1].parent_id == source.id &&
+                scene.actors[^1].get_value("model_component_data").As<KiwiModelComponent>().growth != null,
+                "Instantiating into a scene preserves hierarchy and the editable growth source");
+            using var copy = item.copy_component();
+            copy.growth!.settings["length"] = 9;
+            Check(data.settings["length"].AsDouble() != 9, "Duplicated growth settings are independent");
+            using var snapshot = new KiwiClipboardSnapshot { root = portable.GetBaseDir() };
+            bool captured = snapshot.capture(session.document, portable);
+            using var clipboard = captured ? ResourceLoader.Load<KiwiModelDocument>(portable, cacheMode: ResourceLoader.CacheMode.Ignore) : null;
+            Check(clipboard != null && clipboard.components[^1].growth?.source_id == clipboard.components[0].id,
+                "Portable clipboard snapshots retain the growth source dependency");
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(path);
+            DirAccess.RemoveAbsolute(portable);
+        }
+        data.settings["density"] = 10000000;
+        data.generation_key = 0;
+        Check(KiwiSurfaceGrowth.prepare(session.document, item, source).Length > 0, "Excessive density is rejected before unbounded allocation");
+
+        using var rigging = new KiwiModelSession();
+        var host = rigging.add("Cylinder", new Settings { ["height"] = 2.0, ["radius"] = 0.3, ["segments"] = 8 })!;
+        var editor = KiwiRigEditor.for_session(rigging);
+        var rig = editor.create("Tentacle", 3)!;
+        Check(editor.bind("Smooth").Length == 0, "Native smooth skin binding supports growth sources");
+        rigging.select(host.id);
+        Check(KiwiSurfaceGrowth.add(rigging, 1).Length == 0, "Fur attaches to a skinned source");
+        var grown = rigging.primary()!.growth!;
+        var skeleton = ActorSkeletonRigRuntime.create_skeleton((Godot.Collections.Array)rig.bones);
+        AddChild(skeleton);
+        skeleton.SetBonePoseRotation(1, new Quaternion(Vector3.Forward, 0.6f));
+        await Frames();
+        var positions = KiwiSurfaceGrowth.posed_points(grown, skeleton);
+        var rootData = grown.roots[0];
+        var indices = rootData["triangle"].AsVector3I();
+        var barycentric = rootData["bary"].AsVector3();
+        var expected = positions[indices.X] * barycentric.X + positions[indices.Y] * barycentric.Y + positions[indices.Z] * barycentric.Z;
+        Check(KiwiSurfaceGrowth.point_frame(grown, rootData, positions).Origin.IsEqualApprox(expected) &&
+            !positions.SequenceEqual(grown.source_points), "Skinned roots follow exact barycentric attachment across bones");
+        rigging.select(host.id);
+        rigging.mode = "Face";
+        rigging.elements = new[] { 2 };
+        bool masked = KiwiSurfaceGrowth.add(rigging, 0).Length == 0;
+        var roots = rigging.primary()!.growth?.roots;
+        Check(masked && roots?.Count > 0 && roots.All(point => point["face"].AsInt32() == 2), "Skinned polygon masks retain the exact selected weighted triangles");
+        skeleton.QueueFree();
+        await Frames();
+        using var benchmark = new KiwiModelSession();
+        benchmark.add("Box", new Settings { ["size"] = Vector3.One * 2 });
+        KiwiSurfaceGrowth.add(benchmark, 1);
+        var dense = benchmark.primary()!.growth!;
+        dense.settings["density"] = 180;
+        dense.settings["quality"] = 0;
+        benchmark.document.prepare_growth();
+        ulong start = Time.GetTicksUsec();
+        using var mesh = KiwiSurfaceGrowth.render(dense);
+        GD.Print($"SURFACE_GROWTH_BENCH roots={dense.roots.Count} vertices={mesh.SurfaceGetArrayLen(0)} render_ms={(Time.GetTicksUsec() - start) / 1000.0:F3}");
+    }
+}

@@ -43,7 +43,7 @@ public partial class AudioEditSessionOperations
         if (clip == null || actor == null) return "The selected clip no longer exists.";
         var track = document.Call("track_for_clip", id).AsGodotDictionary();
         if (!can_edit(owner, id) || track.ContainsKey("frozen_track") || track.ContainsKey("frozen_source")) return "The selected clip is locked or frozen.";
-        string reason = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_region_edit.gd").Call("unsupported_reason", clip, actor, "cut").AsString();
+        string reason = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioRegionEdit.cs").Call("unsupported_reason", clip, actor, "cut").AsString();
         if (reason.Length > 0) return reason;
         foreach (var raw in document.Get("takes").AsGodotArray()) if (Setting(raw.AsGodotDictionary(), "clip_id", "").AsString() == id) return "This clip belongs to a recording take. Duplicate it to an ordinary audio clip before silence cleanup so take controls remain intact.";
         foreach (var raw in document.Get("tracks").AsGodotArray())
@@ -138,7 +138,7 @@ public partial class AudioEditSessionOperations
         var clip = document.Call("clip_for_id", id).AsGodotObject(); var actor = document.Call("actor_for_clip", id).AsGodotObject();
         var clips = document.Get("clips").AsGodotArray(); var actors = document.Get("actors").AsGodotArray();
         int index = clips.IndexOf(clip); double at = clip.Get("start_time").AsDouble(), offset = clip.Get("source_offset").AsDouble(), speed = clip.Get("playback_speed").AsDouble(), end = offset + clip.Get("duration").AsDouble() * speed;
-        var parts = new GArray(); var values = actor.Get("values").AsGodotDictionary(); var regionEdit = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_region_edit.gd");
+        var parts = new GArray(); var values = actor.Get("values").AsGodotDictionary(); var regionEdit = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioRegionEdit.cs");
         foreach (var raw in review["ranges"].AsGodotArray())
         {
             var interval = raw.AsGodotDictionary(); double first = interval["start"].AsDouble(), last = interval["end"].AsDouble();

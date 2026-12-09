@@ -62,8 +62,16 @@ public partial class ModelDocumentOperations : RefCounted
         foreach(var item in items)
         {
             string id=Text(item,"id");if(id.Length==0||!ids.Add(id))errors.Add("Missing or duplicate component identity");var transform=item.Get("transform").AsTransform3D();
-            if(!transform.Origin.IsFinite()||!transform.Basis.IsFinite()||Mathf.Abs(transform.Basis.Determinant())<.0000001)errors.Add("Invalid component transform");
-            if(item.Get("mesh").As<Resource>()!=null)errors.AddRange(source.Call("_component_geometry_errors",item).AsStringArray());
+            if(!RigBindingGeometry.ValidTransform(transform))errors.Add("Invalid component transform");
+            var mesh=item.Get("mesh").As<Resource>();
+            if(mesh!=null)
+            {
+                errors.AddRange(source.Call("_component_geometry_errors",item).AsStringArray());
+                int[] faceMaterials=mesh.Get("materials").AsInt32Array();int materialCount=item.Get("surface_materials").AsGodotArray().Count;
+                int validSlots=Math.Max(1,materialCount);
+                for(int face=0;face<faceMaterials.Length;face++)
+                    if(faceMaterials[face]>=validSlots){errors.Add($"Invalid material assignment on {id}, face {face}");break;}
+            }
             if(item.Get("is_skeleton").AsBool())errors.AddRange(_rig.validate(item.Get("bones").AsGodotArray()));
         }
         foreach(var item in items)

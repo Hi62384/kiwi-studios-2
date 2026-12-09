@@ -32,56 +32,129 @@ public partial class SurfaceGrowthGeometry
     }
     public void stroke(GodotObject tool, Vector2 position, bool invert)
     {
-        var lastHit = hit(tool, position); tool.Set("last_hit", lastHit); if (lastHit.Count == 0) return;
+        var lastHit = hit(tool, position);
+        tool.Set("last_hit", lastHit);
+        if (lastHit.Count == 0)
+        {
+            // Do not bridge across empty screen space when the pointer leaves
+            // the model and later touches a different part of the surface.
+            tool.Set("last_world", Vector3.Inf);
+            return;
+        }
         Vector3 lastWorld = tool.Get("last_world").AsVector3(); float radius = tool.Get("radius").AsSingle(), spacing = tool.Get("spacing").AsSingle();
         if (lastWorld.IsFinite() && lastWorld.DistanceTo(lastHit["world"].AsVector3()) < radius * spacing) return;
         var component = item(tool)!; var data = component.Get("growth").As<Resource>(); var points = lastHit["points"].AsVector3Array(); Vector3 local = lastHit["position"].AsVector3(), normal = lastHit["normal"].AsVector3();
         int face = Get(lastHit, "face_index", -1).AsInt32(); var triangles = data.Get("surface_triangles").AsGodotArray();
         if (face >= 0 && face < triangles.Count)
         {
-            var triangle = triangles[face].AsGodotDictionary(); Vector3I ids = triangle["indices"].AsVector3I(); Vector3 a = points[ids.X], u = points[ids.Y] - a, v = points[ids.Z] - a, p = local - a;
-            double denominator = (double)u.Dot(u) * v.Dot(v) - (double)u.Dot(v) * u.Dot(v);
-            if (Math.Abs(denominator) > .0000001)
+            var triangle = triangles[face].AsGodotDictionary(); Vector3I ids = triangle["indices"].AsVector3I();
+            var source = data.Get("source_points").AsVector3Array();
+            if ((uint)ids.X < (uint)points.Length && (uint)ids.Y < (uint)points.Length && (uint)ids.Z < (uint)points.Length &&
+                (uint)ids.X < (uint)source.Length && (uint)ids.Y < (uint)source.Length && (uint)ids.Z < (uint)source.Length)
             {
-                float y = (float)(((double)v.Dot(v) * p.Dot(u) - (double)u.Dot(v) * p.Dot(v)) / denominator), z = (float)(((double)u.Dot(u) * p.Dot(v) - (double)u.Dot(v) * p.Dot(u)) / denominator);
-                var source = data.Get("source_points").AsVector3Array(); local = source[ids.X] * (1 - y - z) + source[ids.Y] * y + source[ids.Z] * z; normal = triangle["normal"].AsVector3();
+                Vector3 a = points[ids.X], u = points[ids.Y] - a, v = points[ids.Z] - a, p = local - a;
+                static double Dot(Vector3 left, Vector3 right) => (double)left.X * right.X + (double)left.Y * right.Y + (double)left.Z * right.Z;
+                double uu = Dot(u, u), vv = Dot(v, v), uv = Dot(u, v), pu = Dot(p, u), pv = Dot(p, v);
+                double denominator = uu * vv - uv * uv;
+                if (double.IsFinite(denominator) && denominator > uu * vv * 1e-12)
+                {
+                    float y = (float)((vv * pu - uv * pv) / denominator), z = (float)((uu * pv - uv * pu) / denominator);
+                    var mapped = source[ids.X] * (1 - y - z) + source[ids.Y] * y + source[ids.Z] * z;
+                    if (!mapped.IsFinite()) return;
+                    local = mapped; normal = triangle["normal"].AsVector3();
+                }
+                else return;
             }
+            else return;
         }
         Vector3 movement = lastWorld.IsFinite() ? local - tool.Get("previous").AsVector3() : Vector3.Zero; tool.Set("previous", local); tool.Set("last_world", lastHit["world"]);
-        var transform = lastHit["transform"].AsTransform3D(); Vector3 scale = transform.Basis.Scale.Abs(); float worldScale = Math.Max(.0001f, Math.Min(scale.X, Math.Min(scale.Y, scale.Z))), localRadius = radius / worldScale;
-        tool.Set("radius", localRadius); tool.Set("distance_metric", transform.Basis.Scaled(Vector3.One / worldScale));
+        var transform = lastHit["transform"].AsTransform3D();
+        if (!transform.IsFinite() || !float.IsFinite(radius) || radius <= 0 ||
+            !float.IsFinite(transform.Basis.Determinant()) || transform.Basis.Determinant() == 0) return;
+        var inverseBasis = transform.Basis.Inverse();
+        // Bound the inverse transform's largest stretch. Unlike individual
+        // basis-axis lengths, this remains conservative for sheared parents.
+        Vector3 ix = inverseBasis.X.Abs(), iy = inverseBasis.Y.Abs(), iz = inverseBasis.Z.Abs();
+        double columnNorm = Math.Max(ix.X + (double)ix.Y + ix.Z, Math.Max(iy.X + (double)iy.Y + iy.Z, iz.X + (double)iz.Y + iz.Z));
+        double rowNorm = Math.Max(ix.X + (double)iy.X + iz.X, Math.Max(ix.Y + (double)iy.Y + iz.Y, ix.Z + (double)iy.Z + iz.Z));
+        double inverseStretch = Math.Sqrt(columnNorm * rowNorm);
+        if (!double.IsFinite(inverseStretch) || inverseStretch <= 0) return;
+        float worldScale = (float)(1 / inverseStretch), localRadius = (float)(radius * inverseStretch);
+        if (!float.IsFinite(worldScale) || worldScale <= 0 || !float.IsFinite(localRadius)) return;
+        var distanceMetric = transform.Basis.Scaled(Vector3.One / worldScale);
+        if (!distanceMetric.IsFinite()) return;
+        tool.Set("radius", localRadius); tool.Set("distance_metric", distanceMetric);
         try
         {
-            int steps = Math.Clamp((int)Math.Ceiling(movement.Length() / Math.Max(.001f, localRadius * spacing)), 1, 24);
-            for (int i = 0; i < steps; i++) apply_at(tool, data, local - movement * (1 - (float)(i + 1) / steps), movement / steps, normal, invert);
+            // Brush radius and pointer spacing are world-space. Measuring the
+            // interpolated movement with the same metric avoids gaps and
+            // oversampling along differently scaled local axes.
+            double worldDistance = (transform.Basis * movement).Length();
+            double worldSpacing = radius * (double)Math.Max(.001f, float.IsFinite(spacing) ? spacing : .001f);
+            if (!double.IsFinite(worldDistance) || !double.IsFinite(worldSpacing) || worldSpacing <= 0) return;
+            int steps = (int)Math.Clamp(Math.Ceiling(worldDistance / worldSpacing), 1, 24);
             int symmetry = tool.Get("symmetry").AsInt32();
-            if (symmetry >= 0)
+            if (symmetry is < 0 or > 2) symmetry = -1;
+            float plane = SymmetryOffset(tool);
+            for (int i = 0; i < steps; i++)
             {
-                local[symmetry] = -local[symmetry]; movement[symmetry] = -movement[symmetry]; normal[symmetry] = -normal[symmetry];
-                for (int i = 0; i < steps; i++) apply_at(tool, data, local - movement * (1 - (float)(i + 1) / steps), movement / steps, normal, invert);
+                var center = local - movement * (1 - (float)(i + 1) / steps);
+                var delta = movement / steps;
+                int side = symmetry >= 0 && center[symmetry] < plane ? -1 : 1;
+                apply_at(tool, data, center, delta, normal, invert, symmetry, plane, side);
+                if (symmetry < 0) continue;
+                center[symmetry] = 2 * plane - center[symmetry];
+                delta[symmetry] = -delta[symmetry];
+                Vector3 reflectedNormal = normal;
+                reflectedNormal[symmetry] = -reflectedNormal[symmetry];
+                apply_at(tool, data, center, delta, reflectedNormal, invert, symmetry, plane, -side, false);
             }
         }
         finally { tool.Set("radius", radius); tool.Set("distance_metric", Basis.Identity); }
         var canvas = tool.Get("canvas").As<Control>(); Visual(canvas, component)?.Call("update_growth"); canvas.Get("overlay").As<Control>().QueueRedraw();
     }
+
+    private static float SymmetryOffset(GodotObject tool)
+    {
+        float offset = tool.Get("symmetry_offset").AsSingle();
+        return float.IsFinite(offset) ? offset : 0;
+    }
     public void finish(GodotObject tool, bool cancel)
     {
         if (!tool.Get("drawing").AsBool()) return; tool.Set("drawing", false); var canvas = tool.Get("canvas").As<Control>(); var session = canvas.Get("session").As<RefCounted>();
         string componentId = tool.Get("component_id").AsString(); var component = session.Get("document").As<Resource>().Call("component", componentId).As<Resource>();
-        if (component?.Get("growth").As<Resource>() is not Resource data) return;
-        var changes = Dict(data, "pending").Duplicate(true); Dict(data, "pending").Clear(); data.Set("revision", data.Get("revision").AsInt64() + 1); data.Set("render_cache", default(Variant));
+        if (component?.Get("growth").As<Resource>() is not Resource data) { canvas.EmitSignal("gesture_finished"); return; }
+        var changes = Dict(data, "pending").Duplicate(true); Dict(data, "pending").Clear();
+        if (changes.Count > 0) { data.Set("revision", data.Get("revision").AsInt64() + 1); data.Set("render_cache", default(Variant)); }
         if (!cancel && changes.Count > 0)
         {
             var layers = data.Get("groom_layers").AsGodotArray(); int entries = changes.Count; foreach (var row in layers) entries += row.AsGodotDictionary()["changes"].AsGodotDictionary().Count;
-            if (entries > 65536 || layers.Count >= 128) { canvas.EmitSignal("notice", "Groom history budget reached. Apply groom layers before adding more strokes."); session.EmitSignal("changed"); return; }
+            if (entries > 65536 || layers.Count >= 128) { canvas.EmitSignal("notice", "Groom history budget reached. Apply groom layers before adding more strokes."); session.EmitSignal("changed"); canvas.EmitSignal("gesture_finished"); return; }
             var layer = new Settings { ["id"] = tool.Get("stroke_id"), ["tool"] = tool.Get("tool"), ["enabled"] = true, ["changes"] = changes }; var reference = GodotObject.WeakRef(session) ?? throw new InvalidOperationException("Cannot retain groom history owner.");
+            var individualBefore = new Settings(); var individualAfter = new Settings();
+            var individual = Dict(data, "individual");
+            foreach (var pair in changes)
+            {
+                using var change = pair.Value.AsGodotDictionary();
+                if (!change.TryGetValue("reset_channel", out var reset) || !individual.TryGetValue(pair.Key, out var existing)) continue;
+                using var own = existing.AsGodotDictionary();
+                var updated = own.Duplicate(true);
+                int channel = Math.Clamp(reset.AsInt32(), 0, ResetChannels.Length - 1);
+                int first = channel == 0 ? 1 : channel, last = channel == 0 ? ResetChannels.Length - 1 : channel;
+                for (int index = first; index <= last; index++) foreach (string field in ResetChannels[index].Fields) updated.Remove(field);
+                if (updated.RecursiveEqual(own)) continue;
+                individualBefore[pair.Key] = own.Duplicate(true); individualAfter[pair.Key] = updated;
+            }
             void Apply(bool add)
             {
                 var current = reference.GetRef().As<RefCounted>(); if (current == null) return;
                 var target = current.Get("document").As<Resource>().Call("component", componentId).As<Resource>(); if (target?.Get("growth").As<Resource>() is not Resource growth) return;
                 var history = growth.Get("groom_layers").AsGodotArray();
                 for (int i = history.Count - 1; i >= 0; i--) if (history[i].AsGodotDictionary()["id"].AsString() == layer["id"].AsString()) history.RemoveAt(i);
-                if (add) history.Add(layer.Duplicate(true)); growth.Set("revision", growth.Get("revision").AsInt64() + 1); growth.Set("render_cache", default(Variant));
+                if (add) history.Add(layer.Duplicate(true));
+                var overrides = Dict(growth, "individual");
+                foreach (var pair in add ? individualAfter : individualBefore) overrides[pair.Key] = pair.Value.AsGodotDictionary().Duplicate(true);
+                growth.Set("revision", growth.Get("revision").AsInt64() + 1); growth.Set("render_cache", default(Variant));
             }
             Apply(true); session.Call("custom_action", "Groom · " + tool.Get("tool").AsString(), Callable.From(() => Apply(false)), Callable.From(() => Apply(true)), changes.Count * 8);
         }

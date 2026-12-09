@@ -1,0 +1,146 @@
+using System;
+using System.Linq;
+using Godot;
+using Settings = Godot.Collections.Dictionary;
+using GArray = Godot.Collections.Array;
+
+public partial class TerrainGenerationTest
+{
+    private static float[] FloatField(Settings data, string field) => data[field].AsFloat32Array();
+    private static double Sum(Settings data, string field) => FloatField(data, field).Sum(value => (double)value);
+
+    private void ErosionFields()
+    {
+        const int size = 25;
+        var dimensions = new Vector2(24, 24);
+        var source = new float[size * size];
+        for (int z = 0; z < size; z++)
+            for (int x = 0; x < size; x++)
+                source[x + z * size] = x * 0.3f + Mathf.Sin(z * 0.5f) * 0.1f;
+        var original = (float[])source.Clone();
+        using var hydraulic = new KiwiTerrainErosion { iterations = 30 };
+        using var result = hydraulic.apply(source, size, dimensions);
+        using var repeat = hydraulic.apply(source, size, dimensions);
+        Check(source.SequenceEqual(original) && !FloatField(result, "heights").SequenceEqual(source),
+            "Hydraulic erosion changes heights and preserves its input");
+        Check(FloatField(result, "heights").SequenceEqual(FloatField(repeat, "heights")) &&
+            FloatField(result, "sediment").SequenceEqual(FloatField(repeat, "sediment")), "Hydraulic rainfall and transport are deterministic");
+        double massError = Sum(result, "heights") + Sum(result, "sediment") - source.Sum(value => (double)value);
+        Check(Math.Abs(massError) < 0.02, "Hydraulic erosion conserves ground and suspended sediment");
+        Vector2 direction = result["flow"].AsVector2Array().Aggregate(Vector2.Zero, (total, value) => total + value);
+        Check(direction.X < -0.1 && Sum(result, "accumulation") > 0, "Downhill flow records drainage");
+        Check(Sum(result, "erosion") > 0 && Sum(result, "deposition") > 0, "Transport records sediment pickup and deposition");
+        string[] fields = { "heights", "water", "sediment", "erosion", "deposition" };
+        Check(fields.All(field => FloatField(result, field).All(value => float.IsFinite(value) && (field == "heights" || value >= -0.00001))),
+            "Hydraulic fields are finite with nonnegative water and sediment");
+
+        using var thermal = new KiwiTerrainErosion { mode = 1, iterations = 50, strength = 1, mobility = 1 };
+        const int peakIndex = 8 + 8 * 17;
+        var peak = new float[17 * 17];
+        peak[peakIndex] = 12;
+        using var settled = thermal.apply(peak, 17, new Vector2(16, 16));
+        Check(FloatField(settled, "heights")[peakIndex] < 8 && Sum(settled, "deposition") > 1, "Thermal erosion moves peak material downhill");
+        Check(Math.Abs(Sum(settled, "heights") - 12) < 0.001, "Thermal movement conserves physical material");
+
+        hydraulic.mask = new Settings { ["center"] = Vector2.Zero, ["radius"] = 5, ["falloff"] = 0.3 };
+        using var masked = hydraulic.apply(source, size, dimensions);
+        float[] maskedHeights = FloatField(masked, "heights");
+        bool protectedOutside = true;
+        for (int z = 0; z < size; z++)
+            for (int x = 0; x < size; x++)
+                if (new Vector2(x - 12, z - 12).Length() > 5)
+                    protectedOutside &= maskedHeights[x + z * size] == source[x + z * size];
+        Check(protectedOutside && !maskedHeights.SequenceEqual(source), "Regional erosion protects terrain outside its mask");
+        using var cancelled = hydraulic.apply(source, size, dimensions, Callable.From(() => true));
+        Check(cancelled["cancelled"].AsBool() && FloatField(cancelled, "heights").SequenceEqual(source), "Cancellation preserves the source");
+
+        using var terrain = new KiwiEnvironmentTerrain { resolution = 33, amplitude = 15, generation = KiwiTerrainGenerator.preset(2) };
+        terrain.prepare();
+        var before = (float[])terrain._base.Clone();
+        thermal.iterations = 10;
+        terrain.erosion = new GArray { thermal };
+        terrain.prepare();
+        Check(!terrain._base.SequenceEqual(before) && terrain.derived_fields.ContainsKey(thermal.operation_id),
+            "Terrain evaluates ordered erosion into geometry and derived fields");
+        terrain.erosion.Clear();
+        terrain.prepare();
+        Check(terrain._base.SequenceEqual(before), "Removing erosion restores the procedural source");
+    }
+
+    private void DrainageFields()
+    {
+        const int size = 33;
+        var dimensions = new Vector2(32, 32);
+        var source = new float[size * size];
+        for (int z = 0; z < size; z++)
+            for (int x = 0; x < size; x++)
+                source[x + z * size] = 8 - z * 0.4f + (x - 16) * (x - 16) * 0.025f;
+        var original = (float[])source.Clone();
+        using var water = new KiwiTerrainHydrology { catchment_threshold = 8, rainfall_variation = 0, automatic_lakes = false };
+        using var first = water.generate(source, size, dimensions, 41);
+        using var repeat = water.generate(source, size, dimensions, 41);
+        using var paths = first["paths"].AsGodotArray();
+        Check(!first["cancelled"].AsBool() && source.SequenceEqual(original) && paths.Count > 0,
+            "Drainage finds real downhill river paths and preserves its source");
+        Check(FloatField(first, "delta").SequenceEqual(FloatField(repeat, "delta")) &&
+            paths.RecursiveEqual(repeat["paths"].AsGodotArray()), "Routing, widths and channel carving are deterministic");
+
+        int[] downstream = first["downstream"].AsInt32Array();
+        double outletArea = 0;
+        bool acyclic = true;
+        float[] accumulation = FloatField(first, "accumulation");
+        for (int index = 0; index < downstream.Length; index++)
+        {
+            if (downstream[index] < 0) outletArea += accumulation[index];
+            int cursor = index;
+            int hops = 0;
+            while (cursor >= 0 && hops < downstream.Length)
+            {
+                cursor = downstream[cursor];
+                hops++;
+            }
+            acyclic &= cursor < 0;
+        }
+        Check(acyclic && Math.Abs(outletArea - 1024) < 0.01, "Priority flood stays acyclic and conserves catchment area");
+        bool downhill = true;
+        bool variableWidth = false;
+        foreach (Variant entry in paths)
+        {
+            var path = entry.AsGodotDictionary();
+            Vector3[] points = path["points"].AsVector3Array();
+            for (int index = 1; index < points.Length; index++)
+                downhill &= points[index - 1].Y >= points[index].Y - 0.00001;
+            float[] widths = FloatField(path, "widths");
+            variableWidth |= widths.Any(width => Math.Abs(width - widths[0]) > 0.01);
+        }
+        Check(downhill && variableWidth, "Rivers flow downhill and widen with catchment");
+        var riverMesh = first["mesh"].AsGodotDictionary();
+        Check(FloatField(first, "delta").Any(value => value < -0.1) && riverMesh["vertices"].AsVector3Array().Length > 0 &&
+            riverMesh["indices"].AsInt32Array().Length > 0, "Rivers carve channels and create native water geometry");
+        Check(FloatField(first, "depth").Any(value => value > 0.1) && FloatField(first, "moisture").Any(value => value > 0.5) &&
+            FloatField(first, "shore_distance").Length == size * size, "Hydrology derives depth, shoreline and moisture fields");
+
+        var basin = new float[size * size];
+        var coast = new float[size * size];
+        for (int z = 0; z < size; z++)
+            for (int x = 0; x < size; x++)
+            {
+                basin[x + z * size] = new Vector2(x - 16, z - 16).LengthSquared() * 0.02f;
+                coast[x + z * size] = (x - 16) * 0.125f;
+            }
+        water.automatic_rivers = false;
+        water.automatic_lakes = true;
+        using var lake = water.generate(basin, size, dimensions, 1);
+        Check(FloatField(lake, "depth")[16 + 16 * size] > 4 && FloatField(lake, "levels")[16 + 16 * size] > 5 &&
+            lake["mesh"].AsGodotDictionary()["vertices"].AsVector3Array().Length > 0, "Basins fill to their actual spill level");
+        water.automatic_lakes = false;
+        water.ocean_enabled = true;
+        water.sea_level = 0;
+        using var ocean = water.generate(coast, size, dimensions, 1);
+        Vector3[] vertices = ocean["mesh"].AsGodotDictionary()["vertices"].AsVector3Array();
+        Check(vertices.Length > 0 && vertices.All(point => point.X <= 0.00001 && Math.Abs(point.Y) < 0.00001) &&
+            FloatField(ocean, "depth")[4 + 16 * size] > 1, "Ocean geometry clips to the actual coastline");
+        using var cancelled = water.generate(coast, size, dimensions, 1, Callable.From(() => true));
+        Check(cancelled["cancelled"].AsBool(), "Cancelling hydrology leaves partial output unpublished");
+    }
+}

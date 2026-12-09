@@ -7,7 +7,6 @@ public partial class ImageMaterialBrowserOperations:RefCounted
 {
     private readonly ImageMaterialResourceOperations _resources=new();private readonly NaturalMaterialDefinitionOperations _definitions=new();private readonly NaturalMaterialPresetOperations _presets=new();private readonly NaturalMaterialEngineOperations _engine=new();private readonly ImageTextureMaterialRendererOperations _renderer=new();private readonly ImageDocumentOperations _documents=new();
     private const string History="user://natural_material_browser.tres";
-    private static GDScript Bridge=>GD.Load<GDScript>("res://Workspaces/ImageWorkspace/texture_material_browser.gd");
     private static Variant Get(Settings d,string key,Variant fallback=default)=>d.TryGetValue(key,out var value)?value:fallback;
     private static Resource Value(Control owner)=>owner.Get("value").As<Resource>();
     private static Control? Studio(Control owner)=>owner.Get("studio").As<Control>();
@@ -48,7 +47,7 @@ public partial class ImageMaterialBrowserOperations:RefCounted
     public void show_catalog(Control owner,bool browse){owner.Get("catalog_panel").As<Control>().Visible=browse;owner.Get("settings_scroll").As<Control>().Visible=!browse;owner.Get("browse_tab").As<Button>().Disabled=browse;owner.Get("settings_tab").As<Button>().Disabled=!browse;if(browse)owner.Call("refresh_grid");else owner.Set("_filter_generation",owner.Get("_filter_generation").AsInt64()+1);}
     public Settings prepare_grid(Control owner)
     {
-        long request=owner.Get("_filter_generation").AsInt64()+1;owner.Set("_filter_generation",request);if(!owner.Get("catalog_panel").As<Control>().Visible)return new Settings();var grid=owner.Get("grid").As<GridContainer>();Clear(grid);var builtin=_definitions.ids();var ids=builtin.Duplicate();var custom=owner.Get("custom_materials").AsGodotDictionary();string category=owner.Get("category").AsString();if(category is "All" or "Custom" or "Favorites")foreach(var id in custom.Keys)ids.Add(id);if(category=="Custom"){ids.Clear();foreach(var id in custom.Keys)ids.Add(id);}if(category=="Recent"){ids.Clear();foreach(var id in owner.Get("recent").AsStringArray())ids.Add(id);}var favorites=owner.Get("favorites").AsStringArray();string query=owner.Get("search").As<LineEdit>().Text.ToLowerInvariant();var jobs=new GArray();var thumbnails=Bridge.Get("thumbnails").AsGodotDictionary();
+        long request=owner.Get("_filter_generation").AsInt64()+1;owner.Set("_filter_generation",request);if(!owner.Get("catalog_panel").As<Control>().Visible)return new Settings();var grid=owner.Get("grid").As<GridContainer>();Clear(grid);var builtin=_definitions.ids();var ids=builtin.Duplicate();var custom=owner.Get("custom_materials").AsGodotDictionary();string category=owner.Get("category").AsString();if(category is "All" or "Custom" or "Favorites")foreach(var id in custom.Keys)ids.Add(id);if(category=="Custom"){ids.Clear();foreach(var id in custom.Keys)ids.Add(id);}if(category=="Recent"){ids.Clear();foreach(var id in owner.Get("recent").AsStringArray())ids.Add(id);}var favorites=owner.Get("favorites").AsStringArray();string query=owner.Get("search").As<LineEdit>().Text.ToLowerInvariant();var jobs=new GArray();var thumbnails=TextureMaterialBrowser.Thumbnails;
         foreach(var candidate in ids)
         {
             string id=candidate.AsString();bool isCustom=custom.ContainsKey(id);if(!isCustom&&!builtin.Contains(id))continue;if(category=="Favorites"&&Array.IndexOf(favorites,id)<0)continue;if(category is not ("All" or "Favorites" or "Recent" or "Custom")&&(isCustom||_definitions.category(id)!=category))continue;var sample=isCustom?custom[id].As<Resource>():_definitions.create(id);if(query.Length>0&&!(sample.Get("label").AsString()+" "+sample.Get("material_id").AsString()).ToLowerInvariant().Contains(query,StringComparison.Ordinal))continue;
@@ -61,6 +60,6 @@ public partial class ImageMaterialBrowserOperations:RefCounted
     }
     public bool complete_thumbnail(Control owner,long request,Settings job,Image? bitmap)
     {
-        if(owner.Get("_closed").AsBool()||request!=owner.Get("_filter_generation").AsInt64())return false;var button=job["button"].As<Button>();if(bitmap!=null&&GodotObject.IsInstanceValid(button)){var thumbnails=Bridge.Get("thumbnails").AsGodotDictionary();if(thumbnails.Count>192)thumbnails.Remove(thumbnails.Keys.GetEnumerator().First());var texture=ImageTexture.CreateFromImage(bitmap);thumbnails[job["key"]]=texture;button.Icon=texture;}return true;
+        if(owner.Get("_closed").AsBool()||request!=owner.Get("_filter_generation").AsInt64())return false;var button=job["button"].As<Button>();if(bitmap!=null&&GodotObject.IsInstanceValid(button)){var thumbnails=TextureMaterialBrowser.Thumbnails;if(thumbnails.Count>192)thumbnails.Remove(thumbnails.Keys.GetEnumerator().First());var texture=ImageTexture.CreateFromImage(bitmap);thumbnails[job["key"]]=texture;button.Icon=texture;}return true;
     }
 }

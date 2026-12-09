@@ -57,3 +57,26 @@ Updated 2026-10-13. Status terms: **Implemented** means concrete source/UI funct
 - [ ] Confirm scene-bound actor updates and undo preserve existing video/shader/material behavior.
 - [ ] Measure representative long-session, waveform and playback performance on the laptop.
 - [ ] Resolve or explicitly accept every Partial item above; do not label the original full specification complete before this.
+
+## Local C# verification
+
+Godot 4.6.1 .NET passed 23 Audio Workspace regression suites on Windows
+in `.godot/verification/native_audio_workspace.json`. The application handoff,
+Audio UI and layout, and simulated recording across a tab switch also passed in
+both Forward+ and Compatibility. Switching tabs retained each tab's undo
+history and closing the inactive tab released it. See
+`.godot/verification/queued_audio_lifetime_*` and
+`.godot/verification/queued_audio_close_*`.
+
+The authorized system loopback test captured a local test tone. Windows denied
+access to the microphone device (0x80070005), so hardware microphone capture
+and input selection remain open. The table and checklist above preserve the
+original acceptance scope.
+
+Scene MP4 rendering follows source-relative gain, pan and mute keys after
+trimming and retiming. Step keys and linear segments are evaluated in the
+audio filter. Authored easing is sampled within each key segment. The
+tone fixture verified mute timing and measured separate left and right
+levels. The rendered MP4 retained audio that played before the final muted
+key. Scene data passed 144 assertions in Forward+ and 135 in Compatibility.
+See `.godot/verification/queued_groom_rotate_*_scene_data_test.log`.

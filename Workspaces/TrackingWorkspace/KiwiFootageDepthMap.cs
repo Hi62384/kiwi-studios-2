@@ -1,0 +1,56 @@
+using Godot;
+using System;
+
+[GlobalClass]
+public partial class KiwiFootageDepthMap : Resource
+{
+    public enum Method { Multiview, Stereo, Monocular }
+
+    [Export] public Image? Samples { get; set; }
+    [Export] public string OriginalDepthPath { get; set; } = "";
+    [Export] public Godot.Collections.Dictionary Corrections { get; set; } = new();
+    [Export] public Image? Provenance { get; set; }
+    [Export] public Method SourceMethod { get; set; }
+    [Export] public string FootagePath { get; set; } = "";
+    [Export] public string SecondaryImage { get; set; } = "";
+    [Export] public double SourceTime { get; set; }
+    [Export] public double ValidFraction { get; set; }
+    [Export] public bool HasConfidence { get; set; }
+    [Export(PropertyHint.Enum, "Unspecified,Meters,Relative,Approximate")] public int DepthUnits { get; set; }
+    [Export] public bool HasAlignedCamera { get; set; }
+    [Export] public Transform3D CameraPose { get; set; } = Transform3D.Identity;
+    [Export] public double VerticalFov { get; set; } = 50;
+    [Export] public double LensAspect { get; set; } = 1;
+    [Export] public Vector2 Principal { get; set; } = Vector2.One * .5f;
+    [Export] public Vector2 Radial { get; set; }
+    [Export] public Vector2 Tangential { get; set; }
+    [Export(PropertyHint.Enum, "Rectilinear,Fisheye")] public int ProjectionModel { get; set; }
+    [Export] public Vector2 ApproximateRange { get; set; }
+
+    internal FootageCameraCalibration.Intrinsics Lens =>
+        new(VerticalFov, LensAspect, Principal, Radial.X, Radial.Y, Tangential.X, Tangential.Y,
+            (FootageCameraCalibration.ProjectionModel)ProjectionModel);
+
+    internal bool IsUsable => Samples is { } image && !image.IsEmpty() &&
+        (long)image.GetWidth() * image.GetHeight() <= 32_000_000 &&
+        (HasConfidence ? image.GetFormat() == Image.Format.Rgbf : image.GetFormat() is Image.Format.Rf or Image.Format.Rgbf) &&
+        SourceMethod is Method.Multiview or Method.Stereo or Method.Monocular &&
+        double.IsFinite(SourceTime) && SourceTime >= 0 &&
+        VerticalFov is > 0 and < 180 && double.IsFinite(LensAspect) && LensAspect > 0 &&
+        Principal.IsFinite() && Radial.IsFinite() && Tangential.IsFinite() &&
+        (ProjectionModel == 0 || ProjectionModel == 1 && Tangential == Vector2.Zero) &&
+        (!HasAlignedCamera || CameraPose.IsFinite() && Math.Abs(CameraPose.Basis.Determinant()) > .00001f);
+
+    internal static bool IsResourcePath(string path) =>
+        path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) ||
+        path.GetExtension().Equals("tres", StringComparison.OrdinalIgnoreCase);
+
+    internal static KiwiFootageDepthMap? LoadAsset(string path)
+    {
+        if (!IsResourcePath(path) || !ResourceLoader.Exists(path)) return null;
+        return ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Replace) is
+            KiwiFootageDepthMap { IsUsable: true } asset ? asset : null;
+    }
+
+    internal Image? CopySamples() => IsUsable && Samples is { } image ? (Image)image.Duplicate() : null;
+}

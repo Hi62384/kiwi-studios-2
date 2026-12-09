@@ -1,18 +1,80 @@
 using Godot;
-using System;
-using GArray=Godot.Collections.Array;
+using GArray = Godot.Collections.Array;
+
 public partial class ActorDefinitionOperations
 {
-    private static Variant CatalogValue(Resource? value)=>value==null?default:Variant.From(value);
-    private static GDScript Module(string path)=>GD.Load<GDScript>("res://"+path+".gd");
     public bool register_basic_actors(RefCounted registry)
     {
-        var catalog=ResourceLoader.Load("res://scripts/actors/examples/basic_actor_catalog.tres","",ResourceLoader.CacheMode.Reuse);if(catalog==null)return false;bool ok=true;foreach(var value in catalog.Get("object_definitions").AsGodotArray())ok=register_object(registry,value.As<Resource>())&&ok;foreach(var value in catalog.Get("definitions").AsGodotArray())ok=register(registry,value.As<Resource>())&&ok;
-        ok=register_object(registry,Module("scripts/actors/physics/powder/powder_material").Call("definition").As<Resource>())&&register_object(registry,Module("scripts/actors/physics/destruction/destruction_material").Call("definition").As<Resource>())&&register_object(registry,Module("scripts/actors/physics/destruction/destruction_material").Call("region_definition").As<Resource>())&&register(registry,Module("scripts/actors/physics/fluid/fluid_definition").Call("create").As<Resource>())&&register(registry,Module("scripts/actors/physics/powder/powder_definition").Call("create").As<Resource>())&&ok;
-        if(get_definition(registry,new StringName("environment_asset"))==null)ok=register(registry,Module("Workspaces/EnvironmentWorkspace/environment_actor_definition").Call("create",CatalogValue(get_definition(registry,new StringName("point_3d")))).As<Resource>())&&ok;
-        foreach(var value in get_definitions(registry)){var definition=value.As<Resource>();foreach(string path in new[]{"scripts/actors/physics/destruction/destruction_definition","scripts/actors/physics/structure/structure_definition","scripts/actors/physics/destruction/debris_definition","scripts/actors/physics/destruction/destruction_authoring","Workspaces/ModelWorkspace/growth/growth_actor","scripts/actors/fog/fog_actor","scripts/actors/fog/fog_motion_definition","scripts/actors/fog/fog_lighting"})Module(path).Call("extend_actor",definition);}
-        Module("scripts/actors/fog/fog_lighting").Call("extend_environment",CatalogValue(get_object_definition(registry,new StringName("environment"))));foreach(var entry in new[]{("scripts/actors/fog/fog_appearance","definition"),("scripts/actors/fog/fog_field","definition"),("scripts/actors/fog/fog_motion_definition","emitter_definition"),("scripts/actors/fog/fog_motion_definition","velocity_definition")})ok=register_object(registry,Module(entry.Item1).Call(entry.Item2).As<Resource>())&&ok;
-        if(get_definition(registry,new StringName("global_fog"))==null)ok=register(registry,Module("scripts/actors/fog/fog_actor").Call("global_definition",CatalogValue(get_definition(registry,new StringName("fog_volume")))).As<Resource>())&&ok;ok=register_object(registry,Module("scripts/actors/physics/destruction/debris_definition").Call("preset_definition").As<Resource>())&&ok;ok=register_object(registry,Module("scripts/actors/physics/destruction/destruction_authoring").Call("definition").As<Resource>())&&ok;
-        foreach(string type in new[]{"material","shader_material","natural_material"}){var definition=get_object_definition(registry,new StringName(type));if(definition!=null&&find_property(definition,new StringName("damage_material"))==null){var property=_properties.create(new StringName("damage_material"),"Associated physical damage material",default,false);property.Set("object_type",new StringName("destruction_material"));property.Get("options").AsGodotDictionary()["group"]="Physical association";definition.Get("properties").AsGodotArray().Add(property);}}return ok;
+        if (registry.HasMeta("kiwi_basic_catalog_registered")) return false;
+        using var catalog = ResourceLoader.Load<ActorCatalog>("res://scripts/actors/examples/basic_actor_catalog.tres",
+            cacheMode: ResourceLoader.CacheMode.Ignore);
+        if (catalog == null) return false;
+
+        bool ok = true;
+        foreach (var definition in catalog.object_definitions) ok &= register_object(registry, definition);
+        foreach (var definition in catalog.definitions) ok &= register(registry, definition);
+        ok &= register_object(registry, KiwiPowderMaterial.definition());
+        ok &= register_object(registry, KiwiDestructionMaterial.definition());
+        ok &= register_object(registry, KiwiDestructionMaterial.region_definition());
+        ok &= register(registry, KiwiFluidDefinition.create());
+        ok &= register(registry, KiwiPowderDefinition.create());
+        if (get_definition(registry, "environment_asset") == null)
+            ok &= get_definition(registry, "point_3d") is ActorDefinition basis &&
+                register(registry, EnvironmentActorDefinition.create(basis));
+        if (get_definition(registry, "point_3d") is ActorDefinition point)
+        {
+            var trigger = (ActorDefinition)point.Duplicate(true);
+            trigger.type_id = "timeline_trigger";
+            trigger.display_name = "Timeline Trigger";
+            trigger.icon = GD.Load<Texture2D>("res://resources/Images/ActorIcons/TimelineTrigger.svg");
+            trigger.category = "Effects";
+            trigger.description = "A timeline event source. Keyframe Pulse on to send events to a particle graph.";
+            var pulse = ActorProperty.create("trigger_pulse", "Pulse", false, true);
+            pulse.options["group"] = "Trigger";
+            trigger.properties.Add(pulse);
+            ok &= register(registry, trigger);
+        }
+
+        using var structure = new StructureDefinitionOperations();
+        using var debris = new DebrisDefinitionOperations();
+        using var definitions = get_definitions(registry);
+        foreach (var entry in definitions)
+        {
+            if (entry.As<ActorDefinition>() is not { } definition) continue;
+            KiwiDestructionDefinition.extend_actor(definition);
+            structure.extend_actor(definition);
+            debris.extend_actor(definition);
+            KiwiDestructionAuthoring.extend_actor(definition);
+            KiwiGrowthActor.extend_actor(definition);
+            FogActor.extend_actor(definition);
+            FogMotionDefinition.extend_actor(definition);
+            FogLighting.extend_actor(definition);
+        }
+        if (get_object_definition(registry, "environment") is ActorObjectDefinition environment)
+            FogLighting.extend_environment(environment);
+        ok &= register_object(registry, FogAppearance.definition());
+        ok &= register_object(registry, FogField.definition());
+        ok &= register_object(registry, FogMotionDefinition.emitter_definition());
+        ok &= register_object(registry, FogMotionDefinition.velocity_definition());
+        if (get_definition(registry, "global_fog") == null)
+            ok &= get_definition(registry, "fog_volume") is ActorDefinition local &&
+                register(registry, FogActor.global_definition(local));
+        ok &= register_object(registry, debris.preset_definition());
+        ok &= register_object(registry, KiwiDestructionAuthoring.definition());
+
+        foreach (string type in new[] { "material", "shader_material", "natural_material" })
+        {
+            var definition = get_object_definition(registry, type);
+            if (definition == null || find_property(definition, "damage_material") != null) continue;
+            var property = _properties.create("damage_material", "Associated physical damage material", default, false);
+            property.Set("object_type", new StringName("destruction_material"));
+            using var options = property.Get("options").AsGodotDictionary();
+            options["group"] = "Physical association";
+            using GArray properties = definition.Get("properties").AsGodotArray();
+            properties.Add(property);
+        }
+
+        registry.SetMeta("kiwi_basic_catalog_registered", true);
+        return ok;
     }
 }

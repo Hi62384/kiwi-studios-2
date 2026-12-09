@@ -7,7 +7,6 @@ public partial class ProjectFileContextOperations : RefCounted
     private readonly FileOperationsNative _files = new();
     private readonly ProjectFileSelectionOperations _selection = new();
     private readonly LocalProjectFilesystemOperations _project = new();
-    private readonly SuperClipboardOperations _clipboard = new();
     private static T Field<T>(Node owner, string key) where T : GodotObject => (T)owner.Get(key).AsGodotObject();
     private static Control Browser(Node owner) => Field<Control>(owner, "file_system");
     private static Node Actions(Node owner) => Field<Node>(owner, "file_system_callable_actions");
@@ -24,8 +23,11 @@ public partial class ProjectFileContextOperations : RefCounted
         {
             if (GodotObject.IsInstanceValid(owner))
             {
-                var service = GD.Load<GDScript>("res://scripts/clipboard/super_clipboard_service.gd").Get("instance");
-                if (service.VariantType == Variant.Type.Object && GodotObject.IsInstanceValid(service.AsGodotObject())) foreach (string path in selected_paths(owner)) if (FileAccess.FileExists(path)) _clipboard.quick_save((Node)service.AsGodotObject(), path, path.GetFile().GetBaseName(), "default");
+                var service = Variant.From(KiwiSuperClipboardService.active());
+                if (service.VariantType == Variant.Type.Object && service.AsGodotObject() is KiwiSuperClipboardService clipboard)
+                    foreach (string path in selected_paths(owner))
+                        if (FileAccess.FileExists(path))
+                            clipboard.save_file(path, path.GetFile().GetBaseName(), "default");
             }
             if (GodotObject.IsInstanceValid(dialogue)) dialogue.QueueFree();
         };

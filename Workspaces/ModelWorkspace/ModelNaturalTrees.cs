@@ -26,8 +26,45 @@ public partial class ModelNaturalGenerator
         else if (F(p, "foliage") > 0)
         {
             bool conifer = Conifer(name); int count = Math.Max(1, (int)((conifer ? 72 : 36) * F(p, "foliage")));
-            for (int j = 0; j < count; j++) { if (build.Stop()) return; int index = Mathf.Clamp(2 + j % 7, 1, 8); float a = j * 2.39996f; Vector3 d = new Vector3(Mathf.Cos(a), rng.RandfRange(-.15f, .55f), Mathf.Sin(a)).Normalized(); float size = F(p, "leaf_size") * rng.RandfRange(.75f, 1.25f) * (conifer ? .8f : 1); Geometry.Leaf(build.Mesh, path[index], d, size, conifer ? .09f : name == "Willow" ? .12f : .45f, 1, name == "Maple" ? 1 : name == "Oak" ? 2 : name == "Birch" ? 3 : 0); build.Leaves.Add(new Settings { ["branch"] = id, ["t"] = index / 8f, ["position"] = path[index] }); }
+            float tipBias = Mathf.Clamp(F(p, "leaf_tip_bias"), 0, 1);
+            float alignment = Mathf.Clamp(F(p, "leaf_branch_alignment"), 0, 1);
+            float pitchVariation = Mathf.Clamp(F(p, "leaf_pitch_variation", 1), 0, 2);
+            float baseWidth = conifer ? .09f : name == "Willow" ? .12f : .45f;
+            int baseStyle = name == "Maple" ? 1 : name == "Oak" ? 2 : name == "Birch" ? 3 : 0;
+            var profile = LeafProfile(p, baseWidth, baseStyle);
+            for (int j = 0; j < count; j++)
+            {
+                if (build.Stop()) return;
+                int index = Mathf.RoundToInt(Mathf.Lerp(2 + j % 7, 8, tipBias));
+                float angle = j * 2.39996f;
+                float pitch = rng.RandfRange(-.15f, .55f);
+                if (pitchVariation != 1) pitch = .2f + (pitch - .2f) * pitchVariation;
+                var leafDirection = new Vector3(Mathf.Cos(angle), pitch, Mathf.Sin(angle)).Normalized();
+                if (alignment > 0)
+                {
+                    var tangent = (path[Math.Min(index + 1, 8)] - path[index - 1]).Normalized();
+                    var blended = leafDirection.Lerp(tangent, alignment);
+                    if (!blended.IsZeroApprox()) leafDirection = blended.Normalized();
+                }
+                float size = F(p, "leaf_size") * rng.RandfRange(.75f, 1.25f) * (conifer ? .8f : 1);
+                build.AddLeaf(p, path[index], leafDirection, size, profile);
+                build.Leaves.Add(new Settings { ["branch"] = id, ["t"] = index / 8f, ["position"] = path[index] });
+            }
         }
+    }
+
+    private static (float Width, int Style, float Curvature) LeafProfile(Settings settings, float width, int style)
+    {
+        switch (I(settings, "leaf_shape"))
+        {
+            case 1: width = .45f; style = 3; break;
+            case 2: width = .12f; style = 0; break;
+            case 3: width = .45f; style = 1; break;
+            case 4: width = .45f; style = 2; break;
+            case 5: width = .45f; style = 0; break;
+        }
+        return (width * Mathf.Clamp(F(settings, "leaf_width", 1), .05f, 3), style,
+            Mathf.Clamp(F(settings, "leaf_curvature", 1), -3, 3));
     }
     private static void Tree(Build build, string name, Settings p, RandomNumberGenerator rng)
     {
@@ -53,7 +90,27 @@ public partial class ModelNaturalGenerator
             Branch(build, q, "b" + j, "trunk", path[index], direction, length, radius * .32f, 0, name);
             if (palm && build.Graph[^1]["id"].AsString() == "b" + j)
             {
-                var frond = build.Graph[^1]; var points = frond["points"].AsVector3Array(); for (int k = 1; k < 8; k++) { Vector3 tangent = (points[k + 1] - points[k - 1]).Normalized(), side = tangent.Cross(Vector3.Up).Normalized(); foreach (float sign in new[] { -1f, 1f }) { Geometry.Leaf(build.Mesh, points[k], side * sign + tangent * .4f + Vector3.Down * .2f, length * .3f * Mathf.Sin(Mathf.Pi * k / 9), .07f); build.Leaves.Add(new Settings { ["branch"] = frond["id"], ["t"] = k / 8f, ["position"] = points[k] }); } }
+                var frond = build.Graph[^1];
+                var points = frond["points"].AsVector3Array();
+                var profile = LeafProfile(p, .07f, 0);
+                float lengthMultiplier = F(p, "leaf_size") / .28f;
+                float density = Mathf.Clamp(F(p, "foliage"), 0, 3);
+                int pairs = density <= 0 ? 0 : Math.Max(1, Mathf.RoundToInt(7 * density));
+                for (int k = 1; k <= pairs; k++)
+                {
+                    float pathIndex = pairs == 7 ? k : 8f * k / (pairs + 1);
+                    int sample = Math.Min(7, Mathf.FloorToInt(pathIndex));
+                    var position = points[sample].Lerp(points[sample + 1], pathIndex - sample);
+                    var tangent = (points[sample + 1] - points[Math.Max(0, sample - 1)]).Normalized();
+                    var side = tangent.Cross(Vector3.Up).Normalized();
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        if (build.Stop()) return;
+                        build.AddLeaf(p, position, side * sign + tangent * .4f + Vector3.Down * .2f,
+                            length * .3f * Mathf.Sin(Mathf.Pi * pathIndex / 9) * lengthMultiplier, profile);
+                        build.Leaves.Add(new Settings { ["branch"] = frond["id"], ["t"] = pathIndex / 8f, ["position"] = position });
+                    }
+                }
             }
         }
     }

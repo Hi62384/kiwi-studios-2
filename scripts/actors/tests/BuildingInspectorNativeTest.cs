@@ -16,7 +16,7 @@ public partial class BuildingInspectorNativeTest : Node
     {
         Control? workspace=null;try
         {
-            GetTree().Root.Size=new Vector2I(1440,950);workspace=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_workspace.gd").New().As<Control>();AddChild(workspace);await Settle();var session=workspace.Get("session").As<RefCounted>();using var buildings=new BuildingSessionOperations();using var documents=new ModelDocumentOperations();var root=buildings.add(session,Vector3.Zero,1)!;string id=root.Get("id").AsString();var selected=session.Get("selected").AsGodotArray();selected.Clear();selected.Add(id);session.EmitSignal("changed");await Settle();
+            GetTree().Root.Size=new Vector2I(1440,950);workspace=new KiwiEnvironmentWorkspace();AddChild(workspace);await Settle();var session=workspace.Get("session").As<RefCounted>();using var buildings=new BuildingSessionOperations();using var documents=new ModelDocumentOperations();var root=buildings.add(session,Vector3.Zero,1)!;string id=root.Get("id").AsString();var selected=session.Get("selected").AsGodotArray();selected.Clear();selected.Add(id);session.EmitSignal("changed");await Settle();
             Resource Source()=>buildings.source(documents.component(session.Get("document").As<Resource>(),id))!;
             SpinBox Number(string title)=>workspace.FindChildren("*","SpinBox",true,false).OfType<SpinBox>().First(number=>number.GetParent().GetChildren().OfType<Label>().Any(label=>label.Text==title));
             Button FindButton(string title)=>workspace.FindChildren("*","Button",true,false).OfType<Button>().First(button=>button.Text==title);

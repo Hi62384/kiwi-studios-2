@@ -10,11 +10,90 @@ public partial class EnvironmentActorOperations
     private static string Normalize(string path)=>ProjectSettings.GlobalizePath(path).Replace('\\','/').SimplifyPath();
     public void load_source(Node3D owner,string path)
     {
-        cancel_source_jobs(owner);owner.Set("source_path",path);owner.Set("error", "");owner.Set("linked_source_warning", "");owner.Set("source_document",default(Variant));Resource? source=null;if(path.Length>0&&ResourceLoader.Exists(path)){var loaded=ResourceLoader.Load(path,"",ResourceLoader.CacheMode.Replace);if(loaded!=null&&Type(loaded,"res://Workspaces/EnvironmentWorkspace/environment_document.gd"))source=loaded;}if(source==null){owner.Set("error","Choose a saved Environment document.");clear_source(owner);return;}owner.Set("source_document",source);var errors=_documents.validate(source);if(errors.Length>0){owner.Set("error",errors[0]);clear_source(owner);return;}var resolved=_links.resolve(source);if(resolved["document"].As<Resource>() is Resource document)owner.Set("source_document",document);else owner.Set("linked_source_warning",resolved["error"].AsString()+" Saved instance geometry is retained.");prepare_source(owner);
+        cancel_source_jobs(owner);
+        owner.Set("source_path", path);
+        owner.Set("error", "");
+        owner.Set("linked_source_warning", "");
+        owner.Set("source_document", default(Variant));
+        var actor = owner.Get("actor").As<ActorData>();
+        if (owner is EnvironmentActorRuntime runtime)
+        {
+            runtime.PromotionSignature = EnvironmentSceneScatter.Signature(actor);
+            runtime.SourceLoadAttempted = true;
+            runtime.SourceProbeTime = Time.GetTicksMsec();
+            runtime.FailedSourceModified = path.Length == 0 ? 0UL : FileAccess.GetModifiedTime(path);
+        }
+        var source = path.Length > 0 && ResourceLoader.Exists(path)
+            ? ResourceLoader.Load(path, "", ResourceLoader.CacheMode.Replace) as KiwiEnvironmentDocument : null;
+        if (source == null)
+        {
+            owner.Set("error", "Choose a saved Environment document.");
+            clear_source(owner);
+            return;
+        }
+        var errors = _documents.validate(source);
+        if (errors.Length > 0)
+        {
+            owner.Set("error", errors[0]);
+            clear_source(owner);
+            return;
+        }
+        using var resolved = _links.resolve(source);
+        if (resolved["document"].As<KiwiEnvironmentDocument>() is { } document) source = document;
+        else owner.Set("linked_source_warning", resolved["error"].AsString() + " Saved instance geometry is retained.");
+        owner.Set("source_document", EnvironmentSceneScatter.SuppressedSource(source, actor, path));
+        prepare_source(owner);
+    }
+
+    private static bool FailedSourceChanged(EnvironmentActorRuntime runtime, string path)
+    {
+        if (path.Length == 0 || runtime.source_document != null) return false;
+        ulong now = Time.GetTicksMsec();
+        if (now - runtime.SourceProbeTime < 1000) return false;
+        runtime.SourceProbeTime = now;
+        return FileAccess.GetModifiedTime(path) != runtime.FailedSourceModified;
     }
     public void prepare_source(Node3D owner)
     {
-        cancel_source_jobs(owner);var source=Document(owner)!;var pending=new List<string>();foreach(var value in source.Get("components").AsGodotArray()){var item=value.As<Resource>();string id=item.Get("id").AsString();var terrain=_documents.terrain(source,id);if(terrain!=null&&(terrain.Get("resolution").AsInt32()>257||!terrain.Call("water_valid").AsBool()||!terrain.Call("biomes_valid").AsBool()||!terrain.Call("volumes_valid").AsBool()||!terrain.Call("cave_biomes_valid").AsBool()))pending.Add(id);}if(pending.Count==0){configure_source(owner);return;}source=_documents.snapshot(source);owner.Set("source_document",source);clear_source(owner);owner.Set("error","Preparing environment terrain…");foreach(string id in pending){var job=new EnvironmentGenerationJob();Jobs(owner).Add(new Settings {["id"]=id,["generation"]=owner.Get("_source_generation"),["job"]=job});job.start(_documents.terrain(source,id)!,new Settings(),false);}
+        cancel_source_jobs(owner);
+        var source = Document(owner)!;
+        using var components = source.Get("components").AsGodotArray();
+        using var jobs = Jobs(owner);
+        foreach (var value in components)
+        {
+            string id = value.As<Resource>().Get("id").AsString();
+            var terrain = _documents.terrain(source, id);
+            if (terrain == null || terrain.Get("resolution").AsInt32() <= 257 &&
+                terrain.Call("water_valid").AsBool() && terrain.Call("biomes_valid").AsBool() &&
+                terrain.Call("volumes_valid").AsBool() && terrain.Call("cave_biomes_valid").AsBool()) continue;
+            using var pending = new Settings { ["id"] = id };
+            jobs.Add(pending);
+        }
+        if (jobs.Count == 0)
+        {
+            configure_source(owner);
+            return;
+        }
+        owner.Set("source_document", _documents.snapshot(source));
+        clear_source(owner);
+        owner.Set("error", "Preparing environment terrain…");
+        StartTerrainPreparation(owner, jobs);
+    }
+
+    private void StartTerrainPreparation(Node3D owner, GArray jobs)
+    {
+        using var entry = jobs[0].AsGodotDictionary();
+        var terrain = _documents.terrain(Document(owner)!, entry["id"].AsString());
+        if (terrain == null)
+        {
+            owner.Set("error", "The queued environment terrain no longer exists.");
+            jobs.Clear();
+            return;
+        }
+        var job = new EnvironmentGenerationJob();
+        entry["job"] = job;
+        using var settings = new Settings();
+        job.start(terrain, settings, false);
     }
     public void configure_source(Node3D owner)
     {
@@ -23,10 +102,15 @@ public partial class EnvironmentActorOperations
     public void clear_source(Node3D owner)
     {var empty=new KiwiEnvironmentDocument();empty.Set("sunlight",new Settings {["enabled"]=false});_runtime.configure(Content(owner)!,empty);}
     public void reload_environment(Node3D owner,string path)
-    {if(Normalize(path)!=Normalize(owner.Get("source_path").AsString()))return;var source=ResourceLoader.Load(path,"",ResourceLoader.CacheMode.Replace);if(source!=null&&Type(source,"res://Workspaces/EnvironmentWorkspace/environment_document.gd")){owner.Set("source_document",source);prepare_source(owner);}else owner.Set("source_document",default(Variant));}
+    {
+        string current = owner.Get("source_path").AsString();
+        if (current.Length == 0 || path.Length == 0 ||
+            !string.Equals(Normalize(path), Normalize(current), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return;
+        load_source(owner, current);
+    }
     public void refresh_saved_model(Node3D owner,string path)
     {
-        var source=Document(owner);if(source==null)return;Assets().Call("invalidate",path);if(!_documents.references_asset(source,path))return;var linked=_links.resolve(source);if(linked["document"].As<Resource>() is Resource resolved){source=resolved;owner.Set("source_document",source);owner.Set("linked_source_warning", "");}else owner.Set("linked_source_warning",linked["error"].AsString()+" Saved instance geometry is retained.");foreach(var value in source.Get("component_settings").AsGodotDictionary().Values){var metadata=value.AsGodotDictionary();var sources=new List<string>{Get(metadata,"source", "").AsString()};var scatter=Get(metadata,"scatter").As<Resource>();if(scatter!=null)foreach(var entry in scatter.Get("palette").AsGodotArray())sources.Add(Get(entry.AsGodotDictionary(),"source", "").AsString());foreach(string dependency in sources)if(dependency.Length>0&&_documents.references(dependency,Normalize(path),new Settings(),0))Assets().Call("invalidate",dependency);}configure_source(owner);
+        var source=Document(owner);if(source==null)return;Assets().Call("invalidate",path);if(!_documents.references_asset(source,path))return;var linked=_links.resolve(source);if(linked["document"].As<Resource>() is Resource resolved){source=resolved;owner.Set("source_document",source);owner.Set("linked_source_warning", "");}else owner.Set("linked_source_warning",linked["error"].AsString()+" Saved instance geometry is retained.");foreach(var value in source.Get("component_settings").AsGodotDictionary().Values){var metadata=value.AsGodotDictionary();var sources=new List<string>{Get(metadata,"source", "").AsString()};var scatter=Get(metadata,"scatter").As<Resource>();if(scatter!=null)foreach(var entry in scatter.Get("palette").AsGodotArray())sources.Add(Get(entry.AsGodotDictionary(),"source", "").AsString());foreach(string dependency in sources)if(dependency.Length>0&&_documents.references(dependency,Normalize(path),new Settings(),0))Assets().Call("invalidate",dependency);}if(source is KiwiEnvironmentDocument native)owner.Set("source_document",EnvironmentSceneScatter.SuppressedSource(native,owner.Get("actor").As<ActorData>(),owner.Get("source_path").AsString()));owner.Set("error", "");prepare_source(owner);
     }
     public void refresh_saved_image(Node3D owner,Variant source)
     {string path=source.VariantType==Variant.Type.String?source.AsString():source.VariantType==Variant.Type.Object&&source.AsGodotObject() is Resource resource?resource.ResourcePath:"";if(path.Length>0)refresh_saved_model(owner,path);}

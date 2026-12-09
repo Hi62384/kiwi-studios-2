@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://cuws1oxgs0b0a"]
 
-[ext_resource type="Script" uid="uid://1nmwm6t5rq8q" path="res://scripts/Globals/local_project_filesystem.gd" id="1_ft6cd"]
+[ext_resource type="Script" path="res://scripts/Globals/LocalProjectFilesystem.cs" id="1_ft6cd"]
 [ext_resource type="SystemFont" uid="uid://fue8lb1oipxq" path="res://resources/fonts/MainFont.tres" id="1_rvslj"]
 [ext_resource type="Texture2D" uid="uid://bulj6t4c6udx2" path="res://Workspaces/SceneWorkspace/Icon.png" id="2_0bbpv"]
 [ext_resource type="Texture2D" uid="uid://8vmiy3qcy1nq" path="res://resources/Images/BasicImages/Plus.png" id="3_rarhs"]
@@ -10,12 +10,12 @@
 [ext_resource type="SystemFont" uid="uid://bwdt8qysdchp6" path="res://resources/fonts/ReemKufi.tres" id="8_1nqs0"]
 [ext_resource type="PackedScene" uid="uid://nk3th1hepl7n" path="res://CustomNodes/Freecam/Freecam.tscn" id="16_bb450"]
 [ext_resource type="Environment" uid="uid://bngpc7xkudi0e" path="res://resources/environments/DefaultEnvironment.tres" id="17_bb450"]
-[ext_resource type="Script" uid="uid://g3isy00e4xs5" path="res://scripts/Extra/thumbnail_renderer.gd" id="17_ft6cd"]
+[ext_resource type="Script" path="res://scripts/Extra/ThumbnailRenderer.cs" id="17_ft6cd"]
 [ext_resource type="PackedScene" path="res://Workspaces/SceneWorkspace/Timeline.tscn" id="18_timeline"]
-[ext_resource type="Script" uid="uid://dhjdsvokesp8a" path="res://Workspaces/SceneWorkspace/scripts/ShaderEditor/shader_code_editor.gd" id="19_shader_editor"]
-[ext_resource type="Script" path="res://scripts/Extra/scene_menu_button.gd" id="20_scene_menu"]
-[ext_resource type="Script" path="res://scripts/Extra/scene_tabs.gd" id="21_scene_tabs"]
-[ext_resource type="Script" path="res://scripts/Extra/scene_export_button.gd" id="22_scene_export"]
+[ext_resource type="Script" path="res://Workspaces/SceneWorkspace/scripts/ShaderEditor/ShaderCodeEditor.cs" id="19_shader_editor"]
+[ext_resource type="Script" path="res://scripts/Extra/ActorSceneMenuButton.cs" id="20_scene_menu"]
+[ext_resource type="Script" path="res://scripts/Extra/ActorSceneTabs.cs" id="21_scene_tabs"]
+[ext_resource type="Script" path="res://scripts/Extra/ActorSceneExportButton.cs" id="22_scene_export"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_0bbpv"]
 content_margin_left = 10.0

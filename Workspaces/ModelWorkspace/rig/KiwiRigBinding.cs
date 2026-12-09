@@ -13,7 +13,16 @@ public partial class KiwiRigBinding : Resource
     [Export] public Godot.Collections.Array<float[]> weights { get; set; } = new();
     [Export] public int influence_count { get; set; } = 4;
     [Export] public string[] locked_bones { get; set; } = Array.Empty<string>();
+    [Export] public Settings vertex_influence_locks { get; set; } = new();
+    public bool transfer_preserves_locked_channels { get; set; }
+    // Transient provenance for validating a transferred binding before it is
+    // installed. A transfer from some other mesh cannot prove that this
+    // target's existing locked weights survived a topology change.
+    internal long? transfer_source_signature { get; set; }
     [Export] public string rigid_bone_id { get; set; } = "";
+    // Set only when a compatible imported skin has been explicitly adopted
+    // into the editable native binding workflow.
+    [Export] public bool adopted_imported_skin { get; set; }
     [Export] public Transform3D attachment_offset { get; set; } = Transform3D.Identity;
     public long revision { get; set; }
     public Settings _topology { get; set; } = new();
@@ -38,8 +47,8 @@ public partial class KiwiRigBinding : Resource
     public Settings normalized(Settings values) => _weighting.normalized(this, values, 0, 0);
     public Settings normalized(Settings values, int fallback) => _weighting.normalized(this, values, fallback, 0);
     public Settings normalized(Settings values, int fallback, double cutoff) => _weighting.normalized(this, values, fallback, cutoff);
-    public void remap(Resource rig) => _weights.remap(this, rig, new Settings());
-    public void remap(Resource rig, Settings fallback_ids) => _weights.remap(this, rig, fallback_ids);
+    public bool remap(Resource rig) => _weights.remap(this, rig, new Settings());
+    public bool remap(Resource rig, Settings fallback_ids) => _weights.remap(this, rig, fallback_ids);
     public string[] validate(Resource rig) => _geometry.validate(this, rig);
     public Skin make_skin(Resource rig) => _geometry.make_skin(this, rig);
     public ArrayMesh render_mesh() => _geometry.render_mesh(this, -1);

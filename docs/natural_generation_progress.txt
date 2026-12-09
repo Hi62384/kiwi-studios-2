@@ -33,12 +33,27 @@ LATEST CHECKPOINT (supersedes older remaining notes below):
   regression fixed; native terrain still8192→534 primitives with seam protection.
 - Latest normal Forward+ app launch exits0, log natural_app_launch.log; only known
   Windows certificate-store warning. No application export.
-- Remaining follow-up: custom leaf assets, richer ecological interlayer rules,
+- Remaining follow-up: richer ecological interlayer rules,
   scatter viewport instance handles, explicit density/clustered foliage LOD,
   broad full-spec acceptance. Architecture source/UI is NEXT, not implemented yet.
 
 USER: finish all queued specifications, test and launch, DO NOT export application.
 Do not treat this checkpoint as completion or stop before remaining implementation.
+
+Custom tree foliage meshes
+
+Tree sources can choose a small triangle mesh in the **Foliage** section. Use
+the lowest Y as the stem and +Y for the tip. The source normalizes that length,
+preserves the mesh's silhouette and follows the existing branch placement,
+leaf size and width settings. The vertex V coordinate runs from stem to tip so
+wind leaves the stem anchored. The model embeds the geometry for reuse after
+the original file moves. Choosing **Empty** restores the previous procedural
+leaf profile.
+
+The native workspace fixture opened the picker, replaced and cleared the
+foliage, undid both changes, and regenerated the saved model after removing
+the input fixture. It passed in Forward+ and Compatibility. See
+`.godot/verification/queued_natural_final_*_natural_source_ui_test.log`.
 
 Implemented in shared Model/Environment flow (no separate editor/material engine):
 - natural_generator.gd: pure editable polygon generator, source parameters in
@@ -97,3 +112,43 @@ Still requires full spec acceptance, NOT complete:
 - Async cancellable natural source editing, explicit geometry budgets/cache,
   forest-scale native frame/memory profiling, complete A–AI visual regression.
 - Architecture spec remains to implement AFTER vegetation.
+
+Editable foliage follow-up
+Tree foliage supports species, rounded, needle, palmate, scalloped and
+pointed profiles plus width and curvature. Non-palm trees expose twig
+alignment, pitch variation and tip concentration. Palms honor leaflet
+density. Built-in foliage materials expose color variation. The native
+generator and inspector tests verify topology, real attachment counts, undo
+and asynchronous source regeneration.
+
+
+Nearby vegetation
+
+Choose a linked scatter layer, Avoid nearby or Prefer nearby, a radius, and
+influence strength. A source can be listed anywhere in the hierarchy. Placement
+uses the source layer's composed transform and updates after moving it or
+changing its generation rules. Manual transform overrides remain editable.
+Saving an environment or copying a dependent layer preserves its linked inputs.
+The preview keeps the last complete dependent result while a source worker runs.
+
+The queued_scatter_relations suite passed all five scenes in Forward+ and
+Compatibility. The native fixture covers direct and reordered references,
+influence direction, movement, undo, native resource reopen, copying and
+background publication. Broader soil relationships remain open.
+
+Ground material and terrain shade
+
+Ground material filtering uses the terrain's painted coverage mask. Choose base
+ground or painted ground and a coverage threshold. Sunlight min and max use
+terrain direction and occlusion toward the authored sun. Updating the terrain,
+paint coverage or the sun recomputes placement. Both renderers passed the three
+queued_habitat_surface scenes, including dense background regeneration.
+
+Canopy shade
+
+The linked scatter relationship can now prefer or avoid canopy shade.
+Each source instance contributes an approximate canopy with an authored
+radius and a center above its root. The shade test projects those centers
+toward the authored sun, so the shaded area moves as the sun or source
+instances move. The existing background scatter job uses the same
+projection. Runtime verification was deferred.

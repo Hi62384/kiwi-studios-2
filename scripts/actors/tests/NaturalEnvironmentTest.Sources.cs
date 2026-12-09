@@ -1,0 +1,272 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using Settings = Godot.Collections.Dictionary;
+using GArray = Godot.Collections.Array;
+
+public partial class NaturalEnvironmentTest
+{
+    private async Task NaturalSourceEditing()
+    {
+        var workspace = new KiwiModelWorkspace();
+        AddChild(workspace);
+        const string path = "user://async_natural.res";
+        try
+        {
+            await Frames();
+            var session = workspace.session;
+            var source = session.add("Tree / Oak", new Settings { ["levels"] = 1 })!;
+            string id = source.id;
+            KiwiModelComponent Current() => session.document.component(id)!;
+            var original = (Vector3[])source.mesh!.vertices.Clone();
+            int history = session._undo.Count;
+            async Task WaitForSource()
+            {
+                for (int frame = 0; frame < 600; frame++)
+                {
+                    if (workspace.GetMeta("natural_edit", new Settings()).AsGodotDictionary().Count == 0) return;
+                    await Frames();
+                }
+                throw new TimeoutException("Natural source job failed to settle.");
+            }
+
+            NaturalEdit.request(workspace, id, "height", 10, false);
+            NaturalEdit.request(workspace, id, "height", 12, false);
+            Check(source.parameters["height"].AsDouble() == 6 && source.mesh.vertices.SequenceEqual(original),
+                "Pending workers leave the live geometry intact");
+            NaturalEdit.finish(workspace);
+            await WaitForSource();
+            Check(Current().parameters["height"].AsDouble() == 12 && session._undo.Count == history + 1,
+                "Latest superseding result commits a single gesture");
+            session.undo();
+            Check(Current().mesh!.vertices.SequenceEqual(original), "Undo restores exactly the previous geometry");
+            session.redo();
+            Check(Current().parameters["height"].AsDouble() == 12, "Redo restores exact source parameters");
+            var before = (Vector3[])Current().mesh!.vertices.Clone();
+            NaturalEdit.request(workspace, id, "seed", 93, false);
+            NaturalEdit.cancel(workspace);
+            for (int frame = 0; frame < 20; frame++) await Frames();
+            Check(Current().mesh!.vertices.SequenceEqual(before), "Cancelled workers cannot install late geometry");
+            NaturalEdit.request(workspace, id, "seed", 94, true);
+            session.undo();
+            await WaitForSource();
+            Check(Current().parameters["height"].AsDouble() == 12, "Undo cancels the pending job without stepping back another action");
+
+            using var job = new NaturalGenerationJob();
+            job.cancel();
+            job.start("Tree / Oak", new Settings());
+            for (int frame = 0; !job.complete() && frame < 600; frame++) await Frames();
+            using var cancelled = job.collect();
+            Check(cancelled.TryGetValue("cancelled", out Variant stopped) && stopped.AsBool() &&
+                cancelled["mesh"].VariantType == Variant.Type.Nil, "Cancelled generation returns no partial mesh");
+            session.dirty = false;
+            NaturalEdit.request(workspace, id, "seed", 95, false);
+            NaturalEdit.cancel(workspace);
+            Check(!session.dirty, "Cancellation preserves the prior saved status");
+            session.document.workspace_state["natural_folds"] = new Settings { ["preserved"] = true };
+            NaturalEdit.request(workspace, id, "height", 11, true);
+            Variant saved = workspace.save_to(path);
+            if (saved.VariantType == Variant.Type.Signal)
+            {
+                var signal = saved.AsSignal();
+                var result = await ToSignal(signal.Owner, signal.Name);
+                saved = result[0];
+            }
+            using var loaded = ResourceLoader.Load<KiwiModelDocument>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            Check(saved.AsInt32() == (int)Error.Ok && loaded?.component(id)?.parameters["height"].AsDouble() == 11,
+                "Save waits for the latest source result");
+            Check(loaded?.workspace_state["natural_folds"].AsGodotDictionary()["preserved"].AsBool() == true,
+                "Save preserves inspector folds");
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(path);
+            workspace.session._undo.Clear();
+            workspace.session._redo.Clear();
+            workspace.QueueFree();
+            await Frames();
+        }
+    }
+
+    private void NaturalGenerators()
+    {
+        using var kinds = KiwiNaturalGenerator.kinds();
+        foreach (Variant entry in kinds)
+        {
+            string kind = entry.AsString();
+            using var first = KiwiNaturalGenerator.generate(kind, new Settings());
+            using var second = KiwiNaturalGenerator.generate(kind, new Settings());
+            var a = first["mesh"].As<KiwiModelMesh>();
+            var b = second["mesh"].As<KiwiModelMesh>();
+            Check(a.validate().Length == 0 && a.faces.Count > 0, $"{kind} has valid editable topology");
+            Check(a.vertices.SequenceEqual(b.vertices) && a.faces.Count == b.faces.Count &&
+                a.faces.Zip(b.faces).All(pair => pair.First.SequenceEqual(pair.Second)), $"{kind} regenerates deterministically");
+            if (!kind.StartsWith("Tree", StringComparison.Ordinal)) continue;
+            var branches = first["branches"].AsGodotArray().Select(value => value.AsGodotDictionary())
+                .ToDictionary(row => row["id"].AsString(), row => row["points"].AsVector3Array());
+            Check(first["attachments"].AsGodotArray().Select(value => value.AsGodotDictionary()).All(leaf =>
+                branches.TryGetValue(leaf["branch"].AsString(), out Vector3[]? points) && points.Contains(leaf["position"].AsVector3())),
+                $"{kind} leaves are attached to actual twig points");
+        }
+        using var leafSettings = new Settings { ["levels"] = 0, ["branches"] = 2, ["foliage"] = .5 };
+        using var baseLeaves = KiwiNaturalGenerator.generate("Tree / Birch", leafSettings);
+        leafSettings["leaf_shape"] = 2;
+        leafSettings["leaf_width"] = .7;
+        leafSettings["leaf_curvature"] = -1.2;
+        leafSettings["leaf_tip_bias"] = 1.0;
+        using var customLeaves = KiwiNaturalGenerator.generate("Tree / Birch", leafSettings);
+        var customMesh = customLeaves["mesh"].As<KiwiModelMesh>();
+        Check(customMesh.validate().Length == 0 && customMesh.faces.Count < baseLeaves["mesh"].As<KiwiModelMesh>().faces.Count,
+            "Needle profiles replace broad leaf geometry without invalid topology");
+        var attachments = customLeaves["attachments"].AsGodotArray();
+        Check(attachments.Count == baseLeaves["attachments"].AsGodotArray().Count &&
+            attachments.All(leaf => leaf.AsGodotDictionary()["t"].AsDouble() == 1),
+            "Tip concentration redistributes leaves to branch tips without altering density");
+        using var barePalm = KiwiNaturalGenerator.generate("Tree / Palm", new Settings { ["foliage"] = 0.0 });
+        using var densePalm = KiwiNaturalGenerator.generate("Tree / Palm", new Settings { ["foliage"] = 2.0 });
+        Check(barePalm["attachments"].AsGodotArray().Count == 0 && densePalm["attachments"].AsGodotArray().Count == 280,
+            "Palm density controls the actual number of attached leaflets");
+        using var session = new KiwiModelSession();
+        var item = session.add("Tree / Oak", new Settings { ["seed"] = 42, ["branches"] = 4, ["levels"] = 1 })!;
+        string id = item.id;
+        var original = (Vector3[])item.mesh!.vertices.Clone();
+        Check(item.surface_materials.Count == 3, "Natural sources use native material slots");
+        session.action("Regenerate source", Callable.From(() =>
+        {
+            item.parameters["seed"] = 43;
+            item.mesh = KiwiNaturalGenerator.generate(item.generator, item.parameters)["mesh"].As<KiwiModelMesh>();
+        }));
+        Check(!item.mesh.vertices.SequenceEqual(original), "Seed changes geometry");
+        session.undo();
+        var previous = session.document.component(id)!;
+        Check(previous.mesh!.vertices.SequenceEqual(original) && previous.parameters["seed"].AsInt32() == 42,
+            "Undo restores source and mesh");
+        session.redo();
+        Check(session.document.component(id)!.parameters["seed"].AsInt32() == 43, "Redo restores procedural settings");
+        const string path = "user://natural_generator_test.res";
+        try
+        {
+            Check(ResourceSaver.Save(session.document, path) == Error.Ok, "Natural source saves to a regular model resource");
+            using var loaded = ResourceLoader.Load<KiwiModelDocument>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            Check(loaded?.validate().Length == 0 && loaded.component(id)?.generator == "Tree / Oak", "Source and geometry survive reopening");
+            var node = loaded!.instantiate_model();
+            Check(node.GetChildCount() > 0, "Normal model renderer instantiates natural geometry");
+            node.Free();
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(path);
+            session._undo.Clear();
+            session._redo.Clear();
+        }
+
+        using var baseline = KiwiNaturalGenerator.generate("Tree / Oak", new Settings());
+        using var pruned = KiwiNaturalGenerator.generate("Tree / Oak",
+            new Settings { ["branch_overrides"] = new Settings { ["b0"] = new Settings { ["pruned"] = true } } });
+        var branchesBefore = baseline["branches"].AsGodotArray().Select(value => value.AsGodotDictionary()).ToArray();
+        var pointsBefore = branchesBefore.ToDictionary(row => row["id"].AsString(), row => row["points"].AsVector3Array());
+        var pointsAfter = pruned["branches"].AsGodotArray().Select(value => value.AsGodotDictionary())
+            .ToDictionary(row => row["id"].AsString(), row => row["points"].AsVector3Array());
+        Check(!pointsAfter.ContainsKey("b0") && pointsAfter.ContainsKey("b1") &&
+            pointsAfter.All(row => pointsBefore.TryGetValue(row.Key, out Vector3[]? old) && row.Value.SequenceEqual(old)),
+            "Pruning preserves surviving branch identity and geometry");
+        Check(branchesBefore.Count(row => row.TryGetValue("joined", out Variant joined) && joined.AsBool()) == branchesBefore.Length - 1,
+            "Every limb has a stitched parent-surface junction");
+        var mesh = baseline["mesh"].As<KiwiModelMesh>();
+        using var wood = new KiwiModelMesh { vertices = mesh.vertices };
+        for (int index = 0; index < mesh.faces.Count; index++)
+            if (mesh.materials[index] == 0) wood.add_face(mesh.faces[index], mesh.uv[index]);
+        Check(wood.edges().All(edge => edge["faces"].AsInt32Array().Length == 2), "Wood joints remain closed and manifold");
+    }
+
+    private void ScatterRules()
+    {
+        using var terrain = new KiwiEnvironmentTerrain { amplitude = 3 };
+        terrain.prepare();
+        using var scatter = new KiwiEnvironmentScatter {
+            palette = new GArray { new Settings { ["source"] = "tree.tres", ["weight"] = 1 }, new Settings { ["source"] = "rock.tres", ["weight"] = 2 } },
+            slope_range = new Vector2(0, 90)
+        };
+        Settings Batches(Settings result) => result["batches"].AsGodotDictionary();
+        Transform3D[] Transforms(Variant batch) => batch.AsGodotArray().Select(value => value.AsTransform3D()).ToArray();
+        Vector2 Ground(Vector3 point) => new(point.X, point.Z);
+        var a = scatter.generate(terrain);
+        var b = scatter.generate(terrain);
+        Check(a["count"].AsInt32() > 20 && Batches(a).RecursiveEqual(Batches(b)), "Weighted scatter regenerates deterministic placements");
+        var all = Batches(a).Values.SelectMany(Transforms).ToArray();
+        Check(all.All(transform =>
+        {
+            var hit = terrain.sample(Ground(transform.Origin));
+            return Math.Abs(hit["height"].AsDouble() - transform.Origin.Y) < 0.00001 &&
+                transform.Basis.Y.Normalized().Dot(hit["normal"].AsVector3()) > 0.999;
+        }), "Scatter follows physical terrain height and normal");
+        bool separated = true;
+        for (int i = 0; i < all.Length; i++)
+            for (int j = 0; j < i; j++)
+                separated &= Ground(all[i].Origin).DistanceTo(Ground(all[j].Origin)) >= scatter.minimum_distance - 0.0001;
+        Check(separated, "Spatial rejection enforces minimum spacing");
+        scatter.seed = 19;
+        Check(!Batches(a).RecursiveEqual(Batches(scatter.generate(terrain))), "Changing the seed changes placement");
+        scatter.paint_regions = new GArray { new Vector3(0, 0, 3) };
+        scatter.erase_regions = new GArray { new Vector3(0, 0, 1) };
+        var masked = scatter.generate(terrain);
+        Check(masked["count"].AsInt32() > 0 && Batches(masked).Values.SelectMany(Transforms)
+            .All(transform => Ground(transform.Origin).Length() is >= 0.999f and <= 3.001f), "Paint and erase regions act as generation masks");
+        scatter.paint_regions.Clear();
+        scatter.erase_regions.Clear();
+        scatter.budget = 25;
+        scatter.density = 100;
+        var bounded = scatter.generate(terrain);
+        Check(bounded["count"].AsInt32() <= 25, "Generation respects the instance budget");
+        terrain.edits = Enumerable.Repeat(2f, terrain.edits.Length).ToArray();
+        terrain.revision++;
+        var moved = Batches(scatter.generate(terrain));
+        var original = Batches(bounded);
+        Check(original.Count == moved.Count && original.All(row =>
+        {
+            var previous = Transforms(row.Value);
+            var current = Transforms(moved[row.Key]);
+            return previous.Length == current.Length && current.Zip(previous)
+                .All(pair => Math.Abs(pair.First.Origin.Y - pair.Second.Origin.Y - 2) < 0.0001);
+        }), "Terrain edits preserve seeded positions and update elevation");
+
+        using var ground = new KiwiEnvironmentTerrain { amplitude = 0, resolution = 17, dimensions = new Vector2(16, 16) };
+        ground.prepare();
+        ground.material_mask = Enumerable.Range(0, 17 * 17).Select(index => index % 17 >= 8 ? 1f : 0f).ToArray();
+        using var habitat = new KiwiEnvironmentScatter
+        {
+            palette = new GArray { new Settings { ["source"] = "tree.tres" } }, use_anchors = true,
+            anchor_points = new GArray { new Transform3D(Basis.Identity, Vector3.Left * 4), new Transform3D(Basis.Identity, Vector3.Right * 4) },
+            ground_filter = 2, ground_coverage = .75f
+        };
+        using var painted = habitat.generate(ground);
+        habitat.ground_filter = 1;
+        using var unpainted = habitat.generate(ground);
+        Check(Batches(painted).Values.SelectMany(Transforms).Single().Origin.X == 4 &&
+            Batches(unpainted).Values.SelectMany(Transforms).Single().Origin.X == -4,
+            "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
+
+        using var session = new KiwiEnvironmentSession();
+        var item = session.add_terrain()!;
+        var document = session.environment()!;
+        var layer = document.add_group("Painted objects");
+        scatter.terrain_id = item.id;
+        document.component_settings[layer.id] = new Settings { ["kind"] = "scatter", ["scatter"] = scatter };
+        Check(session.begin_scatter(layer.id), "Mask painting begins on an editable scatter layer");
+        session.paint_scatter(Vector2.Zero, 3, false);
+        session.paint_scatter(Vector2.One, 1, true);
+        session.finish_scatter();
+        Check(scatter.paint_regions.Count == 1 && scatter.erase_regions.Count == 1, "A gesture stores editable inclusion and exclusion masks");
+        session.undo();
+        Check(scatter.paint_regions.Count == 0 && scatter.erase_regions.Count == 0, "All dabs undo in one action");
+        session.redo();
+        Check(scatter.paint_regions.Count == 1 && scatter.erase_regions.Count == 1, "Redo restores generation masks");
+        session.begin_scatter(layer.id);
+        session.paint_scatter(new Vector2(5, 5), 1, false);
+        session.finish_scatter(true);
+        Check(scatter.paint_regions.Count == 1, "Cancelling restores the previous mask");
+        session._undo.Clear();
+        session._redo.Clear();
+    }
+}

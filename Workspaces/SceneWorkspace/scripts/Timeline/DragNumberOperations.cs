@@ -25,7 +25,16 @@ public partial class DragNumberOperations : RefCounted
     public void drag_pixels(SpinBox owner, double pixels, bool ctrl, bool shift)
     {
         double remainder = owner.Get("_remainder").AsDouble() + pixels; int ticks = (int)(remainder / 4); owner.Set("_remainder", remainder - ticks * 4);
-        bool integerStep = owner.Step >= 1 && Mathf.IsEqualApprox(owner.Step, Math.Round(owner.Step)); double increment = integerStep ? owner.Step : shift ? .01 : ctrl ? 1 : .1;
+        bool integerStep = owner.Step >= 1 && Mathf.IsEqualApprox(owner.Step, Math.Round(owner.Step));
+        double increment = integerStep ? owner.Step : shift ? .01 : ctrl ? 1 : .1;
+        if (!integerStep && owner.Step > 0 && owner.Step < .0001)
+        {
+            // Fine-scale fields (such as a small rig's envelope radius) need
+            // a proportional drag rather than a fixed tenth of a unit.
+            double baseIncrement=Math.Max(owner.Step,Math.Abs(owner.Get("_origin").AsDouble())*.01);
+            increment=baseIncrement*(shift?.1:ctrl?10:1);
+            increment=Math.Max(owner.Step,increment);
+        }
         owner.SetValueNoSignal(owner.Value + ticks * increment); if (ticks != 0) owner.EmitSignal("preview_changed", owner.Value);
     }
     public Vector2 wrap_target(Vector2 position, Rect2 bounds)
@@ -40,7 +49,9 @@ public partial class DragNumberOperations : RefCounted
     }
     public void finish_drag(SpinBox owner)
     {
-        double value = owner.Value; owner.Set("_pressed", false); owner.Set("dragging", false); owner.EmitSignal("interaction_ended"); if (!Mathf.IsEqualApprox(owner.Get("_origin").AsDouble(), value)) owner.EmitSignal("drag_committed", value);
+        double value = owner.Value; owner.Set("_pressed", false); owner.Set("dragging", false); owner.EmitSignal("interaction_ended");
+        if (owner.Get("_origin").AsDouble()!=value) owner.EmitSignal("drag_committed", value);
+        else owner.EmitSignal("drag_cancelled");
     }
     public void cancel_drag(SpinBox owner)
     {

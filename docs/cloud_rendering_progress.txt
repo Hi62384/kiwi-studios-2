@@ -76,4 +76,19 @@ Remaining broader acceptance / limitations
 Environment Creator foundation is now being implemented; see
 environment_creator_progress.txt. It is not yet exposed as a complete workspace.
 
-No application export, ProjectBridge ZIP or Git publication was made.
+No application export or Git publication was made.
+
+Cloud-field preparation follow-up
+Cloud preparation now reuses typed settings and lobe data across the field,
+with one evaluation per voxel. Native Forward+ cloud suites passed six
+distinct seeded volumes, transformed mask coverage, lighting, camera views
+and projected shadow checks in queued_fog_retry.
+Source-only: Procedural cloud field numeric settings fall back to defaults for non-finite values before generating density. Runtime verification remains outstanding.
+Source-only: Cloud field sampling rejects non-finite positions before invoking noise functions. Runtime verification remains outstanding.
+Source-only: Cloud shape generation bounds saved softness, profile, detail, erosion and stretch values to their supported ranges, with a finite stretch fallback. Runtime verification remains outstanding.
+Source-only: Cloud base altitude and thickness are constrained to their supported inspector ranges when loading or evaluating saved settings. Runtime verification remains outstanding.
+Source-only: Procedural cloud sampling replaces non-finite computed density with zero before returning it to texture generation. Runtime verification remains outstanding.
+Source-only: Invalid saved cloud formation indices are bounded to the supported formation choices. Runtime verification remains outstanding.
+Source-only: Cloud noise scale respects the supported size range for saved and animated values. Runtime verification remains outstanding.
+Source-only: Procedural cloud detail seeds wrap deterministically at integer limits instead of depending on overflow settings. Runtime verification remains outstanding.
+Source-only: Procedural cloud preparation releases its temporary random generator after building seeded lobes. Runtime verification remains outstanding.

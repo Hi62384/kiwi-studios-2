@@ -6,6 +6,7 @@ public partial class ActorUIVisual : Node2D
     internal static Texture2D? SharedSolidTexture { get; set; }
     public Vector2 dimensions { get; set; } = new(400, 240);
     public Texture2D? texture { get; set; }
+    internal Vector2 TexturePivot { get; set; } = Vector2.One / 2;
     public long shape { get; set; } = -1;
     public Color fill { get; set; } = Colors.White;
     public Color outline { get; set; } = Colors.White;

@@ -20,7 +20,7 @@ public partial class ModelGrowthInspectorTest : Node
         try
         {
             GetTree().Root.Size = new Vector2I(1500, 950); GetTree().Root.GuiEmbedSubwindows = true;
-            _workspace = GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace.gd").New().As<Control>(); AddChild(_workspace); await Settle(); _session = _workspace.Get("session").As<RefCounted>();
+            _workspace = new KiwiModelWorkspace(); AddChild(_workspace); await Settle(); _session = _workspace.Get("session").As<RefCounted>();
             _session.Call("add", "Plane"); using var growth = new SurfaceGrowthGeometry(); Check(growth.add(_session, 0).Length == 0, "Native inspector fixture generates real hair"); await Settle();
             Properties().FindChildren("*", "CheckButton", true, false).OfType<CheckButton>().First(button => button.Name == "GrowthLocalAssignments").ButtonPressed = true; await Settle();
             var scope = Properties().FindChildren("*", "OptionButton", true, false).OfType<OptionButton>().First(input => input.ItemCount == 6 && input.GetItemText(0) == "Selected strand"); scope.Select(5); FindButton("Assign").EmitSignal(Button.SignalName.Pressed); await Settle();

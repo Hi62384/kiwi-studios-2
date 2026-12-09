@@ -9,12 +9,13 @@ internal sealed class TerrainBiomeSampler
     private static readonly string[] ExtraRanges={"cave_depth","submersion"};
     private sealed record Rule(string Id,Settings Values,FastNoiseLite Noise,float[] Mask);
     private readonly Rule[] _rules;
+    private readonly string[] _ruleIds;
     private readonly string _fallback,_caveFallback;
     internal static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     internal TerrainBiomeSampler(Resource owner,Settings noises)
     {
         var masks=owner.Get("paint_masks").AsGodotDictionary();_fallback=owner.Get("fallback_id").AsString();_caveFallback=owner.Get("cave_fallback_id").AsString();var rules=new List<Rule>();
-        foreach(var entry in owner.Get("definitions").AsGodotArray()){var values=entry.AsGodotDictionary();string id=values["id"].AsString();if(noises.TryGetValue(id,out var noise))rules.Add(new Rule(id,values,noise.As<FastNoiseLite>(),Get(masks,id,Array.Empty<float>()).AsFloat32Array()));}_rules=rules.ToArray();
+        foreach(var entry in owner.Get("definitions").AsGodotArray()){var values=entry.AsGodotDictionary();string id=values["id"].AsString();if(noises.TryGetValue(id,out var noise))rules.Add(new Rule(id,values,noise.As<FastNoiseLite>(),Get(masks,id,Array.Empty<float>()).AsFloat32Array()));}_rules=rules.ToArray();_ruleIds=_rules.Select(rule=>rule.Id).Distinct(StringComparer.Ordinal).ToArray();
     }
     internal static double Range(double value,Vector2 limits,double transition)
     {double fade=Math.Max(.0001,((double)limits.Y-limits.X)*transition);return Mathf.SmoothStep(limits.X-fade,limits.X,value)*(1-Mathf.SmoothStep(limits.Y,limits.Y+fade,value));}
@@ -24,9 +25,9 @@ internal sealed class TerrainBiomeSampler
         var p=new Vector2(x,z)/Math.Max(1,n-1)*(old-1);var cell=new Vector2I(Math.Min((int)Math.Floor(p.X),old-2),Math.Min((int)Math.Floor(p.Y),old-2));var f=p-(Vector2)cell;
         return Mathf.Lerp(Mathf.Lerp(mask[cell.X+cell.Y*old],mask[cell.X+1+cell.Y*old],f.X),Mathf.Lerp(mask[cell.X+(cell.Y+1)*old],mask[cell.X+1+(cell.Y+1)*old],f.X),f.Y);
     }
-    internal Dictionary<string,double> Sample(Vector2 point,double elevation,double slope,double temperature,double humidity,double shore,double roughness,int index,int n,Settings features)
+    internal Dictionary<string,double> Sample(Vector2 point,double elevation,double slope,double temperature,double humidity,double shore,double roughness,int index,int n,Settings features,Dictionary<string,double>? reuse=null)
     {
-        var result=new Dictionary<string,double>(StringComparer.Ordinal);double total=0;string fallback="";bool cave=Get(features,"domain","surface").AsString()=="cave";
+        var result=reuse??new Dictionary<string,double>(StringComparer.Ordinal);result.Clear();double total=0;string fallback="";bool cave=Get(features,"domain","surface").AsString()=="cave";
         foreach(var rule in _rules)
         {
             string id=rule.Id;var definition=rule.Values;if(cave){if(id==_caveFallback)fallback=id;}else if(fallback.Length==0||id==_fallback)fallback=id;
@@ -44,6 +45,6 @@ internal sealed class TerrainBiomeSampler
             if(frequency<1)suitability*=frequency>0?Mathf.SmoothStep(1-frequency-transition*.25,1-frequency+transition*.25,region):0;
             if(rule.Mask.Length>0)suitability=Mathf.Lerp(suitability,1,Math.Clamp(MaskAt(rule.Mask,index%n,index/n,n),0,1));result[id]=suitability;total+=suitability;
         }
-        if(total<=.000001&&fallback.Length>0){result[fallback]=1;total=1;}if(total>0)foreach(string id in result.Keys.ToArray())result[id]/=total;return result;
+        if(total<=.000001&&fallback.Length>0){result[fallback]=1;total=1;}if(total>0)foreach(string id in _ruleIds)if(result.ContainsKey(id))result[id]/=total;return result;
     }
 }

@@ -11,8 +11,8 @@ public partial class ModelWorkspaceOperations
         void Commit() { if (!GrowthCurrent(workspace, session)) return; string title = input.Text.Trim(); if (title.Length > 64) title = title[..64]; if (title.Length > 0 && title != resource.Get("title").AsString()) Action(session, "Rename growth preset", () => resource.Set("title", title)); }
         input.TextSubmitted += _ => Commit(); input.FocusExited += Commit;
     }
-    private static string GrowthRoot() => GD.Load<GDScript>("res://scripts/actors/core/actor_project_file_picker.gd").Call("root_directory").AsString();
-    private static bool GrowthInside(string path) => GD.Load<GDScript>("res://scripts/Globals/file_operations.gd").Call("is_path_inside", GrowthRoot(), path).AsBool();
+    private static string GrowthRoot() => GD.Load<CSharpScript>("res://scripts/actors/core/ActorProjectFilePicker.cs").Call("root_directory").AsString();
+    private static bool GrowthInside(string path) => GD.Load<CSharpScript>("res://scripts/Globals/FileOperations.cs").Call("is_path_inside", GrowthRoot(), path).AsBool();
     private void GrowthSaveResource(Control workspace, Resource resource, bool style)
     {
         string name = resource.Get("title").AsString(); foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_'); if (name.Length == 0) name = "Growth material";
@@ -21,7 +21,7 @@ public partial class ModelWorkspaceOperations
         {
             if (!GrowthInside(path)) { GrowthNotice(workspace, "Choose a location inside the project."); return; }
             Error error = ResourceSaver.Save(resource, path); GrowthNotice(workspace, error == Error.Ok ? style ? "Style saved." : "Material saved." : style ? "Could not save style." : "Could not save material."); dialog.QueueFree();
-            if (error == Error.Ok) GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_workspace_await_bridge.gd").Call("refresh_filesystem");
+            if (error == Error.Ok) LocalProjectFilesystem.update_root_folder();
         };
         dialog.Canceled += dialog.QueueFree; dialog.PopupCentered(new Vector2I(700, 500));
     }

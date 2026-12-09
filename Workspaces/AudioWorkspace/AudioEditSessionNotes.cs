@@ -81,10 +81,10 @@ public partial class AudioEditSessionOperations
         if (sustainEvents.Count > 0)
         {
             if (maps.validate_channel_events(sustainEvents).Length > 0) return null;
-            notes = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_midi.gd").Call("sustain_copy", notes, sustainEvents, patternBeats, jobValue).AsGodotArray();
+            notes = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioMIDI.cs").Call("sustain_copy", notes, sustainEvents, patternBeats, jobValue).AsGodotArray();
             if (job != null && job.Call("is_cancelled").AsBool()) return null;
         }
-        var renderedNotes = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_step_controls.gd").Call("render_copy", notes, stepSettings, instrument);
+        var renderedNotes = Variant.From(KiwiAudioStepControls.render_copy(notes, stepSettings, instrument));
         var stream = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioInstruments.cs").Call("render_notes", renderedNotes, instrument, bpm, 44100, jobValue, tempos, tempoScale).As<AudioStreamWav>();
         if (stream != null && patternBeats > 0) { using var cache = new AudioSourceCacheOperations(); return cache.fit_pattern(stream, seconds); }
         return stream;
@@ -105,7 +105,7 @@ public partial class AudioEditSessionOperations
             var notes = Setting(values, "notes", new GArray()).AsGodotArray().Duplicate(true);
             if (values.ContainsKey(new StringName("drum_instances")))
             {
-                var linked = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_linked_patterns.gd");
+                var linked = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/AudioLinkedPatterns.cs");
                 error = linked.Call("validate", Setting(values, "drum_patterns", new Settings()), Setting(values, "drum_instances")).AsString(); if (error.Length > 0) return error;
                 notes = linked.Call("notes", actor).AsGodotArray();
             }

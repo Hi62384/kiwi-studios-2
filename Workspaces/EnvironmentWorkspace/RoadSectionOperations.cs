@@ -47,7 +47,7 @@ public partial class RoadSectionOperations : RefCounted
     private static Settings BuildParts(Dictionary<string,Topology> parts,bool errors)
     {var result=new Settings();foreach(var pair in parts)result[pair.Key]=pair.Value.Build();if(errors)result["errors"]=Array.Empty<string>();return result;}
     public Settings build(Vector3[] points,Settings road,Settings cancellation)
-    {bool enabled=Get(cancellation,"enabled",false).AsBool();return Build(points,road,()=>enabled&&GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/road_section.gd").Call("_cancel_requested",cancellation).AsBool());}
+    {return Build(points,road,()=>WorldGenerationCallbacks.Cancelled(cancellation));}
     internal Settings Build(Vector3[] points,Settings road,Func<bool> cancelled)
     {
         points=StableSectionSamples(points);double width=F(road,"width");var sections=Get(road,"_cross_sections",new Settings()).AsGodotDictionary();var parts=new Dictionary<string,Topology>(StringComparer.Ordinal) {["surface"]=_geometry.Strip(points,width,0,sections)};if(!Get(road,"section",false).AsBool())return BuildParts(parts,true);double thickness=F(road,"thickness",.12);if(thickness>0)parts["surface"]=Solid(parts["surface"],thickness);double shoulder=F(road,"shoulder"),walk=F(road,"sidewalk"),curb=F(road,"curb_height"),curbWidth=curb>0?F(road,"curb_width",.14):0;

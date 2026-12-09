@@ -17,6 +17,7 @@ public partial class ProjectFileActionsOperations : RefCounted
     public void move_files(Node owner, string destination, Godot.Collections.Array<string> paths)
     {
         destination = _files.get_lowest_directory(destination); var action = new ProjectFileHistoryAction(); var planned = new HashSet<string>(OS.GetName() == "Windows" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        action.set_path_moved_callback((from,to)=>owner.Call("_emit_file_path_moved",from,to));
         foreach (string path in paths)
         {
             string target = destination.PathJoin(path.GetFile());
@@ -53,6 +54,6 @@ public partial class ProjectFileActionsOperations : RefCounted
     {
         if (!_files.path_exists(path) || _files.file_is_sensitive(path) || !_files.dir_path_string_is_valid(name)) return;
         string target = _files.get_changed_name_path(path, name); if (target == path || (_files.path_exists(target) && !(OS.GetName() == "Windows" && string.Equals(path, target, StringComparison.OrdinalIgnoreCase)))) return;
-        var action = new ProjectFileHistoryAction(); action.Add("move", path, target); Commit(owner, "Change Filename", action);
+        var action = new ProjectFileHistoryAction(); action.set_path_moved_callback((from,to)=>owner.Call("_emit_file_path_moved",from,to)); action.Add("move", path, target); Commit(owner, "Change Filename", action);
     }
 }

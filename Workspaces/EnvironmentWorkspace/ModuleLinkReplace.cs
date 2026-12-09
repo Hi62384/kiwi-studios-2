@@ -45,6 +45,19 @@ public partial class ModuleLinkOperations
             }
             live.Add(Text(item,"id"));parts.Add(item);
         }
-        var extraPoses=new Dictionary<string,Transform3D>();foreach(var item in lookup.Values)if(!oldIds.Contains(Text(item,"id"))&&oldIds.Contains(Text(item,"parent_id"))&&!live.Contains(Text(item,"parent_id")))extraPoses[Text(item,"id")]=ModelDocumentOperations.WorldTransform(lookup,item);var inverse=ModelDocumentOperations.WorldTransform(lookup,group).AffineInverse();foreach(var item in parts)if(oldIds.Contains(Text(item,"parent_id"))&&!live.Contains(Text(item,"parent_id"))){string sourceId=Bindings(item)[id].AsGodotDictionary()["source"].AsString();item.Set("transform",inverse*ModelDocumentOperations.WorldTransform(lookup,old[sourceId]));item.Set("parent_id",id);}var components=document.Get("components").AsGodotArray();for(int index=components.Count-1;index>=0;index--)if(oldIds.Contains(Text(components[index].As<Resource>(),"id")))components.RemoveAt(index);foreach(var item in parts)components.Add(item);var replacedLookup=ModelDocumentOperations.Lookup(document);foreach(var entry in extraPoses)if(replacedLookup.TryGetValue(entry.Key,out var child)){child.Set("parent_id",id);child.Set("transform",inverse*entry.Value);}if(Environment(document)){var settings=document.Get("component_settings").AsGodotDictionary();foreach(string removed in oldIds)if(!live.Contains(removed))settings.Remove(removed);foreach(var item in parts)settings[Text(item,"id")]=new Settings {["kind"]="asset",["collision"]=item.Get("mesh").As<Resource>()!=null};}return "";
+        var extraPoses=new Dictionary<string,Transform3D>();foreach(var item in lookup.Values)if(!oldIds.Contains(Text(item,"id"))&&oldIds.Contains(Text(item,"parent_id"))&&!live.Contains(Text(item,"parent_id")))extraPoses[Text(item,"id")]=ModelDocumentOperations.WorldTransform(lookup,item);var inverse=ModelDocumentOperations.WorldTransform(lookup,group).AffineInverse();foreach(var item in parts)if(oldIds.Contains(Text(item,"parent_id"))&&!live.Contains(Text(item,"parent_id"))){string sourceId=Bindings(item)[id].AsGodotDictionary()["source"].AsString();item.Set("transform",inverse*ModelDocumentOperations.WorldTransform(lookup,old[sourceId]));item.Set("parent_id",id);}var components=document.Get("components").AsGodotArray();for(int index=components.Count-1;index>=0;index--)if(oldIds.Contains(Text(components[index].As<Resource>(),"id")))components.RemoveAt(index);foreach(var item in parts)components.Add(item);var replacedLookup=ModelDocumentOperations.Lookup(document);foreach(var entry in extraPoses)if(replacedLookup.TryGetValue(entry.Key,out var child)){child.Set("parent_id",id);child.Set("transform",inverse*entry.Value);}
+        if (Environment(document))
+        {
+            using var settings = document.Get("component_settings").AsGodotDictionary();
+            foreach (string removed in oldIds)
+                if (!live.Contains(removed)) settings.Remove(removed);
+            foreach (var part in parts)
+            {
+                string partId = Text(part, "id");
+                if (reset || !settings.ContainsKey(partId))
+                    settings[partId] = new Settings { ["kind"] = "asset", ["collision"] = part.Get("mesh").As<Resource>() != null };
+            }
+        }
+        return "";
     }
 }

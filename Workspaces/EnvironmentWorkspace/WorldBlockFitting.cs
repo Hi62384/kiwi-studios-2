@@ -9,7 +9,7 @@ public partial class WorldBlockOperations : RefCounted
 {
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     private static Func<bool> Cancellation(Settings state)
-    {if(!Get(state,"enabled",false).AsBool())return()=>false;var bridge=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/world/world_blocks.gd");return()=>bridge.Call("_cancel_requested",state).AsBool();}
+    {if(!Get(state,"enabled",false).AsBool())return()=>false;var bridge=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/world/KiwiWorldBlocks.cs");return()=>bridge.Call("_cancel_requested",state).AsBool();}
     private sealed record Boundary(Vector3[] Points,string Source);
     private static Boundary[] Boundaries(GArray values)=>values.Select(value=>{var edge=value.AsGodotDictionary();return new Boundary(edge["points"].AsVector3Array(),edge["source"].AsString());}).ToArray();
     public Settings frontage(Vector2 point,GArray boundary)=>Frontage(point,Boundaries(boundary));
@@ -28,6 +28,7 @@ public partial class WorldBlockOperations : RefCounted
         var rectangle=new List<Vector2>();foreach(var point in new[]{new Vector2((float)-width,(float)-depth),new Vector2((float)width,(float)-depth),new Vector2((float)width,(float)depth),new Vector2((float)-width,(float)depth)}){var transformed=pose*new Vector3(point.X*.5f,0,point.Y*.5f);var corner=new Vector2(transformed.X,transformed.Z);if(!Geometry2D.IsPointInPolygon(corner,polygon))return false;rectangle.Add(corner);}for(int side=0;side<4;side++)for(int edge=0;edge<polygon.Length;edge++)if(Geometry2D.SegmentIntersectsSegment(rectangle[side],rectangle[(side+1)%4],polygon[edge],polygon[(edge+1)%polygon.Length]).VariantType!=Variant.Type.Nil)return false;return true;
     }
     public Settings fit(Vector2[] polygon,GArray boundary,Settings cancellation)=>Fit(polygon,Boundaries(boundary),Cancellation(cancellation));
+    internal Settings FitPlot(Vector2[] polygon, GArray boundary, Func<bool> cancelled) => Fit(polygon, Boundaries(boundary), cancelled);
     private Settings Fit(Vector2[] polygon,Boundary[] boundary,Func<bool> cancelled)
     {
         var box=bounds(polygon);var candidates=new List<Vector2>{box.GetCenter()};var triangles=Geometry2D.TriangulatePolygon(polygon);for(int offset=0;offset<triangles.Length;offset+=Math.Max(3,triangles.Length/96*3))if(offset+2<triangles.Length)candidates.Add((polygon[triangles[offset]]+polygon[triangles[offset+1]]+polygon[triangles[offset+2]])/3);

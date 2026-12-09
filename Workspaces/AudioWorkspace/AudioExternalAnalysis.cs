@@ -7,8 +7,8 @@ using GArray=Godot.Collections.Array;
 
 public partial class AudioAnalysisOperations
 {
-    private static GDScript Renderer()=>GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_renderer.gd");
-    private static GDScript Effects()=>GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_effects.gd");
+    private static CSharpScript Renderer()=>GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioRenderer.cs");
+    private static CSharpScript Effects()=>GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioEffects.cs");
     private static string Encoder()=>GD.Load<CSharpScript>("res://scripts/actors/core/ActorVideo.cs").Call("executable","ffmpeg").AsString();
     private static string Directory(){string id=ActorData.new_id();string path=ProjectSettings.GlobalizePath("user://audio_workspace/jobs/"+id);DirAccess.MakeDirRecursiveAbsolute(path);return path;}
     private static Settings Execute(string encoder,string[] args,double duration,RefCounted? job){using var process=new AudioEncoderProcessOperations();return process.run(encoder,args,duration,job,0);}

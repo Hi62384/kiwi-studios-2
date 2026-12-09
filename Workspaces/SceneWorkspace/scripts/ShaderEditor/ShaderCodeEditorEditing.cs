@@ -92,7 +92,7 @@ public partial class ShaderCodeEditorOperations
     {
         if (input is InputEventMouseButton { Pressed: true } mouse && owner.GetGlobalRect().HasPoint(mouse.Position)) ClearFocus();
     }
-    private static string[] Completions => GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/ShaderEditor/shader_code_editor.gd").GetScriptConstantMap()["COMPLETIONS"].AsGodotArray().Select(value => value.AsString()).ToArray();
+    private static string[] Completions => ShaderCodeEditor.Completions;
     public void complete_code(Control owner)
     {
         var code = Code(owner);

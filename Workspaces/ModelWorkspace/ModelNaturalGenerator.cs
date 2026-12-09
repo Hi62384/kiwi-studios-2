@@ -8,7 +8,7 @@ using Topology = ModelGeometryOperations.Topology;
 public partial class ModelNaturalGenerator : RefCounted
 {
     private const int MaxVertices = 200000;
-    private const long CacheBytes = 67108864;
+    internal const long CacheBytes = 67108864;
     private static readonly object CacheLock = new();
     private static readonly Dictionary<long, (Settings Result, long Bytes)> Cache = new();
     private static long _cacheBytes;
@@ -19,8 +19,17 @@ public partial class ModelNaturalGenerator : RefCounted
         internal readonly Topology Mesh = new() { Smooth = true };
         internal readonly Godot.Collections.Array<Settings> Graph = new(), Leaves = new();
         internal readonly Func<bool> Cancel;
+        internal ModelNaturalLeafMesh? CustomLeaf { get; set; }
         internal Build(Func<bool> cancel) { Cancel = cancel; }
         internal bool Stop() => Mesh.Points.Count > MaxVertices || Cancel();
+        internal void AddLeaf(Settings settings, Vector3 position, Vector3 direction, float size,
+            (float Width, int Style, float Curvature) profile)
+        {
+            if (CustomLeaf != null)
+                CustomLeaf.Append(Mesh, position, direction, size, Mathf.Clamp(F(settings, "leaf_width", 1), .05f, 3));
+            else
+                ModelNaturalGeometry.Leaf(Mesh, position, direction, size, profile.Width, 1, profile.Style, profile.Curvature);
+        }
     }
     private static float F(Settings p, string key, float fallback = 0) => p.TryGetValue(key, out var value) ? value.AsSingle() : fallback;
     private static int I(Settings p, string key, int fallback = 0) => p.TryGetValue(key, out var value) ? value.AsInt32() : fallback;
@@ -42,9 +51,17 @@ public partial class ModelNaturalGenerator : RefCounted
         var p = _settings.defaults(kind); p.Merge(settings, true); if (cancel()) return Cancelled();
         p["height"] = Math.Clamp(p["height"].AsDouble(), .02, 200); p["radius"] = Math.Clamp(p["radius"].AsDouble(), .005, 30);
         foreach (var (key, minimum, maximum) in new[] { ("segments", 4, 16), ("levels", 0, 3), ("branches", 1, 16), ("detail", 6, 32), ("roots", 0, 16) }) p[key] = Mathf.Clamp(I(p, key), minimum, maximum);
-        long keyHash = GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_data_hash.gd").Call("value", new Godot.Collections.Array { kind, p }).AsInt64();
+        long keyHash = new EnvironmentDataHash().value( new Godot.Collections.Array { kind, p });
         lock (CacheLock) if (Cache.TryGetValue(keyHash, out var cached)) { var copy = Copy(cached.Result); return cancel() ? Cancelled() : copy; }
         using var rng = new RandomNumberGenerator { Seed = (ulong)p["seed"].AsInt64() }; var build = new Build(cancel); string name = kind.Contains(" / ") ? kind.Split(" / ")[1] : "";
+        if (kind.StartsWith("Tree", StringComparison.Ordinal) && p.TryGetValue("custom_leaf", out var authored) &&
+            authored.VariantType == Variant.Type.Dictionary)
+        {
+            using var custom = authored.AsGodotDictionary();
+            build.CustomLeaf = ModelNaturalLeafMesh.Read(custom);
+            if (build.CustomLeaf == null)
+                return new Settings { ["mesh"] = default(Variant), ["cancelled"] = false, ["error"] = "The custom leaf mesh is invalid." };
+        }
         if (kind.StartsWith("Rock", StringComparison.Ordinal) || name == "Stalactite" || name == "Stalagmite") Rock(build, build.Mesh, name, p, rng);
         else if (kind.StartsWith("Plant", StringComparison.Ordinal)) Plant(build, name, p, rng); else Tree(build, name, p, rng);
         if (p.TryGetValue("_error", out var error)) return new Settings { ["mesh"] = default(Variant), ["cancelled"] = false, ["error"] = error };

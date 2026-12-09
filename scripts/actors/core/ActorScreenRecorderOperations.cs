@@ -11,11 +11,38 @@ public partial class ActorScreenRecorderOperations:RefCounted
     private readonly ActorVideoOperations _video=new();private readonly ActorDataOperations _data=new();
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;private static Settings Process(Node owner)=>owner.Get("process").AsGodotDictionary();private static string Text(Node owner,string key)=>owner.Get(key).AsString();
     private static string Output(GArray output){var text=new StringBuilder();foreach(var value in output)text.Append(value.AsString());return text.ToString();}
+    private static Variant ParseOutput(GArray output)
+    {
+        string value = Output(output).Trim().TrimStart('\uFEFF');
+        if (value.Length == 0) return default;
+        using var json = new Json();
+        return json.Parse(value) == Error.Ok ? json.Data : default;
+    }
     private static Rect2I Desktop(){var desktop=new Rect2I();for(int i=0;i<DisplayServer.GetScreenCount();i++){var area=new Rect2I(DisplayServer.ScreenGetPosition(i),DisplayServer.ScreenGetSize(i));desktop=i==0?area:desktop.Merge(area);}return desktop;}
     public Godot.Collections.Array<Settings> targets()
     {
         var result=new Godot.Collections.Array<Settings>{new Settings{["label"]="Entire desktop (all displays)",["input"]="desktop",["category"]="Entire display"}};var desktop=Desktop();for(int i=0;i<DisplayServer.GetScreenCount();i++)result.Add(new Settings{["label"]="Display "+(i+1),["input"]="desktop",["category"]="Entire display",["position"]=DisplayServer.ScreenGetPosition(i),["size"]=DisplayServer.ScreenGetSize(i)});if(desktop.HasArea()){result[0]["position"]=desktop.Position;result[0]["size"]=desktop.Size;}
-        if(OS.GetName()=="Windows"&&DisplayServer.GetName()!="headless"){var output=new GArray();OS.Execute("powershell.exe",new[]{"-NoProfile","-NonInteractive","-Command",@"@(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Select-Object @{n='label';e={$_.MainWindowTitle}},@{n='input';e={'hwnd=' + $_.MainWindowHandle.ToInt64()}}) | ConvertTo-Json -Compress"},output);var parsed=Json.ParseString(Output(output));var windows=parsed.VariantType==Variant.Type.Dictionary?new GArray{parsed}:parsed.VariantType==Variant.Type.Array?parsed.AsGodotArray():new GArray();foreach(var value in windows)if(value.VariantType==Variant.Type.Dictionary){var entry=value.AsGodotDictionary();entry["category"]="Windows";result.Add(entry);}}return result;
+        if(OS.GetName()!="Windows"||DisplayServer.GetName()=="headless") return result;
+        using var output = new GArray();
+        const string listWindows = """
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $windows = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
+                Select-Object @{n='label';e={$_.MainWindowTitle}}, @{n='input';e={'hwnd=' + $_.MainWindowHandle.ToInt64()}})
+            ConvertTo-Json -InputObject $windows -Compress
+            """;
+        if (OS.Execute("powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", listWindows }, output) != 0)
+            return result;
+        var parsed = ParseOutput(output);
+        if (parsed.VariantType != Variant.Type.Array) return result;
+        using var windows = parsed.AsGodotArray();
+        foreach (var value in windows)
+        {
+            if (value.VariantType != Variant.Type.Dictionary) continue;
+            var entry = value.AsGodotDictionary();
+            entry["category"] = "Windows";
+            result.Add(entry);
+        }
+        return result;
     }
     public string[] capture_arguments(Settings target,int fps,bool cursor,int resolution)
     {
@@ -23,7 +50,33 @@ public partial class ActorScreenRecorderOperations:RefCounted
     }
     public Settings prepare_start(Node owner,Settings options,Settings target)
     {
-        Settings Failure(string message)=>new Settings{["error"]=message};if(owner.Get("recording").AsBool())return Failure("Already recording.");if(OS.GetName()!="Windows"||DisplayServer.GetName()=="headless")return Failure("Screen recording requires the Windows desktop.");string encoder=_video.executable("ffmpeg");if(encoder.Length==0)return Failure("FFmpeg is required for screen recording.");target=target.Duplicate();string input=Get(target,"input","").AsString();if(input.StartsWith("hwnd=",StringComparison.Ordinal)){var output=new GArray();var args=new List<string>{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",ProjectSettings.GlobalizePath("res://scripts/actors/core/screen_capture_window.ps1"),"-WindowHandle",input.Substring(5)};if(target.ContainsKey("tab_name"))args.AddRange(new[]{"-TabName",target["tab_name"].AsString()});OS.Execute("powershell.exe",args.ToArray(),output);var parsed=Json.ParseString(Output(output));if(parsed.VariantType!=Variant.Type.Dictionary)return Failure("The selected window is no longer available.");var bounds=parsed.AsGodotDictionary();if(bounds["width"].AsInt32()<=0||bounds["height"].AsInt32()<=0)return Failure("The selected window is no longer available.");var area=new Rect2I(new Vector2I(bounds["x"].AsInt32(),bounds["y"].AsInt32()),new Vector2I(bounds["width"].AsInt32(),bounds["height"].AsInt32())).Intersection(Desktop());if(!area.HasArea())return Failure("The selected window is outside the visible desktop.");target["input"]="desktop";target["position"]=area.Position;target["size"]=area.Size;}
+        Settings Failure(string message) => new() { ["error"] = message };
+        if (owner.Get("recording").AsBool()) return Failure("Already recording.");
+        if (OS.GetName() != "Windows" || DisplayServer.GetName() == "headless") return Failure("Screen recording requires the Windows desktop.");
+        string encoder = _video.executable("ffmpeg");
+        if (encoder.Length == 0) return Failure("FFmpeg is required for screen recording.");
+        target = target.Duplicate();
+        string input = Get(target, "input", "").AsString();
+        if (input.StartsWith("hwnd=", StringComparison.Ordinal))
+        {
+            using var output = new GArray();
+            var args = new List<string> { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                ProjectSettings.GlobalizePath("res://scripts/actors/core/screen_capture_window.ps1"), "-WindowHandle", input[5..] };
+            if (target.ContainsKey("tab_name")) args.AddRange(new[] { "-TabName", target["tab_name"].AsString() });
+            int exitCode = OS.Execute("powershell.exe", args.ToArray(), output);
+            var parsed = exitCode == 0 ? ParseOutput(output) : default;
+            const string unavailable = "The selected window is no longer available.";
+            if (parsed.VariantType != Variant.Type.Dictionary) return Failure(unavailable);
+            using var bounds = parsed.AsGodotDictionary();
+            var size = new Vector2I(Get(bounds, "width").AsInt32(), Get(bounds, "height").AsInt32());
+            if (size.X <= 0 || size.Y <= 0) return Failure(unavailable);
+            var position = new Vector2I(Get(bounds, "x").AsInt32(), Get(bounds, "y").AsInt32());
+            var area = new Rect2I(position, size).Intersection(Desktop());
+            if (!area.HasArea()) return Failure("The selected window is outside the visible desktop.");
+            target["input"] = "desktop";
+            target["position"] = area.Position;
+            target["size"] = area.Size;
+        }
         string directory=ProjectSettings.GlobalizePath("user://screen_recordings/"+_data.new_id());owner.Set("directory",directory);DirAccess.MakeDirRecursiveAbsolute(directory);if(Get(options,"record_mic",false).AsBool()||Get(options,"record_system",false).AsBool()||Get(options,"record_timeline",false).AsBool()){var audio=new ActorAudioRecorder();audio.Set("preferences_override",options.Duplicate());owner.Set("audio_recorder",audio);owner.AddChild(audio);}return new Settings{["error"]="",["encoder"]=encoder,["target"]=target,["audio_started"]=Time.GetTicksMsec()};
     }
     public Settings begin_capture(Node owner,Settings request,Settings options,string audioError)

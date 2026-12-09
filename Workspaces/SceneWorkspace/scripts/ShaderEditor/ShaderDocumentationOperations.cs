@@ -8,7 +8,7 @@ public partial class ShaderDocumentationOperations : RefCounted
 {
     private static readonly Color Accent = new("62e6c7"), AccentSoft = new("203f42"), Text = new("e8f0f5"), Muted = new("91a6b5"), Border = new("2c4252");
     private static T Field<T>(PopupPanel owner, string name) where T : GodotObject => (T)owner.Get(name).AsGodotObject();
-    private static GArray Topics => GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/ShaderEditor/shader_documentation_popup.gd").GetScriptConstantMap()["TOPICS"].AsGodotArray();
+    private static GArray Topics => ShaderDocumentationPopup.Topics;
     private static GArray Indices(PopupPanel owner) => owner.Get("_filtered_indices").AsGodotArray();
     private static void Clear(Node parent) { foreach (Node child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); } }
     private static Label Label(string text, int size, Color color, bool wrap = false)
@@ -46,22 +46,22 @@ public partial class ShaderDocumentationOperations : RefCounted
         var browser = owner.Get("sample_browser").As<Control>();
         if (index > 0 && browser == null)
         {
-            browser = GD.Load<GDScript>("res://Workspaces/ShaderWorkspace/shader_sample_browser.gd").New().As<Control>(); browser.Set("templates_only", index == 2);
+            browser = new ShaderSampleBrowser(); browser.Set("templates_only", index == 2);
             browser.Connect("open_requested", new Callable(owner, "_sample_open_requested")); owner.Set("sample_browser", browser); Field<VBoxContainer>(owner, "_page_root").AddChild(browser);
         }
         if (browser != null) { browser.Visible = index > 0; if (index > 0) browser.Call("set_templates", index == 2); }
     }
     public Control build_header(PopupPanel owner)
     {
-        var hero = new PanelContainer(); hero.AddThemeStyleboxOverride("panel", style(new Color("162a35"), new Color("366172"), 1, 12, 16)); var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 16); hero.AddChild(row); row.AddChild(Label("◇", 34, Accent));
-        var words = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 2); row.AddChild(words); words.AddChild(Label("SHADER FIELD GUIDE", 20, Text)); words.AddChild(Label("Concepts, built-ins, and production-ready patterns—without leaving the editor.", 12, Muted));
-        var close = new Button { Text = "Close  ×", CustomMinimumSize = new Vector2(92, 34) }; style_button(close, new Color("233441"), new Color("36505f"), new Color("2d4350")); close.Connect("pressed", new Callable(owner, "hide")); row.AddChild(close); return hero;
+        var hero = new PanelContainer(); hero.AddThemeStyleboxOverride("panel", style(new Color("162a35"), new Color("366172"), 1, 12, 16)); var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 16); hero.AddChild(row); row.AddChild(Label("â—‡", 34, Accent));
+        var words = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 2); row.AddChild(words); words.AddChild(Label("SHADER FIELD GUIDE", 20, Text)); words.AddChild(Label("Concepts, built-ins, and production-ready patternsâ€”without leaving the editor.", 12, Muted));
+        var close = new Button { Text = "Close  Ã—", CustomMinimumSize = new Vector2(92, 34) }; style_button(close, new Color("233441"), new Color("36505f"), new Color("2d4350")); close.Connect("pressed", new Callable(owner, "hide")); row.AddChild(close); return hero;
     }
     public Control build_body(PopupPanel owner)
     {
         var split = new HSplitContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SplitOffsets = new[] { 245 } };
         var sidebar = new PanelContainer { CustomMinimumSize = new Vector2(225, 0) }; sidebar.AddThemeStyleboxOverride("panel", style(new Color("131e29"), Border, 1, 10, 12)); split.AddChild(sidebar); var side = new VBoxContainer(); side.AddThemeConstantOverride("separation", 9); sidebar.AddChild(side);
-        var search = Field<LineEdit>(owner, "search"); search.Name = "DocumentationSearch"; search.PlaceholderText = "Search shader docs…"; search.ClearButtonEnabled = true; search.CustomMinimumSize = new Vector2(0, 38); search.AddThemeColorOverride("font_color", Text); search.AddThemeColorOverride("font_placeholder_color", Muted); search.AddThemeStyleboxOverride("normal", style(new Color("0d151e"), Border, 1, 7, 9)); search.AddThemeStyleboxOverride("focus", style(new Color("0d171f"), Accent, 1, 7, 9)); side.AddChild(search);
+        var search = Field<LineEdit>(owner, "search"); search.Name = "DocumentationSearch"; search.PlaceholderText = "Search shader docsâ€¦"; search.ClearButtonEnabled = true; search.CustomMinimumSize = new Vector2(0, 38); search.AddThemeColorOverride("font_color", Text); search.AddThemeColorOverride("font_placeholder_color", Muted); search.AddThemeStyleboxOverride("normal", style(new Color("0d151e"), Border, 1, 7, 9)); search.AddThemeStyleboxOverride("focus", style(new Color("0d171f"), Accent, 1, 7, 9)); side.AddChild(search);
         var count = Field<Label>(owner, "result_count"); count.AddThemeFontSizeOverride("font_size", 10); count.AddThemeColorOverride("font_color", Muted); side.AddChild(count);
         var navigation = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; side.AddChild(navigation); var topics = Field<VBoxContainer>(owner, "topic_list"); topics.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; topics.AddThemeConstantOverride("separation", 4); navigation.AddChild(topics);
         var panel = new PanelContainer(); panel.AddThemeStyleboxOverride("panel", style(new Color("0e161f"), Border, 1, 10, 16)); split.AddChild(panel); var scroll = Field<ScrollContainer>(owner, "scroll"); scroll.SizeFlagsHorizontal = scroll.SizeFlagsVertical = Control.SizeFlags.ExpandFill; scroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled; panel.AddChild(scroll);
@@ -98,7 +98,7 @@ public partial class ShaderDocumentationOperations : RefCounted
         owner.Set("_selected_index", index); update_navigation_selection(owner); var content = Field<VBoxContainer>(owner, "content"); Clear(content); var topic = topics[index].AsGodotDictionary();
         content.AddChild(Label(topic["category"].AsString() + "   /   " + topic["tag"].AsString(), 10, Accent)); content.AddChild(Label(topic["title"].AsString(), 28, Text)); content.AddChild(Label(topic["summary"].AsString(), 15, new Color("b9cad5"), true));
         var divider = new HSeparator(); divider.AddThemeConstantOverride("separation", 10); content.AddChild(divider); var body = Label(topic["body"].AsString(), 13, Muted, true); body.CustomMinimumSize = new Vector2(0, 52); content.AddChild(body); content.AddChild(build_code_card(owner, topic["code"].AsString(), topic["title"].AsString()));
-        var tip = new PanelContainer(); tip.AddThemeStyleboxOverride("panel", style(new Color("152529"), new Color("29484b"), 1, 8, 10)); tip.AddChild(Label("TIP  •  Copy the sample, then adjust its uniforms in the Properties panel.", 11, new Color("86cbbb"), true)); content.AddChild(tip); return true;
+        var tip = new PanelContainer(); tip.AddThemeStyleboxOverride("panel", style(new Color("152529"), new Color("29484b"), 1, 8, 10)); tip.AddChild(Label("TIP  â€¢  Copy the sample, then adjust its uniforms in the Properties panel.", 11, new Color("86cbbb"), true)); content.AddChild(tip); return true;
     }
     public void reset_scroll(PopupPanel owner) { var scroll = Field<ScrollContainer>(owner, "scroll"); if (GodotObject.IsInstanceValid(scroll)) scroll.ScrollVertical = 0; }
     public Control build_code_card(PopupPanel owner, string source, string title)
@@ -109,7 +109,12 @@ public partial class ShaderDocumentationOperations : RefCounted
     }
     public long copy_code(PopupPanel owner, string source, Button button)
     {
-        DisplayServer.ClipboardSet(source); long revision = owner.Get("_copy_revision").AsInt64() + 1; owner.Set("_copy_revision", revision); button.Text = "Copied  ✓"; button.AddThemeColorOverride("font_color", new Color("b7ffe9")); return revision;
+        bool copied = ClipboardText.TryCopy(source);
+        long revision = owner.Get("_copy_revision").AsInt64() + 1;
+        owner.Set("_copy_revision", revision);
+        button.Text = copied ? "Copied ✓" : "Clipboard busy";
+        button.AddThemeColorOverride("font_color", new Color(copied ? "b7ffe9" : "efd0a2"));
+        return revision;
     }
     public void finish_copy(PopupPanel owner, long revision, Variant value)
     {
@@ -118,7 +123,7 @@ public partial class ShaderDocumentationOperations : RefCounted
     public void show_empty_state(PopupPanel owner, string query)
     {
         var content = Field<VBoxContainer>(owner, "content"); Clear(content); content.AddChild(new Control { CustomMinimumSize = new Vector2(0, 100) });
-        foreach (var label in new[] { Label("⌕", 40, new Color("4b6879")), Label("No shader topics found", 20, Text), Label("Try a broader search than " + query + ".", 14, Muted) }) { label.HorizontalAlignment = HorizontalAlignment.Center; content.AddChild(label); }
+        foreach (var label in new[] { Label("âŒ•", 40, new Color("4b6879")), Label("No shader topics found", 20, Text), Label("Try a broader search than " + query + ".", 14, Muted) }) { label.HorizontalAlignment = HorizontalAlignment.Center; content.AddChild(label); }
     }
     public CodeHighlighter make_highlighter()
     {

@@ -1,0 +1,58 @@
+using Godot;
+using System;
+
+internal sealed class EnvironmentRainSplashes
+{
+    private const int Capacity = 256;
+    private readonly MultiMesh _mesh;
+    private int _count;
+    internal MultiMeshInstance3D Node { get; }
+
+    internal EnvironmentRainSplashes()
+    {
+        using var material = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(.68f, .82f, .92f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            VertexColorUseAsAlbedo = true,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
+        };
+        using var ring = new TorusMesh { InnerRadius = .84f, OuterRadius = 1, Rings = 12, RingSegments = 5, Material = material };
+        _mesh = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, UseColors = true,
+            Mesh = ring, InstanceCount = Capacity, VisibleInstanceCount = 0,
+            CustomAabb = new Aabb(-EnvironmentWeatherBatch.Extent / 2, EnvironmentWeatherBatch.Extent).Grow(5)
+        };
+        Node = new MultiMeshInstance3D
+        {
+            Name = "Climate Rain Splashes", Multimesh = _mesh, TopLevel = true,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+    }
+
+    internal void Begin(Vector3 center)
+    {
+        Node.GlobalPosition = center;
+        _count = 0;
+    }
+
+    internal void Add(Vector3 impact, float elapsed, float variation, float strength)
+    {
+        const float duration = .22f;
+        if (_count >= Capacity || elapsed < 0 || elapsed >= duration) return;
+        float age = elapsed / duration;
+        float radius = Mathf.Lerp(.04f, .21f, age) * Mathf.Lerp(.7f, 1.3f, variation);
+        var basis = Basis.FromScale(new Vector3(radius, .025f, radius));
+        _mesh.SetInstanceTransform(_count, new Transform3D(basis, impact - Node.GlobalPosition + Vector3.Up * .025f));
+        _mesh.SetInstanceColor(_count++, new Color(1, 1, 1, Math.Clamp(strength, 0, 1) * (1 - age) * .8f));
+    }
+
+    internal void Finish()
+    {
+        _mesh.VisibleInstanceCount = _count;
+        Node.Visible = _count > 0;
+    }
+
+    internal void Hide() => Node.Hide();
+}

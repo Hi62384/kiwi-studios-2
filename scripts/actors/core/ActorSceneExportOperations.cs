@@ -15,7 +15,25 @@ public partial class ActorSceneExportOperations:RefCounted
     public Camera3D? render_camera_for_time(Control editor,SubViewport viewport,Camera3D? fallback,double time){Camera3D? chosen=null;var actors=Actors(editor);var clips=Clips(editor);for(int i=0;i<actors.Count;i++){if(actors[i].As<Resource>().Get("type_id").AsString()!="camera_3d"||!_clips.contains_time(clips[i].As<Resource>(),time))continue;var runtime=editor.Call("_runtime_for_clip",clips[i].As<Resource>().Get("id")).As<Node>();if(runtime!=null&&runtime.Get("active").AsBool()&&runtime.Get("content").AsGodotObject() is Camera3D camera)chosen=camera;}chosen??=fallback;if(chosen!=null&&viewport.GetCamera3D()!=chosen)chosen.MakeCurrent();return chosen;}
     public GArray environment_targets(Control editor){var result=new GArray();var actors=Actors(editor);var clips=Clips(editor);double time=editor.Get("canvas").AsGodotObject().Get("playhead").AsDouble();for(int i=0;i<actors.Count;i++){var actor=actors[i].As<Resource>();var clip=clips[i].As<Resource>();if(actor.Get("type_id").AsString()!="environment_asset"||!_clips.contains_time(clip,time))continue;var runtime=editor.Call("_runtime_for_clip",clip.Get("id")).As<Node>();if(GodotObject.IsInstanceValid(runtime)&&runtime!.HasMethod("render_geometry_ready"))result.Add(new Settings{["runtime"]=runtime,["title"]=actor.Get("display_name")});}return result;}
     public Settings environment_status(GArray actors){bool ready=true;foreach(var item in actors){var entry=item.AsGodotDictionary();var runtime=entry["runtime"].AsGodotObject();if(!GodotObject.IsInstanceValid(runtime))continue;string error=runtime.HasMethod("render_geometry_error")?runtime.Call("render_geometry_error").AsString():"";if(error.Length>0)return new Settings{["ready"]=false,["error"]=entry["title"].AsString()+": "+error};if(!runtime.Call("render_geometry_ready").AsBool())ready=false;}return new Settings{["ready"]=ready,["error"]=""};}
-    public GArray video_targets(Control editor,double time){var result=new GArray();var actors=Actors(editor);var clips=Clips(editor);for(int i=0;i<actors.Count;i++){var actor=actors[i].As<Resource>();if(actor.Get("type_id").AsString() is not ("video" or "video_2d"))continue;var clip=clips[i].As<Resource>();if(!_clips.contains_time(clip,time))continue;string path=_data.get_value(actor,new StringName("video"),"").AsString();if(path.Length>0)result.Add(new Settings{["path"]=path,["time"]=_clips.local_time(clip,time)});}return result;}
+    public GArray video_targets(Control editor, double time, bool includeCompositingPlates = true)
+    {
+        var result = new GArray();
+        var actors = Actors(editor);
+        var clips = Clips(editor);
+        for (int i = 0; i < actors.Count; i++)
+        {
+            var actor = actors[i].As<Resource>();
+            if (actor.Get("type_id").AsString() is not ("video" or "video_2d")) continue;
+            if (!includeCompositingPlates && _data.get_value(actor, new StringName("compositing_plate"), false).AsBool()) continue;
+            var clip = clips[i].As<Resource>();
+            if (!_clips.contains_time(clip, time)) continue;
+            string path = _data.get_value(actor, new StringName("video"), "").AsString();
+            if (path.Length == 0) continue;
+            string edit = _data.get_value(actor, new StringName(ActorFootagePlayback.Property), "").AsString();
+            result.Add(new Settings { ["path"] = path, ["time"] = _clips.local_time(clip, time), ["edit"] = edit });
+        }
+        return result;
+    }
     public void cleanup_frames(string directory,int count){foreach(string name in DirAccess.GetFilesAt(directory))DirAccess.RemoveAbsolute(directory.PathJoin(name));DirAccess.RemoveAbsolute(directory);}
     public string audio_source(Variant value,string directory,int index)
     {
@@ -28,6 +46,47 @@ public partial class ActorSceneExportOperations:RefCounted
     }
     public string audio_filter(Resource actor,Resource clip,int index,double duration)
     {
-        double Value(string key,double fallback){double value=_data.get_value(actor,new StringName(key),fallback).AsDouble();return double.IsFinite(value)?value:fallback;}double rawSpeed=clip.Get("playback_speed").AsDouble(),speed=double.IsFinite(rawSpeed)?Math.Max(.01,rawSpeed):1,pitch=Math.Max(.01,Value("pitch",1));var filters=new List<string>{"atrim=start="+Number(clip.Get("source_offset").AsDouble())+":duration="+Number(duration*speed),"asetpts=PTS-STARTPTS","aresample=44100","asetrate="+Mathf.RoundToInt((float)(44100*pitch)).ToString(CultureInfo.InvariantCulture),"aresample=44100"};double tempo=speed/pitch;if(!double.IsFinite(tempo))tempo=1;while(tempo>2){filters.Add("atempo=2.0");tempo/=2;}while(tempo<.5){filters.Add("atempo=0.5");tempo*=2;}filters.Add("atempo="+Number(tempo));filters.Add("volume="+Number(Mathf.DbToLinear((float)Value("volume_db",0))));filters.Add(_effects.pan_filter(Value("pan",0)));double fadeIn=Math.Min(duration,Math.Max(0,Value("fade_in",0))),fadeOut=Math.Min(duration,Math.Max(0,Value("fade_out",0)));if(fadeIn>0)filters.Add("afade=t=in:st=0:d="+Number(fadeIn));if(fadeOut>0)filters.Add("afade=t=out:st="+Number(Math.Max(0,duration-fadeOut))+":d="+Number(fadeOut));filters.Add("adelay="+Mathf.RoundToInt((float)(Math.Max(0,clip.Get("start_time").AsDouble())*1000)).ToString(CultureInfo.InvariantCulture)+":all=1");return "["+(index+1)+":a]"+string.Join(',',filters)+"[a"+index+"]";
+        using var values = actor.Get("values").AsGodotDictionary();
+        double Value(string key, double fallback)
+        {
+            using var name = new StringName(key);
+            double value = values.GetValueOrDefault(name, fallback).AsDouble();
+            return double.IsFinite(value) ? value : fallback;
+        }
+        double rawSpeed = clip.Get("playback_speed").AsDouble();
+        double speed = double.IsFinite(rawSpeed) ? Math.Max(.01, rawSpeed) : 1;
+        double offset = clip.Get("source_offset").AsDouble();
+        double pitch = Math.Clamp(Value("pitch", 1), .01, 16);
+        var filters = new List<string> { "atrim=start=" + Number(offset) + ":duration=" + Number(duration * speed),
+            "asetpts=PTS-STARTPTS", "aresample=44100",
+            "asetrate=" + Mathf.RoundToInt((float)(44100 * pitch)).ToString(CultureInfo.InvariantCulture), "aresample=44100" };
+        double tempo = speed / pitch;
+        if (!double.IsFinite(tempo)) tempo = 1;
+        while (tempo > 2) { filters.Add("atempo=2.0"); tempo /= 2; }
+        while (tempo < .5) { filters.Add("atempo=0.5"); tempo *= 2; }
+        filters.Add("atempo=" + Number(tempo));
+
+        double gain = Value("volume_db", 0), pan = Value("pan", 0);
+        string? Envelope(string property, double fallback, bool discrete = false) => actor is ActorData data
+            ? SceneAudioAutomation.Expression(data, property, offset, speed, duration, fallback, discrete) : null;
+        string? animatedGain = Envelope("volume_db", gain), animatedPan = Envelope("pan", pan);
+        string? animatedMute = Envelope("muted", 0, discrete: true);
+        if (animatedGain == null && animatedPan == null && animatedMute == null)
+        {
+            filters.Add("volume=" + Number(Mathf.DbToLinear((float)gain)));
+            filters.Add(_effects.pan_filter(pan));
+        }
+        else
+            SceneAudioAutomation.AppendFilters(filters, animatedGain ?? Number(gain), animatedPan ?? Number(pan), animatedMute);
+        double fullDuration = Math.Max(duration, clip.Get("duration").AsDouble());
+        double fadeIn = Math.Min(fullDuration, Math.Max(0, Value("fade_in", 0)));
+        double fadeOut = Math.Min(fullDuration, Math.Max(0, Value("fade_out", 0)));
+        if (fadeIn > 0) filters.Add("afade=t=in:st=0:d=" + Number(fadeIn));
+        double fadeStart = fullDuration - fadeOut;
+        if (fadeOut > 0 && fadeStart < duration)
+            filters.Add("afade=t=out:st=" + Number(fadeStart) + ":d=" + Number(fadeOut));
+        filters.Add("adelay=" + Mathf.RoundToInt((float)(Math.Max(0, clip.Get("start_time").AsDouble()) * 1000))
+            .ToString(CultureInfo.InvariantCulture) + ":all=1");
+        return "[" + (index + 1) + ":a]" + string.Join(',', filters) + "[a" + index + "]";
     }
 }

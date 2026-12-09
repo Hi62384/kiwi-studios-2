@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Settings=Godot.Collections.Dictionary;
 using GArray=Godot.Collections.Array;
@@ -10,7 +11,9 @@ public partial class ModelSourceLink : RefCounted
     {
         public Settings Resources=new(),Instances=new(),Revisions=new(),Resolved=new();
         public readonly object Sync=new();
-        public void Clear(){lock(Sync){Resources.Clear();Instances.Clear();Revisions.Clear();Resolved.Clear();}}
+        // Preserve the managed wrapper while the native document is cached.
+        public readonly Dictionary<string, Resource> ManagedSources = new(StringComparer.Ordinal);
+        public void Clear(){lock(Sync){Resources.Clear();Instances.Clear();Revisions.Clear();Resolved.Clear();ManagedSources.Clear();}}
     }
     private readonly CacheState _state;
     public ModelSourceLink():this(new CacheState()){}
@@ -24,27 +27,59 @@ public partial class ModelSourceLink : RefCounted
     private static Variant ActorValue(Resource actor,string key,Variant fallback)=>Value(actor.Get("values").AsGodotDictionary(),new StringName(key),fallback);
     private static bool ScriptType(GodotObject value,string path)
     {var script=value.GetScript().As<Script>();while(script!=null){if(script.ResourcePath==path||script.ResourcePath==LegacyResourceLoader.NativeScriptPath(path))return true;script=script.GetBaseScript();}return false;}
-    private static GDScript Bridge()=>GD.Load<GDScript>("res://Workspaces/ModelWorkspace/model_source_link.gd");
     public string _path(string path)
     {if(path.StartsWith("uid://",StringComparison.Ordinal)){long id=ResourceUid.TextToId(path);if(ResourceUid.HasId(id))path=ResourceUid.GetIdPath(id);}return ProjectSettings.GlobalizePath(path).Replace('\\','/').SimplifyPath();}
     public void invalidate(string path) {lock(_state.Sync){invalidate_locked(path);}}
     private void invalidate_locked(string path)
-    {path=_path(path);_resources.Remove(path);_revisions[path]=Value(_revisions,path,0).AsInt64()+1;}
+    {path=_path(path);_revisions[path]=Value(_revisions,path,0).AsInt64()+1;}
+    private long source_stamp(string path)
+    {
+        using var file = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
+        return GD.Hash(new GArray
+        {
+            Godot.FileAccess.GetModifiedTime(path), file?.GetLength() ?? 0, Value(_revisions, path, 0),
+            KiwiEnvironmentAssets.Revisions.TryGetValue(path, out var assetRevision) ? assetRevision : 0
+        });
+    }
+    private void store_source(string path, long stamp, Resource? source)
+    {
+        if (!_resources.ContainsKey(path) && _resources.Count >= 16)
+        {
+            Variant oldest = _resources.Keys.First();
+            _resources.Remove(oldest);
+            _state.ManagedSources.Remove(oldest.AsString());
+        }
+        _resources[path] = new Settings { ["key"] = stamp, ["resource"] = Variant.From(source) };
+        if (source == null) _state.ManagedSources.Remove(path);
+        else _state.ManagedSources[path] = source;
+    }
+    internal void publish_saved(string path, Resource snapshot)
+    {
+        lock (_state.Sync)
+        {
+            path = _path(path);
+            invalidate_locked(path);
+            _resolved.Remove(path);
+            store_source(path, source_stamp(path), snapshot);
+        }
+    }
     public Resource? load_resource(string path) {lock(_state.Sync){return load_resource_locked(path);}}
     private Resource? load_resource_locked(string path)
     {
         if(path.Length==0)return null;path=_path(path);if(path.Length==0||!ResourceLoader.Exists(path))return null;
-        using var file=Godot.FileAccess.Open(path,Godot.FileAccess.ModeFlags.Read);long key=GD.Hash(new GArray{Godot.FileAccess.GetModifiedTime(path),file?.GetLength()??0,Value(_revisions,path,0),Bridge().Call("_asset_revision",path)});
+        long key = source_stamp(path);
         if(_resources.TryGetValue(path,out var cached)&&cached.AsGodotDictionary()["key"].AsInt64()==key)return cached.AsGodotDictionary()["resource"].As<Resource>();
-        var resource=ResourceLoader.Load(path,"",ResourceLoader.CacheMode.Ignore);if(_resources.Count>=16)_resources.Remove(_resources.Keys.First());_resources[path]=new Settings{["key"]=key,["resource"]=resource==null?default(Variant):Variant.From(resource)};return resource;
+        var resource = ResourceLoader.Load(path, "", ResourceLoader.CacheMode.Ignore);
+        store_source(path, key, resource);
+        return resource;
     }
     public Resource? resolved_resource(string path) {lock(_state.Sync){return resolved_resource_locked(path);}}
     private Resource? resolved_resource_locked(string path)
     {
         var resource=load_resource(path);if(resource==null||!ScriptType(resource,"res://Workspaces/ModelWorkspace/model_document.gd")||ScriptType(resource,"res://Workspaces/EnvironmentWorkspace/environment_document.gd"))return resource;
-        path=_path(path);long key=GD.Hash(new GArray{resource.GetInstanceId(),Bridge().Call("_asset_generation")});
+        path=_path(path);long key=GD.Hash(new GArray{resource.GetInstanceId(),KiwiEnvironmentAssets.generation()});
         if(_resolved.TryGetValue(path,out var cached)&&cached.AsGodotDictionary()["key"].AsInt64()==key)return cached.AsGodotDictionary()["resource"].As<Resource>();
-        var result=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/architecture/module_links.gd").Call("resolve",resource).AsGodotDictionary();var resolved=result["document"].As<Resource>()??resource;
+        var result=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/ModuleLinks.cs").Call("resolve",resource).AsGodotDictionary();var resolved=result["document"].As<Resource>()??resource;
         if(_resolved.Count>=16)_resolved.Remove(_resolved.Keys.First());_resolved[path]=new Settings{["key"]=key,["resource"]=resolved};return resolved;
     }
     public bool register_actor(Resource? actor,Node? runtime) {lock(_state.Sync){return register_actor_locked(actor,runtime);}}
@@ -90,8 +125,48 @@ public partial class ModelSourceLink : RefCounted
     }
     public Variant _reconcile(Resource actor,Variant old,Variant next,Variant current,string[] path)
     {
+        var componentTracks=new List<Resource>();
         foreach(Variant trackValue in actor.Get("animation_tracks").AsGodotArray())
-        {string[] track=trackValue.As<Resource>().Get("path").AsStringArray();if(track.Length>path.Length)continue;bool matches=true;for(int index=0;index<track.Length;index++)matches&=track[index]==path[index];if(matches)return current;}
+        {
+            var resource=trackValue.As<Resource>();string[] track=resource.Get("path").AsStringArray();
+            if(track.Length>path.Length)continue;
+            bool matches=true;for(int index=0;index<track.Length;index++)matches&=track[index]==path[index];
+            if(!matches)continue;
+            int component=resource.Get("component").AsInt32();
+            if(track.Length<path.Length||component<0)return current;
+            componentTracks.Add(resource);
+        }
+        if(componentTracks.Count>0)
+        {
+            if(old.VariantType!=next.VariantType||old.VariantType!=current.VariantType)return current;
+            int count=old.VariantType switch
+            {
+                Variant.Type.Vector2 or Variant.Type.Vector2I=>2,
+                Variant.Type.Vector3 or Variant.Type.Vector3I=>3,
+                Variant.Type.Vector4 or Variant.Type.Vector4I or Variant.Type.Color=>4,
+                _=>0
+            };
+            if(count==0||componentTracks.Any(track=>track.Get("component").AsInt32()>=count))return current;
+            var animated=componentTracks.Select(track=>track.Get("component").AsInt32()).ToHashSet();
+            var updated=current;
+            for(int axis=0;axis<count;axis++)
+            {
+                if(animated.Contains(axis))continue;
+                var previous=ActorAnimationOperations.Component(old,axis);
+                var replacement=ActorAnimationOperations.Component(next,axis);
+                if(!_same(previous,ActorAnimationOperations.Component(current,axis)))continue;
+                updated=ActorAnimationOperations.WithComponent(updated,axis,replacement);
+                // Playback starts from component_base, so untouched axes in
+                // each separated track must follow the same source update.
+                foreach(var track in componentTracks)
+                {
+                    var baseline=track.Get("component_base");
+                    if(baseline.VariantType==old.VariantType&&_same(previous,ActorAnimationOperations.Component(baseline,axis)))
+                        track.Set("component_base",ActorAnimationOperations.WithComponent(baseline,axis,replacement));
+                }
+            }
+            return updated;
+        }
         if(old.VariantType==Variant.Type.Dictionary&&next.VariantType==Variant.Type.Dictionary&&current.VariantType==Variant.Type.Dictionary)
         {
             var original=old.AsGodotDictionary();var nextValues=next.AsGodotDictionary();var present=current.AsGodotDictionary();var result=present.Duplicate(true);
@@ -106,7 +181,10 @@ public partial class ModelSourceLink : RefCounted
         if(one.VariantType!=two.VariantType)return false;
         return one.VariantType switch
         {
-            Variant.Type.Vector3=>one.AsVector3().IsEqualApprox(two.AsVector3()),Variant.Type.Basis=>one.AsBasis().IsEqualApprox(two.AsBasis()),Variant.Type.Transform3D=>one.AsTransform3D().IsEqualApprox(two.AsTransform3D()),Variant.Type.Float=>Mathf.IsEqualApprox(one.AsDouble(),two.AsDouble()),
+            // Reconciliation compares authored values, not measurements.
+            // Approximate equality would silently discard small source edits
+            // and mistake a small local override for an untouched value.
+            Variant.Type.Vector3=>one.AsVector3().Equals(two.AsVector3()),Variant.Type.Basis=>one.AsBasis().Equals(two.AsBasis()),Variant.Type.Transform3D=>one.AsTransform3D().Equals(two.AsTransform3D()),Variant.Type.Float=>one.AsDouble().Equals(two.AsDouble()),
             Variant.Type.Dictionary=>one.AsGodotDictionary().RecursiveEqual(two.AsGodotDictionary()),Variant.Type.Array=>one.AsGodotArray().RecursiveEqual(two.AsGodotArray()),_=>one.Equals(two)
         };
     }

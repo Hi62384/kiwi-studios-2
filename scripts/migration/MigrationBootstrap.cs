@@ -42,11 +42,15 @@ public partial class MigrationBootstrap : Node
     public override void _ExitTree()
     {
         WorldWorkerJob.CancelAndJoinActive();
+        WorldEdit.Pending.Clear();
+        WorldRecipes.Pending.Clear();
         EnvironmentGenerationJob.CancelAndJoinActive();
         BuildingGenerationJob.CancelAndJoinActive();
         EnvironmentScatterJob.CancelAndJoinActive();
         TerrainSliceJob.CancelAndJoinActive();
         NaturalGenerationJob.CancelAndJoinActive();
+        KiwiEnvironmentAssets.clear_caches();
+        KiwiEnvironmentAssets.Revisions.Clear();
         TerrainDataOperations.ClearCache();
         ModelNaturalGenerator.ClearCache();
         BuildingMeshCache.ClearCache();
@@ -57,8 +61,9 @@ public partial class MigrationBootstrap : Node
         ActorAudio.ClearCaches();
         ActorVideo.ClearCaches();
         ActorImageGenerator.ClearCaches();
+        ActorAnimationOperations.ClearRetainedAssets();
         ActorTextSettings.ClearCaches();
-        KiwiAudioPortableCopy.ClearResources();KiwiAudioRecovery.ClearResources();EngineVariantDispatch.ClearCaches();
+        AudioProcessedAnalysis.ClearResources();KiwiAudioPortableCopy.ClearResources();KiwiAudioRecovery.ClearResources();EngineVariantDispatch.ClearCaches();
         ShaderSampleCatalogOperations.ClearCache();
         ShaderPreviewAssets.ClearCache();
         AudioRendererOperations.ClearCache();
@@ -67,6 +72,10 @@ public partial class MigrationBootstrap : Node
         if(_loader!=null){ResourceLoader.RemoveResourceFormatLoader(_loader);_loader.Dispose();_loader=null;}
         // Drain transient managed resource wrappers while the engine is still alive.
         // Otherwise late finalizers can enter native disposal after Mono teardown.
-        GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
+        for (int pass = 0; pass < 3; pass++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
     }
 }

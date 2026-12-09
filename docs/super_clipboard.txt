@@ -31,6 +31,13 @@ access. Deleted entries go to persistent Trash and can be restored; clipboard
 history is independent of scene history. Default is the protected built-in folder.
 Renaming or moving only changes metadata, not active project files or stable IDs.
 There is intentionally no destructive automatic purge of stored bytes.
+Trash lists deleted folders as well as resources. Restoring a newly deleted
+folder restores only the descendants deleted with it; items already in Trash
+stay there. A nested folder restored on its own restores its own affected
+descendants; restored items receive a unique name if their old name is in use.
+Older deleted folders lack this distinction and retain their legacy
+restore behavior. Moving or duplicating a folder together with selected children
+keeps the hierarchy intact. These changes await runtime verification.
 
 Storage: user://super_clipboard/, normally
 %APPDATA%/Godot/app_userdata/KiwiStudios2/super_clipboard/ on Windows. This is
@@ -39,6 +46,9 @@ temporary writes and a validated backup. Newer unknown formats are read-only;
 corrupted indexes are preserved and the last valid backup is recovered where
 possible. Payloads are immutable, dependencies are embedded or copied by content
 hash, and deleted/duplicated entries can share immutable payload bytes safely.
+Structured resource dependencies use distinct capture paths because identical
+source bytes can resolve to different dependencies or change between captures;
+repeated references within a capture still resolve to the same copied resource.
 Undo stores metadata, not repeated copies of large media. Display names never
 become trusted paths or identities. Original-path metadata is informational only.
 
@@ -63,7 +73,14 @@ Previews are lazy. List mode uses type icons; grid mode generates visible
 thumbnails incrementally with a bounded cache; selection shows the existing Kiwi
 preview where supported. Native material previews require a loaded workspace's
 thumbnail renderer. Startup reads metadata only. Large files are streamed in
-bounded chunks, although very large copies/compression may briefly block the UI.
+bounded chunks. The project filesystem menu and library drop target queue raw
+media of 16 MiB or more on a background worker. The index updates after each
+complete copy. Complex editable-resource snapshots may still spend time on the
+main thread for texture readback or compression. Save active preserves editable
+Environment and Compositing documents as well as the earlier workspace types.
+Model quick saves flush pending natural edits and finish active rig, transform,
+and extrusion gestures before taking the editable snapshot. Save As performs
+the same preparation before its clipboard-copy option becomes available.
 Not every export job has a Clipboard destination before it produces a file:
 finished audio/video exports can be copied from the project filesystem instead.
 Native resources used in a project have project-local data, not personal-library
@@ -76,3 +93,18 @@ Godot process), super_clipboard_resources_test (editable pixels/model hierarchy,
 shader/audio/noise formats), super_clipboard_ui_test (running inspector/picker/
 save/drop/F8 paths across all six workspaces), super_clipboard_scale_test (1,000
 entries with no eager asset loading). Reports: .godot/verification/.
+
+Background raw-file cleanup now removes the destination only after this copy successfully created it. Failed staging creation leaves existing files untouched, and cancellation only discards completed owned copies. This change awaits runtime verification.
+Source update: large image-backed texture snapshots bypass synchronous portable texture compression, trading larger stored data for less compression work and temporary memory. GPU readback and resource serialization can still block; persistence and runtime behavior remain unverified.
+Source update: background file copies use smaller bounded buffers, and task faults are reported instead of escaping through the processing loop. Runtime throughput and error behavior remain unverified.
+Source update: large self-contained GLB assets can enter the existing background copy queue. The worker validates the GLB header and bounded JSON chunk and rejects external buffer or image references before copying; source-change checks remain in place. Runtime validation, cancellation and persistence remain unverified.
+Source update: a failed or rejected queued copy now also removes its empty destination directory when no staging file was created. Runtime behavior remains unverified.
+Source update: invalid or inaccessible source paths are reported when initiating a file copy instead of allowing path construction errors to escape. Runtime behavior remains unverified.
+Source update: audio export offers an optional Super Clipboard copy for a mix or each successfully rendered stem, using the existing file-copy queue. An ordinary export destination is still required. Source-only; rendering, cancellation and clipboard persistence remain unverified.
+Source update: the audio export dialog can render a WAV mix or selection directly to Super Clipboard without choosing a destination. The owned temporary file is deleted only after clipboard commit succeeds and only if unchanged; failed or canceled copies retain it. Stems still require a destination and can optionally be copied afterward. This workflow has not been runtime verified.
+Source update: direct audio-to-clipboard rendering also supports stems. Each successful stem is queued separately and its owned temporary source is removed only after successful commit; failures retain the file and report its location. Copy cancellation retains temporary audio. Source change remains unverified.
+Source update: the compositing Output menu can render MP4 directly to Super Clipboard through an owned temporary file and the background copy queue. A failed queue retains the render and reports its path; a committed copy removes an unchanged temporary source. Runtime behavior and cancellation remain unverified.
+Source update: compositor viewer frames can be rendered as PNG directly to Super Clipboard, using the same source selection as Save Frame and the temporary-file queue. Unsupported data passes still report the existing PNG error. Recovery messages now describe renders generically. This remains unverified at runtime.
+Source update: the scene video export dialog offers Super Clipboard as a destination. Each render uses a unique temporary MP4 and queues it only on success; failed clipboard handoff retains the video. The selected destination is captured for completion and the temporary render is removed only after a successful clipboard commit. Source-only; UI, scene changes, cancellation and runtime behavior remain unverified.
+Source update: a successful scene-to-clipboard render can be queued even if the export control leaves the scene tree before rendering completes. If the clipboard is unavailable, the temporary file is retained and its path is logged. This handoff remains unverified.
+Source update: automatic cleanup of copied temporary renders is limited to the application-owned audio, compositor, and scene render directories; other source files are not accepted by that cleanup path. Runtime behavior remains unverified.

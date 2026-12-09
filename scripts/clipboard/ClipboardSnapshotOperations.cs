@@ -7,7 +7,6 @@ using Settings = Godot.Collections.Dictionary;
 public partial class ClipboardSnapshotOperations : RefCounted
 {
     private readonly ActorDataOperations _data = new();
-    private static GDScript Bridge => GD.Load<GDScript>("res://scripts/clipboard/clipboard_snapshot.gd");
     private static Settings Map(RefCounted owner, string key) => owner.Get(key).AsGodotDictionary();
     private static Godot.Collections.Array Dependencies(RefCounted owner) => owner.Get("dependencies").AsGodotArray();
     private static string ErrorText(RefCounted owner) => owner.Get("error").AsString();
@@ -18,7 +17,9 @@ public partial class ClipboardSnapshotOperations : RefCounted
         if (visited.ContainsKey(path)) return true; visited[path] = true;
         foreach (string dependency in ResourceLoader.GetDependencies(path))
         {
-            string target = dependency.Split("::", StringSplitOptions.None)[^1], extension = target.GetExtension().ToLowerInvariant();
+            string target = ResolveAssetReference(dependency.Split("::", StringSplitOptions.None)[^1]);
+            if (target.Length == 0 || ProjectAssetReference.IsProjectRelative(target)) return false;
+            string extension = target.GetExtension().ToLowerInvariant();
             if (extension is "gd" or "cs" or "gde" or "gdextension") { if (!target.StartsWith("res://", StringComparison.Ordinal) || !FileAccess.FileExists(target)) return false; }
             else if (extension is "tres" or "res" or "tscn" or "scn") { if (!safe_resource(target, visited)) return false; }
         }
@@ -27,30 +28,36 @@ public partial class ClipboardSnapshotOperations : RefCounted
     public bool capture(RefCounted owner, Variant value, string path)
     {
         var resource = value.VariantType == Variant.Type.Object ? value.AsGodotObject() as Resource : null;
-        string sourcePath = value.VariantType == Variant.Type.String ? value.AsString() : resource?.ResourcePath ?? "";
+        string sourcePath = value.VariantType == Variant.Type.String ? ResolveAssetReference(value.AsString()) : resource?.ResourcePath ?? "";
         if (Is(resource, "res://scripts/actors/core/actor_object_reference.gd"))
         {
             if (resource!.Get("source").AsInt32() == 1)
             {
-                string asset = resource.Get("asset_id").AsString();
-                if (!safe_resource(asset, new Settings())) return Fail(owner, "Unsafe resource dependency.");
-                resource = FileAccess.FileExists(asset) ? ResourceLoader.Load(asset, "", ResourceLoader.CacheMode.Ignore) : null;
+                string originalAsset = resource.Get("asset_id").AsString();
+                string asset = ResolveAssetReference(originalAsset);
+                using var visited = new Settings();
+                if (!FileAccess.FileExists(asset) || !safe_resource(asset, visited))
+                    return Fail(owner, "Missing or unsafe resource dependency: " + originalAsset);
+                resource = ResourceLoader.Load(asset, "", ResourceLoader.CacheMode.Ignore);
             }
             else resource = resource!.Get("embedded").As<Resource>();
             value = resource == null ? default : Variant.From(resource);
         }
         if (value.VariantType == Variant.Type.String)
         {
-            string file = value.AsString(); if (!FileAccess.FileExists(file)) return Fail(owner, "Source file is missing: " + file);
+            string file = sourcePath;
+            if (!FileAccess.FileExists(file)) return Fail(owner, "Source file is missing: " + value.AsString());
             string extension = file.GetExtension().ToLowerInvariant();
-            if (Bridge.Get("adapters").AsGodotDictionary().ContainsKey(extension)) return owner.Call("_run_capture_adapter", extension, file, path).AsBool();
-            if (Bridge.GetScriptConstantMap()["RAW"].AsGodotArray().Contains(extension))
+            if (KiwiClipboardSnapshot.has_adapter(extension)) return owner.Call("_run_capture_adapter", extension, file, path).AsBool();
+            if (KiwiClipboardSnapshot.RawExtensions.Contains(extension))
             {
                 if (extension == "glb" && !self_contained_glb(file)) return Fail(owner, "This GLB references external files. Save it as an editable Kiwi model first.");
-                string copied = copy_file(owner, file); return ErrorText(owner) == "" && copy_bytes(owner, copied, path);
+                return copy_bytes(owner, file, path);
             }
             if (!new[] { "tres", "res", "mesh", "material", "gdshader", "gdshaderinc" }.Contains(extension)) return Fail(owner, "Unsupported file. Save an editable Kiwi resource or a self-contained media file first.");
-            if (!safe_resource(file, new Settings())) return Fail(owner, "This resource contains an external executable script and cannot be stored safely.");
+            using var visited = new Settings();
+            if (!safe_resource(file, visited)) return Fail(owner, "This resource contains an external executable script and cannot be stored safely.");
+            Map(owner, "files")[ProjectAssetReference.Normalize(file)] = path;
             resource = ResourceLoader.Load(file, "", ResourceLoader.CacheMode.Ignore);
         }
         if (resource == null) return Fail(owner, "Only resource objects or supported media files can be stored.");
@@ -85,26 +92,42 @@ public partial class ClipboardSnapshotOperations : RefCounted
     }
     public string copy_file(RefCounted owner, string path)
     {
-        var files = Map(owner, "files"); if (files.TryGetValue(path, out var cached)) return cached.AsString();
+        string key = ProjectAssetReference.Normalize(path);
+        using var files = Map(owner, "files");
+        if (files.TryGetValue(key, out var cached)) return cached.AsString();
         string target = destination(owner, path); if (ErrorText(owner) != "") return "";
         if (!FileAccess.FileExists(target) && !copy_bytes(owner, path, target)) return "";
-        files[path] = target; Dependencies(owner).Add(target); return target;
+        files[key] = target;
+        using var dependencies = Dependencies(owner);
+        dependencies.Add(target);
+        return target;
     }
     public bool copy_bytes(RefCounted owner, string from, string to)
     {
         if (ProjectSettings.GlobalizePath(from) == ProjectSettings.GlobalizePath(to)) return true;
-        using (var source = FileAccess.Open(from, FileAccess.ModeFlags.Read))
-        using (var target = FileAccess.Open(to + ".tmp", FileAccess.ModeFlags.Write))
+        string staging = to + ".tmp";
+        try
         {
-            if (source == null || target == null) return Fail(owner, "Cannot copy required file: " + from);
-            while (source.GetPosition() < source.GetLength())
+            using (var source = FileAccess.Open(from, FileAccess.ModeFlags.Read))
+            using (var target = FileAccess.Open(staging, FileAccess.ModeFlags.Write))
             {
-                var bytes = source.GetBuffer(1048576); if (bytes.Length == 0) return Fail(owner, "Cannot read required file: " + from);
-                target.StoreBuffer(bytes); if (target.GetError() != Error.Ok) return Fail(owner, "Storage is full or unavailable.");
+                if (source == null || target == null) return Fail(owner, "Cannot copy required file: " + from);
+                while (source.GetPosition() < source.GetLength())
+                {
+                    var bytes = source.GetBuffer(1048576); if (bytes.Length == 0) return Fail(owner, "Cannot read required file: " + from);
+                    target.StoreBuffer(bytes); if (target.GetError() != Error.Ok) return Fail(owner, "Storage is full or unavailable.");
+                }
+                target.Flush();
+                if (target.GetError() != Error.Ok)
+                    return Fail(owner, "Storage is full or unavailable.");
             }
-            target.Flush(); source.Close(); target.Close();
+            return DirAccess.RenameAbsolute(staging, to) == Error.Ok || Fail(owner, "Cannot complete file copy: " + to);
         }
-        return DirAccess.RenameAbsolute(to + ".tmp", to) == Error.Ok || Fail(owner, "Cannot complete file copy: " + to);
+        finally
+        {
+            if (FileAccess.FileExists(staging))
+                DirAccess.RemoveAbsolute(staging);
+        }
     }
     public bool self_contained_glb(string path)
     {

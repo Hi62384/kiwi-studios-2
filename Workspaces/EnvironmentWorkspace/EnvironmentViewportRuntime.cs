@@ -22,11 +22,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
     private static string Mode(Control canvas) => canvas.Get("environment_tool").AsString();
     private static bool BiomeMode(string mode) => mode is "Paint biome" or "Erase biome";
     private static bool ScatterMode(string mode) => mode is "Paint scatter" or "Erase scatter";
-    public RefCounted? environment_session(Control canvas)
-    {
-        var session = canvas.Get("session").As<RefCounted>(); if (session == null) return null; var script = session.GetScript().As<Script>();
-        while (script != null) { if (script.ResourcePath == "res://Workspaces/EnvironmentWorkspace/environment_session.gd") return session; script = script.GetBaseScript(); } return null;
-    }
+    public KiwiEnvironmentSession? environment_session(Control canvas) => canvas.Get("session").As<KiwiEnvironmentSession>();
     public void setup(Control canvas)
     {
         foreach (string key in new[] { "road_tool", "cave_tool", "water_tool", "biome_tool" }) Tool(canvas, key).Set("canvas", canvas);
@@ -52,33 +48,46 @@ public partial class EnvironmentViewportRuntime : RefCounted
     }
     public void sync_lighting(Control canvas)
     {
-        var session = environment_session(canvas); if (session == null) return; var document = session.Call("environment").As<Resource>(); var world = canvas.Get("world").As<Node3D>(); var camera = canvas.Get("camera").As<Camera3D>(); var renderer = Renderer(canvas);
-        var lights = world.FindChildren("*", "DirectionalLight3D", false, false); var climate = document.Get("climate").As<Resource>(); var state = new Settings();
-        if (climate != null && climate.HasMethod("evaluate")) state = climate.Call("evaluate", camera.GlobalPosition, renderer.Get("preview_time")).AsGodotDictionary();
-        var sunlight = Dict(document, "sunlight");
+        if (canvas is not KiwiEnvironmentViewport viewport || !viewport.IsVisibleInTree() ||
+            environment_session(canvas)?.environment() is not { } document ||
+            viewport.renderer is not KiwiEnvironmentRuntime renderer) return;
+        var world = viewport.world;
+        var camera = viewport.camera;
+        var lights = world.FindChildren("*", "DirectionalLight3D", false, false);
+        var climate = document.climate;
+        double time = renderer.preview_time;
+        using var state = climate?.evaluate(camera.GlobalPosition, time) ?? new Settings();
+        var sunlight = document.sunlight;
         if (lights.Count > 0)
         {
             var sun = (DirectionalLight3D)lights[0];
             if (state.Count == 0) { sun.Visible = Get(sunlight, "enabled", true).AsBool(); sun.RotationDegrees = Get(sunlight, "rotation", new Vector3(-45, -30, 0)).AsVector3(); sun.LightColor = Get(sunlight, "color", Colors.White).AsColor(); sun.LightEnergy = Get(sunlight, "energy", 1.5).AsSingle(); }
             else
             {
-                Vector3 direction = state["sun_direction"].AsVector3(); double elevation = state["sun_elevation"].AsDouble(); sun.Visible = Get(sunlight, "enabled", true).AsBool() && elevation > Mathf.DegToRad(-10); sun.Basis = Basis.LookingAt(-direction.Normalized(), Vector3.Up);
+                Vector3 direction = state["sun_direction"].AsVector3(); double elevation = state["sun_elevation"].AsDouble(); sun.Visible = Get(sunlight, "enabled", true).AsBool() && elevation > Mathf.DegToRad(-10); sun.Basis = EnvironmentClimateOperations.SunBasis(direction.Normalized());
                 sun.LightColor = Get(sunlight, "color", Colors.White).AsColor().Lerp(new Color(1, .55f, .3f), (float)(Math.Clamp(1 - Math.Abs(elevation) / .25, 0, 1) * .55)); sun.LightEnergy = Get(sunlight, "energy", 1.5).AsSingle() * state["sunlight_energy"].AsSingle();
             }
         }
         if (lights.Count > 1) ((DirectionalLight3D)lights[1]).Visible = false;
-        var assets = GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd"); long key = assets.Call("world_stamp", document).AsInt64();
-        if (key != canvas.Get("_environment_key").AsInt64())
+        long key = KiwiEnvironmentAssets.world_stamp(document);
+        if (key != viewport._environment_key)
         {
-            canvas.Set("_environment_key", key); var environment = assets.Call("world_environment", document).As<Godot.Environment>();
-            if (climate != null && climate.HasMethod("make_environment")) environment = environment != null ? (Godot.Environment)environment.Duplicate(true) : climate.Call("make_environment", renderer.Get("preview_time")).As<Godot.Environment>();
+            viewport._environment_key = key;
+            var environment = KiwiEnvironmentAssets.world_environment(document);
+            if (climate != null) environment = environment != null
+                ? (Godot.Environment)environment.Duplicate(true) : climate.make_environment(time);
             foreach (Node child in world.GetChildren()) if (child is WorldEnvironment target)
             {
-                var preview = canvas.Get("_preview_environment").As<Godot.Environment>(); if (preview == null) { preview = target.Environment; canvas.Set("_preview_environment", preview); } target.Environment = environment ?? preview;
+                viewport._preview_environment ??= target.Environment;
+                target.Environment = environment ?? viewport._preview_environment;
             }
         }
-        foreach (Node child in world.GetChildren()) if (child is WorldEnvironment target && climate != null && climate.HasMethod("apply_environment"))
-        { state = climate.Call("apply_environment", target.Environment, renderer.Get("preview_time"), camera.GlobalPosition).AsGodotDictionary(); renderer.Call("update_weather_particles", state, camera); }
+        foreach (Node child in world.GetChildren())
+            if (child is WorldEnvironment { Environment: { } environment } && climate != null)
+            {
+                EnvironmentClimateOperations.ApplyEnvironmentState(climate, environment, state);
+                renderer.update_weather_particles(state, camera);
+            }
     }
     public Settings geometry(Control canvas) => Mode(canvas) == "Select" ? _picking.geometry(canvas) : new Settings();
     public void process(Control canvas, double delta)

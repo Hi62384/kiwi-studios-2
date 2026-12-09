@@ -59,7 +59,7 @@ Historical harnesses needed test-only declarations for newer APIs, real dependen
 
 ## Remaining integration blockers and scope
 
-The available snapshot contains 76 `.gd` files, not the entire project. Obtain current `project.godot`, applicable `AGENTS.md`, the actual `audio_workspace_modules_test.gd`, `scripts/Extra/scene_tabs.gd`, `Workspaces/SceneWorkspace/scripts/Timeline/timeline_editor.gd`, `scripts/Extra/editor_settings_button.gd`, and `scripts/actors/examples/audio_actor.tres` before making broad integration claims.
+The available snapshot contains 76 `.gd` files, not the entire project. Obtain current `project.godot`, the actual `audio_workspace_modules_test.gd`, `scripts/Extra/scene_tabs.gd`, `Workspaces/SceneWorkspace/scripts/Timeline/timeline_editor.gd`, `scripts/Extra/editor_settings_button.gd`, and `scripts/actors/examples/audio_actor.tres` before making broad integration claims.
 
 Still unaccepted: real save/Scene/tab integration, native devices and latency, codec/listening parity, large-project/long-session behavior and full DAW completion. Batch 6 streams prepared backing only; captured takes still use memory. Batch 7 retains whole-source analysis limits of 600 seconds and 64 MiB source files; its boundary audition is isolated source audio rather than an exact mix preview. Existing package reports contain the detailed limits.
 

@@ -146,10 +146,15 @@ Guide mode: click a root to create a major guide affecting nearby roots. Gold
 control points can be dragged in 3D; the root cannot move. The inspector switches
 guides, changes influence, adds/removes tip points, smooths and duplicates/removes
 guides. Point drags use nearest-handle selection and one undo entry. Guides express
-root-relative style; this is not a full multi-guide interpolation/lock constraint
-solver. Independent per-strand numeric selection, arbitrary cutting planes, brush
-presets, continuous guide rotation gizmos and advanced clump scheduling remain
-limited. No strand physics or separate grooming workspace is added.
+root-relative style. A guide can blend with up to three other guides. The
+inspector supports selected-strand values and saved brush presets.
+
+Enable Rotate in viewport for the selected guide to drag around one of three
+local axes. Shift snaps to 15-degree increments. The root stays attached and
+the point handles follow the rotated, scaled curve. A drag commits one undo
+action and Escape restores the original shape. Both renderers passed 18
+workspace checks, including pointer input, undo, redo and cancellation. See
+`.godot/verification/queued_groom_final_*`.
 
 PERFORMANCE AND QUALITY
 -----------------------
@@ -224,3 +229,30 @@ Delivery verification, 2026-10-27:
   Later camera_and_growth_lod, growth_gl_validation and fog_delivery runs completed
   scene_data successfully. The historical shutdown timeout is retained in its old
   report, not presented as a passing run.
+Source update: growth playback skips guides with invalid live, frozen, retimed or target points and sanitizes motion influence before sending it to the renderer. Runtime verification remains outstanding.
+Source update: retimed growth playback keeps at most four sampled bake frames in its per-evaluation cache, trading some repeat sampling for bounded temporary memory. Runtime memory and playback verification remain outstanding.
+Source update: growth guide assignment and CPU/GPU motion blending discard non-finite or nonpositive weights and invalid guide samples before they can contaminate strand output. Runtime verification remains outstanding.
+Source update: GPU guide bindings rebuild when the active guide ID set changes, even if the authored binding identifier stays the same, preventing stale indices after a guide becomes invalid or returns. Runtime verification remains outstanding.
+Source update: growth playback omits incomplete or single-point guide samples instead of passing partial curves to renderers. Runtime verification remains outstanding.
+Source update: CPU growth motion blending uses at most four valid guide weights, matching the GPU binding limit, and accumulates a normalized weighted average to reduce overflow from large finite weights. Runtime and cross-renderer verification remain outstanding.
+Source update: CPU and GPU growth guide binding both exclude incomplete or non-finite guide curves before choosing up to four influences; GPU bindings refresh if that eligibility changes. Runtime cross-renderer verification remains outstanding.
+Source update: GPU growth guide displacement samples are resampled by strand parameter rather than displacement arc length when guide point counts differ from nine. Nine-sample GPU representation can still approximate longer guide curves. Runtime cross-renderer verification remains outstanding.
+Source update: GPU growth bounds derive motion extent only from eligible guide curves and avoid assigning non-finite bounding boxes. Runtime culling verification remains outstanding.
+Source update: growth LOD uses finite fallback distances and density controls, and GPU density uniforms are bounded before computing coverage compensation. Runtime verification remains outstanding.
+Source update: growth skinning uses an incremental normalized weighted average and ignores invalid transformed influences, reducing overflow from large finite weights. Runtime deformation verification remains outstanding.
+Source update: growth motion correction offers hold, loop and ping-pong behavior when retimed playback leaves a bake interval. Explicit freeze times still clamp, and hold remains the default. Runtime verification remains outstanding.
+Source update: growth retiming falls back to interval clamping if an extreme offset cannot be represented, and its boundary-mode selector is labeled in the correction panel. Runtime verification remains outstanding.
+Source update: creating, duplicating and mirroring groom guides now respects the active root selection mask and protected faces, including when assigning the new guide to nearby strands. Runtime verification remains outstanding.
+Source update: guide-root picking now checks visibility against the posed source surface by default and honors the active root mask; through-selection continues to allow picking hidden roots. Runtime verification remains outstanding.
+Source update: groom brush visibility checks now use a per-root camera ray, including orthographic cameras, instead of assuming every ray starts at the camera position. Runtime verification remains outstanding.
+Source update: removing a groom guide removes its assignments from individual edits, pending edits and every groom layer as well as the base groom; the existing document action records the removal for undo. Guide handles now use the skeleton world transform for posed, skinned surfaces. Runtime and undo verification remain outstanding.
+Source update: generated strands now blend each guide shape in proportion to both its assignment weight and guide influence; a zero-influence guide no longer pulls the result through other guides. Invalid guide inputs are ignored. Runtime verification remains outstanding.
+Source update: new guide assignments discard invalid or missing guide weights before retaining four influences, and set the primary guide to a retained strongest influence so group selection cannot point at a pruned guide. Runtime verification remains outstanding.
+Source update: guide creation, duplication and mirroring now add a non-destructive assignment layer using the effective existing weights, instead of writing beneath later groom layers. Existing individual guide overrides are updated with the assignment, and the guide, layer and affected overrides are restored together by undo/redo. Runtime and history verification remain outstanding.
+Source update: new plane cuts retain a fraction of the live strand curve, allowing subsequent guide and brush shape changes instead of freezing cut points; existing stored trim curves retain their previous behavior. Length resets include cut fields, and reset strokes remove matching individual overrides with undo/redo. Runtime, live-preview and history verification remain outstanding.
+Source update: reset strokes preview removal of matching individual overrides while dragging, and the plane-cut action respects protected faces and the active groom mask. Runtime verification remains outstanding.
+Source update: modeling history change detection now includes growth face masks, protected faces and rigid attachment transforms, so edits to those fields are not silently discarded as unchanged actions. Runtime undo verification remains outstanding.
+Source update: changing the growth source, or explicitly regenerating after a topology mismatch, clears stale per-root edits and face protection. Local region materials and styles are retained but their obsolete memberships are cleared and disabled; the operation remains undoable. Runtime verification remains outstanding.
+Source update: disabling groom adjustments now also bypasses individual strand edits and cuts, instead of leaving those edits visible while other groom layers are disabled. Runtime verification remains outstanding.
+Source update: newly generated skinned grooms preserve separate source vertices across skin seams. Existing grooms retain their prior attachment layout until explicitly regenerated. Source weight changes refresh attachments without replacing groom roots; GPU posing and guide bindings now invalidate their caches when their inputs change. These changes have not been built or tested.
+Source update: groom preparation now synchronizes source skin, rig transform, rigid bone and attachment offset on both the unchanged-root and regenerated paths. This avoids leaving stale rigid attachments after rig edits and avoids repeatedly alternating the stored rig transform for world-direction grooms. Not built or tested.

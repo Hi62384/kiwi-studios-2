@@ -32,12 +32,14 @@ public partial class TerrainBakeJob : Node
             group.Set("id",Guid.NewGuid().ToString("N"));group.Set("title",item.Get("title"));group.Set("transform",pose);output.Get("components").AsGodotArray().Add(group);
             foreach(string method in new[]{"water_valid","biomes_valid","volumes_valid","cave_biomes_valid"})if(!source.Call(method).AsBool()){_state.Set("error","Finish terrain generation before baking.");output=null;return;}
             var nodes=runtime.Get("nodes").AsGodotDictionary();var root=nodes.TryGetValue(id,out var rootValue)?rootValue.As<Node3D>():null;
-            var assets=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd");var ground=assets.Call("material",metadata.TryGetValue("material",out var groundValue)?groundValue:default).As<Material>()??runtime.Get("default_ground").As<Material>();
+            var assets=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs");var ground=assets.Call("material",metadata.TryGetValue("material",out var groundValue)?groundValue:default).As<Material>()??runtime.Get("default_ground").As<Material>();
             var paint=assets.Call("material",metadata.TryGetValue("paint_material",out var paintValue)?paintValue:default).As<Material>();Material? blended=null;
-            if(root!=null)
+            if(root!=null && ground!=null)
             {
-                blended=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_biome_render.gd").Call("material",root,source,ground,paint).As<Material>();
-                blended??=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_paint_render.gd").Call("material",root,source,ground,paint).As<Material>();
+                using var biome = new TerrainBiomeRender();
+                using var terrainPaint = new TerrainPaintRender();
+                blended=biome.material(root,source,ground,paint!,KiwiEnvironmentAssets.Revisions);
+                blended??=terrainPaint.material(root,source,ground,paint!,KiwiEnvironmentAssets.Revisions);
             }
             var first=_materials.freeze(blended??ground);var second=blended!=null?first:_materials.freeze(paint??ground);
             int side=(int)Math.Ceiling((source.Get("resolution").AsDouble()-1)/32.0),completed=0;

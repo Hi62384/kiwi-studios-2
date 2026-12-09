@@ -24,34 +24,34 @@ The existing shader documentation popup now contains Documentation, Shader Sampl
 
 Cards are rendered from their actual shader. A single thumbnail renderer generates cached stills lazily; only the selected large preview animates. Its geometry, orbit, zoom and applicable uniforms are temporary preview controls. Compiler failures and unsupported render contexts display an explanation.
 
-Copy Code copies the complete source. Open in Editor opens a copy without replacing an unsaved shader. Create Shader File saves a new resource and protects library originals. Apply to Selected Actor validates the target shader context, requests confirmation before replacing an existing material and records an undoable change. Particle process shaders can be previewed, copied, opened and saved; current actor definitions do not expose a particle process-material slot for direct Apply. Fog previews require Godot's Forward+ renderer.
+Copy Code copies the complete source. Open in Editor opens a copy without replacing an unsaved shader. Create Shader File saves a new resource and protects library originals. Apply to Selected Actor validates the target shader context, requests confirmation before replacing an existing material and records an undoable change. Apply a particle sample to a 2D or 3D Particles actor to set its Base Emitter Process Shader. The emitter uses the shader parameters and scene timeline time. Additional stack emitters use their own settings. Fog previews require Godot's Forward+ renderer.
 
 ## Architecture
 
-`scripts/materials/natural_material_definitions.gd` owns stable IDs, defaults, versions and concise parameter schemas for ten families: Metal, Wood, Fabric, Stone, Ground, Organic, Weathering, Illustration, Geometry and Noise. All 143 existing IDs are retained.
+`scripts/materials/NaturalMaterialDefinitionOperations.cs` owns stable IDs, defaults, versions and parameter schemas for ten families. All 143 existing IDs are retained.
 
-`natural_material_pattern.gdshaderinc` is the single procedural structure evaluator. It produces directional grain and knots, brushed scratches and dents, woven and knitted yarn, mineral cells and veins, pores and masonry, blades/clumps/dunes/gravel, organic structures, weathering, illustration marks, geometry and generic noise. `natural_material_shader_source.gd` specializes this evaluator before compilation, removing unused families and mixers. A preloaded ShaderInclude keeps the source available in exported applications.
+`natural_material_pattern.gdshaderinc` evaluates procedural structures such as directional grain, yarn, mineral veins, pores and weathering. `NaturalMaterialShaderSource.cs` specializes the evaluator before compilation and removes unused families and mixers. A preloaded ShaderInclude keeps the shader source available at runtime.
 
-`natural_material_engine.gd` adapts the same structure and settings to 3D surfaces and requested albedo/height/normal/roughness/metallic maps. The existing texture-material renderer provides the canvas adapter. Seeds are deterministic; texture scale and mapping are separate from brush coverage. Structural height drives both 2D emboss and 3D detail. Compiled shaders and generated maps use bounded caches. `natural_material_presets.gd` persists shared presets as independent resource copies.
+`NaturalMaterialEngine.cs` adapts the same structure and settings to 3D surfaces and albedo, height, normal, roughness and metallic maps. The existing texture-material renderer provides the canvas adapter. Seeds are deterministic and brush coverage remains independent of texture scale and mapping. Structural height drives 2D emboss and 3D detail. Compiled shaders and generated maps use bounded caches. `NaturalMaterialPresets.cs` persists presets as independent resource copies.
 
-`live_material_template.gd` stores a document-local definition. `live_paint_region.gd` stores explicit ownership, mapping and coverage within an ordered layer stack. Ordinary raster segments and live regions preserve interleaved painting order. Layer/document serialization stores masks losslessly. Snapshots copy editable metadata while sharing immutable texture data; editing a coverage mask creates or updates the owned stroke texture, not other history states.
+`KiwiLiveMaterialTemplate.cs` stores a document-local definition. `KiwiLivePaintRegion.cs` stores ownership, mapping and coverage within an ordered layer stack. Ordinary raster segments and live regions preserve painting order. Layer and document serialization stores masks losslessly. Snapshots copy editable metadata while sharing immutable texture data. Coverage edits update the owned stroke texture.
 
 The image renderer caches unchanged layer targets and updates affected dependencies. Interactive previews follow zoom tiers and cap source dimensions at 2048 pixels during gestures. High-zoom views refine after 350 ms idle. Camera compensation preserves placement and texture scale. Bucket region detection uses an isolated native-resolution render; masks, document saving, export and baking retain native resolution. Very large documents and many interleaved regions still require substantial GPU memory.
 
-The shader catalog's authoring inputs are `Workspaces/ShaderWorkspace/library/catalog.json` and the standalone `.gdshader` files. The generated `shader_library_data.gd` embeds their exact source strings and metadata for export-safe lazy loading. After changing a shader, update its SHA-256 manifest entry and run `python scripts/tests/rebuild_shader_library_index.py --write`. Running that script without `--write` verifies the index and hashes.
+The shader catalog uses `Workspaces/ShaderWorkspace/library/catalog.json` and the standalone `.gdshader` files. The generated `ShaderLibraryData.cs` embeds their exact source strings and metadata for lazy loading. After changing a shader, update its SHA-256 manifest entry and run `python scripts/tests/rebuild_shader_library_index.py --write`. Running that script without `--write` verifies the index and hashes.
 
 ## Verification commands
 
-Use Godot 4.6.1. On Windows, redirect APPDATA to a temporary test profile if the test environment restricts writes. Do not use headless rendering to claim visual or shader compilation coverage. Run graphics suites sequentially to avoid simultaneous driver compilation exhausting memory.
+Use Godot 4.6.1 .NET and build `KiwiStudios2.csproj` before running the C# test scenes. The regression runner uses a temporary profile and writes its reports to `.godot/verification`. Run graphics suites sequentially.
 
 ```powershell
-$godot = 'C:\path\to\Godot_v4.6.1-stable_win64.exe'
+$godot = 'C:\path\to\Godot_v4.6.1-stable_mono_win64_console.exe'
 $env:APPDATA = Join-Path $env:TEMP 'kiwi-material-tests'
-& $godot --path . --rendering-method gl_compatibility --script res://scripts/materials/natural_material_engine_test.gd
-& $godot --path . --rendering-method forward_plus --script res://scripts/tests/shader_library_validation.gd
-python scripts/actors/tests/run_regressions.py --godot $godot --renderer forward_plus
+& $godot --path . --rendering-method gl_compatibility res://scripts/materials/natural_material_engine_test.tscn
+& $godot --path . --rendering-method forward_plus res://scripts/tests/shader_library_validation.tscn
+python scripts/actors/tests/run_regressions.py --godot $godot --renderer forward_plus natural_material_test shader_library_ui_test
 python scripts/actors/tests/run_regressions.py --godot $godot --renderer forward_plus --report material_perf live_material_benchmark
-& $godot --path . --rendering-method forward_plus --script res://scripts/actors/tests/live_material_benchmark.gd -- --adaptive-only
+& $godot --path . --rendering-method forward_plus res://scripts/actors/tests/live_material_benchmark.tscn -- --adaptive-only
 python scripts/tests/rebuild_shader_library_index.py
 ```
 

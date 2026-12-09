@@ -3,12 +3,69 @@ using System;
 using Settings=Godot.Collections.Dictionary;
 public partial class KeyframeEditorOperations
 {
-    private static Control NewCurve()=>GD.Load<GDScript>("res://Workspaces/SceneWorkspace/scripts/Timeline/actor_value_curve.gd").New().As<Control>();
+    private static Control NewCurve()=>new ActorValueCurve();
     private static Godot.Range NewNumber()=>new DragNumber();
     public void add_state_value(Control owner,Resource track,Resource key)
     {
-        var actor=Actor(owner);if(actor==null)return;var asset=Asset(actor);var document=asset["document"].As<Resource>();var path=track.Get("path").AsStringArray();var item=document?.Call("component",path[1]).As<Resource>();var choose=new OptionButton{Name="KeyframeTransformationState",CustomMinimumSize=new Vector2(150,0),FitToLongestItem=false,TooltipText="State to morph into at this keyframe"};Details(owner).AddChild(choose);if(item==null){choose.AddItem("Missing component");choose.Disabled=true;return;}foreach(var entry in item.Get("states").AsGodotArray()){var state=entry.As<Resource>();choose.AddItem(state.Get("title").AsString());choose.SetItemMetadata(choose.ItemCount-1,state.Get("id"));}string id=key.Get("id").AsString();void Update(){var current=_timeline.keyframe_for_id(actor,id);if(current==null)return;for(int i=0;i<choose.ItemCount;i++)if(choose.GetItemMetadata(i).ToString()==current.Get("value").ToString()){choose.Select(i);break;}}Update();Updaters(owner).Add(Callable.From(Update));choose.ItemSelected+=index=>change_keys(owner,id,new Settings{["value"]=choose.GetItemMetadata((int)index).ToString()},false,-1);
+        var actor = Actor(owner);
+        if (actor == null) return;
+        var asset = Asset(actor);
+        var document = asset["document"].As<Resource>();
+        var path = track.Get("path").AsStringArray();
+        var item = document?.Call("component", path[1]).As<Resource>();
+        var choose = new OptionButton
+        {
+            Name = "KeyframeTransformationState",
+            CustomMinimumSize = new Vector2(150, 0),
+            FitToLongestItem = false,
+            TooltipText = "State to morph into at this keyframe"
+        };
+        Details(owner).AddChild(choose);
+        if (item == null)
+        {
+            choose.AddItem("Missing component");
+            choose.Select(0);
+            choose.Disabled = true;
+            return;
+        }
+
+        foreach (var entry in item.Get("states").AsGodotArray())
+        {
+            var state = entry.As<Resource>();
+            choose.AddItem(state.Get("title").AsString());
+            choose.SetItemMetadata(choose.ItemCount - 1, state.Get("id"));
+        }
+        int missing = choose.ItemCount;
+
+        string id = key.Get("id").AsString();
+        void Update()
+        {
+            var current = _timeline.keyframe_for_id(actor, id);
+            if (current == null) return;
+            string stateId = current.Get("value").AsString();
+            for (int index = 0; index < missing; index++)
+            {
+                if (choose.GetItemMetadata(index).AsString() != stateId) continue;
+                choose.Select(index);
+                if (choose.ItemCount > missing) choose.RemoveItem(missing);
+                return;
+            }
+            if (choose.ItemCount == missing)
+            {
+                choose.AddItem("Missing state");
+                choose.SetItemDisabled(missing, true);
+            }
+            choose.Select(missing);
+        }
+        Update();
+        Updaters(owner).Add(Callable.From(Update));
+        choose.ItemSelected += index =>
+        {
+            if (index < missing)
+                change_keys(owner, id, new Settings { ["value"] = choose.GetItemMetadata((int)index).AsString() }, false, -1);
+        };
     }
+
     public void add_curve_button(Control owner,Resource key)
     {
         var button=new Button{Text="Value curve",Alignment=HorizontalAlignment.Left,CustomMinimumSize=new Vector2(158,0),TooltipText="Edit easing from this keyframe to the next keyframe on this track"};Details(owner).AddChild(button);var preview=NewCurve();preview.MouseFilter=Control.MouseFilterEnum.Ignore;button.AddChild(preview);preview.Position=new Vector2(90,2);preview.Size=new Vector2(62,22);string id=key.Get("id").AsString();void Update(){var actor=Actor(owner);var current=actor!=null?_timeline.keyframe_for_id(actor,id):null;if(current==null)return;preview.Set("curve",_curves.for_key(current));preview.Set("stepped",current.Get("interpolation").AsInt32()==2);preview.QueueRedraw();}Update();Updaters(owner).Add(Callable.From(Update));button.Pressed+=()=>open_curve_menu(owner,id);

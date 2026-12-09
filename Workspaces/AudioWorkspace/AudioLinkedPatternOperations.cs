@@ -71,7 +71,7 @@ public partial class AudioLinkedPatternOperations : RefCounted
         var values = actor.Get("values").AsGodotDictionary();
         if (!values.ContainsKey(new StringName("drum_instances"))) return Get(values, "notes", new GArray()).AsGodotArray().Duplicate(true);
         var result = new System.Collections.Generic.List<Settings>(); var definitions = Get(values, "drum_patterns", new Settings()).AsGodotDictionary();
-        var composer = GD.Load<GDScript>("res://Workspaces/AudioWorkspace/audio_composer.gd");
+        var composer = GD.Load<CSharpScript>("res://Workspaces/AudioWorkspace/KiwiAudioComposer.cs");
         foreach (var raw in Get(values, "drum_instances", new GArray()).AsGodotArray())
         {
             var instance = raw.AsGodotDictionary(); string id = Get(instance, "pattern_id", "").AsString(); if (!definitions.TryGetValue(id, out var definition)) continue;

@@ -31,16 +31,19 @@ public partial class TerrainBiomeRender : RefCounted
             foreach(var source in Get(definition,"materials",new GArray()).AsGodotArray())
             {
                 var specification=source.VariantType==Variant.Type.Dictionary?source.AsGodotDictionary():null;Variant value=specification!=null?Get(specification,"source"):source;
-                var native=GD.Load<GDScript>("res://Workspaces/EnvironmentWorkspace/environment_assets.gd").Call("material",value).As<Material>();
+                var native=GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("material",value).As<Material>();
                 if(native is not BaseMaterial3D pbr){warnings.Add($"Biome {Get(definition,"name", "").AsString()} needs a native PBR material for surface blending.");continue;}
-                double weight=specification!=null?Math.Max(0,Get(specification,"weight",1.0).AsDouble()):1;total+=weight;accepted.Add(new Layer(definition["id"].AsString(),pbr,weight));
+                double weight=specification!=null?Get(specification,"weight",1.0).AsDouble():1;
+                if(!double.IsFinite(weight)||weight<=0)continue;
+                if(layers.Count+accepted.Count>=capacity()){warnings.Add($"Biome material budget reached ({capacity()} surfaces on this renderer). Split terrain or reduce its material palette.");continue;}
+                total+=weight;accepted.Add(new Layer(definition["id"].AsString(),pbr,weight));
             }
-            foreach(var layer in accepted){if(layers.Count==capacity()){warnings.Add($"Biome material budget reached ({capacity()} surfaces on this renderer). Split terrain or reduce its material palette.");break;}layers.Add(layer with {Weight=layer.Weight/Math.Max(.000001,total)});}
+            foreach(var layer in accepted)layers.Add(layer with {Weight=layer.Weight/Math.Max(.000001,total)});
         }
         owner.SetMeta("biome_material_warnings",warnings.ToArray());if(layers.Count==0)return null;
         var natives=new List<BaseMaterial3D>{baseGround,paint as BaseMaterial3D??baseGround};natives.AddRange(layers.Select(layer=>layer.Material));
         using var stamps=new GArray();foreach(var native in natives)stamps.Add(_assets.content_stamp(native,new Settings(),0,revisions));
-        var dimensions=terrain.Get("dimensions").AsVector2();int resolution=terrain.Get("resolution").AsInt32();var mask=terrain.Get("material_mask").AsFloat32Array();
+        var dimensions=terrain.Get("dimensions").AsVector2();int resolution=terrain.Get("resolution").AsInt32();var mask=TerrainErosionPaint.Mask(terrain);
         long key=unchecked((uint)GD.Hash(new GArray {dimensions,resolution,mask,terrain.Get("biome_key"),terrain.Get("cave_biome_key"),Get(data,"preview_revision",0),biomes.Call("signature"),stamps}));
         if(owner.GetMeta("biome_render_key",-1).AsInt64()==key)return owner.GetMeta("biome_render_material").As<Material>();
         var result=owner.HasMeta("biome_render_material")?owner.GetMeta("biome_render_material").As<ShaderMaterial>():null;result??=new ShaderMaterial {Shader=shader()};
@@ -48,8 +51,15 @@ public partial class TerrainBiomeRender : RefCounted
         var weights=Get(data,"weights",new Settings()).AsGodotDictionary();var fields=layers.Select(layer=>Get(weights,layer.Id,Array.Empty<float>()).AsFloat32Array()).ToArray();
         for(int index=0;index<count;index++)
         {
-            double painted=paint is BaseMaterial3D?Math.Clamp(mask[index],0,1):0,biomeTotal=0;channels[0][index*4+1]=(float)painted;
-            for(int layer=0;layer<layers.Count;layer++){double weight=fields[layer].Length==count?fields[layer][index]*layers[layer].Weight:0;int slot=layer+2;channels[slot/4][index*4+slot%4]=(float)((1-painted)*weight);biomeTotal+=weight;}
+            double painted=paint is BaseMaterial3D && index<mask.Length && float.IsFinite(mask[index])?Math.Clamp(mask[index],0,1):0,biomeTotal=0;
+            channels[0][index*4+1]=(float)painted;
+            for(int layer=0;layer<layers.Count;layer++)
+            {
+                double weight=fields[layer].Length==count && float.IsFinite(fields[layer][index])?Math.Max(0,fields[layer][index])*layers[layer].Weight:0;
+                int slot=layer+2;channels[slot/4][index*4+slot%4]=(float)weight;biomeTotal+=weight;
+            }
+            double normalizer=biomeTotal>1?1/biomeTotal:1;
+            for(int layer=0;layer<layers.Count;layer++){int slot=layer+2;channels[slot/4][index*4+slot%4]*=(float)((1-painted)*normalizer);}
             channels[0][index*4]=(float)((1-painted)*Math.Max(0,1-biomeTotal));
         }
         for(int map=0;map<mapCount;map++)
@@ -74,11 +84,24 @@ public partial class TerrainBiomeRender : RefCounted
     {
         var data=terrain.Get("cave_biome_data").AsGodotDictionary();material.SetShaderParameter("has_cave_fields",false);if(data.Count==0)return;
         var size=data["size"].AsVector3I();int maps=(capacity()+3)/4;var images=new Godot.Collections.Array<Image>[maps];for(int map=0;map<maps;map++)images[map]=new();var masks=new Godot.Collections.Array<Image>();
-        var fields=data["weights"].AsGodotDictionary();var samples=layers.Select(layer=>Get(fields,layer.Id,Array.Empty<float>()).AsFloat32Array()).ToArray();var presence=data["presence"].AsByteArray();
+        if(size.X<=0||size.Y<=0||size.Z<=0||(long)size.X*size.Y>int.MaxValue/(long)size.Z)return;
+        long voxelCount=(long)size.X*size.Y*size.Z;
+        var fields=data["weights"].AsGodotDictionary();var samples=layers.Take(capacity()).Select(layer=>Get(fields,layer.Id,Array.Empty<float>()).AsFloat32Array()).ToArray();var presence=data["presence"].AsByteArray();
+        if(presence.LongLength!=voxelCount)return;
         for(int z=0;z<size.Z;z++)
         {
             var channels=new float[maps][];for(int map=0;map<maps;map++)channels[map]=new float[size.X*size.Y*4];var mask=new float[size.X*size.Y];
-            for(int index=0;index<mask.Length;index++){int source=index+z*mask.Length;mask[index]=presence[source];for(int layer=0;layer<samples.Length;layer++)if(samples[layer].Length>0)channels[layer/4][index*4+layer%4]=(float)(samples[layer][source]*layers[layer].Weight);}
+            for(int index=0;index<mask.Length;index++)
+            {
+                int source=index+z*mask.Length;mask[index]=presence[source]>0?1:0;double total=0;
+                for(int layer=0;layer<samples.Length;layer++)
+                {
+                    float sample=samples[layer].LongLength==voxelCount?samples[layer][source]:0;
+                    double weight=float.IsFinite(sample)&&double.IsFinite(layers[layer].Weight)?Math.Max(0,sample)*Math.Max(0,layers[layer].Weight):0;
+                    channels[layer/4][index*4+layer%4]=(float)weight;total+=weight;
+                }
+                if(total>1)for(int layer=0;layer<samples.Length;layer++)channels[layer/4][index*4+layer%4]/=(float)total;
+            }
             for(int map=0;map<maps;map++)images[map].Add(Image.CreateFromData(size.X,size.Y,false,Image.Format.Rgbaf,Bytes(channels[map])));masks.Add(Image.CreateFromData(size.X,size.Y,false,Image.Format.Rf,Bytes(mask)));
         }
         if(!Volume(owner,material,"cave_presence",masks,Image.Format.Rf,size))return;

@@ -11,7 +11,7 @@ public partial class DebrisDefinitionOperations:RefCounted
     private readonly ModelDocumentOperations _documents=new();
     private readonly ModelMeshOperations _meshes=new();
     private readonly ActorRuntimeOperations _runtime=new();
-    private GArray Rows(string name)=>GD.Load<GDScript>("res://scripts/actors/physics/destruction/debris_definition.gd").GetScriptConstantMap()[name].AsGodotArray();
+    private GArray Rows(string name)=>name == "FIELD_ROWS" ? KiwiDebris.FieldRows : KiwiDebris.PresetRows;
     public void extend_actor(Resource definition)
     {
         if(definition.Get("type_id").AsString() is not ("basic_shape" or "basic_mesh")||_definitions.find_property(definition,new StringName("debris_enabled"))!=null)return;

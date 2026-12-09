@@ -1,0 +1,185 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class MotionTrackingWorkspace
+{
+    private readonly record struct SolvedPlane(double Time, FootagePlanarSolver.Result Projection);
+
+    internal async Task SolvePlaneAsync()
+    {
+        if (_work != null) return;
+        var project = document;
+        double time = document.cursor;
+        double[] cuts = (double[])project.shot_cuts.Clone();
+        long signature = ReconstructionSource(project);
+        double tolerance = .55 / FrameRate();
+        var positions = new List<(Sample Reference, Sample[] Track)>();
+        foreach (var track in document.tracks)
+        {
+            var samples = ReadSamples(track).Where(sample => !sample.Lost).OrderBy(sample => sample.Time).ToArray();
+            int reference = Nearest(samples, time, tolerance);
+            if (reference >= 0 && FootageShotCuts.SameShot(cuts, time, samples[reference].Time))
+                positions.Add((samples[reference], samples));
+        }
+        if (positions.Count < 4)
+        {
+            _status.Text = "Place four separated points on the same surface at this frame.";
+            return;
+        }
+        var low = positions.Select(point => point.Reference.Point).Aggregate((a, b) => a.Min(b));
+        var high = positions.Select(point => point.Reference.Point).Aggregate((a, b) => a.Max(b));
+        var referenceBounds = new Rect2(low, high - low);
+        using var operation = new CancellationTokenSource();
+        _work = operation;
+        _stop.Disabled = false;
+        _forward.Disabled = _backward.Disabled = true;
+        _status.Text = "Solving plane…";
+
+        try
+        {
+            var solved = await Task.Run(() =>
+            {
+                var frames = positions.SelectMany(item => item.Track.Select(sample => sample.Time))
+                    .Where(at => FootageShotCuts.SameShot(cuts, time, at)).Distinct()
+                    .OrderBy(at => Math.Abs(at - time)).Take(640).OrderBy(at => at);
+                var result = new List<SolvedPlane>();
+                foreach (double at in frames)
+                {
+                    operation.Token.ThrowIfCancellationRequested();
+                    var pairs = new List<FootagePlanarSolver.PointPair>();
+                    foreach (var item in positions)
+                    {
+                        int candidate = Nearest(item.Track, at, tolerance);
+                        if (candidate >= 0 && FootageShotCuts.SameShot(cuts, at, item.Track[candidate].Time))
+                            pairs.Add(new(item.Reference.Point, item.Track[candidate].Point));
+                    }
+                    if (FootagePlanarSolver.Solve(pairs) is { } projection)
+                        result.Add(new SolvedPlane(at, projection));
+                }
+                return result;
+            }, operation.Token);
+            if (project != document || _work != operation || signature != ReconstructionSource(project)) return;
+            if (solved.Count == 0) { _status.Text = "The points do not form a stable plane."; return; }
+            var before = document.Snapshot();
+            document.planar_reference = referenceBounds;
+            document.planar_samples.Clear();
+            document.planar_original_samples.Clear();
+            foreach (var frame in solved)
+                document.planar_samples.Add(new Settings
+                {
+                    ["time"] = frame.Time, ["matrix"] = frame.Projection.Matrix,
+                    ["inliers"] = frame.Projection.Inliers, ["rms"] = frame.Projection.Rms
+                });
+            _status.Text = $"Solved a plane on {solved.Count} source frames.";
+            Commit(before, true);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
+        finally
+        {
+            if (_work == operation && IsInsideTree()) { _work = null; Refresh(); }
+        }
+    }
+
+    private static int Nearest(IReadOnlyList<Sample> samples, double time, double tolerance)
+    {
+        if (samples.Count == 0) return -1;
+        int lo = 0, hi = samples.Count - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (samples[mid].Time < time) lo = mid + 1;
+            else hi = mid;
+        }
+        int result = lo > 0 && Math.Abs(samples[lo - 1].Time - time) < Math.Abs(samples[lo].Time - time) ? lo - 1 : lo;
+        return Math.Abs(samples[result].Time - time) <= tolerance ? result : -1;
+    }
+
+    internal static double[]? PointTranslationAt(IReadOnlyList<Sample> samples, double time, double tolerance, double shotStart, double shotEnd)
+    {
+        int index = Nearest(samples, time, tolerance);
+        if (index < 0) return null;
+        var sample = samples[index];
+        if (sample.Lost || !sample.Point.IsFinite() || sample.Time < shotStart || sample.Time >= shotEnd) return null;
+        return [1, 0, sample.Point.X, 0, 1, sample.Point.Y, 0, 0, 1];
+    }
+
+    internal static double[]? ProjectionAt(MotionTrackingDocument project, double time, double tolerance,
+        double shotStart = double.NegativeInfinity, double shotEnd = double.PositiveInfinity)
+    {
+        if (!double.IsFinite(time) || double.IsNaN(tolerance) || tolerance < 0) return null;
+        int left = 0, right = project.planar_samples.Count - 1;
+        if (right < 0) return null;
+        double Time(int index) => project.planar_samples[index].GetValueOrDefault("time", 0.0).AsDouble();
+        while (left < right)
+        {
+            int mid = (left + right) / 2;
+            if (Time(mid) < time) left = mid + 1;
+            else right = mid;
+        }
+        double previousTime = left > 0 ? Time(left - 1) : double.NegativeInfinity;
+        double nextTime = Time(left);
+        bool InShot(double candidate) => candidate >= shotStart && candidate < shotEnd &&
+            FootageShotCuts.SameShot(project.shot_cuts, time, candidate);
+        double[]? Matrix(int index)
+        {
+            var row = project.planar_samples[index];
+            if (!row.GetValueOrDefault("valid", true).AsBool()) return null;
+            var matrix = row.GetValueOrDefault("matrix", Array.Empty<double>()).AsFloat64Array();
+            return matrix.Length == 9 && matrix.All(double.IsFinite) && FootagePlanarSolver.Inverse(matrix) != null ? matrix : null;
+        }
+        var previousMatrix = left > 0 ? Matrix(left - 1) : null;
+        var nextMatrix = Matrix(left);
+        if (nextMatrix == null && Math.Abs(nextTime - time) < 1e-6) return null;
+        bool previousInShot = left > 0 && previousMatrix != null && InShot(previousTime);
+        bool nextInShot = nextMatrix != null && InShot(nextTime);
+        if (previousInShot && nextInShot && time > previousTime && time < nextTime && nextTime - previousTime <= tolerance * 2)
+        {
+            // Interpolate the visible quadrilateral, not arbitrary homography coefficients.
+            // A valid, consistently wound quad is refitted to a perspective transform.
+            var region = project.planar_reference;
+            if (region.HasArea())
+            {
+                Vector2[] corners = { region.Position, new(region.End.X, region.Position.Y), region.End, new(region.Position.X, region.End.Y) };
+                var a = corners.Select(point => FootagePlanarSolver.Map(previousMatrix!, point)).ToArray();
+                var b = corners.Select(point => FootagePlanarSolver.Map(nextMatrix!, point)).ToArray();
+                float t = (float)((time - previousTime) / (nextTime - previousTime));
+                var blended = Enumerable.Range(0, 4).Select(i => a[i].Lerp(b[i], t)).ToArray();
+                float Winding(Vector2[] p)
+                {
+                    if (p.Any(point => !point.IsFinite())) return 0;
+                    float sign = 0;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float cross = (p[(i + 1) % 4] - p[i]).Cross(p[(i + 2) % 4] - p[(i + 1) % 4]);
+                        if (!float.IsFinite(cross) || Math.Abs(cross) < 1e-8f || sign != 0 && cross * sign <= 0) return 0;
+                        sign = Math.Sign(cross);
+                    }
+                    return sign;
+                }
+                float winding = Winding(a);
+                if (winding != 0 && Winding(b) == winding && Winding(blended) == winding &&
+                    FootagePlanarSolver.Solve(Enumerable.Range(0, 4).Select(i => new FootagePlanarSolver.PointPair(corners[i], blended[i]))) is { } fitted)
+                    return fitted.Matrix;
+            }
+        }
+        if (previousInShot && (!nextInShot || Math.Abs(previousTime - time) < Math.Abs(nextTime - time))) left--;
+        else if (!nextInShot) return null;
+        if (Math.Abs(Time(left) - time) > tolerance) return null;
+        return Matrix(left);
+    }
+
+    internal static Vector2[] PlaneAt(MotionTrackingDocument project, double time, double tolerance)
+    {
+        var transform = ProjectionAt(project, time, tolerance);
+        if (transform == null || !project.planar_reference.HasArea()) return Array.Empty<Vector2>();
+        var frame = project.planar_reference;
+        var corners = new[] { frame.Position, new Vector2(frame.End.X, frame.Position.Y), frame.End, new Vector2(frame.Position.X, frame.End.Y) };
+        return corners.Select(point => FootagePlanarSolver.Map(transform, point)).Where(point => point.IsFinite()).ToArray();
+    }
+}

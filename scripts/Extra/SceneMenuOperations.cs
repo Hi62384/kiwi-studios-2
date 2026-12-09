@@ -12,7 +12,7 @@ public partial class SceneMenuOperations : RefCounted
     }
     public void unhandled_key_input(Control owner, InputEvent input)
     {
-        if (input is not InputEventKey { Pressed: true, Echo: false, CtrlPressed: true } key) return;
+        if (!owner.IsVisibleInTree() || input is not InputEventKey { Pressed: true, Echo: false, CtrlPressed: true } key) return;
         if (key.Keycode == Key.S) owner.Call(key.ShiftPressed ? "_save_as" : "_save"); else if (key.Keycode == Key.O) owner.Call("_load"); else return; owner.GetViewport().SetInputAsHandled();
     }
     public StyleBoxFlat box(Color color, Color border, int radius, int width)
@@ -21,7 +21,7 @@ public partial class SceneMenuOperations : RefCounted
     }
     public string relative_path(string path)
     {
-        string root = GD.Load<GDScript>("res://scripts/actors/core/actor_project_file_picker.gd").Call("root_directory").AsString().Replace('\\', '/').TrimEnd('/'), normalized = path.Replace('\\', '/'); string prefix = root + "/"; return "Project / " + (normalized.StartsWith(prefix, StringComparison.Ordinal) ? normalized[prefix.Length..] : normalized);
+        string root = GD.Load<CSharpScript>("res://scripts/actors/core/ActorProjectFilePicker.cs").Call("root_directory").AsString().Replace('\\', '/').TrimEnd('/'), normalized = path.Replace('\\', '/'); string prefix = root + "/"; return "Project / " + (normalized.StartsWith(prefix, StringComparison.Ordinal) ? normalized[prefix.Length..] : normalized);
     }
     public string active_path(Control owner) => Tabs(owner)?.Call("current_scene_path").AsString() ?? owner.Get("current_scene_path").AsString();
     private void AddAction(Control owner, VBoxContainer parent, string title, string shortcut, string subtitle, Action action)
@@ -38,7 +38,12 @@ public partial class SceneMenuOperations : RefCounted
         AddAction(owner, column, "Save Scene", "Ctrl+S", "Save every actor and editor state", () => owner.Call("_save")); AddAction(owner, column, "Save Scene As…", "Ctrl+Shift+S", "Choose a new project location", () => owner.Call("_save_as"));
         AddAction(owner, column, "Save to Super Clipboard", "F8 opens library", "Store an independent editable scene", () =>
         {
-            var timeline = Timeline(owner); var value = GD.Load<GDScript>("res://scripts/clipboard/super_clipboard_service.gd").Get("instance"); if (timeline != null && value.VariantType == Variant.Type.Object && value.AsGodotObject() is Node service && GodotObject.IsInstanceValid(service)) new SuperClipboardOperations().quick_save(service, timeline.Call("capture_scene_data"), Tabs(owner)?.Call("current_scene_name").AsString() ?? "Scene", "default");
+            var timeline = Timeline(owner); var value = Variant.From(KiwiSuperClipboardService.active()); if (timeline != null && value.VariantType == Variant.Type.Object && value.AsGodotObject() is Node service && GodotObject.IsInstanceValid(service)) new SuperClipboardOperations().quick_save(service, timeline.Call("capture_scene_data"), Tabs(owner)?.Call("current_scene_name").AsString() ?? "Scene", "default");
+        });
+        AddAction(owner, column, "Linked Compositions…", "", "Link or open editable compositions", () =>
+        {
+            if (Timeline(owner) is ActorTimelineEditor timeline && Tabs(owner) is ActorSceneTabs tabs)
+                SceneCompositionLinks.Show(owner, timeline, tabs);
         });
         AddAction(owner, column, "Load Scene…", "Ctrl+O", "Open a .tres editable scene", () => owner.Call("_load")); AddAction(owner, column, "Instantiate Scene…", "", "Add another scene under a linked 3D point", () => owner.Call("_instantiate_scene")); menu.PopupHide += menu.QueueFree; menu.Position = (Vector2I)(owner.GlobalPosition + new Vector2(0, owner.Size.Y + 4)); menu.Popup();
     }
@@ -52,7 +57,7 @@ public partial class SceneMenuOperations : RefCounted
         var tabs = Tabs(owner); if (tabs != null) { int result = tabs.Call("save_current", path).AsInt32(); if (result != (int)Error.Ok) GD.PushError($"Could not save actor scene '{path}' (error {result})."); return; }
         var scene = capture_scene(owner); if (scene == null) return; scene.ResourceName = path.GetFile().GetBaseName(); var error = ResourceSaver.Save(scene, path);
         if (error != Error.Ok) { GD.PushError($"Could not save actor scene '{path}' (error {(int)error})."); return; }
-        owner.Set("current_scene_path", path); var files = GD.Load<GDScript>("res://scripts/Globals/local_project_filesystem.gd"); if (files.Get("node").VariantType == Variant.Type.Object && GodotObject.IsInstanceValid(files.Get("node").AsGodotObject())) new LocalProjectFilesystemOperations().update_root_folder();
+        owner.Set("current_scene_path", path); LocalProjectFilesystem.update_root_folder();
     }
     public Resource picker_property()
     {

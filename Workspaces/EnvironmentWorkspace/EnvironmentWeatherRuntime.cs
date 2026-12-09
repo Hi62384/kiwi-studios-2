@@ -1,43 +1,359 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using Settings = Godot.Collections.Dictionary;
 
 public partial class EnvironmentWeatherRuntime : RefCounted
 {
+    private static readonly (string Key, EnvironmentPrecipitationKind Kind)[] PrecipitationKinds =
+    {
+        ("rain", EnvironmentPrecipitationKind.Rain), ("snow", EnvironmentPrecipitationKind.Snow),
+        ("hail", EnvironmentPrecipitationKind.Hail)
+    };
+
     public void update(Node3D runtime, Settings state, Camera3D? camera)
     {
-        var emitters = runtime.Get("weather_particles").AsGodotDictionary();
-        if (camera == null || !GodotObject.IsInstanceValid(camera))
-        { foreach (var pair in emitters) if (pair.Value.As<GpuParticles3D>() is GpuParticles3D particle && GodotObject.IsInstanceValid(particle)) particle.Emitting = false; return; }
-        foreach (string kind in new[] { "rain", "snow" })
+        if (runtime is not KiwiEnvironmentRuntime environment) return;
+        var batches = environment.WeatherBatches;
+        var pose = environment.GlobalTransform;
+        if (camera == null || !GodotObject.IsInstanceValid(camera) || !pose.IsFinite() ||
+            Math.Abs(pose.Basis.Determinant()) < 1e-10f)
         {
-            double amount = Math.Clamp(state.TryGetValue(kind, out var value) ? value.AsDouble() : 0, 0, 1); var particles = emitters.TryGetValue(kind, out var found) ? found.As<GpuParticles3D>() : null;
-            if (amount <= .015) { if (particles != null && GodotObject.IsInstanceValid(particles)) { particles.Emitting = false; particles.Visible = false; } continue; }
-            if (particles == null || !GodotObject.IsInstanceValid(particles)) { particles = make(kind); emitters[kind] = particles; runtime.AddChild(particles); }
-            particles.GlobalPosition = camera.GlobalPosition; particles.Emitting = amount > .015; particles.AmountRatio = (float)amount; particles.Visible = amount > .015;
+            foreach (var batch in batches.Values) batch.Node.Hide();
+            environment.WeatherFlash?.Hide();
+            environment.WeatherBolt?.Node.Hide();
+            environment.RainSplashes?.Hide();
+            environment.MoonLight?.Hide();
+            environment.Thunder?.Stop();
+            environment.Foliage.Reset();
+            environment.GroundWetness.Reset();
+            environment.RainPuddles.Hide();
+            environment.PrecipitationSurfaces.Detach();
+            return;
+        }
+        UpdateLightning(environment, state);
+        UpdateMoonlight(environment, state);
+
+        double time = state.GetValueOrDefault("precipitation_time", 0.0).AsDouble();
+        if (!double.IsFinite(time)) time = 0;
+        var wind = state.GetValueOrDefault("wind_velocity", Vector3.Zero).AsVector3();
+        if (!wind.IsFinite()) wind = Vector3.Zero;
+        var travel = state.GetValueOrDefault("precipitation_wind_travel", wind * (float)time).AsVector3();
+        if (!travel.IsFinite()) travel = Vector3.Zero;
+        int seed = state.GetValueOrDefault("precipitation_seed", 1).AsInt32();
+        var localToWorld = pose;
+        var worldToLocal = localToWorld.AffineInverse();
+        var wakeDirection = wind;
+        wind = environment.TerrainWind.Sample(environment, camera.GlobalPosition, wind, wakeDirection);
+        travel = environment.TerrainWind.Sample(environment, camera.GlobalPosition, travel, wakeDirection);
+        environment.Foliage.Update(environment, state, worldToLocal);
+        using var regions = state.GetValueOrDefault("precipitation_regions", new Godot.Collections.Array()).AsGodotArray();
+        var weatherBounds = new Aabb(camera.GlobalPosition - EnvironmentWeatherBatch.Extent / 2, EnvironmentWeatherBatch.Extent);
+        var localBounds = worldToLocal * weatherBounds;
+        var shelters = environment.PrecipitationShelters.Near(regions, localBounds);
+        EnvironmentPrecipitationField? field = null;
+        if (environment.document?.climate is { } climate && state.TryGetValue("precipitation_base", out var global))
+        {
+            var candidate = environment.PrecipitationField;
+            var amounts = global.VariantType == Variant.Type.Vector4 ? global.AsVector4()
+                : new Vector4(global.AsVector3().X, global.AsVector3().Y, 0, global.AsVector3().Z);
+            candidate.Prepare(regions, localBounds, amounts, climate);
+            if (candidate.Spatial) field = candidate;
+        }
+        var weatherBasis = localToWorld.Basis.Orthonormalized();
+        bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
+        float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
+        var surfaces = occlude || splashStrength > .001f
+            ? environment.PrecipitationSurfaces : null;
+        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition);
+        else environment.PrecipitationSurfaces.Detach();
+        var space = surfaces == null ? null : environment.GetWorld3D()?.DirectSpaceState;
+        using var query = space != null ? new PhysicsRayQueryParameters3D
+        {
+            CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false
+        } : null;
+        environment.GroundWetness.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
+            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null);
+        environment.RainPuddles.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
+            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null, camera.GlobalPosition);
+        foreach (var (key, kind) in PrecipitationKinds)
+        {
+            bool rain = kind == EnvironmentPrecipitationKind.Rain;
+            double amount = Math.Clamp(field?.Maximum(kind) ?? state.GetValueOrDefault(key, 0.0).AsDouble(), 0, 1);
+            batches.TryGetValue(key, out var batch);
+            if (amount <= .015)
+            {
+                batch?.Node.Hide();
+                if (rain) environment.RainSplashes?.Hide();
+                continue;
+            }
+            if (batch == null)
+            {
+                batch = new EnvironmentWeatherBatch(kind);
+                batches.Add(key, batch);
+                environment.AddChild(batch.Node);
+            }
+            EnvironmentRainSplashes? splashes = null;
+            if (rain && splashStrength > .001f && space != null)
+            {
+                if (environment.RainSplashes == null)
+                {
+                    environment.RainSplashes = new EnvironmentRainSplashes();
+                    environment.AddChild(environment.RainSplashes.Node);
+                }
+                splashes = environment.RainSplashes;
+            }
+            else if (rain) environment.RainSplashes?.Hide();
+            bool traceSurface = occlude || splashes != null;
+            batch.Update(time, camera.GlobalPosition, weatherBasis * wind, weatherBasis * travel, amount, seed,
+                worldToLocal, shelters, environment.PrecipitationShelters.Revision, field,
+                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength);
         }
     }
-    public GpuParticles3D make(string kind)
+
+    private static void UpdateLightning(KiwiEnvironmentRuntime environment, Settings state)
     {
-        bool rain = kind == "rain"; var particles = new GpuParticles3D { Name = "Climate " + kind.Capitalize(), Amount = rain ? 1800 : 900, Lifetime = rain ? 1.35 : 7.0, LocalCoords = false, VisibilityAabb = new Aabb(new Vector3(-35, -35, -35), new Vector3(70, 70, 70)) };
-        var process = new ParticleProcessMaterial { EmissionShape = ParticleProcessMaterial.EmissionShapeEnum.Box, EmissionBoxExtents = new Vector3(24, 14, 24), Direction = Vector3.Down, Spread = rain ? 2 : 32 };
-        if (rain)
+        float energy = state.GetValueOrDefault("lightning_energy", 0f).AsSingle();
+        if (!(energy > .002f) || !float.IsFinite(energy))
         {
-            process.Gravity = new Vector3(0, -34, 0); process.InitialVelocityMin = 18; process.InitialVelocityMax = 27; process.ParticleFlagAlignY = true;
-            particles.DrawPass1 = new CapsuleMesh { Radius = .012f, Height = .18f, Material = new StandardMaterial3D { AlbedoColor = new Color(.58f, .74f, .92f, .58f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = .2f } };
+            environment.WeatherFlash?.Hide();
+            environment.WeatherBolt?.Node.Hide();
+            return;
         }
-        else
+        if (environment.WeatherFlash == null)
         {
-            process.Gravity = new Vector3(0, -1.2f, 0); process.InitialVelocityMin = .35f; process.InitialVelocityMax = 1.4f; process.TurbulenceEnabled = true; process.TurbulenceNoiseScale = 1.8f; process.TurbulenceInfluenceMin = .15f; process.TurbulenceInfluenceMax = .55f;
-            particles.DrawPass1 = new SphereMesh { Radius = .035f, Height = .07f, Material = new StandardMaterial3D { AlbedoColor = new Color(.88f, .94f, 1, .9f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = .9f } };
+            environment.WeatherFlash = new DirectionalLight3D
+            {
+                Name = "Climate Lightning", TopLevel = true, ShadowEnabled = true, SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly
+            };
+            environment.AddChild(environment.WeatherFlash);
         }
-        particles.ProcessMaterial = process; return particles;
+        var flash = environment.WeatherFlash;
+        var direction = state.GetValueOrDefault("lightning_direction", new Vector3(.5f, -1, .5f)).AsVector3();
+        if (!direction.IsFinite() || direction.IsZeroApprox()) direction = new Vector3(.5f, -1, .5f);
+        direction = environment.GlobalBasis.Orthonormalized() * direction;
+        var up = Mathf.Abs(direction.Normalized().Dot(Vector3.Up)) > .99f ? Vector3.Right : Vector3.Up;
+        flash.Basis = Basis.LookingAt(direction, up);
+        flash.LightEnergy = energy;
+        flash.LightColor = state.GetValueOrDefault("lightning_color", Colors.White).AsColor();
+        flash.Show();
+        if (state.TryGetValue("lightning_bolt_height", out var height))
+        {
+            if (environment.WeatherBolt == null)
+            {
+                environment.WeatherBolt = new EnvironmentLightningBolt();
+                environment.AddChild(environment.WeatherBolt.Node);
+            }
+            var strike = state.GetValueOrDefault("lightning_bolt_origin", Vector3.Zero).AsVector3();
+            var pose = new Transform3D(environment.GlobalBasis.Orthonormalized(), environment.GlobalTransform * strike);
+            environment.WeatherBolt.Show(state.GetValueOrDefault("lightning_bolt_seed", 1L).AsInt64(), height.AsSingle(), pose, flash.LightColor, energy);
+        }
+        else environment.WeatherBolt?.Node.Hide();
     }
+
+    private static void UpdateMoonlight(KiwiEnvironmentRuntime environment, Settings state)
+    {
+        float energy = state.GetValueOrDefault("moon_energy", 0f).AsSingle();
+        if (!(energy > .0001f) || !float.IsFinite(energy))
+        {
+            environment.MoonLight?.Hide();
+            return;
+        }
+        if (environment.MoonLight == null)
+        {
+            environment.MoonLight = new DirectionalLight3D
+            {
+                Name = "Climate Moonlight", TopLevel = true, ShadowEnabled = true,
+                SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly, LightColor = new Color(.71f, .8f, 1)
+            };
+            environment.AddChild(environment.MoonLight);
+        }
+        var direction = state["moon_direction"].AsVector3();
+        if (!direction.IsFinite() || direction.IsZeroApprox())
+        {
+            environment.MoonLight.Hide();
+            return;
+        }
+        direction = (environment.GlobalBasis.Orthonormalized() * direction).Normalized();
+        var up = Math.Abs(direction.Dot(Vector3.Up)) > .99f ? Vector3.Right : Vector3.Up;
+        environment.MoonLight.Basis = Basis.LookingAt(-direction, up);
+        environment.MoonLight.LightEnergy = energy;
+        environment.MoonLight.Show();
+    }
+
     public void release(Node3D runtime)
     {
-        var emitters = runtime.Get("weather_particles").AsGodotDictionary();
-        foreach (var pair in emitters)
-            if (pair.Value.As<GpuParticles3D>() is GpuParticles3D particles && GodotObject.IsInstanceValid(particles)) { particles.Emitting = false; particles.ProcessMaterial = null; particles.DrawPass1 = null; }
-        emitters.Clear();
+        if (runtime is not KiwiEnvironmentRuntime environment) return;
+        environment.GroundWetness.Reset();
+        environment.WeatherFlash?.QueueFree();
+        environment.WeatherFlash = null;
+        environment.WeatherBolt?.Node.QueueFree();
+        environment.WeatherBolt = null;
+        environment.RainSplashes?.Node.QueueFree();
+        environment.RainSplashes = null;
+        environment.MoonLight?.QueueFree();
+        environment.MoonLight = null;
+        environment.Thunder?.Release();
+        environment.Thunder = null;
+        environment.Foliage.Reset();
+        foreach (var batch in environment.WeatherBatches.Values)
+        {
+            batch.Node.Hide();
+            batch.Node.Multimesh = null;
+            batch.Node.QueueFree();
+        }
+        environment.WeatherBatches.Clear();
+    }
+}
+
+internal sealed class EnvironmentWeatherBatch
+{
+    internal static readonly Vector3 Extent = new(48, 28, 48);
+    private readonly EnvironmentPrecipitationKind _kind;
+    private readonly MultiMesh _mesh;
+    private readonly float[] _buffer;
+    private readonly Vector4[] _seeds;
+    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash)? _previous;
+    private int? _previousSeed;
+
+    public MultiMeshInstance3D Node { get; }
+
+    public EnvironmentWeatherBatch(EnvironmentPrecipitationKind kind)
+    {
+        _kind = kind;
+        bool rain = kind == EnvironmentPrecipitationKind.Rain;
+        bool hail = kind == EnvironmentPrecipitationKind.Hail;
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = rain ? new Color(.58f, .74f, .92f, .58f)
+                : hail ? new Color(.76f, .88f, .98f) : new Color(.88f, .94f, 1, .9f),
+            Transparency = hail ? BaseMaterial3D.TransparencyEnum.Disabled : BaseMaterial3D.TransparencyEnum.Alpha,
+            Roughness = rain ? .2f : hail ? .37f : .9f
+        };
+        Mesh mesh = rain
+            ? new CapsuleMesh { Radius = .012f, Height = .18f, RadialSegments = 6, Rings = 2, Material = material }
+            : new SphereMesh { Radius = hail ? .044f : .035f, Height = hail ? .088f : .07f,
+                RadialSegments = 6, Rings = 3, Material = material };
+        int count = rain ? 1800 : hail ? 750 : 900;
+        _mesh = new MultiMesh
+        {
+            Mesh = mesh,
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            InstanceCount = count,
+            VisibleInstanceCount = 0,
+            CustomAabb = new Aabb(-Extent / 2, Extent).Grow(.5f)
+        };
+        _buffer = new float[count * 12];
+        _seeds = new Vector4[count];
+        Node = new MultiMeshInstance3D
+        {
+            Name = "Climate " + kind,
+            Multimesh = _mesh,
+            TopLevel = true,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+    }
+
+    public void Update(double time, Vector3 camera, Vector3 wind, Vector3 travel, double amount, int seed,
+        Transform3D worldToLocal, IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, int shelterRevision,
+        EnvironmentPrecipitationField? field, EnvironmentPrecipitationSurfaces? surfaces,
+        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength)
+    {
+        Node.Show();
+        int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount), 1, _seeds.Length);
+        var input = (time, camera, wind, travel, count, seed, worldToLocal, shelterRevision,
+            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0);
+        if (_previous == input)
+        {
+            splashes?.Finish();
+            return;
+        }
+        _previous = input;
+        bool rain = _kind == EnvironmentPrecipitationKind.Rain;
+        bool hail = _kind == EnvironmentPrecipitationKind.Hail;
+        if (_previousSeed != seed)
+        {
+            using var random = new RandomNumberGenerator { Seed = unchecked((uint)seed) ^ (rain ? 43631U : hail ? 31249U : 19333U) };
+            for (int i = 0; i < _seeds.Length; i++)
+                _seeds[i] = new Vector4(random.Randf(), random.Randf(), random.Randf(), random.Randf());
+            _previousSeed = seed;
+        }
+
+        // The field is sampled from authored time and camera position. It can be
+        // drawn immediately after a seek without advancing any GPU particle state.
+        Node.GlobalPosition = camera;
+        float windFactor = rain ? .35f : hail ? .22f : .9f;
+        var drift = wind * windFactor;
+        var displacement = travel * windFactor;
+        splashes?.Begin(camera);
+        int visibleCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var sample = _seeds[i];
+            float speed = rain ? Mathf.Lerp(18, 27, sample.W) : hail ? Mathf.Lerp(12, 22, sample.W) : Mathf.Lerp(.5f, 2.2f, sample.W);
+            double flutter = rain || hail ? 0 : Math.Sin(time * (1 + sample.W) + sample.X * Math.Tau) * .8;
+            var position = new Vector3(
+                Wrap((sample.X - .5) * Extent.X + displacement.X + flutter - camera.X, Extent.X),
+                Wrap((sample.Y - .5) * Extent.Y + displacement.Y - speed * time - camera.Y, Extent.Y),
+                Wrap((sample.Z - .5) * Extent.Z + displacement.Z - flutter - camera.Z, Extent.Z));
+            var world = camera + position;
+            var local = worldToLocal * world;
+            float weatherThreshold = ((sample.W * 3.1731f + sample.Z * 1.319f) % 1) * (float)amount;
+            if (field != null && field.Amount(local, _kind) <= weatherThreshold) continue;
+            if (shelters.Count > 0)
+            {
+                float threshold = (sample.X + sample.Y + sample.Z) % 1;
+                bool blocked = false;
+                foreach (var shelter in shelters)
+                {
+                    if (shelter.Weight(local) <= threshold) continue;
+                    blocked = true;
+                    break;
+                }
+                if (blocked) continue;
+            }
+            if (space != null && query != null)
+            {
+                float height = surfaces!.HeightAt(world, space, query);
+                if (world.Y < height)
+                {
+                    float age = (height - world.Y) / Math.Max(1, speed - drift.Y);
+                    splashes?.Add(new Vector3(world.X, height, world.Z), age, sample.W, splashStrength);
+                    continue;
+                }
+            }
+            var basis = Basis.Identity;
+            if (rain)
+            {
+                var velocity = drift - Vector3.Up * speed;
+                if (velocity.LengthSquared() > .000001f)
+                    basis = new Basis(new Quaternion(Vector3.Down, velocity.Normalized()));
+            }
+            else if (hail) basis = basis.Scaled(Vector3.One * Mathf.Lerp(.65f, 1.45f, sample.W));
+            SetTransform(visibleCount++ * 12, basis, position);
+        }
+        Array.Clear(_buffer, visibleCount * 12, _buffer.Length - visibleCount * 12);
+        _mesh.Buffer = _buffer;
+        _mesh.VisibleInstanceCount = visibleCount;
+        splashes?.Finish();
+    }
+
+    private static float Wrap(double value, float size) =>
+        (float)(value - Math.Floor((value + size / 2) / size) * size);
+
+    private void SetTransform(int index, Basis basis, Vector3 position)
+    {
+        _buffer[index] = basis.X.X;
+        _buffer[index + 1] = basis.Y.X;
+        _buffer[index + 2] = basis.Z.X;
+        _buffer[index + 3] = position.X;
+        _buffer[index + 4] = basis.X.Y;
+        _buffer[index + 5] = basis.Y.Y;
+        _buffer[index + 6] = basis.Z.Y;
+        _buffer[index + 7] = position.Y;
+        _buffer[index + 8] = basis.X.Z;
+        _buffer[index + 9] = basis.Y.Z;
+        _buffer[index + 10] = basis.Z.Z;
+        _buffer[index + 11] = position.Z;
     }
 }

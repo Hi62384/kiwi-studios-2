@@ -31,7 +31,8 @@ public partial class SceneExportButtonOperations
         var pathHeader = new Label { Text = "SAVE VIDEO TO" }; pathHeader.AddThemeColorOverride("font_color", new Color("8da9ba")); pathHeader.AddThemeFontSizeOverride("font_size", 11); column.AddChild(pathHeader);
         var paths = new HBoxContainer(); paths.AddThemeConstantOverride("separation", 8); column.AddChild(paths);
         var project = button("Project files", false); project.Connect("pressed", new Callable(owner, "_choose_project")); owner.Set("project_button", project); paths.AddChild(project);
-        var computer = button("Anywhere…", false); computer.Connect("pressed", new Callable(owner, "_choose_external")); owner.Set("computer_button", computer); paths.AddChild(computer); update_destination_buttons(owner);
+        var computer = button("Anywhere…", false); computer.Connect("pressed", new Callable(owner, "_choose_external")); owner.Set("computer_button", computer); paths.AddChild(computer);
+        var clipboard = button("Clipboard", false); clipboard.Connect("pressed",new Callable(owner,"_choose_clipboard"));owner.Set("clipboard_button",clipboard);paths.AddChild(clipboard);update_destination_buttons(owner);
         var destination = new Label { Text = "No location selected", AutowrapMode = TextServer.AutowrapMode.WordSmart, CustomMinimumSize = new Vector2(0, 44) }; destination.AddThemeColorOverride("font_color", new Color("afc5d1")); owner.Set("destination_label", destination); column.AddChild(destination);
         var status = new Label(); status.AddThemeColorOverride("font_color", new Color("72dec7")); owner.Set("status_label", status); column.AddChild(status); set_destination(owner, owner.Get("destination").AsString(), "");
         var export = button("Export MP4", true); export.CustomMinimumSize = new Vector2(0, 42); export.Connect("pressed", new Callable(owner, "_export")); owner.Set("export_button", export); column.AddChild(export);

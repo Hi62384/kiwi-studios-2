@@ -21,7 +21,17 @@ public partial class ClipboardStoreOperations : RefCounted
     {
         string root = ProjectSettings.GlobalizePath(location).Replace('\\', '/').SimplifyPath(); owner.Set("root", root); DirAccess.MakeDirRecursiveAbsolute(root.PathJoin("objects"));
         var data = read(owner, root.PathJoin("index.json"));
-        if (data.Count == 0 && !owner.Get("read_only").AsBool()) { data = read(owner, root.PathJoin("index.backup.json")); if (data.Count > 0) owner.Set("error", "Recovered Super Clipboard from its last valid index."); }
+        if (data.Count == 0 && !owner.Get("read_only").AsBool())
+        {
+            data = read(owner, root.PathJoin("index.backup.json"));
+            if (data.Count > 0)
+            {
+                if (FileAccess.FileExists(root.PathJoin("index.json")) || write(owner, data))
+                    owner.Set("error", "Recovered Super Clipboard from its last valid index.");
+                else
+                    owner.Set("error", "Opened the Clipboard backup, but could not restore the missing index.");
+            }
+        }
         if (data.Count == 0)
         {
             if (!owner.Get("read_only").AsBool() && FileAccess.FileExists(root.PathJoin("index.json"))) { DirAccess.CopyAbsolute(root.PathJoin("index.json"), root.PathJoin("index.corrupt-" + _data.new_id() + ".json")); owner.Set("error", "Clipboard metadata is damaged. Existing stored data and the damaged index were preserved."); }
@@ -87,8 +97,14 @@ public partial class ClipboardStoreOperations : RefCounted
         if (read(owner, temporary).Count == 0) return Fail(owner, "Clipboard metadata validation failed. Nothing was replaced.");
         if (FileAccess.FileExists(target) && read(owner, target).Count > 0 && DirAccess.CopyAbsolute(target, backup) != Error.Ok) return Fail(owner, "Cannot back up Super Clipboard metadata.");
         if (owner.Get("read_only").AsBool()) return false;
-        if (FileAccess.FileExists(target) && DirAccess.RemoveAbsolute(target) != Error.Ok) return Fail(owner, "Cannot replace clipboard metadata.");
-        if (DirAccess.RenameAbsolute(temporary, target) != Error.Ok) return Fail(owner, "Metadata replacement failed; the backup remains available.");
+        try
+        {
+            System.IO.File.Move(temporary, target, overwrite: true);
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return Fail(owner, "Cannot replace clipboard metadata. The previous index is retained.");
+        }
         return true;
     }
     public void assign(RefCounted owner, Settings value)

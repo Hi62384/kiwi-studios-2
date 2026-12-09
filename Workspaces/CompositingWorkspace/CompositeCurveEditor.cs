@@ -8,6 +8,9 @@ public partial class CompositeCurveEditor : Control
     [Signal] public delegate void edit_finishedEventHandler();
     private readonly List<Vector2> _points = new() { Vector2.Zero, Vector2.One };
     private int _active = -1;
+    private bool _cyclic;
+
+    internal void set_cyclic(bool enabled) => _cyclic = enabled;
 
     public override void _Ready()
     {
@@ -18,7 +21,12 @@ public partial class CompositeCurveEditor : Control
     {
         _points.Clear();
         foreach (Variant point in values) if (point.VariantType == Variant.Type.Vector2) _points.Add(point.AsVector2());
-        if (_points.Count < 2) { _points.Clear(); _points.Add(Vector2.Zero); _points.Add(Vector2.One); }
+        if (_points.Count < 2)
+        {
+            _points.Clear();
+            _points.Add(_cyclic ? new Vector2(0, .5f) : Vector2.Zero);
+            _points.Add(_cyclic ? new Vector2(1, .5f) : Vector2.One);
+        }
         SortAndClamp(); QueueRedraw();
     }
 
@@ -76,7 +84,10 @@ public partial class CompositeCurveEditor : Control
         if (_active == 0) point.X = 0;
         else if (_active == _points.Count - 1) point.X = 1;
         else point.X = Mathf.Clamp(point.X, _points[_active - 1].X + .005f, _points[_active + 1].X - .005f);
-        _points[_active] = point; Publish();
+        _points[_active] = point;
+        if (_cyclic && _active == 0) _points[^1] = new Vector2(1, point.Y);
+        else if (_cyclic && _active == _points.Count - 1) _points[0] = new Vector2(0, point.Y);
+        Publish();
     }
 
     private void Publish()
@@ -90,7 +101,11 @@ public partial class CompositeCurveEditor : Control
     {
         for (int i = 0; i < _points.Count; i++) _points[i] = _points[i].Clamp(Vector2.Zero, Vector2.One);
         _points.Sort((a, b) => a.X.CompareTo(b.X));
-        if (_points.Count >= 2) { _points[0] = new Vector2(0, _points[0].Y); _points[^1] = new Vector2(1, _points[^1].Y); }
+        if (_points.Count >= 2)
+        {
+            _points[0] = new Vector2(0, _points[0].Y);
+            _points[^1] = new Vector2(1, _cyclic ? _points[0].Y : _points[^1].Y);
+        }
     }
 
     private int Nearest(Vector2 position)
