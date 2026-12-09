@@ -185,8 +185,28 @@ public partial class PhysicsDataTest : Node
         using var tear = KiwiDestructionGeometry.evaluate(sheet, new Settings { ["tear"] = KiwiDestructionDefinition.operation(5) }, 1);
         Check(Success(tear) && Parts(tear).Length == 2, "Tear separates a sheet into independently movable regions");
         using var concave = KiwiModelPrimitives.create("Torus");
-        using var invalid = KiwiDestructionGeometry.evaluate(concave, new Settings { ["invalid"] = KiwiDestructionDefinition.operation(0) }, 1);
-        Check(!Success(invalid) && Parts(invalid).Length == 0, "Unsupported concave fracture returns a clear error");
+        using var torusCut = KiwiDestructionDefinition.operation(0);
+        torusCut["position"] = new Vector3(.07f,0,0);
+        torusCut["direction"] = Vector3.Right;
+        using var torusSplit = KiwiDestructionGeometry.evaluate(concave,new Settings { ["torus"] = torusCut },1);
+        var torusParts=Parts(torusSplit);
+        double torusVolume=KiwiDestructionGeometry.volume(concave);
+        Check(Success(torusSplit)&&torusParts.Length>=2&&torusParts.All(KiwiDestructionGeometry.closed)&&
+            Math.Abs(torusParts.Sum(KiwiDestructionGeometry.volume)-torusVolume)<torusVolume*.002,
+            "Concave torus fracture follows separate cap contours and conserves volume");
+        torusCut["direction"]=Vector3.Up;
+        torusCut["position"]=new Vector3(0,.03f,0);
+        using var annularSplit=KiwiDestructionGeometry.evaluate(concave,new Settings { ["annulus"] = torusCut },1);
+        var rings=Parts(annularSplit);
+        Check(Success(annularSplit)&&rings.Length==2&&rings.All(KiwiDestructionGeometry.closed)&&
+            Math.Abs(rings.Sum(KiwiDestructionGeometry.volume)-torusVolume)<torusVolume*.002,
+            "Annular fracture caps preserve the central hole");
+        using var openFracture=KiwiDestructionGeometry.evaluate(sheet,new Settings { ["invalid"]=torusCut },1);
+        Check(!Success(openFracture)&&Parts(openFracture).Length==0,"Open solids fail safely; sheet tearing remains available");
+        torusCut["position"]=Vector3.One*100;
+        using var missed=KiwiDestructionGeometry.evaluate(cube,new Settings { ["miss"]=torusCut },1);
+        Check(Success(missed)&&Parts(missed).Length==1&&!missed["detached"].AsBool()&&
+            Parts(missed)[0].materials.SequenceEqual(cube.materials),"Missed cut does not detach or repaint a solid");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
     }
 
