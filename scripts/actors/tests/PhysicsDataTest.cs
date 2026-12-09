@@ -77,6 +77,14 @@ public partial class PhysicsDataTest : Node
 
     private void BakeStorage()
     {
+        var shortened = TimelinePhysicsOperations.BakeFrame(0, .075, 20, 3, .0625);
+        Check(shortened.Frame == 1 && Math.Abs(shortened.Fraction - .5) < 1e-8,
+            "Bake interpolation uses the actual duration of the shortened final sample");
+        var final = TimelinePhysicsOperations.BakeFrame(0, .075, 20, 3, .075);
+        Check(final.Frame == 2 && final.Fraction == 0, "Bake end seeks the exact last frame");
+        var exact = TimelinePhysicsOperations.BakeFrame(2, 2.15, 20, 4, 2.05);
+        Check(exact.Frame == 1 && exact.Fraction == 0, "Exact bake frame seeks do not decode the following frame");
+
         using var cache = new KiwiPhysicsBakeCache();
         Check(cache.begin_stream("user://bakes").Length == 0, "Stream starts a new owned transaction");
         using var mesh = new BoxMesh();

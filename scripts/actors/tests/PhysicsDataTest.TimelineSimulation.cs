@@ -229,6 +229,29 @@ public partial class PhysicsDataTest
         Check(points[0] == original[0] && points[1] == original[1] && points[2].DistanceTo(points[0]) >= .079f,
             "Self-contact respects pins and separates an unconnected point");
 
+        var triangle = new ClothSurfaceCollision(4, new[] { 0, 1, 2 },
+            new[] { (0, 1), (1, 2), (0, 2) }, .08f);
+        var stationary = new[] { Vector3.Zero, Vector3.Right, Vector3.Up, new Vector3(.25f, .25f, 2) };
+        var crossing = (Vector3[])stationary.Clone();
+        crossing[3].Z = -2;
+        var pins = new[] { true, true, true, false };
+        triangle.Project(crossing, stationary, pins);
+        Check(crossing[3].Z >= .079f && crossing.Take(3).SequenceEqual(stationary.Take(3)),
+            "Swept cloth face prevents a fast point tunneling through a pinned triangle");
+
+        var moving = new[] { Vector3.Back * 2, Vector3.Right + Vector3.Back * 2,
+            Vector3.Up + Vector3.Back * 2, new Vector3(.25f, .25f, 0) };
+        triangle.Project(moving, new[] { Vector3.Forward * 2, Vector3.Right + Vector3.Forward * 2,
+            Vector3.Up + Vector3.Forward * 2, moving[3] }, pins);
+        Check(moving[3].Z >= 2.079f, "Moving cloth faces cannot sweep through stationary points");
+
+        var missStart = (Vector3[])stationary.Clone();
+        missStart[3] = new Vector3(.9f, .9f, 2);
+        var miss = (Vector3[])missStart.Clone();
+        miss[3].Z = -2;
+        triangle.Project(miss, missStart, pins);
+        Check(miss[3].Z == -2, "Swept cloth does not collide with empty space outside a triangle");
+
         var topology = new ModelGeometryOperations.Topology();
         foreach (float z in new[] { 0f, .015f })
         {
