@@ -132,7 +132,8 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
                 movedMin=Math.Min(movedMin,x);movedMax=Math.Max(movedMax,x);
             }
             if(movedMin!=minX||movedMax!=maxX)throw new InvalidOperationException("An unparented imported skin moved with its separate skeleton node.");
-            canvas.visuals.Clear();canvas.Free();visual.Skin=null;visual.Mesh=null;visual.MaterialOverride=null;
+            // The temporary canvas was already freed in the earlier finally.
+            visual.Skin=null;visual.Mesh=null;visual.MaterialOverride=null;
             camera.Environment=null;RemoveChild(visual);visual.Free();RemoveChild(camera);camera.Free();RemoveChild(skeleton);skeleton.Free();
             GD.Print("PASS Imported skin bounds match the GPU pose, blend shape, partial and unweighted vertices, and mesh instance transform");GetTree().Quit(0);
         }

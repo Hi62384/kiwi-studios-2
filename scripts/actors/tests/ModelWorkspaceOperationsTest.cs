@@ -182,7 +182,11 @@ public partial class ModelWorkspaceOperationsTest : Node
             // operation begins. Its old inspector controls must not mutate
             // the replaced document or create a misleading history entry.
             var staleToggle = Descendants(modifiers).OfType<CheckButton>().Single(button => button.Text == "Keep half + mirror");
-            bool priorBisect = Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary()["bisect"].AsBool();
+            // Undo restores the original sparse modifier dictionary. Its
+            // effective bisection setting defaults to true, just like the UI.
+            bool priorBisect = Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary().GetValueOrDefault("bisect", true).AsBool();
+            if (!priorBisect || !staleToggle.ButtonPressed)
+                throw new Exception("Mirror bisection undo did not restore the enabled default.");
             session.Call("begin");
             session.Set("pending_source_cancel", Callable.From(() =>
             {
@@ -191,7 +195,7 @@ public partial class ModelWorkspaceOperationsTest : Node
             }));
             staleToggle.ButtonPressed = !priorBisect;
             await Settle();
-            if (Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary()["bisect"].AsBool() != priorBisect ||
+            if (Selected().Get("modifiers").AsGodotArray()[0].AsGodotDictionary().GetValueOrDefault("bisect", true).AsBool() != priorBisect ||
                 session.Get("_gesture").AsGodotDictionary().Count != 0)
                 throw new Exception("A stale modifier control changed a restored document.");
             GD.Print("PASS modifier controls reject a document replaced by a pending viewport edit");

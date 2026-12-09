@@ -730,25 +730,112 @@ internal static class ModelExtrudedShapeOrigins
                targetArrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length>0||sourceUv.Length!=sourcePoints.Length||
                sourceUvs[outputSurface].Length!=targetPoints.Length||donorUvs.Length!=0&&donorUvs.Length!=donorPoints.Length||
                (donorIndices.Length==0?donorPoints.Length:donorIndices.Length)!=sourcePoints.Length)return null;
+            // Imported vertex edits may rebuild hard normals per triangle,
+            // whereas the editable polygon renderer uses one normal for the
+            // whole polygon. A normal mismatch is not a topology mismatch.
+            // Match complete triangles by their positions and source UVs;
+            // use normals only to distinguish coincident, otherwise ambiguous
+            // triangles, then compare every retained channel and skin lock.
+            int DonorIndex(int corner)=>donorIndices.Length==0?corner:donorIndices[corner];
+            static int ComparePoint(Vector3 a,Vector3 b)
+            {
+                int x=a.X.CompareTo(b.X);if(x!=0)return x;
+                int y=a.Y.CompareTo(b.Y);return y!=0?y:a.Z.CompareTo(b.Z);
+            }
+            static (Vector3,Vector3,Vector3) TriangleKey(Vector3 a,Vector3 b,Vector3 c)
+            {
+                if(ComparePoint(a,b)>0)(a,b)=(b,a);
+                if(ComparePoint(b,c)>0)(b,c)=(c,b);
+                if(ComparePoint(a,b)>0)(a,b)=(b,a);
+                return (a,b,c);
+            }
+            Dictionary<(Vector3,Vector3,Vector3),List<int>>? donorTrianglesByGeometry=null;
+            bool[]? consumed=null;
+            if(generatedOrigins!=null)
+            {
+                if(sourcePoints.Length%3!=0)return null;
+                donorTrianglesByGeometry=new();
+                consumed=new bool[sourcePoints.Length/3];
+                for(int start=0;start<sourcePoints.Length;start+=3)
+                {
+                    int a=DonorIndex(start),b=DonorIndex(start+1),c=DonorIndex(start+2);
+                    if((uint)a>=(uint)donorPoints.Length||(uint)b>=(uint)donorPoints.Length||
+                       (uint)c>=(uint)donorPoints.Length)return null;
+                    var key=TriangleKey(donorPoints[a],donorPoints[b],donorPoints[c]);
+                    if(!donorTrianglesByGeometry.TryGetValue(key,out var candidates))
+                        donorTrianglesByGeometry[key]=candidates=new List<int>();
+                    // Bound matching costs on malformed coincident imports.
+                    if(candidates.Count>=256)return null;
+                    candidates.Add(start);
+                }
+            }
             var corners=new Dictionary<int,List<(int Index,Vector3 Point,Vector2 Uv)>>();
             int at=0;
             for(int face=0;face<original.faces.Count;face++)
             {
                 if(original.materials[face]!=surface)continue;
                 var faceCorners=new List<(int Index,Vector3 Point,Vector2 Uv)>();
-                foreach(int corner in originalSnapshot.Triangles(face))
+                var triangles=originalSnapshot.Triangles(face);
+                if(triangles.Length%3!=0)return null;
+                for(int triangle=0;triangle<triangles.Length;triangle+=3)
                 {
-                    if(at>=sourcePoints.Length)return null;
-                    int donorIndex=donorIndices.Length==0?at:donorIndices[at];
-                    if((uint)donorIndex>=(uint)donorPoints.Length||donorPoints[donorIndex]!=sourcePoints[at]||
-                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[at]||
-                       generatedOrigins!=null&&donorNormals.Length>0&&
-                       donorNormals[donorIndex].Dot(originalNormals[at])<.9999f)return null;
-                    faceCorners.Add((donorIndex,sourcePoints[at],sourceUv[at]));at++;
+                    if(at+3>sourcePoints.Length)return null;
+                    if(donorTrianglesByGeometry==null)
+                    {
+                        for(int corner=0;corner<3;corner++)
+                        {
+                            int index=at+corner,donorIndex=DonorIndex(index);
+                            if((uint)donorIndex>=(uint)donorPoints.Length||donorPoints[donorIndex]!=sourcePoints[index]||
+                               donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[index])return null;
+                            faceCorners.Add((donorIndex,sourcePoints[index],sourceUv[index]));
+                        }
+                    }
+                    else
+                    {
+                        var key=TriangleKey(sourcePoints[at],sourcePoints[at+1],sourcePoints[at+2]);
+                        if(!donorTrianglesByGeometry.TryGetValue(key,out var candidates))return null;
+                        var matches=new List<(int Start,int[] Indices,bool NormalsMatch)>();
+                        foreach(int start in candidates)
+                        {
+                            if(consumed![start/3])continue;
+                            var match=new int[3];int used=0;bool valid=true,normalsMatch=donorNormals.Length>0;
+                            for(int corner=0;corner<3;corner++)
+                            {
+                                int index=at+corner,found=-1;
+                                for(int candidate=0;candidate<3;candidate++)
+                                {
+                                    int donorIndex=DonorIndex(start+candidate);
+                                    if((used&(1<<candidate))!=0||donorPoints[donorIndex]!=sourcePoints[index]||
+                                       donorUvs.Length>0&&donorUvs[donorIndex]!=sourceUv[index])continue;
+                                    if(found>=0){valid=false;break;}
+                                    found=candidate;
+                                }
+                                if(!valid||found<0){valid=false;break;}
+                                used|=1<<found;match[corner]=DonorIndex(start+found);
+                                if(normalsMatch&&donorNormals[match[corner]].Dot(originalNormals[index])<.9999f)
+                                    normalsMatch=false;
+                            }
+                            if(valid)matches.Add((start,match,normalsMatch));
+                        }
+                        if(matches.Count==0)return null;
+                        bool preferNormals=matches.Any(match=>match.NormalsMatch);
+                        var selected=matches.First(match=>!preferNormals||match.NormalsMatch);
+                        foreach(var match in matches)
+                        {
+                            if(preferNormals&&!match.NormalsMatch||match.Start==selected.Start)continue;
+                            for(int corner=0;corner<3;corner++)
+                                if(selected.Indices[corner]!=match.Indices[corner]&&
+                                   !comparison!.Same(selected.Indices[corner],match.Indices[corner]))return null;
+                        }
+                        consumed![selected.Start/3]=true;
+                        for(int corner=0;corner<3;corner++)
+                            faceCorners.Add((selected.Indices[corner],sourcePoints[at+corner],sourceUv[at+corner]));
+                    }
+                    at+=3;
                 }
                 corners[face]=faceCorners;
             }
-            if(at!=sourcePoints.Length)return null;
+            if(at!=sourcePoints.Length||consumed!=null&&consumed.Any(used=>!used))return null;
             var mapped=new List<int>(targetPoints.Length);at=0;
             for(int face=0;face<edited.faces.Count;face++)
             {
