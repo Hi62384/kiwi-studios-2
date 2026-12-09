@@ -145,6 +145,39 @@ public partial class ModelSessionEdits
     private static int[] RenderedMaterialOrder(KiwiModelMesh mesh) =>
         Enumerable.Range(0,mesh.faces.Count).Select(face=>face<mesh.materials.Length?mesh.materials[face]:0).Distinct().ToArray();
 
+    // Native render meshes are unindexed triangle corners in material /
+    // face order. Validate the original stream before deriving exact IDs;
+    // positions and UVs alone cannot distinguish separately painted seams.
+    private static (int[][] Remaining,int[][] Extracted)? SeparationCorners(KiwiModelMesh original,ArrayMesh source,
+        int[] materials,HashSet<int> selected)
+    {
+        if(materials.Length!=source.GetSurfaceCount())return null;
+        var data=new ModelMeshOperations.Snapshot(original);
+        var kept=new int[materials.Length][];var taken=new int[materials.Length][];
+        var faceGroups=Enumerable.Range(0,data.Faces.Length)
+            .GroupBy(face=>face<data.Materials.Length?data.Materials[face]:0).ToDictionary(group=>group.Key,group=>group.ToArray());
+        for(int surface=0;surface<materials.Length;surface++)
+        {
+            using var arrays=source.SurfaceGetArrays(surface);
+            if(source.SurfaceGetPrimitiveType(surface)!=Mesh.PrimitiveType.Triangles||
+                arrays[(int)Mesh.ArrayType.Index].AsInt32Array().Length!=0||!faceGroups.TryGetValue(materials[surface],out var faces))return null;
+            var points=arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var uv=arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
+            if(points.Length!=uv.Length)return null;
+            var remain=new List<int>();var extract=new List<int>();int offset=0;
+            foreach(int face in faces)
+                foreach(int corner in data.Triangles(face))
+                {
+                    Vector2 expectedUv=face<data.Uv.Length?data.Uv[face][corner]:Vector2.Zero;
+                    if(offset>=points.Length||points[offset]!=data.Vertices[data.Faces[face][corner]]||uv[offset]!=expectedUv)return null;
+                    (selected.Contains(face)?extract:remain).Add(offset++);
+                }
+            if(offset!=points.Length)return null;
+            kept[surface]=remain.ToArray();taken[surface]=extract.ToArray();
+        }
+        return (kept,taken);
+    }
+
     public string separate_faces(RefCounted owner)
     {
         if(owner is not KiwiModelSession session||session.mode!="Face"||session.primary() is not { mesh: { } mesh } item)
@@ -178,6 +211,7 @@ public partial class ModelSessionEdits
             ArrayMesh? firstImported=null,secondImported=null;
             Godot.Collections.Array<Material>? firstMaterials=null,secondMaterials=null;
             int[]? firstImportedSurfaces=null,secondImportedSurfaces=null;
+            var firstImportedCorners=new List<int[]>();var secondImportedCorners=new List<int[]>();
             if(item.geometry_source is ArrayMesh imported &&
                 (item.binding==null || item.binding.source_mesh==imported))
             {
@@ -191,9 +225,9 @@ public partial class ModelSessionEdits
                 }
                 else
                 {
-                    firstImported=_importedShading.rebuild(imported,remaining,remaining.smooth,sourceTopology:mesh,allowRemovedFaces:true);
+                    firstImported=_importedShading.RebuildWithCornerMap(imported,remaining,remaining.smooth,false,mesh,false,firstImportedCorners,allowRemovedFaces:true);
                     if(firstImported!=null)owned.Add(firstImported);
-                    secondImported=_importedShading.rebuild(imported,extracted,extracted.smooth,sourceTopology:mesh,allowRemovedFaces:true);
+                    secondImported=_importedShading.RebuildWithCornerMap(imported,extracted,extracted.smooth,false,mesh,false,secondImportedCorners,allowRemovedFaces:true);
                     if(secondImported!=null)owned.Add(secondImported);
                     if(firstImported==null||secondImported==null)
                     {
@@ -260,7 +294,8 @@ public partial class ModelSessionEdits
                     if(originalMaterials.Length!=donorMesh.GetSurfaceCount())return "Could not match the original skin's material surfaces.";
                     var transfer=RigWeightTransfer.Create(donor,static()=>false);
                     if(transfer==null)return "The source skin is invalid or too large to transfer safely.";
-                    (KiwiRigBinding? Binding,string Error) TransferPart(KiwiModelMesh part,ArrayMesh? importedSource,int[]? importedSurfaces)
+                    var nativeCorners=firstImported==null?SeparationCorners(mesh,donorMesh,originalMaterials,selected):null;
+                    (KiwiRigBinding? Binding,string Error) TransferPart(KiwiModelMesh part,ArrayMesh? importedSource,int[]? importedSurfaces,bool extract)
                     {
                         var source=importedSource??part.render_mesh(item.surface_materials);
                         if(importedSource==null)owned.Add(source);
@@ -270,17 +305,21 @@ public partial class ModelSessionEdits
                         if(materials.Length!=source.GetSurfaceCount())return(null,"Could not match a separated material surface.");
                         int[] mapping=materials.Select(material=>Array.IndexOf(originalMaterials,material)).ToArray();
                         if(mapping.Any(index=>index<0))return(null,"A separated material has no matching source surface.");
+                        IReadOnlyList<int[]>? exact=importedSource!=null?(extract?secondImportedCorners:firstImportedCorners):
+                            nativeCorners is { } native?mapping.Select(index=>(extract?native.Extracted:native.Remaining)[index]).ToArray():null;
                         var result=transfer.Transfer(source,donor.mesh_to_rig,static()=>false,preserveCorners:true,
-                            requireExactCorners:true,sourceSurfaces:mapping,allowUnmappedLocks:true);
+                            requireExactCorners:true,sourceSurfaces:mapping,allowUnmappedLocks:true,sourceCornerIndices:exact);
                         if(result==null)return(null,string.IsNullOrEmpty(transfer.LastError)?"The separated faces could not retain their exact skin weights.":transfer.LastError);
                         owned.Add(result);return(result,"");
                     }
-                    var first=TransferPart(remaining,firstImported,firstImportedSurfaces);if(first.Binding==null)return first.Error;
+                    var first=TransferPart(remaining,firstImported,firstImportedSurfaces,false);if(first.Binding==null)return first.Error;
                     firstBinding=first.Binding;
                     var missing=new HashSet<RigWeightTransfer.Corner>(transfer.LastUnmappedLocks);
-                    var second=TransferPart(extracted,secondImported,secondImportedSurfaces);if(second.Binding==null)return second.Error;
+                    var missingExact=new HashSet<Vector2I>(transfer.LastUnmappedExactLocks);
+                    var second=TransferPart(extracted,secondImported,secondImportedSurfaces,true);if(second.Binding==null)return second.Error;
                     secondBinding=second.Binding;missing.IntersectWith(transfer.LastUnmappedLocks);
-                    if(missing.Count>0)return "Some locked vertices are not present in either separated piece; the original skin is unchanged.";
+                    missingExact.IntersectWith(transfer.LastUnmappedExactLocks);
+                    if(missing.Count>0||missingExact.Count>0)return "Some locked vertices are not present in either separated piece; the original skin is unchanged.";
                     firstBinding.transfer_preserves_locked_channels=true;secondBinding.transfer_preserves_locked_channels=true;
                     errors=firstBinding.validate(rig);if(errors.Length>0)return errors[0];
                     errors=secondBinding.validate(rig);if(errors.Length>0)return errors[0];

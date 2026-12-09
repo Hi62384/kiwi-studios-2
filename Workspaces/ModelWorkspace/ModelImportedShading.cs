@@ -123,8 +123,8 @@ public partial class ModelImportedShading : RefCounted
         => Rebuild(source, topology, smooth, useTopologyUv, sourceTopology, allowRemovedFaces, preserveCornerNormals, null);
 
     internal ArrayMesh? RebuildWithCornerMap(ArrayMesh source, KiwiModelMesh topology, bool smooth,
-        bool useTopologyUv, KiwiModelMesh? sourceTopology, bool preserveCornerNormals, List<int[]> cornerMap)
-        => Rebuild(source, topology, smooth, useTopologyUv, sourceTopology, false, preserveCornerNormals, cornerMap);
+        bool useTopologyUv, KiwiModelMesh? sourceTopology, bool preserveCornerNormals, List<int[]> cornerMap, bool allowRemovedFaces=false)
+        => Rebuild(source, topology, smooth, useTopologyUv, sourceTopology, allowRemovedFaces, preserveCornerNormals, cornerMap);
 
     private ArrayMesh? Rebuild(ArrayMesh source, KiwiModelMesh topology, bool smooth, bool useTopologyUv,
         KiwiModelMesh? sourceTopology, bool allowRemovedFaces, bool preserveCornerNormals, List<int[]>? cornerMap)

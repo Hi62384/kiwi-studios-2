@@ -66,7 +66,7 @@ public partial class RigAuthoringCoreTest : Node
             "Imported skin placement supports eight influence slots per vertex");
         using var visual=new MeshInstance3D { Mesh=mesh,Skin=skin,Transform=new Transform3D(Basis.Identity,new Vector3(3,0,0)) };
         AddChild(visual);visual.Skeleton=visual.GetPathTo(skeleton);visual.SetBlendShapeValue(0,.5f);
-        using var canvas=new KiwiModelViewport();canvas.visuals["imported-part"]=visual;
+        using var canvas=new KiwiModelViewport();AddChild(canvas);canvas.visuals["imported-part"]=visual;
         using var rig=new KiwiModelComponent { id="imported-rig",is_skeleton=true,transform=new Transform3D(Basis.Identity,new Vector3(2,1,0)) };
         using var part=new KiwiModelComponent { id="imported-part",skeleton_id=rig.id,skin=skin,skin_mesh=mesh,transform=visual.Transform };
         ModelBlendShapeValues.Write(part,"Lower",.5);
@@ -85,7 +85,7 @@ public partial class RigAuthoringCoreTest : Node
             Check(reused&&shapeId!=0&&shapeId!=firstId&&poseId!=0&&poseId!=shapeId&&bindId!=0&&bindId!=poseId&&meshId!=0&&meshId!=bindId,
                 "Imported skin projection cache follows shape, pose, bind and mesh changes");
         }
-        canvas.visuals.Clear();visual.Skin=null;visual.Mesh=null;RemoveChild(visual);
+        canvas.visuals.Clear();RemoveChild(canvas);visual.Skin=null;visual.Mesh=null;RemoveChild(visual);
         RemoveChild(skeleton);
     }
 
@@ -486,7 +486,7 @@ public partial class RigAuthoringCoreTest : Node
             var component = session.add("Cylinder", new Settings { ["height"] = 4.0, ["radius"] = 0.3, ["segments"] = 16 });
             component.title = "Tentacle";
             using var editor = KiwiRigEditor.for_session(session);
-            string armatureId = editor.create("Tentacle", 6)!.id;
+            string armatureId = editor.create("Flexible chain", 6)!.id;
             string meshId = component.id;
             KiwiModelComponent Rig() => session.document.component(armatureId)!;
             KiwiModelComponent Body() => session.document.component(meshId)!;
@@ -757,8 +757,10 @@ public partial class RigAuthoringCoreTest : Node
             using var arrays=new GArray();arrays.Resize((int)Mesh.ArrayType.Max);
             arrays[(int)Mesh.ArrayType.Normal]=new[]{Vector3.Right,Vector3.Right,Vector3.Right};
             var normals=ModelExtrudedShapeOrigins.ShapeNormals(points,arrays);
-            Check(normals?.Length==3&&normals[0].Dot(Vector3.Back)>.99f,
+            Check(normals?.Length==3&&normals[0].Dot(Vector3.Forward)>.99f,
                 "Extruded shape normals remain stable at scale "+scale);
+            var reversed=ModelExtrudedShapeOrigins.ShapeNormals(new[]{points[0],points[2],points[1]},arrays);
+            Check(reversed?.Length==3&&reversed[0].Dot(Vector3.Back)>.99f,"Reversing triangle winding reverses the shape normals at scale "+scale);
         }
         foreach(var mode in new[]{Mesh.BlendShapeMode.Relative,Mesh.BlendShapeMode.Normalized})
         {
@@ -1626,7 +1628,7 @@ public partial class RigAuthoringCoreTest : Node
         var goal = targetRest.Basis.GetRotationQuaternion() * delta;
         var actual = Quaternion.FromEuler(Root()["rotation"].AsVector3() * (Mathf.Pi / 180));
         var travel = targetRest.Basis.Orthonormalized() * sourceRest.Basis.Orthonormalized().Inverse() * (Vector3.Right * .3f);
-        Check(copied == 3 && Math.Abs(goal.Dot(actual)) > .99999f &&
+        Check(copied == donor.bones.Count && copied == target.bones.Count && Math.Abs(goal.Dot(actual)) > .99999f &&
             Root()["position"].AsVector3().DistanceTo(targetRest.Origin + travel) < .001f &&
             Root()["scale"].AsVector3().IsEqualApprox(Vector3.One * 1.1f) &&
             Mathf.IsEqualApprox(Root()["length"].AsDouble(), originalLength) &&
@@ -1759,6 +1761,7 @@ public partial class RigAuthoringCoreTest : Node
         }
         GD.Print($"RETARGET DEBUG n={mapped.Length} left={left.Bone}:{left.Rotation} expected={Expected(source.bones[sourceLeftTwist], target.bones[targetLeftTwist])} right={right.Bone}:{right.Rotation} expected={Expected(source.bones[sourceRightTwist], target.bones[targetRightTwist])}");
         Check(mapped.Length == 5 && left.Bone == targetLeftTwist && right.Bone == targetRightTwist &&
+            left.SourceBone == sourceLeftTwist && right.SourceBone == sourceRightTwist &&
             left.Rotation.DistanceTo(Expected(source.bones[sourceLeftTwist], target.bones[targetLeftTwist])) < .001f &&
             right.Rotation.DistanceTo(Expected(source.bones[sourceRightTwist], target.bones[targetRightTwist])) < .001f,
             "Automatic pose retarget maps duplicate bone names only within uniquely matched parent branches");
@@ -2567,7 +2570,7 @@ public partial class RigAuthoringCoreTest : Node
         mesh.AddBlendShape("Expression");
         var attributes = Arrays();
         attributes[Index(Mesh.ArrayType.Vertex)] = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
-        attributes[Index(Mesh.ArrayType.Normal)] = Enumerable.Repeat(Vector3.Back, 3).ToArray();
+        attributes[Index(Mesh.ArrayType.Normal)] = Enumerable.Repeat(Vector3.Forward, 3).ToArray();
         attributes[Index(Mesh.ArrayType.TexUV)] = new[] { Vector2.Zero, Vector2.Right, Vector2.Down };
         attributes[Index(Mesh.ArrayType.TexUV2)] = attributes[Index(Mesh.ArrayType.TexUV)];
         attributes[Index(Mesh.ArrayType.Color)] = new[] { Colors.Red, Colors.Green, Colors.Blue };
@@ -2596,12 +2599,12 @@ public partial class RigAuthoringCoreTest : Node
             vertices = new[] { Vector3.Zero, Vector3.Right, Vector3.Up },
             faces = new() { new[] { 2, 1, 0 }, new[] { 2, 1, 0 } },
             uv = new() { new[] { Vector2.Down, Vector2.Right, Vector2.Zero }, new[] { Vector2.Down, Vector2.Right, Vector2.Zero } },
-            materials = new[] { 0, 0 }
+            materials = new[] { 0, 1 }
         };
         using var importedShading = new ModelImportedShading();
         using var flippedMorphMesh = importedShading.rebuild(mesh, flippedTopology, false);
         Check(flippedMorphMesh != null && flippedMorphMesh.GetBlendShapeCount() == 1 &&
-            Surface(flippedMorphMesh)[Index(Mesh.ArrayType.Normal)].AsVector3Array()[0].Dot(Vector3.Forward) > .99f,
+            Surface(flippedMorphMesh)[Index(Mesh.ArrayType.Normal)].AsVector3Array()[0].Dot(Vector3.Back) > .99f,
             "Flipping an imported morph mesh carries the edited winding into its base normals");
         if (flippedMorphMesh != null)
         {
@@ -2615,11 +2618,11 @@ public partial class RigAuthoringCoreTest : Node
             vertices = new[] { Vector3.Zero, Vector3.Right, Vector3.Up },
             faces = new() { new[] { 0, 1, 1 }, new[] { 0, 1, 1 } },
             uv = new() { new[] { Vector2.Zero, Vector2.Right, Vector2.Right }, new[] { Vector2.Zero, Vector2.Right, Vector2.Right } },
-            materials = new[] { 0, 0 }
+            materials = new[] { 0, 1 }
         };
         Check(importedShading.rebuild(mesh, changedTopology, false) == null,
             "Imported morph rebuild refuses a topology that cannot be matched exactly");
-        var unwrappedTopology = new KiwiModelMesh
+        using var unwrappedTopology = new KiwiModelMesh
         {
             vertices = new[] { Vector3.Zero, Vector3.Right, Vector3.Up },
             faces = new() { new[] { 0, 1, 2 }, new[] { 0, 1, 2 } },
@@ -2628,7 +2631,7 @@ public partial class RigAuthoringCoreTest : Node
                 new[] { new Vector2(.2f,.3f), new Vector2(.8f,.25f), new Vector2(.35f,.9f) },
                 new[] { new Vector2(.1f,.1f), new Vector2(.9f,.1f), new Vector2(.5f,.95f) }
             },
-            materials = new[] { 0, 0 }
+            materials = new[] { 0, 1 }
         };
         using var unwrappedMorphMesh = importedShading.rebuild(mesh, unwrappedTopology, false, true);
         var unwrappedUv = unwrappedMorphMesh?.SurfaceGetArrays(0)[Index(Mesh.ArrayType.TexUV)].AsVector2Array() ?? Array.Empty<Vector2>();
@@ -2815,6 +2818,11 @@ public partial class RigAuthoringCoreTest : Node
         string rigId = editor.create("Flexible chain", 3)!.id;
         editor.bind("Distance");
         var original = Surface(Body().skin_mesh!)[Index(Mesh.ArrayType.Weights)].AsFloat32Array();
+        // Recreate the editable source metadata supplied by the importer.
+        var importedTopology=Body().mesh!;
+        Body().geometry_source=Body().skin_mesh;
+        using(var hashInputs=new GArray{importedTopology.vertices,importedTopology.faces,importedTopology.uv,importedTopology.materials,importedTopology.corner_colors})
+            Body().geometry_source_hash=GD.Hash(hashInputs);
         Body().binding = null;
         Check(!editor.can_edit_rest(), "Rest editing is blocked for a skin with unadopted binding");
         var protectedRig = session.document.component(rigId)!;
@@ -2860,13 +2868,17 @@ public partial class RigAuthoringCoreTest : Node
                 "Imported weights with a missing bind slot are refused without changing the skin");
             Body().skin_mesh = originalSkinMesh;
         }
-        Check(editor.adopt_imported().Length == 0 && Body().binding!.weights[0].SequenceEqual(original), "Canonical imported weights are editable without changing authored values");
+        string adopted=editor.adopt_imported();
+        Check(adopted.Length == 0 && Body().binding!=null && Body().binding!.weights[0].SequenceEqual(original), "Canonical imported weights are editable without changing authored values: "+adopted);
+        if(adopted.Length!=0||Body().binding==null)return;
         session.undo();
         Body().skin = (Skin)Body().skin!.Duplicate();
         Body().skin!.SetBindPose(0, new Transform3D(Basis.Identity, Vector3.Right * 7));
         Check(editor.adopt_imported().Length > 0 && Body().binding == null, "Noncanonical inverse binds are preserved and refused for editing");
         Body().skin!.SetBindPose(0, KiwiRigMath.globals(Bones(editor.rig()!))[0].AffineInverse());
-        editor.adopt_imported();
+        string readopted=editor.adopt_imported();
+        Check(readopted.Length==0&&Body().binding!=null,"Corrected inverse binds can be adopted: "+readopted);
+        if(readopted.Length!=0||Body().binding==null)return;
         var binding = Body().binding!;
         binding.locked_bones = binding.locked_bones.Append(binding.bone_ids[0]).ToArray();
         double locked = binding.vertex(0, 0).GetValueOrDefault(0, 0.0).AsDouble();

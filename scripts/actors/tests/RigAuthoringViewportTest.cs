@@ -376,6 +376,7 @@ public partial class RigAuthoringViewportTest : Node
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var bakedBefore = visual.BakeMeshFromCurrentSkeletonPose();
             var before = Vertices(bakedBefore);
+            var beforeRotation=Quaternion.FromEuler(Rotation()*(Mathf.Pi/180));
             var handles = tool.handles();
             var ring = handles["rings"].AsGodotArray()[2].AsVector2Array();
             tool.begin_pose(2, ring[0]);
@@ -385,14 +386,14 @@ public partial class RigAuthoringViewportTest : Node
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var bakedAfter = visual.BakeMeshFromCurrentSkeletonPose();
             var after = Vertices(bakedAfter);
-            Check(Math.Abs(Rotation().Z) > 20, "Pose rotation handle rotates the selected bone");
+            Check(beforeRotation.AngleTo(Quaternion.FromEuler(Rotation()*(Mathf.Pi/180)))>Mathf.DegToRad(20), "Pose rotation handle rotates the selected bone relative to its fitted rest orientation");
             Check(!before.SequenceEqual(after) && Body().skin_mesh == originalMesh, "GPU skinning deforms actual mesh without rebuilding it");
             var expected = Body().binding!.deformed_points(ActiveRig(), 0);
             Check(expected.Length == after.Length && expected.Zip(after).All(pair => pair.First.DistanceTo(pair.Second) < 0.0002),
                 "Rendered deformation matches the geometry used for picking");
             session.undo();
             await Settle();
-            Check(Rotation().Length() < 0.001, "Pose rotation is undoable");
+            Check(beforeRotation.AngleTo(Quaternion.FromEuler(Rotation()*(Mathf.Pi/180))) < 0.001f, "Pose rotation is undoable");
             editor._native.select_many(new[]{0,1},false);canvas.tool="Move";
             var groupBefore=tool.world_bones().ToArray();var groupHandles=tool.handles();
             var groupOrigin=groupHandles["origin"].AsVector3();var groupHandle=groupHandles["ends"].AsVector2Array()[0];
