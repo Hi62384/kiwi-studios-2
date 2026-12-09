@@ -62,6 +62,22 @@ public partial class PhysicsDataTest
             Check(KiwiDestructionAuthoring.resistance(weakRegion, Vector3.Zero) < 1, "Weakness regions lower physical resistance");
             Edit();
             await PhysicsSeek(editor, 0.4);
+            var later=KiwiDestructionDefinition.operation(0,.6);
+            later["direction"]=Vector3.Up;later["impulse"]=0;
+            Edit(new Settings{["cut"]=cut,["later"]=later});
+            await PhysicsSeek(editor,.4);
+            Check(Fragments(CubeState()).Length==2,"Future fracture does not change earlier fragment identity");
+            await PhysicsSeek(editor,.8);
+            var laterFragments=Fragments(CubeState());
+            Check(laterFragments.Length==4&&Math.Abs(laterFragments.Sum(f=>f["mass"].AsDouble())-1)<1e-5,
+                "A second authored cut splits live fragments and conserves mass");
+            var laterIds=laterFragments.Select(f=>f["id"].AsString()).ToArray();
+            await PhysicsSeek(editor,.1);
+            await PhysicsSeek(editor,.8);
+            Check(Fragments(CubeState()).Select(f=>f["id"].AsString()).SequenceEqual(laterIds),
+                "Progressive fracture IDs replay deterministically");
+            Edit();
+            await PhysicsSeek(editor,.4);
             string key = KiwiDestructionAuthoring.fragment_key(cube.id, firstId);
             using var ids = new GArray { key };
             void FragmentEdit(string property, Variant value) =>

@@ -205,6 +205,33 @@ public partial class DestructionGeometryOperations:RefCounted
         return true;
     }
     // Sheet mass is proportional to surface area; closed solids use volume.
+    internal List<Resource> CollisionPieces(Resource mesh,int budget,out bool approximate)
+    {
+        var parts=new List<Resource>{mesh};var settled=new HashSet<Resource>();
+        for(int attempt=0;attempt<budget*2&&parts.Count<budget;attempt++)
+        {
+            var candidate=parts.Where(p=>!settled.Contains(p)).OrderByDescending(p=>_meshes.bounds(p).Size.LengthSquared()).FirstOrDefault();
+            if(candidate==null)break;
+            if(candidate.Get("vertices").AsVector3Array().Length>3000||!closed(candidate)||_geometry.convex(candidate))
+            {settled.Add(candidate);continue;}
+            var box=_meshes.bounds(candidate);bool split=false;
+            foreach(int axis in Enumerable.Range(0,3).OrderByDescending(a=>box.Size[a]))
+            {
+                var normal=axis==0?Vector3.Right:axis==1?Vector3.Up:Vector3.Back;
+                try
+                {
+                    var pieces=Split(candidate,normal,box.GetCenter(),0);
+                    if(pieces.Count<2||parts.Count-1+pieces.Count>budget)continue;
+                    parts.Remove(candidate);parts.AddRange(pieces);split=true;break;
+                }
+                catch(InvalidOperationException){ }
+            }
+            if(!split)settled.Add(candidate);
+        }
+        approximate=parts.Any(p=>p.Get("vertices").AsVector3Array().Length>3000||!_geometry.convex(p));
+        return parts;
+    }
+
     public double mass_measure(Resource mesh)
     {
         if(closed(mesh))return volume(mesh);
