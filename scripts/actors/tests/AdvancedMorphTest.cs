@@ -211,7 +211,7 @@ public partial class AdvancedMorphTest : Node
             pairs[1]["b"].AsVector2().IsEqualApprox(new Vector2(.1f,.1f));
         Check(globallyMatched,"Morph landmarks choose the minimum-total-cost one-to-one feature pairing");
 
-        var detailedSource=new Godot.Collections.Array<Settings>();
+        using var detailedSource=new Godot.Collections.Array();
         var detailedTarget=new Godot.Collections.Array<Settings>();
         for(int index=0;index<96;index++)
         {
@@ -276,8 +276,8 @@ public partial class AdvancedMorphTest : Node
         colorSample.SetPixel(0,0,new Color(.5f,.25f,.75f,1));
         Color sampledColor=colorSample.GetPixel(0,0);
         Vector3 sampledRgb=new(sampledColor.R,sampledColor.G,sampledColor.B);
-        var closePalette=new Godot.Collections.Array<Settings>
-        { new() { ["color"]=sampledRgb+Vector3.Right*.15f } };
+        using var closePalette=new Godot.Collections.Array
+        { new Settings { ["color"]=sampledRgb+Vector3.Right*.15f } };
         using var noveltyField=KiwiMorphDistanceField.build(colorSample,new Settings { ["mask"]=new byte[] { 1 } },closePalette);
         float exactNovelty=Mathf.SmoothStep(.015f,.08f,sampledRgb.DistanceSquaredTo(sampledRgb+Vector3.Right*.15f));
         Check(Math.Abs(noveltyField.GetPixel(0,0).A-exactNovelty)<.005f,
@@ -285,7 +285,7 @@ public partial class AdvancedMorphTest : Node
         using var wide=Image.CreateEmpty(7,3,false,Image.Format.Rgb8);
         wide.Fill(new Color(.1f,.1f,.1f));wide.SetPixel(5,1,Colors.Red);
         var wideMask=new byte[21];wideMask[12]=255;
-        var greenPalette=new Godot.Collections.Array<Settings> { new() { ["color"]=new Vector3(0,1,0) } };
+        using var greenPalette=new Godot.Collections.Array { new Settings { ["color"]=new Vector3(0,1,0) } };
         using var wideField=KiwiMorphDistanceField.build(wide,new Settings { ["mask"]=wideMask },greenPalette);
         var inside=wideField.GetPixel(5,1);var outside=wideField.GetPixel(0,0);
         Check(inside.A>.9f&&inside.R>0&&outside.R<0&&
