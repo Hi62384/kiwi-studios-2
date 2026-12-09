@@ -229,7 +229,10 @@ public partial class TransformationMatchOperations : RefCounted
                 var released=key.Get(pointField).AsVector2Array();
                 if((uint)drag<(uint)released.Length&&released[drag]==surface.Get("drag_origin").AsVector2())
                 {
-                    session.Call("cancel");
+                    // A click only selects the marker. No artwork or guide
+                    // was changed, so discard our own snapshot without cloning
+                    // and replacing the entire editable document.
+                    session.Set("pending",new Settings());
                     Workspace(surface).Set("_render_pending",true);
                     surface.QueueRedraw();surface.AcceptEvent();return;
                 }

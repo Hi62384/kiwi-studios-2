@@ -76,8 +76,9 @@ Extra turns adds full rotations; the normal rotation path is shortest-angle.
 Curve opens Kiwi's editable timing curve, with Linear, Smooth, Ease in, Ease out
 and reset tangents. Auto defaults to smooth timing; explicit Linear overrides it.
 Match points opens both drawings: click a feature on the left, then its partner
-on the right; drag numbered points or right-click to remove pairs. Unpair keeps
-the source point ready for a new partner. Reset automatic clears corrections;
+on the right; drag numbered points or right-click to remove pairs. Unpair
+mutes the selected pair without discarding either editable marker. Move either
+marker, then Pair to reactivate it; overlapping active pairs are rejected. Reset automatic clears corrections;
 all these actions support undo. Overlays can be hidden for clean comparison.
 Correction anchors must stay at least 0.0005 canvas-normalized units apart on
 each drawing. The same spacing rule is used by morph preparation and document
@@ -123,7 +124,16 @@ artwork deformation.
 Topology changes and unsafe mesh correspondences use interpolated signed
 distance fields, not stationary alpha crossfades. Occupancy includes holes and
 disconnected islands; nearest-ink coordinates supply colors for newly occupied
-pixels. A stable monotonic cage can align the fields. Expansion bias controls
+pixels. The signed distance is interpolated continuously, but the nearest-ink
+coordinate is sampled discretely to avoid mixing seeds across empty space.
+The original texture is sampled directly inside occupied regions to retain
+fine detail. For matching counts of up to 16 islands, automatic correspondence
+uses a bounded global assignment of region centers and sizes before color
+landmarks; the largest contour no longer defines orientation for disconnected
+artwork. The nonfolding cage limits guide influence when necessary. Manual
+and automatic guide passes correct the current cage rather than adding the
+same displacement twice. Analysis bins do not overlap, reducing artificial
+connections between separate thin strokes. Expansion bias controls
 the occupancy boundary during the transition. Exact endpoints retain original
 artwork, and time evaluation is deterministic (no particle/fluid simulation).
 
@@ -134,7 +144,8 @@ Unsafe guides fall back to stable implicit topology and report that choice;
 invalid/unavailable data has a labeled crossfade fallback. The first preview can
 temporarily crossfade while the background worker prepares the pair.
 SDF topology is approximate, not an artistically guaranteed region assignment;
-sub-analysis-pixel holes/lines can be lost. Standard/High analysis is bounded
+unmatched islands, crossing trajectories, and sub-analysis-pixel holes/lines
+can still require intermediate states or explicit correction points. Standard/High analysis is bounded
 to 256/320 pixels per side, while mesh texture sampling uses original resolution.
 
 Source update (2026-12-01): the implicit topology field now seeds the inside
@@ -161,7 +172,7 @@ also supplies a consistent empty contour schema. This source change has not
 been built or runtime-verified.
 
 Analysis uses at most a 256-pixel side (320 for High), runs on a background worker, and caches
-24 morph pairs with at most 8 queued requests. An additional eight-entry image
+16 prepared morph pairs with at most 8 queued requests. An additional four-entry
 analysis/field cache is shared across matching texture pairs, so editing guide
 points does not repeat distance transforms. Each displayed component retains
 its current prepared pair. Playback updates uniforms, not meshes or full images.
@@ -179,8 +190,11 @@ pose and a persisted, non-destructive visibility/mask transfer. Source state
 drawings are not erased. Before the event, the source is intact; after it, the
 new component owns the region and can have independent states and animation.
 Fractional coverage conserves source-over appearance at the event, including
-transparent artwork and component opacity. Up to four disjoint region masks
-per source are supported; overlapping transfers are rejected explicitly.
+transparent artwork and component opacity. Up to 256 disjoint region masks per source are supported, subject to the
+packed texture memory budget; overlapping transfers are rejected explicitly.
+In-between detachment projects the source selection through the displayed
+morph cage, including perspective-correct yaw, so the captured child and the
+remaining source use the same mask coordinates.
 
 Choose adjacent components, then Components > Merge at playhead. Their actual
 rendered composite becomes a new editable raster component. Original components
@@ -427,3 +441,9 @@ Verification: the current distance-field implementation passed an isolated Godot
 Transfer-mask packing now strips source mip levels before reading the base image. An isolated headless Godot check reproduced the former packing failure with five mipmapped masks and passed after the fix; visual GPU output and the full project suite remain unverified.
 
 State isolation: duplicating a state now also detaches texture resources nested in copied layer properties and effect uniforms, while preserving internal aliases. An isolated Godot runtime check verified that changing the original ImageTexture leaves the copy unchanged; the full workspace regression is added but not yet run.
+
+Development checkpoint (2026-12-09): region-aware correspondence, discrete nearest-ink sampling, nonoverlapping analysis bins and perspective-correct split projection have source regression fixtures in AdvancedMorphTest, TransformationDocumentTest and TransformationRenderTest. Native compilation/render verification is required before marking these changes verified.
+
+Topology correspondence also tracks bounded enclosed transparent regions and allows unmatched regions during a count change; persistent islands retain their own guides while newly appearing or disappearing lobes use the signed-distance field. A pure one-to-many split does not force one arbitrary lobe to inherit the entire source contour. These automatic guides remain subject to nonfolding validation and manual overrides.
+
+Native advanced-morph regression corrections: fractional closed-contour phase refinement, exact color novelty with a fixed-size cache, and validated local insertion of compatible interior features when the full automatic pin set cannot triangulate. Updated High quality's expected 160-cell grid and tested perceptual global feature assignment with a non-recolored fixture.

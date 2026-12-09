@@ -22,24 +22,22 @@ public partial class MorphDistanceFieldOperations : RefCounted
         // RGBA8 path; preserve the image's native precision for other formats.
         byte[]? rgba=colors.Length>0&&image.GetFormat()==Image.Format.Rgba8?image.GetData():null;
         if(rgba!=null&&rgba.LongLength<(long)count*4)throw new ArgumentException("Morph field image has incomplete pixel data.");
-        const int ColorLevels=64,ColorPlane=ColorLevels*ColorLevels;
-        var noveltyLookup=colors.Length==0?Array.Empty<float>():new float[ColorPlane*ColorLevels];
-        if(colors.Length>0)Array.Fill(noveltyLookup,-1f);
-        float Novelty(Vector3 rgb)
+        // Exact RGB distances with a bounded direct-mapped cache. The old
+        // quantized lookup displaced the novelty threshold for close colors.
+        // Collisions merely recompute a color; no artwork-dependent growth.
+        const int CacheBits=14,CacheSize=1<<CacheBits;
+        var noveltyKeys=colors.Length==0||rgba==null?Array.Empty<int>():new int[CacheSize];
+        var noveltyValues=colors.Length==0||rgba==null?Array.Empty<float>():new float[CacheSize];
+        Array.Fill(noveltyKeys,-1);
+        float Novelty(Vector3 rgb,int key)
         {
-            int red=Math.Clamp(Mathf.FloorToInt(Mathf.Clamp(rgb.X,0,1)*255f/4f),0,ColorLevels-1);
-            int green=Math.Clamp(Mathf.FloorToInt(Mathf.Clamp(rgb.Y,0,1)*255f/4f),0,ColorLevels-1);
-            int blue=Math.Clamp(Mathf.FloorToInt(Mathf.Clamp(rgb.Z,0,1)*255f/4f),0,ColorLevels-1);
-            int index=red*ColorPlane+green*ColorLevels+blue;
-            float cached=noveltyLookup[index];
-            if(cached>=0)return cached;
-            // Evaluate only colors present in occupied artwork. The previous
-            // eager table evaluated all 262,144 bins even for a one-color
-            // drawing, multiplying that work by every palette feature.
-            var quantized=new Vector3(Math.Min(255,red*4+2),Math.Min(255,green*4+2),Math.Min(255,blue*4+2))/255f;
+            int slot=key<0?0:(int)(unchecked((uint)key*2654435761u)>>(32-CacheBits));
+            if(key>=0&&noveltyKeys[slot]==key)return noveltyValues[slot];
             float gap=float.PositiveInfinity;
-            foreach(var feature in colors)gap=Math.Min(gap,quantized.DistanceSquaredTo(feature));
-            return noveltyLookup[index]=Mathf.SmoothStep(.015f,.08f,gap);
+            foreach(var feature in colors)gap=Math.Min(gap,rgb.DistanceSquaredTo(feature));
+            float result=Mathf.SmoothStep(.015f,.08f,gap);
+            if(key>=0){noveltyKeys[slot]=key;noveltyValues[slot]=result;}
+            return result;
         }
         // Each transform starts from the pixels that belong to one side of
         // the silhouette. Distances are center-to-center, so the interface
@@ -61,7 +59,7 @@ public partial class MorphDistanceFieldOperations : RefCounted
         {
             var point=new Vector2(index%size.X,index/size.X);bool occupied=!empty&&mask[index]!=0;int seedIndex=nearestSeeds[index];bool hasInside=(uint)seedIndex<(uint)count;var insideSeed=hasInside?new Vector2(seedIndex%size.X,seedIndex/size.X):point;float insideMagnitude=hasInside?Math.Max(0,Math.Min(extent,point.DistanceTo(insideSeed))-.5f):extent;var nearest=((insideSeed+Vector2.One*.5f)/(Vector2)size).Clamp(Vector2.Zero,Vector2.One);
             if(sampleCoordinates.Length==count){Vector2 sourceUv=sampleCoordinates[hasInside?seedIndex:index];if(sourceUv.IsFinite())nearest=sourceUv.Clamp(Vector2.Zero,Vector2.One);}
-            float novelty=0;if(occupied&&colors.Length>0){Vector3 rgb;if(rgba!=null){int p=index*4;rgb=new Vector3(rgba[p],rgba[p+1],rgba[p+2])/255f;}else{var color=image.GetPixel(index%size.X,index/size.X);rgb=new Vector3(color.R,color.G,color.B);}novelty=Novelty(rgb);}
+            float novelty=0;if(occupied&&colors.Length>0){Vector3 rgb;int key=-1;if(rgba!=null){int p=index*4;rgb=new Vector3(rgba[p],rgba[p+1],rgba[p+2])/255f;key=(rgba[p]<<16)|(rgba[p+1]<<8)|rgba[p+2];}else{var color=image.GetPixel(index%size.X,index/size.X);rgb=new Vector3(color.R,color.G,color.B);}novelty=Novelty(rgb,key);}
             values[index*4]=(Half)(occupied?0:-insideMagnitude/extent);values[index*4+1]=(Half)nearest.X;values[index*4+2]=(Half)nearest.Y;values[index*4+3]=(Half)novelty;nearestSeeds[index]=!occupied?index:-1;
         }
         if(anyOccupied&&anyBackground)Propagate(nearestSeeds,size,horizontalX,horizontalCost);

@@ -90,25 +90,34 @@ public partial class TransformationDocumentTest : Node
 
     private void CheckMatchSessionGuard()
     {
-        using var workspace=new KiwiTransformationWorkspace();
         using var first=new KiwiTransformationSession {document=KiwiTransformationImage2D.blank(new Vector2I(8,8))};
         using var second=new KiwiTransformationSession {document=KiwiTransformationImage2D.blank(new Vector2I(8,8))};
         var component=first.document.components[0];
         var key=new KiwiTransformationKey {id=ActorData.new_id(),state_id=component.default_state_id,time=0};
         var next=new KiwiTransformationKey {id=ActorData.new_id(),state_id=component.default_state_id,time=1};
         component.keys.Add(key);component.keys.Add(next);
-        workspace.session=first;
-        using var match=new KiwiTransformationMatchEditor {workspace=workspace,source_session=first,component_id=component.id,
-            key_id=key.id,source_state_id=key.state_id,next_key_id=next.id,next_state_id=next.state_id};
-        Check(match.key()==key,"Match editor resolves its original session's transition");
-        next.state_id="other-state";
-        Check(match.key()==null,"A match editor stops editing when the destination state changes");
-        next.state_id=component.default_state_id;
-        component.locked=true;
-        Check(match.key()==null,"A match editor cannot change a locked component");
-        component.locked=false;
-        workspace.session=second;
-        Check(match.key()==null,"A match editor cannot edit a replacement workspace session");
+        // A workspace eagerly creates renderers, viewports and controls.
+        // Enter the tree so these native nodes acquire owners, then free the
+        // whole subtree before disposing the sessions it references.
+        var workspace=new KiwiTransformationWorkspace {session=first};
+        AddChild(workspace);
+        try
+        {
+            var match=new KiwiTransformationMatchEditor {workspace=workspace,source_session=first,component_id=component.id,
+                key_id=key.id,source_state_id=key.state_id,next_key_id=next.id,next_state_id=next.state_id};
+            workspace.AddChild(match);
+            Check(match.key()==key,"Match editor resolves its original session's transition");
+            next.state_id="other-state";
+            Check(match.key()==null,"A match editor stops editing when the destination state changes");
+            next.state_id=component.default_state_id;
+            component.locked=true;
+            Check(match.key()==null,"A match editor cannot change a locked component");
+            component.locked=false;
+            using var saved=new Settings {["session"]=second};
+            workspace.open_source(second.document,saved);
+            Check(match.key()==null,"A match editor cannot edit a replacement workspace session");
+        }
+        finally {workspace.Free();}
     }
 
     private void CheckSelectionHistory()
@@ -618,7 +627,10 @@ public partial class TransformationDocumentTest : Node
 
     private void CheckManyMorphTextures(KiwiTransformationSession session)
     {
-        using var cache = new KiwiTransformationMorphCache();
+        var cache = new KiwiTransformationMorphCache();
+        AddChild(cache);
+        try
+        {
         using var pixel = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
         pixel.Fill(Colors.White);
         var states = new KiwiTransformationState[70];
@@ -638,6 +650,8 @@ public partial class TransformationDocumentTest : Node
             stable &= first[index] == cache.signature(states[index], states[index], null);
         cache.EndTextureFrame();
         Check(stable, "Morph signatures stay stable with more than 64 visible source textures");
+        }
+        finally {cache.Free();}
     }
 
     private void CheckStates(KiwiTransformationSession session, Image image)
@@ -740,13 +754,16 @@ public partial class TransformationDocumentTest : Node
             Transform2D.Identity, new Vector2(8, 8), 1, 0, new Vector2I(8, 8));
         Check(warped != null && warped.GetPixel(2, 4).A > .9f && warped.GetPixel(7, 4).A < .1f &&
             warped.GetPixel(0, 4).A < .1f, "Split selection follows deformed triangle geometry");
-        using(var renderer=new KiwiTransformationRenderer())
-        using(var mesh=new ArrayMesh())
-        using(var arrays=new Godot.Collections.Array())
-        using(var node=new MeshInstance2D())
-        using(var shader=new Shader {Code=KiwiTransformationRenderer.CODE})
-        using(var material=new ShaderMaterial {Shader=shader})
         {
+            var renderer=new KiwiTransformationRenderer();
+            AddChild(renderer);
+            using var mesh=new ArrayMesh();
+            using var arrays=new Godot.Collections.Array();
+            using var material=new ShaderMaterial {Shader=renderer.shader};
+            var node=new MeshInstance2D();
+            renderer.viewport.AddChild(node);
+            try
+            {
             arrays.Resize((int)Mesh.ArrayType.Max);
             arrays[(int)Mesh.ArrayType.Vertex]=new[]{Vector3.Zero,Vector3.Right,Vector3.One,Vector3.Up};
             arrays[(int)Mesh.ArrayType.TexUV]=source;
@@ -760,8 +777,20 @@ public partial class TransformationDocumentTest : Node
             using var packedProjection=TransformationSplitProjection.ProjectView(renderer,"part",mask);
             Check(packedProjection!=null&&packedProjection.GetPixel(2,4).A>.9f&&packedProjection.GetPixel(0,4).A<.1f&&
                 packedProjection.GetPixel(7,4).A<.1f,"Split selection decodes the rendered morph displacement");
-            renderer.views.Clear();renderer.viewport.Free();renderer.cache.Free();renderer.shader.Dispose();
+            }
+            finally
+            {
+                renderer.views.Clear();
+                renderer.Free();
+            }
         }
+        Vector2 yaw=new(.3f,.8f),size=new(64,64);
+        using var perspective=TransformationSplitProjection.Project(mask,source,source,triangles,
+            Transform2D.Identity,size,.5f,.5f,new Vector2I(64,64),yaw);
+        Vector2I At(Vector2 uv)=>(Vector2I)TransformationRendererOperations.ProjectPivot(uv,size,yaw);
+        Check(perspective!=null&&perspective.GetPixelv(At(new Vector2(.2f,.5f))).A>.95f&&
+            perspective.GetPixelv(At(new Vector2(.8f,.5f))).A<.05f&&perspective.GetPixel(0,0).A<.05f,
+            "Split projection follows the same perspective and source coverage as morph playback");
         using var invalid = TransformationSplitProjection.Project(mask, source, source, new[] { 0, 1, 10 },
             Transform2D.Identity, new Vector2(8, 8), 0, 0, new Vector2I(16, 16));
         Check(invalid == null, "Invalid split correspondence is rejected safely");
@@ -913,6 +942,17 @@ public partial class TransformationDocumentTest : Node
                 "Restoring multiple selected keys preserves the active key order and ignores invalid duplicates");
             restoredSession.restore_view_state(new Settings{["selected"]=Array.Empty<string>()});
             Check(restoredSession.selected.Count==0,"Reopening preserves an explicitly empty component selection");
+            restoredSession.restore_view_state(new Settings{["selected"]=new Godot.Collections.Array()});
+            Check(restoredSession.selected.Count==0,"An explicitly empty generic selection is preserved");
+            restoredSession.restore_view_state(new Settings{["selected"]=new Godot.Collections.Array {47,"missing"}});
+            Check(restoredSession.primary()==loaded.components[0],"Malformed nonempty selection falls back to the first component");
+            restoredSession.restore_view_state(new Settings{["selected"]=new[]{"missing","also missing"}});
+            Check(restoredSession.primary()==loaded.components[0],"Stale packed selection IDs fall back to an existing component");
+            restoredSession.restore_view_state(new Settings{["selected"]=new Godot.Collections.Array {47,"missing",selectedComponent,selectedComponent}});
+            Check(restoredSession.selected.Count==1&&restoredSession.primary()?.id==selectedComponent,
+                "Mixed valid and invalid selection IDs retain only the valid unique component");
+            restoredSession.restore_view_state(new Settings{["selected"]="broken"});
+            Check(restoredSession.primary()==loaded.components[0],"Wrong-type selection metadata falls back to an existing component");
             restoredSession.restore_view_state(new Settings());
             Check(restoredSession.selected.Count==1,"Older workspace states without a selection choose a default component");
         }

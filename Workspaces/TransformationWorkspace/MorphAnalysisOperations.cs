@@ -185,7 +185,7 @@ public partial class MorphAnalysisOperations : RefCounted
             ["empty"] = false, ["valid"] = contour.Length >= 3, ["contour"] = contour,
             ["contours"] = contours, ["bounds"] = bounds, ["center"] = center,
             ["palette"] = palette, ["mask"] = mask, ["size"] = size,
-            ["regions"] = topology["regions"], ["holes"] = topology["holes"]
+            ["regions"] = topology["regions"], ["holes"] = topology["holes"], ["region_data"] = topology["region_data"], ["hole_data"] = topology["hole_data"]
         };
     }
     public double signed_area(Vector2[] points)
@@ -207,9 +207,63 @@ public partial class MorphAnalysisOperations : RefCounted
     {
         if(size.X<=0||size.Y<=0||(long)size.X*size.Y!=mask.Length||mask.Length>4_194_304)throw new ArgumentException("Morph topology mask dimensions do not match its samples.");return RegionsWithBuffers(mask,size,new byte[mask.Length],new int[mask.Length]);
     }
+    // Descriptors are deliberately bounded; the exact region/hole counts still
+    // cover the entire mask even for noisy art with thousands of islands.
+    internal const int MaximumTopologyRegions = 16;
     private static Settings RegionsWithBuffers(byte[] mask,Vector2I size,byte[] visited,int[] queue)
     {
-        int regions=0,holes=0;for(int start=0;start<mask.Length;start++){if(visited[start]!=0)continue;byte ink=mask[start];queue[0]=start;int tail=1,cursor=0;visited[start]=1;bool border=false;while(cursor<tail){int index=queue[cursor++],x=index%size.X,y=index/size.X;border|=x==0||y==0||x==size.X-1||y==size.Y-1;void Visit(int next){if(next>=0&&visited[next]==0&&(mask[next]!=0)==(ink!=0)){visited[next]=1;queue[tail++]=next;}}Visit(x>0?index-1:-1);Visit(x<size.X-1?index+1:-1);Visit(y>0?index-size.X:-1);Visit(y<size.Y-1?index+size.X:-1);if(ink!=0){Visit(x>0&&y>0?index-size.X-1:-1);Visit(x<size.X-1&&y>0?index-size.X+1:-1);Visit(x>0&&y<size.Y-1?index+size.X-1:-1);Visit(x<size.X-1&&y<size.Y-1?index+size.X+1:-1);}}if(ink!=0)regions++;else if(!border)holes++;}return new Settings {["regions"]=regions,["holes"]=holes};
+        int regions=0,holes=0;
+        using var descriptors=new GArray();using var holeDescriptors=new GArray();
+        for(int start=0;start<mask.Length;start++)
+        {
+            if(visited[start]!=0)continue;
+            bool ink=mask[start]!=0,border=false;
+            queue[0]=start;int tail=1,cursor=0;visited[start]=1;
+            int minX=size.X,minY=size.Y,maxX=-1,maxY=-1;
+            long sumX=0,sumY=0;
+            while(cursor<tail)
+            {
+                int index=queue[cursor++],x=index%size.X,y=index/size.X;
+                border|=x==0||y==0||x==size.X-1||y==size.Y-1;
+                if(ink?regions<MaximumTopologyRegions:!border&&holes<MaximumTopologyRegions)
+                {
+                    minX=Math.Min(minX,x);minY=Math.Min(minY,y);
+                    maxX=Math.Max(maxX,x);maxY=Math.Max(maxY,y);
+                    sumX+=x;sumY+=y;
+                }
+                void Visit(int next)
+                {
+                    if(next>=0&&visited[next]==0&&(mask[next]!=0)==ink)
+                    {visited[next]=1;queue[tail++]=next;}
+                }
+                Visit(x>0?index-1:-1);Visit(x<size.X-1?index+1:-1);
+                Visit(y>0?index-size.X:-1);Visit(y<size.Y-1?index+size.X:-1);
+                // Use complementary connectivity for ink and background.
+                // Otherwise diagonally touching ink can create a false hole.
+                if(ink)
+                {
+                    Visit(x>0&&y>0?index-size.X-1:-1);Visit(x<size.X-1&&y>0?index-size.X+1:-1);
+                    Visit(x>0&&y<size.Y-1?index+size.X-1:-1);Visit(x<size.X-1&&y<size.Y-1?index+size.X+1:-1);
+                }
+            }
+            if(!ink&&border)continue;
+            int count=ink?++regions:++holes;
+            var destination=ink?descriptors:holeDescriptors;
+            if(count<=MaximumTopologyRegions)
+            {
+                using var descriptor=new Settings
+                {
+                    ["center"]=new Vector2((float)((sumX/(double)tail+.5)/size.X),
+                        (float)((sumY/(double)tail+.5)/size.Y)),
+                    ["bounds"]=new Rect2(new Vector2(minX/(float)size.X,minY/(float)size.Y),
+                        new Vector2((maxX+1-minX)/(float)size.X,(maxY+1-minY)/(float)size.Y)),
+                    ["area"]=tail/(double)mask.Length
+                };
+                destination.Add(descriptor);
+            }
+            else if(count==MaximumTopologyRegions+1)destination.Clear();
+        }
+        return new Settings {["regions"]=regions,["holes"]=holes,["region_data"]=descriptors,["hole_data"]=holeDescriptors};
     }
     public Vector2[] resample(Vector2[] points,int count)
     {
@@ -315,10 +369,71 @@ public partial class MorphAnalysisOperations : RefCounted
             score+=count*.002*(1-cosine);
             if(double.IsFinite(score)&&score<best){best=score;phase=shift;reversed=candidateReversed;}
         }
-        var paired=new Vector2[count];for(int i=0;i<count;i++)paired[i]=target[reversed?(phase-i+count)%count:(i+phase)%count];
-        return new Settings {["a"]=source,["b"]=paired,["cost"]=best/count,["phase"]=phase,["reversed"]=reversed};
+        // Integer shifts can only align vertices whose start offsets happen
+        // to be multiples of the resampling step. Refine the best cyclic
+        // candidate against the original closed contour at fractional phase.
+        // Scratch storage is reused for every trial.
+        var path=alignment=="Bounds"?contourB.Select(point=>(point-lastBounds.Position)/lastBounds.Size).ToArray():contourB;
+        var cumulative=new double[path.Length+1];
+        for(int i=0;i<path.Length;i++)cumulative[i+1]=cumulative[i]+path[i].DistanceTo(path[(i+1)%path.Length]);
+        double perimeter=cumulative[^1];
+        var trial=new Vector2[count];var pairedNormalized=new Vector2[count];
+        void Sample(double offset)
+        {
+            for(int i=0;i<count;i++)
+            {
+                double distance=(offset+(reversed?-i:i))/count;
+                distance=(distance-Math.Floor(distance))*perimeter;
+                int edge=Array.BinarySearch(cumulative,distance);
+                if(edge<0)edge=~edge-1;
+                edge=Math.Clamp(edge,0,path.Length-1);
+                while(edge+1<path.Length&&cumulative[edge+1]<=distance)edge++;
+                double length=cumulative[edge+1]-cumulative[edge];
+                trial[i]=path[edge].Lerp(path[(edge+1)%path.Length],length>0?(float)Math.Clamp((distance-cumulative[edge])/length,0,1):0);
+            }
+        }
+        double Evaluate(double offset)
+        {
+            Sample(offset);
+            Vector2 center=Vector2.Zero;foreach(var p in trial)center+=p/count;
+            double dot=0,cross=0,energy=0;
+            for(int i=0;i<count;i++)
+            {
+                var p=a[i]-centerA;var q=trial[i]-center;
+                dot+=q.Dot(p);cross+=(double)q.X*p.Y-(double)q.Y*p.X;energy+=q.LengthSquared();
+            }
+            double angle=Math.Atan2(cross,dot),cos=Math.Cos(angle),sin=Math.Sin(angle);
+            double scale=energy>1e-12?Math.Sqrt(dot*dot+cross*cross)/energy:1;
+            if(!double.IsFinite(scale)||scale<1e-8)scale=1;
+            double score=0;
+            for(int i=0;i<count;i++)
+            {
+                var q=trial[i]-center;
+                var fitted=new Vector2((float)((q.X*cos-q.Y*sin)*scale+centerA.X),(float)((q.X*sin+q.Y*cos)*scale+centerA.Y));
+                var curve=(trial[(i+count-2)%count]-trial[i]).Normalized().Dot((trial[(i+2)%count]-trial[i]).Normalized());
+                score+=a[i].DistanceSquaredTo(fitted)+.06*Math.Abs(curvatureA[i]-curve);
+            }
+            return score;
+        }
+        double refinedPhase=phase,refinedCost=Evaluate(phase);
+        Array.Copy(trial,pairedNormalized,count);
+        // The coarse search establishes the winding and nearby minimum;
+        // bounded ternary refinement only optimizes sub-sample alignment.
+        double left=phase-1,right=phase+1;
+        for(int iteration=0;iteration<24;iteration++)
+        {
+            double x=left+(right-left)/3,y=right-(right-left)/3;
+            double sx=Evaluate(x);
+            if(sx<refinedCost){refinedCost=sx;refinedPhase=x;Array.Copy(trial,pairedNormalized,count);}
+            double sy=Evaluate(y);
+            if(sy<refinedCost){refinedCost=sy;refinedPhase=y;Array.Copy(trial,pairedNormalized,count);}
+            if(sx<sy)right=y;else left=x;
+        }
+        var paired=new Vector2[count];
+        for(int i=0;i<count;i++)paired[i]=alignment=="Bounds"?lastBounds.Position+pairedNormalized[i]*lastBounds.Size:pairedNormalized[i];
+        return new Settings {["a"]=source,["b"]=paired,["cost"]=refinedCost/count,["phase"]=phase,["phase_fraction"]=refinedPhase,["reversed"]=reversed};
     }
-    private static int[] MinimumCostAssignment(double[,] costs)
+    internal static int[] MinimumCostAssignment(double[,] costs)
     {
         int rows=costs.GetLength(0),columns=costs.GetLength(1);
         if(rows==0||columns<rows)return Array.Empty<int>();
@@ -450,6 +565,7 @@ public partial class MorphAnalysisOperations : RefCounted
         for(int i=0;i<sourceCount;i++)
         {
             var a=source[i].AsGodotDictionary();var aPoint=a["point"].AsVector2();var aColor=a["color"].AsVector3();double aMass=a["mass"].AsDouble();
+            for(int dummy=0;dummy<sourceCount;dummy++)costs[i,targetCount+dummy]=Unmatched;
             if(!aPoint.IsFinite()||!aColor.IsFinite()||!double.IsFinite(aMass)||aMass<=0)continue;
             localA[i]=(aPoint-spaceA.Center)/spaceA.Scale;
             Vector3 perceptualColor=ToOklab(aColor);
@@ -471,7 +587,6 @@ public partial class MorphAnalysisOperations : RefCounted
                 if(!double.IsFinite(cost))continue;
                 costs[i,j]=cost;admissible[i,j]=true;
             }
-            for(int dummy=0;dummy<sourceCount;dummy++)costs[i,targetCount+dummy]=Unmatched;
         }
         for(int i=0;i<sourceCount;i++)for(int j=0;j<targetCount;j++)if(!admissible[i,j])costs[i,j]=Invalid;
         // Keep the original feature costs so each spatial-refinement pass is

@@ -146,12 +146,18 @@ public partial class TransformationRenderTest : Node
         viewport.QueueFree();
     }
 
-    private async Task CheckInBetweenSplit(float coverage)
+    private async Task CheckInBetweenSplit(float coverage,bool perspective=false)
     {
         _renderer.clear_views();
         _session.document = KiwiTransformationExamples.create("Blinking eye");
         var component = _session.document.components[0];
         _session.selected.Clear(); _session.selected.Add(component.id);
+        if(perspective)
+            foreach(var state in component.states)
+            {
+                state.artwork!.properties["yaw_up_down"]=15.0;
+                state.artwork.properties["yaw_left_right"]=40.0;
+            }
         const double time = .85;
         await Prepare(time);
         using var before = await Frame(time);
@@ -424,6 +430,7 @@ public partial class TransformationRenderTest : Node
                 "Failed live-paint preparation is exposed before a split or merge can capture it");
             await CheckInBetweenSplit(1);
             await CheckInBetweenSplit(.5f);
+            await CheckInBetweenSplit(.5f,true);
             await CheckManyTransferMasks();
         }
         catch (Exception error)
