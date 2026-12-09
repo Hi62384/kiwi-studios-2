@@ -99,9 +99,21 @@ public partial class PhysicsDataTest
                     var absorber = FluidContactAbsorption.Create(state, config)!;
                     KiwiFluidSolver.Solve(state, config, Vector3.Zero, Vector3.Zero, 1.0 / 60,
                         (_, to, _, _) => new Settings { ["position"] = to, ["hits"] = new GArray {
-                            new Settings { ["normal"] = Vector3.Up, ["actor"] = "sponge" } } }, backend, null, absorber);
-                    absorber.Record(2, "unrelated");
+                            new Settings { ["normal"] = Vector3.Up, ["actor"] = tick == 3 || to.X < 4 ? "sponge" : "unrelated" } } }, backend, null, absorber);
+                    using var before = state.Duplicate(true);
                     absorber.Apply(1.0 / 60);
+                    if (tick == 1)
+                    {
+                        before["fluid_time"] = 0.0;
+                        using var sampled = before.Duplicate(true);
+                        FluidContactAbsorption.Sample(sampled, before, state, .5);
+                        Check(sampled["fluid_ids"].AsInt32Array().Length == 3 &&
+                            sampled["fluid_absorbed_mass"].AsDouble() == 0,
+                            "Seeking before a removal retains the particle and reservoir on " + label);
+                    }
+                    if (tick == 2)
+                        Check(state["fluid_ids"].AsInt32Array().SequenceEqual(new[] { 2 }),
+                            "Absorption ignores a different collision actor on " + label);
                 }
                 Check(state["fluid_ids"].AsInt32Array().SequenceEqual(new[] { 2 }) &&
                     Math.Abs(state["fluid_absorbed_mass"].AsDouble() - 2 * mass) < 1e-5 &&
@@ -115,6 +127,14 @@ public partial class PhysicsDataTest
             using var surfaceOps = new FluidSurfaceOperations();
             using var limited = surfaceOps.Build(new[] { Vector3.Zero }, new[] { 0f }, settings, null, vertexBudget: 3);
             Check(limited["error"].AsString().Length > 0, "Surface reconstruction stops at a strict vertex budget");
+            var column = new FluidSurfaceCoupling.FluidColumns(Vector3.Up, .41f, 8);
+            foreach (float height in new[] { 0f, .2f, .4f, 5f, 5.2f }) column.Add(Vector3.Up * height, 1);
+            float depth = column.Depth(Vector3.Zero, Vector3.Zero, .2f);
+            Check(depth > .3f && depth < .6f, "Buoyancy excludes disconnected pools above an air gap");
+            Check(Math.Abs(FluidSurfaceCoupling.ReactionScale(Vector3.Right * 8, Vector3.Right * 4, 10) - .5f) < 1e-6 &&
+                FluidSurfaceCoupling.ReactionScale(Vector3.Right * 10, Vector3.Right, 10) == 0 &&
+                FluidSurfaceCoupling.ReactionScale(Vector3.Right * 10, Vector3.Left, 10) == 1,
+                "Surface impulses share a bounded reaction scale without discarding reciprocal momentum");
             CheckVortex(null, "the CPU solver");
             if (gpuActive) CheckVortex(compute, "the GPU projection path");
             using var reports = new GArray();
