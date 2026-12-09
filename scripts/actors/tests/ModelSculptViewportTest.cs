@@ -235,13 +235,16 @@ public partial class ModelSculptViewportTest : Node
                 throw new Exception("Redo did not restore the imported sculpt and shape target.");
             GD.Print("PASS imported sculpt preserves shape targets and surface names through undo and redo");
             session.Call("undo");
+            // Leave sculpt mode before invoking the face transform gizmo.
+            canvas.Set("sculpt", "");
             session.Set("mode", "Face");
             session.Set("elements", new[] { 0 });
+            canvas.Call("sync");
             int beforeFaces = session.Call("primary").As<KiwiModelComponent>().mesh!.faces.Count;
             if (!session.Call("duplicate_faces", true).AsBool())
                 throw new Exception("Imported face duplication preview failed: " + session.Get("last_edit_error").AsString());
             if (!canvas.Call("begin_transform", -1, center, true).AsBool())
-                throw new Exception("Could not start moving duplicated imported faces.");
+                throw new Exception("Could not start moving duplicated imported faces: "+workspace.Get("status").As<Label>().Text);
             var transformSource = canvas.Get("_source").As<KiwiModelDocument>();
             if (transformSource.component(importedId)!.mesh!.faces.Count != beforeFaces + 1)
                 throw new Exception("The move baseline did not include the duplicated faces.");

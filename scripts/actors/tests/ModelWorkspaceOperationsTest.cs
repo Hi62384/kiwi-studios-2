@@ -161,7 +161,7 @@ public partial class ModelWorkspaceOperationsTest : Node
             if (session.Get("_gesture").AsGodotDictionary().Count == 0 || width.Value != oldWidth ||
                 Math.Abs(primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point => point.X) -
                     primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point => point.X) - oldWidth) > .00001)
-                throw new Exception("An inspector value consumed or changed an unrelated modeling gesture.");
+                throw new Exception($"An inspector value consumed or changed an unrelated modeling gesture: gesture={session.Get("_gesture").AsGodotDictionary().Count}, expected={oldWidth:R}, field={width.Value:R}, mesh width={primitive.Get("mesh").As<KiwiModelMesh>().vertices.Max(point=>point.X)-primitive.Get("mesh").As<KiwiModelMesh>().vertices.Min(point=>point.X):R}, status={workspace.Get("status").As<Label>().Text}");
             session.Call("cancel"); await Settle();
             properties = workspace.Get("properties").As<Control>();
             widthLabel = Descendants(properties).OfType<Label>().Single(label => label.Text == "Width");

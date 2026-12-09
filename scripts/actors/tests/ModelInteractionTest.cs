@@ -317,7 +317,7 @@ public partial class ModelInteractionTest : Node
                             Check(committed?.binding is { rigid_bone_id.Length: 0 } && committed.skin_mesh!=null &&
                                   committed.mesh!.vertices.Length>originalCount && committed.geometry_source is ArrayMesh extrudedSource &&
                                   extrudedSource.GetBlendShapeCount()==1,
-                                "Posed soft-skin extrusion preserves the skin and shape target");
+                                "Posed soft-skin extrusion preserves the skin and shape target: "+_workspace.Get("status").As<Label>().Text);
                             if(committed?.mesh!=null)
                             {
                                 Session.mode="Face"; Session.elements=new[]{0}; Canvas.sync();

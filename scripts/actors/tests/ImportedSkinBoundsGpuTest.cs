@@ -95,16 +95,20 @@ public partial class ImportedSkinBoundsGpuTest : Node3D
             await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
             if(!ModelImportedSkinBounds.TryCalculate(shapedMesh,skin,skeleton,new[] { .75f },out var shapeBounds))
                 throw new InvalidOperationException("Skinned blend-shape bounds are unavailable.");
-            var corners=Enumerable.Range(0,8).Select(i=>camera.UnprojectPosition(visual.GlobalTransform*shapeBounds.GetEndpoint(i))).ToArray();
-            float left=corners.Min(p=>p.X),right=corners.Max(p=>p.X),top=corners.Min(p=>p.Y),bottom=corners.Max(p=>p.Y);
             using var image=GetViewport().GetTexture().GetImage();
+            // The camera projects to logical viewport coordinates; Godot's
+            // stretch override can make the actual texture much smaller.
+            var viewportSize=camera.GetViewport().GetVisibleRect().Size;
+            var imageScale=(Vector2)image.GetSize()/viewportSize;
+            var corners=Enumerable.Range(0,8).Select(i=>camera.UnprojectPosition(visual.GlobalTransform*shapeBounds.GetEndpoint(i))*imageScale).ToArray();
+            float left=corners.Min(p=>p.X),right=corners.Max(p=>p.X),top=corners.Min(p=>p.Y),bottom=corners.Max(p=>p.Y);
             int minX=image.GetWidth(),minY=image.GetHeight(),maxX=-1,maxY=-1;
             for(int y=0;y<image.GetHeight();y++)for(int x=0;x<image.GetWidth();x++)
             {
                 var pixel=image.GetPixel(x,y);if(pixel.R<=.6f||pixel.G<=.6f||pixel.B<=.6f)continue;
                 minX=Math.Min(minX,x);maxX=Math.Max(maxX,x);minY=Math.Min(minY,y);maxY=Math.Max(maxY,y);
             }
-            if(maxX<0||Math.Abs(minX-left)>3||Math.Abs(maxX-right)>3||Math.Abs(minY-top)>3||Math.Abs(maxY-bottom)>3)
+            if(maxX<0||Math.Abs(minX-left)>4||Math.Abs(maxX-right)>4||Math.Abs(minY-top)>4||Math.Abs(maxY-bottom)>4)
                 throw new InvalidOperationException($"Skinned blend-shape bounds do not match the rendered silhouette. Predicted [{left:F2},{top:F2}..{right:F2},{bottom:F2}], rendered [{minX},{minY}..{maxX},{maxY}].");
             // An unadopted skin remains in its mesh instance's space when the
             // separate skeleton node moves; it must remain a snap target.

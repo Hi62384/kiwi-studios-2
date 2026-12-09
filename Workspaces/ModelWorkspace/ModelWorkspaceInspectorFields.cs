@@ -12,7 +12,7 @@ public partial class ModelWorkspaceOperations
     private Control Number(Control workspace, Node parent, string label, double value, double minimum, double maximum, double step, Action<double> setter, Action? release = null)
     {
         var row = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; parent.AddChild(row); var caption = new Label { Text = label }; caption.AddThemeFontSizeOverride("font_size", 11); row.AddChild(caption);
-        var number = new DragNumber(); number.MinValue = minimum; number.MaxValue = maximum; number.Step = step; number.Value = value; row.AddChild(number); var session = Session(workspace); bool began = false, closed = false; double lastValid = value, dragStart = value;
+        var number = new DragNumber(); number.MinValue = minimum; number.MaxValue = maximum; number.Step = step; number.Value = value; row.AddChild(number); var session = Session(workspace); bool began = false, closed = false; double lastValid = number.Value, dragStart = number.Value;
         var nativeSession=session as KiwiModelSession;
         var displayedDocument=nativeSession?.document;
         Godot.Collections.Dictionary? ownedGesture=null;
@@ -27,7 +27,12 @@ public partial class ModelWorkspaceOperations
             // A queued asynchronous source operation has its own cancellation
             // callback, invoked by begin(). An ordinary active gesture does
             // not: borrowing it would commit or cancel another tool's work.
-            if (session.Get("_gesture").AsGodotDictionary().Count == 0 || session.Call("_pending_source_valid").AsBool()) return true;
+            if(session.Call("_pending_source_valid").AsBool())
+            {
+                session.Call("_invoke_pending_source_cancel");
+                if(!Current())return false;
+            }
+            if (session.Get("_gesture").AsGodotDictionary().Count == 0) return true;
             Status(workspace, "Finish the current modeling gesture before changing this value.");
             return false;
         }
@@ -42,6 +47,7 @@ public partial class ModelWorkspaceOperations
             }
             began = false;ownedGesture=null;
             if (owned && rollback) lastValid = dragStart;
+            if(!owned||rollback)number.SetValueNoSignal(lastValid);
             if (owned && GodotObject.IsInstanceValid(workspace) && Session(workspace)==session)
             { workspace.Set("_property_gesture", false); workspace.Set("_refresh_pending", true); }
         }
@@ -55,7 +61,8 @@ public partial class ModelWorkspaceOperations
         number.Connect("preview_changed", Callable.From<double>(next => { if (!Current() || !OwnsGesture()) { number.SetValueNoSignal(lastValid); return; } setter(next); lastValid=next; session.EmitSignal("changed"); }));
         number.Connect("drag_committed", Callable.From<double>(_ => Finish(false))); number.Connect("drag_cancelled", Callable.From(() => Finish(true)));
         number.ValueChanged += next => {
-            if(!Current()||workspace.Get("_syncing").AsBool())return;
+            if(!Current()){number.SetValueNoSignal(lastValid);return;}
+            if(workspace.Get("_syncing").AsBool())return;
             if(!CanBegin()){number.SetValueNoSignal(lastValid);return;}
             if(number.Get("dragging").AsBool()||began)return;
             session.Call("begin");

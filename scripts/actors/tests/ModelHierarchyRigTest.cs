@@ -511,7 +511,9 @@ public partial class ModelHierarchyRigTest : Node
         var pose = new Settings { ["position"] = origin + Vector3.Right, ["rotation"] = new Vector3(0, 0, 90) };
         ActorSkeletonPose.commit(Model, ActorSkeletonPose.capture(Model, actor), 1, pose, false);
         await Settle();
-        string[] positionPath = ActorSkeletonPose.path(1, "position"), rotationPath = ActorSkeletonPose.path(1, "rotation");
+        // Authored tracks are keyed by stable bone ID, not the legacy bone index.
+        using var addresses = new ActorSkeletonPoseOperations();
+        string[] positionPath = addresses.path(actor, 1, "position"), rotationPath = addresses.path(actor, 1, "rotation");
         Check(actor.animation_track(positionPath)?.keys.Count == 2, "Editing an animated bone inserts a key at the playhead");
         Model.history.Undo();
         await Settle();

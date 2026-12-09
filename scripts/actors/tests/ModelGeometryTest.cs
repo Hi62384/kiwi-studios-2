@@ -1469,6 +1469,15 @@ public partial class ModelGeometryTest : Node
                             surfaceArrays[(int)Mesh.ArrayType.Color].AsColorArray().Length==vertexCount;
                     }
                 Check(surfaceData,$"{subdivisionMode} subdivision retains plain imported secondary UVs and colors: "+subdivisionError);
+                if(subdivisionMode=="Vertex"&&surfaceData)
+                {
+                    bool preserved=plainSubdivision.mode=="Vertex"&&subdividedItem!.mesh!.vertices.Length>sourceTopology.vertices.Length;
+                    plainSubdivision.undo();
+                    preserved&=plainSubdivision.mode=="Vertex"&&plainSubdivision.elements.SequenceEqual(new[]{0})&&plainSubdivision.document.component(subdivisionItem.id)!.mesh!.vertices.Length==sourceTopology.vertices.Length;
+                    plainSubdivision.redo();
+                    preserved&=plainSubdivision.document.component(subdivisionItem.id)!.mesh!.vertices.Length>sourceTopology.vertices.Length;
+                    Check(preserved,"Vertex subdivision preserves mode and round-trips topology and selection");
+                }
             }
         }
         using var concave = new KiwiModelMesh
