@@ -88,51 +88,80 @@ public partial class TransformationMorphOperations : RefCounted
         // each occupied region globally before considering color landmarks.
         int countA=first.GetValueOrDefault("regions",0).AsInt32();
         int countB=last.GetValueOrDefault("regions",0).AsInt32();
-        if(countA==countB&&countA>1&&countA<=MorphAnalysisOperations.MaximumTopologyRegions&&
-            first.TryGetValue("region_data",out var rawA)&&last.TryGetValue("region_data",out var rawB))
+        void MatchRegions(string key,int sourceCount,int targetCount)
         {
+            if(sourceCount<=0||targetCount<=0||sourceCount>MorphAnalysisOperations.MaximumTopologyRegions||
+                targetCount>MorphAnalysisOperations.MaximumTopologyRegions||
+                !first.TryGetValue(key,out var rawA)||!last.TryGetValue(key,out var rawB))return;
             using var regionsA=rawA.AsGodotArray();using var regionsB=rawB.AsGodotArray();
-            if(regionsA.Count==countA&&regionsB.Count==countB)
+            if(regionsA.Count!=sourceCount||regionsB.Count!=targetCount)return;
+            var centersA=new Vector2[sourceCount];var centersB=new Vector2[targetCount];
+            var boxesA=new Rect2[sourceCount];var boxesB=new Rect2[targetCount];
+            var areasA=new double[sourceCount];var areasB=new double[targetCount];
+            void Read(GArray regions,Vector2[] centers,Rect2[] boxes,double[] areas,Rect2 bounds)
             {
-                var centersA=new Vector2[countA];var centersB=new Vector2[countB];
-                var boxesA=new Rect2[countA];var boxesB=new Rect2[countB];
-                var areasA=new double[countA];var areasB=new double[countB];
-                void Read(GArray regions,Vector2[] centers,Rect2[] boxes,double[] areas,Rect2 bounds)
+                for(int i=0;i<centers.Length;i++)
                 {
-                    for(int i=0;i<centers.Length;i++)
-                    {
-                        using var item=regions[i].AsGodotDictionary();
-                        centers[i]=item["center"].AsVector2();boxes[i]=item["bounds"].AsRect2();
-                        areas[i]=item["area"].AsDouble()/Math.Max(1e-12,(double)bounds.Size.X*bounds.Size.Y);
-                    }
+                    using var item=regions[i].AsGodotDictionary();
+                    centers[i]=item["center"].AsVector2();boxes[i]=item["bounds"].AsRect2();
+                    areas[i]=item["area"].AsDouble()/Math.Max(1e-12,(double)bounds.Size.X*bounds.Size.Y);
                 }
-                Read(regionsA,centersA,boxesA,areasA,boundsA);Read(regionsB,centersB,boxesB,areasB,boundsB);
-                var costs=new double[countA,countB];
-                for(int i=0;i<countA;i++)for(int j=0;j<countB;j++)
+            }
+            Read(regionsA,centersA,boxesA,areasA,boundsA);Read(regionsB,centersB,boxesB,areasB,boundsB);
+            // One dummy column per source permits an unmatched island or hole.
+            // A count change must not force a newly split lobe to steal a
+            // persistent region's correspondence.
+            bool changed=sourceCount!=targetCount;
+            double unmatched=changed?.065:.25;
+            var costs=new double[sourceCount,targetCount+sourceCount];
+            for(int i=0;i<sourceCount;i++)
+            {
+                for(int j=0;j<targetCount;j++)
                 {
                     double areaDifference=Math.Abs(Math.Log(Math.Max(1e-12,areasA[i]))-Math.Log(Math.Max(1e-12,areasB[j])));
                     costs[i,j]=Baseline(centersA[i]).DistanceSquaredTo(centersB[j])+.025*Math.Min(areaDifference,4);
+                    if(changed&&areaDifference>Math.Log(2.5))costs[i,j]+=unmatched;
                 }
-                var assignment=MorphAnalysisOperations.MinimumCostAssignment(costs);
-                for(int i=0;i<assignment.Length;i++)
+                for(int j=targetCount;j<costs.GetLength(1);j++)costs[i,j]=unmatched;
+            }
+            var assignment=MorphAnalysisOperations.MinimumCostAssignment(costs);
+            for(int i=0;i<assignment.Length;i++)
+            {
+                int j=assignment[i];
+                if(j<0||j>=targetCount||costs[i,j]>=unmatched)continue;
+                if(AddGuide(centersA[i],centersB[j],.000025f))regionCount++;
+            }
+            Vector2[] directions={Vector2.Left,Vector2.Right,Vector2.Up,Vector2.Down};
+            foreach(var direction in directions)
+                for(int i=0;i<assignment.Length&&automatic<24;i++)
                 {
                     int j=assignment[i];
-                    if(j<0||costs[i,j]>.25)continue;
-                    if(AddGuide(centersA[i],centersB[j],.000025f))regionCount++;
+                    if(j<0||j>=targetCount||costs[i,j]>=unmatched)continue;
+                    var p=boxesA[i].GetCenter()+direction*boxesA[i].Size*.5f;
+                    var q=boxesB[j].GetCenter()+direction*boxesB[j].Size*.5f;
+                    if(AddGuide(p,q,.000025f))regionCount++;
                 }
-                // Center anchors take priority over extents. Add up to four
-                // silhouette constraints per island only while budget remains.
-                Vector2[] directions={Vector2.Left,Vector2.Right,Vector2.Up,Vector2.Down};
-                foreach(var direction in directions)
-                    for(int i=0;i<assignment.Length&&automatic<24;i++)
-                    {
-                        int j=assignment[i];
-                        if(j<0||costs[i,j]>.25)continue;
-                        var p=boxesA[i].GetCenter()+direction*boxesA[i].Size*.5f;
-                        var q=boxesB[j].GetCenter()+direction*boxesB[j].Size*.5f;
-                        if(AddGuide(p,q,.000025f))regionCount++;
-                    }
+        }
+        // In a pure one-to-many split (or the reverse) leave the competing
+        // lobes to the implicit distance field instead of forcing one match.
+        // Other count changes may still have independently moving islands.
+        if(countA>1&&countB>1)MatchRegions("region_data",countA,countB);
+        int holesA=first.GetValueOrDefault("holes",0).AsInt32();
+        int holesB=last.GetValueOrDefault("holes",0).AsInt32();
+        if(holesA>0&&holesB>0)
+        {
+            // Keep the outer silhouette anchored to its bounds while moving
+            // enclosed transparent regions; otherwise a hole can pull the
+            // entire visible drawing along with it.
+            if(countA==1&&countB==1&&alignBounds)
+            {
+                foreach(var direction in new[]{Vector2.Left,Vector2.Right,Vector2.Up,Vector2.Down})
+                {
+                    var p=boundsA.GetCenter()+direction*boundsA.Size*.5f;
+                    AddGuide(p,Baseline(p),.000025f);
+                }
             }
+            MatchRegions("hole_data",holesA,holesB);
         }
         Godot.Collections.Array<Settings>? orientedMatches=null;
         if(countA==1&&countB==1&&first.GetValueOrDefault("valid",false).AsBool()&&last.GetValueOrDefault("valid",false).AsBool())

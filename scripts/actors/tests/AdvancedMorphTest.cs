@@ -378,6 +378,23 @@ public partial class AdvancedMorphTest : Node
         using var validation=KiwiMorphDeformation.validate(prepared["uv_a"].AsVector2Array(),
             prepared["uv_b"].AsVector2Array(),prepared["indices"].AsInt32Array());
         Check(validation["valid"].AsBool(),"Island correspondence remains nonfolding throughout the transition");
+        last.FillRect(new Rect2I(113,12,5,5),Colors.Yellow);
+        using var changed=KiwiTransformationMorph.prepare(first,last);
+        Check(changed["regions_b"].AsInt32()==4&&changed.GetValueOrDefault("region_guides",0).AsInt32()>=3,
+            "New islands do not prevent persistent region correspondence");
+        using var holeA=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        using var holeB=Image.CreateEmpty(128,128,false,Image.Format.Rgba8);
+        holeA.FillRect(new Rect2I(12,12,104,104),Colors.White);
+        holeB.FillRect(new Rect2I(12,12,104,104),Colors.White);
+        holeA.FillRect(new Rect2I(41,52,24,24),Colors.Transparent);
+        holeB.FillRect(new Rect2I(55,52,24,24),Colors.Transparent);
+        using var holeAnalysis=KiwiMorphAnalysis.analyze(holeA);
+        using var holes=holeAnalysis["hole_data"].AsGodotArray();
+        Check(holes.Count==1&&holes[0].AsGodotDictionary()["bounds"].AsRect2().Size.IsEqualApprox(new Vector2(24f/128,24f/128)),
+            "Interior holes have bounded independent geometric descriptors");
+        using var holeMorph=KiwiTransformationMorph.prepare(holeA,holeB);
+        Check(holeMorph["topology"].AsBool()&&holeMorph.GetValueOrDefault("region_guides",0).AsInt32()>0,
+            "Moving enclosed holes receive geometry guides rather than only silhouette blending");
     }
 
     private async Task Topology()

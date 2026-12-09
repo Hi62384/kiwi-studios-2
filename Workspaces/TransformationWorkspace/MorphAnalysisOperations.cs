@@ -185,7 +185,7 @@ public partial class MorphAnalysisOperations : RefCounted
             ["empty"] = false, ["valid"] = contour.Length >= 3, ["contour"] = contour,
             ["contours"] = contours, ["bounds"] = bounds, ["center"] = center,
             ["palette"] = palette, ["mask"] = mask, ["size"] = size,
-            ["regions"] = topology["regions"], ["holes"] = topology["holes"], ["region_data"] = topology["region_data"]
+            ["regions"] = topology["regions"], ["holes"] = topology["holes"], ["region_data"] = topology["region_data"], ["hole_data"] = topology["hole_data"]
         };
     }
     public double signed_area(Vector2[] points)
@@ -213,7 +213,7 @@ public partial class MorphAnalysisOperations : RefCounted
     private static Settings RegionsWithBuffers(byte[] mask,Vector2I size,byte[] visited,int[] queue)
     {
         int regions=0,holes=0;
-        using var descriptors=new GArray();
+        using var descriptors=new GArray();using var holeDescriptors=new GArray();
         for(int start=0;start<mask.Length;start++)
         {
             if(visited[start]!=0)continue;
@@ -225,7 +225,7 @@ public partial class MorphAnalysisOperations : RefCounted
             {
                 int index=queue[cursor++],x=index%size.X,y=index/size.X;
                 border|=x==0||y==0||x==size.X-1||y==size.Y-1;
-                if(ink&&regions<MaximumTopologyRegions)
+                if(ink?regions<MaximumTopologyRegions:!border&&holes<MaximumTopologyRegions)
                 {
                     minX=Math.Min(minX,x);minY=Math.Min(minY,y);
                     maxX=Math.Max(maxX,x);maxY=Math.Max(maxY,y);
@@ -246,26 +246,24 @@ public partial class MorphAnalysisOperations : RefCounted
                     Visit(x>0&&y<size.Y-1?index+size.X-1:-1);Visit(x<size.X-1&&y<size.Y-1?index+size.X+1:-1);
                 }
             }
-            if(ink)
+            if(!ink&&border)continue;
+            int count=ink?++regions:++holes;
+            var destination=ink?descriptors:holeDescriptors;
+            if(count<=MaximumTopologyRegions)
             {
-                regions++;
-                if(regions<=MaximumTopologyRegions)
+                using var descriptor=new Settings
                 {
-                    using var descriptor=new Settings
-                    {
-                        ["center"]=new Vector2((float)((sumX/(double)tail+.5)/size.X),
-                            (float)((sumY/(double)tail+.5)/size.Y)),
-                        ["bounds"]=new Rect2(new Vector2(minX/(float)size.X,minY/(float)size.Y),
-                            new Vector2((maxX+1-minX)/(float)size.X,(maxY+1-minY)/(float)size.Y)),
-                        ["area"]=tail/(double)mask.Length
-                    };
-                    descriptors.Add(descriptor);
-                }
-                else if(regions==MaximumTopologyRegions+1)descriptors.Clear();
+                    ["center"]=new Vector2((float)((sumX/(double)tail+.5)/size.X),
+                        (float)((sumY/(double)tail+.5)/size.Y)),
+                    ["bounds"]=new Rect2(new Vector2(minX/(float)size.X,minY/(float)size.Y),
+                        new Vector2((maxX+1-minX)/(float)size.X,(maxY+1-minY)/(float)size.Y)),
+                    ["area"]=tail/(double)mask.Length
+                };
+                destination.Add(descriptor);
             }
-            else if(!border)holes++;
+            else if(count==MaximumTopologyRegions+1)destination.Clear();
         }
-        return new Settings {["regions"]=regions,["holes"]=holes,["region_data"]=descriptors};
+        return new Settings {["regions"]=regions,["holes"]=holes,["region_data"]=descriptors,["hole_data"]=holeDescriptors};
     }
     public Vector2[] resample(Vector2[] points,int count)
     {
