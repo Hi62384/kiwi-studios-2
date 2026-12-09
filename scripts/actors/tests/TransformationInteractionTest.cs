@@ -130,7 +130,10 @@ public partial class TransformationInteractionTest : Node
         child.properties["yaw_left_right"] = 35.0;
         document.layers.Add(parent);
         document.layers.Add(child);
-        using var canvas = new KiwiTransformationCanvas { document = document, _drag = "rotate", snapping = false, pivot_uv = new Vector2(.2f, .7f) };
+        var canvas = new KiwiTransformationCanvas { document = document, _drag = "rotate", snapping = false, pivot_uv = new Vector2(.2f, .7f) };
+        AddChild(canvas);
+        try
+        {
         var projectedPivot = child.project_point(child.dimensions * canvas.pivot_uv);
         var world = document.world_transform(child);
         var parentWorld = document.world_transform(parent);
@@ -141,6 +144,8 @@ public partial class TransformationInteractionTest : Node
         Check((document.world_transform(child) * projectedPivot).DistanceTo(center) < .001f &&
             Math.Abs(child.rotation - Math.PI / 2) < .0001,
             "A perspective layer rotates around its pivot under a non-uniformly scaled parent");
+        }
+        finally {canvas.Free();}
     }
 
     private async Task DroppedImageComponents()

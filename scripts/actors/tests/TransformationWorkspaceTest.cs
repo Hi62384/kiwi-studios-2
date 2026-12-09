@@ -217,12 +217,22 @@ public partial class TransformationWorkspaceTest : Node
         malformed.workspace_state = new Settings
         {
             ["selected"] = new GArray { 47, "missing" }, ["states"] = "broken", ["zoom"] = double.NaN, ["pan"] = "broken",
-            ["time"] = double.PositiveInfinity, ["timeline_zoom"] = 0, ["timeline_y"] = -100
+            ["time"] = double.PositiveInfinity, ["timeline_zoom"] = 0, ["timeline_y"] = -100,
+            ["loop"]="broken",["tool"]="broken",["timeline_x"]=double.NegativeInfinity
         };
         Check(_workspace.open_source(malformed), "Invalid view metadata leaves valid artwork intact");
         await Settle();
-        Check(_workspace.session.primary() != null && double.IsFinite(Canvas.zoom) && Canvas.zoom > 0
-            && _workspace.session.playhead == 0 && _workspace.timeline.vertical == 0,
-            "Malformed view settings restore usable defaults");
+        Check(_workspace.session.primary()!=null&&_workspace.session.active_state()!=null&&_workspace.session.selected.Count==1,
+            "Malformed saved component IDs fall back to an editable drawing");
+        Check(Math.Abs(Canvas.zoom-.7)<.0001&&Canvas.pan==Vector2.Zero&&Canvas.tool=="move"&&_workspace.loop,
+            "Malformed view settings restore usable canvas and playback defaults");
+        Check(_workspace.session.playhead==0&&_workspace.timeline.vertical==0&&_workspace.timeline.offset==0&&
+            Math.Abs(_workspace.timeline.pixels_per_second-150)<.0001,
+            "Malformed timeline settings restore a usable playhead, scroll and zoom");
+        malformed.workspace_state=new Settings {["selected"]=System.Array.Empty<string>()};
+        Check(_workspace.open_source(malformed),"An explicitly empty selection is valid workspace metadata");
+        await Settle();
+        Check(_workspace.session.primary()==null&&_workspace.session.selected.Count==0,
+            "An intentional empty component selection survives opening the workspace");
     }
 }

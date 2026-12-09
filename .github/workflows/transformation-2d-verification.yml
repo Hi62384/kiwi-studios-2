@@ -64,7 +64,7 @@ jobs:
             echo "::group::$suite"
             timeout 240s xvfb-run -a -s '-screen 0 1280x1024x24' "$GODOT_BIN" --path . --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy "res://scripts/actors/tests/${suite}_test.tscn" 2>&1 | tee "verification/$suite.log"
             status=${PIPESTATUS[0]}
-            if [ "$status" -ne 0 ] || grep -Eq '(^FAIL |failures=[1-9][0-9]*|System\.ObjectDisposedException)' "verification/$suite.log"; then
+            if [ "$status" -ne 0 ] || grep -Eq '(^FAIL |failures=[1-9][0-9]*|System\.ObjectDisposedException|RIDs? (of type|allocations of type).*leaked|shaders of type.*never freed|GL ID.*leaked [0-9]+ bytes|ObjectDB instances leaked at exit)' "verification/$suite.log"; then
               failed=1
               echo "::error::$suite failed (exit $status)"
             fi
