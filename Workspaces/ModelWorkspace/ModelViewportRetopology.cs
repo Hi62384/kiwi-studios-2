@@ -122,7 +122,7 @@ public partial class ModelViewportInput
         if(visual.Skin!=null && visual.GetNodeOrNull<Skeleton3D>(visual.Skeleton) is { } skeleton &&
            GodotObject.IsInstanceValid(skeleton) && skeleton.IsInsideTree())
         {
-            using var poses=new Godot.Collections.Array<Transform3D>();
+            var poses=new Godot.Collections.Array<Transform3D>();
             var names=new string[skeleton.GetBoneCount()];
             for(int i=0;i<names.Length;i++){poses.Add(skeleton.GetBoneGlobalPose(i));names[i]=skeleton.GetBoneName(i).ToString();}
             state.Add(skeleton.GetInstanceId());state.Add(skeleton.GlobalTransform);state.Add(poses);state.Add(names);

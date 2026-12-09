@@ -32,15 +32,17 @@ public partial class ModelWorkspaceOperations
         var editor = new KiwiModelUvCanvas
         {
             workspace = (KiwiModelWorkspace)workspace,
+            owner_session = session as KiwiModelSession,
             component_id = component.Get("id").AsString(),
-            FocusMode = FocusModeEnum.All,
-            MouseFilter = MouseFilterEnum.Stop,
+            FocusMode = Control.FocusModeEnum.All,
+            MouseFilter = Control.MouseFilterEnum.Stop,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill
         };
         column.AddChild(editor);
         mode.ItemSelected += index =>
         {
+            editor.CancelOwnedEdit();
             editor.interaction_mode = index == 1 ? "Island" : index == 2 ? "Seam" : "Corner";
             note.Text = index == 1 ? "Click an island, then drag it · scroll to zoom · middle-drag to pan" :
                 index == 2 ? "Click a UV edge to select it, then Mark / Clear seam · red edges split UV charts" :
@@ -53,6 +55,9 @@ public partial class ModelWorkspaceOperations
         AddUvButton(toolbar, "Scale +", () => editor.transform_selected_island(1.1f, 0));
         AddUvButton(toolbar, "Unwrap seams", () =>
         {
+            if (session is not KiwiModelSession model || editor.owner_session != ((KiwiModelWorkspace)workspace).session ||
+                model.primary()?.id != editor.component_id || model._gesture.Count != 0)
+            { Status(workspace,"Select this UV editor's mesh and finish any active edit before unwrapping.");return; }
             string result = session.Call("edit_mesh", "Unwrap UV (seams)", .3, false).AsString();
             Status(workspace, result.Length == 0 ? "UV charts unwrapped from marked seams and sharp folds." : result);
         }).TooltipText = "Create UV charts from marked seams and sharp folds, preserving pinned corners";
@@ -81,11 +86,7 @@ public partial class ModelWorkspaceOperations
         editor.edit_cancelled += () => session.Call("cancel");
         editor.edit_blocked += reason => Status(workspace, reason);
         session.Connect("changed", Callable.From(editor.QueueRedraw));
-        editor.TreeExiting += () =>
-        {
-            if (GodotObject.IsInstanceValid(session) && session.Get("_gesture").AsGodotDictionary().Count > 0)
-                session.Call("cancel");
-        };
+        editor.TreeExiting += editor.CancelOwnedEdit;
         dialog.CloseRequested += dialog.QueueFree;
         dialog.PopupCentered(new Vector2I(820, 700));
         editor.GrabFocus();

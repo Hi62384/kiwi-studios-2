@@ -48,6 +48,14 @@ public partial class ModelWorkspaceOperationsTest : Node
                     session.Get("_gesture").AsGodotDictionary().Count==0)
                     throw new Exception("A UV operation interfered with a different active gesture.");
                 session.Call("cancel");
+                // A stale UV window must not cancel a gesture it did not open.
+                uvCanvas.owner_session=(KiwiModelSession)session;
+                session.Call("begin");
+                var activeGesture=((KiwiModelSession)session)._gesture;
+                uvCanvas.CancelOwnedEdit();
+                if(!ReferenceEquals(((KiwiModelSession)session)._gesture,activeGesture)||activeGesture.Count==0)
+                    throw new Exception("Closing a UV editor canceled a different edit.");
+                session.Call("cancel");
                 uvCanvas.QueueFree();session.Get("document").As<KiwiModelDocument>().component(id)!.mesh=previousMesh;
             }
             GD.Print("PASS welded UV pins preserve island edits and respect seams");

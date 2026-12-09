@@ -268,7 +268,7 @@ public partial class AdvancedMorphTest : Node
                   reduced.GetSize()==new Vector2I(8,8),
                 "Morph analysis normalizes full-size and reduced images without modifying the source");
         }
-        using var detailedField=KiwiMorphDistanceField.build(tinyDetails,tinyAnalysis,detailedSource);
+        using var detailedField=KiwiMorphDistanceField.build(tinyDetails,tinyAnalysis,(Godot.Collections.Array)detailedSource);
         Check(detailedField.GetWidth()==16&&detailedField.GetHeight()==16,
             "Distance-field generation accepts the expanded feature palette limit");
 
@@ -278,7 +278,7 @@ public partial class AdvancedMorphTest : Node
         Vector3 sampledRgb=new(sampledColor.R,sampledColor.G,sampledColor.B);
         var closePalette=new Godot.Collections.Array<Settings>
         { new() { ["color"]=sampledRgb+Vector3.Right*.15f } };
-        using var noveltyField=KiwiMorphDistanceField.build(colorSample,new Settings { ["mask"]=new byte[] { 1 } },closePalette);
+        using var noveltyField=KiwiMorphDistanceField.build(colorSample,new Settings { ["mask"]=new byte[] { 1 } },(Godot.Collections.Array)closePalette);
         float exactNovelty=Mathf.SmoothStep(.015f,.08f,sampledRgb.DistanceSquaredTo(sampledRgb+Vector3.Right*.15f));
         Check(Math.Abs(noveltyField.GetPixel(0,0).A-exactNovelty)<.005f,
             "Quantized distance-field novelty stays close to exact color-distance classification");
@@ -286,7 +286,7 @@ public partial class AdvancedMorphTest : Node
         wide.Fill(new Color(.1f,.1f,.1f));wide.SetPixel(5,1,Colors.Red);
         var wideMask=new byte[21];wideMask[12]=255;
         var greenPalette=new Godot.Collections.Array<Settings> { new() { ["color"]=new Vector3(0,1,0) } };
-        using var wideField=KiwiMorphDistanceField.build(wide,new Settings { ["mask"]=wideMask },greenPalette);
+        using var wideField=KiwiMorphDistanceField.build(wide,new Settings { ["mask"]=wideMask },(Godot.Collections.Array)greenPalette);
         var inside=wideField.GetPixel(5,1);var outside=wideField.GetPixel(0,0);
         Check(inside.A>.9f&&inside.R>0&&outside.R<0&&
             Math.Abs(outside.G-5.5f/7)<.002f&&Math.Abs(outside.B-.5f)<.002f,
