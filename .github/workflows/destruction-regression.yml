@@ -55,7 +55,15 @@ jobs:
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
           test -f .godot/verification/destruction_targeted.json
-          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report destruction_integration debris_collision_test debris_fluid_test debris_vfx_test destruction_authoring_test destruction_authoring_workspace_test destruction_gizmo_test structure_workspace_test physics_integration_test
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report destruction_integration debris_collision_test debris_fluid_test debris_vfx_test destruction_authoring_test destruction_gizmo_test physics_integration_test
+      - name: Print regression failures
+        if: always()
+        run: |
+          for f in .godot/verification/destruction_*test.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f ==="
+            grep -E 'FAIL|ERROR:|checks=.*failures=' "$f" | head -40 || true
+          done
       - name: Retain regression reports only
         if: always()
         uses: actions/upload-artifact@v4

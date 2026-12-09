@@ -149,7 +149,7 @@ public partial class PhysicsDataTest : Node
             using var result = KiwiDestructionGeometry.evaluate(cube, new Settings { ["carve"] = carve }, 1);
             parts = Parts(result);
             Check(Success(result) && parts.Length > 0 && parts.All(KiwiDestructionGeometry.closed) &&
-                parts.Sum(KiwiDestructionGeometry.volume) < 0.999, $"{KiwiDestructionGeometry.item_name(kind)} removes material with closed interior walls");
+                parts.Sum(KiwiDestructionGeometry.volume) < 0.999, $"{KiwiDestructionGeometry.item_name(kind)} removes material with closed interior walls ({result["error"]})");
         }
         foreach (int kind in new[] { 4, 9, 10, 11 })
         {

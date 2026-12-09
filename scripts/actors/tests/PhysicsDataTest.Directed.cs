@@ -56,7 +56,7 @@ public partial class PhysicsDataTest
             var protectedCut = new Settings { ["protect"] = protection, ["cut"] = cut };
             Edit(protectedCut);
             await PhysicsSeek(editor, 0.4);
-            Check(Fragments(CubeState()).Length == 1, "A protected region blocks a fracture plane");
+            Check(!Detached(CubeState())&&Fragments(CubeState()).Length==0, "A protected region blocks a fracture plane without detaching the source");
             Check(double.IsPositiveInfinity(KiwiDestructionAuthoring.resistance(protectedCut, Vector3.Zero)), "Protected regions also reject impact damage");
             var weakRegion = new Settings { ["weak"] = KiwiDestructionDefinition.operation(12) };
             Check(KiwiDestructionAuthoring.resistance(weakRegion, Vector3.Zero) < 1, "Weakness regions lower physical resistance");

@@ -12,7 +12,8 @@ public partial class DestructionGeometryOperations:RefCounted
     public bool closed(Resource mesh){var snapshot=new ModelMeshOperations.Snapshot(mesh);return snapshot.Faces.Length>0&&_meshes.validate(mesh,true).Length==0&&ModelGeometryOperations.Edges(snapshot.Faces).All(edge=>edge.Faces.Count==2);}
     // Translate before accumulating signed tetrahedra to avoid catastrophic
     // cancellation on imported geometry far from the actor origin.
-    public double volume(Resource mesh)
+    public double volume(Resource mesh)=>Math.Abs(SignedVolume(mesh));
+    private double SignedVolume(Resource mesh)
     {
         var data = new ModelMeshOperations.Snapshot(mesh);
         if (data.Vertices.Length == 0) return 0;
@@ -33,7 +34,7 @@ public partial class DestructionGeometryOperations:RefCounted
                 result += ax*(by*cz-bz*cy)+ay*(bz*cx-bx*cz)+az*(bx*cy-by*cx);
             }
         }
-        return Math.Abs(result)/6;
+        return result/6;
     }
 
     // Sutherland-Hodgman clipping can bridge disjoint portions of a concave
@@ -134,7 +135,7 @@ public partial class DestructionGeometryOperations:RefCounted
             if(piece.Get("faces").AsGodotArray().Count==0)continue;
             if(solid&&volume(piece)<=sourceVolume*1e-9)continue;
             // A concave cut can yield several separate bodies on one side.
-            var islands=Islands(piece);
+            var islands=SolidComponents(piece);
             result.AddRange(islands.Count>1?islands:new List<Resource>{piece});
         }
         if(solid&&(result.Any(p=>!closed(p))||
@@ -154,6 +155,18 @@ public partial class DestructionGeometryOperations:RefCounted
         var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
         double initial=volume(mesh);
         var data=new ModelMeshOperations.Snapshot(cutter);
+        // An entirely enclosed convex cutter is a cavity, not dozens of separately clipped solids.
+        if(StrictlyInsideConvex(mesh,data.Vertices))
+        {
+            var cavity=new ModelGeometryOperations.Topology(new ModelMeshOperations.Snapshot(mesh),true);
+            var outer=new ModelMeshOperations.Snapshot(mesh);
+            for(int f=0;f<outer.Faces.Length;f++)cavity.AddFace(outer.Faces[f],outer.Uv[f],outer.Materials[f],normalSourceFace:f,colors:f<outer.CornerColors.Length?outer.CornerColors[f]:null);
+            int offset=cavity.Points.Count;
+            cavity.Points.AddRange(data.Vertices);
+            for(int f=0;f<data.Faces.Length;f++)cavity.AddFace(data.Faces[f].Reverse().Select(v=>v+offset).ToArray(),data.Uv[f].Reverse().ToArray(),interior);
+            var hollow=cavity.Build();
+            if(closed(hollow)&&Math.Abs(volume(hollow)-(initial-volume(cutter)))<=Math.Max(1e-12,initial*.002))return new List<Resource>{hollow};
+        }
         for(int f=0;f<data.Faces.Length;f++)
         {
             if(inside.Get("faces").AsGodotArray().Count==0)break;
@@ -180,9 +193,86 @@ public partial class DestructionGeometryOperations:RefCounted
         catch(InvalidOperationException){result.Clear();}
         return result;
     }
+    private bool StrictlyInsideConvex(Resource mesh,Vector3[] points)
+    {
+        if(!_geometry.convex(mesh)||points.Length==0)return false;
+        var outer=new ModelMeshOperations.Snapshot(mesh);
+        for(int f=0;f<outer.Faces.Length;f++)
+        {
+            var n=outer.Normal(f);var center=outer.Center(f);
+            foreach(var point in points)if(n.Dot(point-center)>=-1e-6f)return false;
+        }
+        return true;
+    }
+    // Sheet mass is proportional to surface area; closed solids use volume.
+    public double mass_measure(Resource mesh)
+    {
+        if(closed(mesh))return volume(mesh);
+        var data=new ModelMeshOperations.Snapshot(mesh);double area=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            for(int i=0;i<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[face[triangles[i]]];var b=data.Vertices[face[triangles[i+1]]];var c=data.Vertices[face[triangles[i+2]]];
+                area+=(b-a).Cross(c-a).Length()*.5;
+            }
+        }
+        return area;
+    }
+    // A winding-number test handles concavities and inward-wound cavity shells.
+    internal static bool ContainsPoint(Resource mesh,Vector3 p,double tolerance=.01)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);double solidAngle=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            for(int i=0;i<triangles.Length;i+=3)
+            {
+                var x=data.Vertices[face[triangles[i]]];var y=data.Vertices[face[triangles[i+1]]];var z=data.Vertices[face[triangles[i+2]]];
+                var a=x-p;var b=y-p;var c=z-p;double la=a.Length(),lb=b.Length(),lc=c.Length();
+                if(Math.Min(la,Math.Min(lb,lc))<=tolerance)return true;
+                var e=y-x;var g=z-x;var n=e.Cross(g);double nn=n.LengthSquared();
+                if(nn>1e-20)
+                {
+                    double distance=(p-x).Dot(n)/Math.Sqrt(nn);
+                    if(Math.Abs(distance)<=tolerance)
+                    {
+                        var q=p-x-n*(float)(distance/Math.Sqrt(nn));
+                        double ee=e.Dot(e),gg=g.Dot(g),eg=e.Dot(g),qe=q.Dot(e),qg=q.Dot(g),den=ee*gg-eg*eg;
+                        if(den>1e-20){double u=(gg*qe-eg*qg)/den,v=(ee*qg-eg*qe)/den;if(u>=-1e-5&&v>=-1e-5&&u+v<=1.00001)return true;}
+                    }
+                }
+                solidAngle+=2*Math.Atan2(a.Dot(b.Cross(c)),la*lb*lc+a.Dot(b)*lc+b.Dot(c)*la+c.Dot(a)*lb);
+            }
+        }
+        return Math.Abs(solidAngle)>Math.PI*2;
+    }
+    // Oppositely oriented, enclosed shells represent voids, not loose solids.
+    private List<Resource> SolidComponents(Resource source)
+    {
+        var islands=Islands(source);if(islands.Count<2)return islands;
+        var signed=islands.Select(SignedVolume).ToArray();var keep=new List<Resource>();
+        var attached=new HashSet<int>();
+        for(int i=0;i<islands.Count;i++)
+        {
+            var vertices=islands[i].Get("vertices").AsVector3Array();if(vertices.Length==0||signed[i]==0)continue;
+            int parent=-1;double size=double.MaxValue;
+            for(int j=0;j<islands.Count;j++)
+            {
+                if(i==j||signed[i]*signed[j]>=0||Math.Abs(signed[j])<=Math.Abs(signed[i])||Math.Abs(signed[j])>=size)continue;
+                var box=_meshes.bounds(islands[j]);if(vertices.Any(v=>!box.HasPoint(v)))continue;
+                if(!ContainsPoint(islands[j],vertices[0],1e-6))continue;
+                parent=j;size=Math.Abs(signed[j]);
+            }
+            if(parent>=0){_meshes.append_mesh(islands[parent],islands[i],Transform3D.Identity,0);attached.Add(i);}
+        }
+        for(int i=0;i<islands.Count;i++)if(!attached.Contains(i))keep.Add(islands[i]);
+        return keep;
+    }
     private static int Root(int[] parents,int index){while(parents[index]!=index){parents[index]=parents[parents[index]];index=parents[index];}return index;}
-    private List<Resource> Islands(Resource source){var data=new ModelMeshOperations.Snapshot(source);var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();foreach(var face in data.Faces){if(face.Length==0)continue;for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);}var islands=new Dictionary<int,ModelGeometryOperations.Topology>();var mappings=new Dictionary<int,Dictionary<int,int>>();for(int f=0;f<data.Faces.Length;f++){var face=data.Faces[f];if(face.Length==0)continue;int id=Root(parents,face[0]);if(!islands.TryGetValue(id,out var mesh)){mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};islands[id]=mesh;mappings[id]=new Dictionary<int,int>();}var mapping=mappings[id];var indices=new int[face.Length];for(int i=0;i<face.Length;i++){int vertex=face[i];if(!mapping.TryGetValue(vertex,out int mapped)){mapped=mesh.Points.Count;mapping[vertex]=mapped;mesh.Points.Add(data.Vertices[vertex]);}indices[i]=mapped;}mesh.AddFace(indices,data.Uv[f],data.Materials[f]);}return islands.Values.Select(mesh=>mesh.Build()).ToList();}
-    public GArray solid_islands(Resource source){var result=new GArray();foreach(var mesh in Islands(source))result.Add(mesh);return result;}
+    private List<Resource> Islands(Resource source){var data=new ModelMeshOperations.Snapshot(source);var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();foreach(var face in data.Faces){if(face.Length==0)continue;for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);}var islands=new Dictionary<int,ModelGeometryOperations.Topology>();var mappings=new Dictionary<int,Dictionary<int,int>>();for(int f=0;f<data.Faces.Length;f++){var face=data.Faces[f];if(face.Length==0)continue;int id=Root(parents,face[0]);if(!islands.TryGetValue(id,out var mesh)){mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};islands[id]=mesh;mappings[id]=new Dictionary<int,int>();}var mapping=mappings[id];var indices=new int[face.Length];for(int i=0;i<face.Length;i++){int vertex=face[i];if(!mapping.TryGetValue(vertex,out int mapped)){mapped=mesh.Points.Count;mapping[vertex]=mapped;mesh.Points.Add(data.Vertices[vertex]);}indices[i]=mapped;}mesh.AddFace(indices,data.Uv[f],data.Materials[f],colors:f<data.CornerColors.Length?data.CornerColors[f]:null);}return islands.Values.Select(mesh=>mesh.Build()).ToList();}
+    public GArray solid_islands(Resource source){var result=new GArray();foreach(var mesh in SolidComponents(source))result.Add(mesh);return result;}
     private static Settings Failure(string error)=>new Settings{["error"]=error,["parts"]=new GArray()};
     private static Aabb Bounds(Vector3[] points){var result=points.Length>0?new Aabb(points[0],Vector3.Zero):new Aabb();foreach(var point in points)result=result.Expand(point);return result;}
 }
