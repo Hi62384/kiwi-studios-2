@@ -35,6 +35,20 @@ jobs:
           test -n "$executable"
           chmod +x "$executable"
           echo "GODOT=$executable" >> "$GITHUB_ENV"
+          sdk=$(find "$(dirname "$executable")" -type f -iname "Godot.NET.Sdk.4.6.1.nupkg" -print -quit)
+          test -n "$sdk" || { echo "::error::Godot 4.6.1 bundled SDK package not found"; exit 1; }
+          packages=$(dirname "$sdk")
+          echo "GODOT_NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+          printf "Godot bundled packages:\n"
+          ls -1 "$packages"/*.nupkg
+      - name: Configure runner-specific bundled NuGet source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked-in configuration points to a Windows-local Godot installation.
+          # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
+          dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
+          dotnet nuget list source --configfile NuGet.Config
       - name: Build C# project with one MSBuild worker
         run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
       - name: Import project
@@ -51,3 +65,4 @@ jobs:
           name: timeline-fluid-test-reports
           path: .godot/verification/timeline_fluid_ci*
           if-no-files-found: ignore
+          include-hidden-files: true
