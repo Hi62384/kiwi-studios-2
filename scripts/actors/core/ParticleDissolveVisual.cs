@@ -218,8 +218,8 @@ internal sealed class ParticleDissolveVisual
         shader.SetShaderParameter("specular_value", material?.MetallicSpecular ?? .5f);
         shader.SetShaderParameter("alpha_cutoff", material?.AlphaScissorThreshold ?? .5f);
         shader.SetShaderParameter("alpha_hash", material?.AlphaHashScale ?? 1);
-        var scale2 = material?.Uv2Scale ?? Vector3.One;
-        var offset2 = material?.Uv2Offset ?? Vector3.Zero;
+        var scale2 = material == null ? Vector3.One : material.Get("uv2_scale").AsVector3();
+        var offset2 = material == null ? Vector3.Zero : material.Get("uv2_offset").AsVector3();
         shader.SetShaderParameter("texture_scale2", new Vector2(scale2.X, scale2.Y));
         shader.SetShaderParameter("texture_offset2", new Vector2(offset2.X, offset2.Y));
         void Map(string name, string present, Texture2D? map)
@@ -230,15 +230,15 @@ internal sealed class ParticleDissolveVisual
         Map("roughness_map", "has_roughness", material?.RoughnessTexture);
         Map("metallic_map", "has_metallic", material?.MetallicTexture);
         Map("normal_map", "has_normal", material is { NormalEnabled: true } ? material.NormalTexture : null);
-        Map("ao_map", "has_ao", material is { AoEnabled: true } ? material.AoTexture : null);
+        Map("ao_map", "has_ao", material != null && material.Get("ao_enabled").AsBool() ? material.Get("ao_texture").AsGodotObject() as Texture2D : null);
         Map("emissive_map", "has_emissive", material is { EmissionEnabled: true } ? material.EmissionTexture : null);
         shader.SetShaderParameter("roughness_channel", material == null ? 0 : (int)material.RoughnessTextureChannel);
         shader.SetShaderParameter("metallic_channel", material == null ? 0 : (int)material.MetallicTextureChannel);
-        shader.SetShaderParameter("ao_channel", material == null ? 0 : (int)material.AoTextureChannel);
+        shader.SetShaderParameter("ao_channel", material == null ? 0 : material.Get("ao_texture_channel").AsInt32());
         shader.SetShaderParameter("normal_strength", material?.NormalScale ?? 1);
-        shader.SetShaderParameter("ao_light", material?.AoLightAffect ?? 0);
-        shader.SetShaderParameter("ao_uv2", material?.AoOnUv2 ?? false);
-        shader.SetShaderParameter("emission_uv2", material?.EmissionOnUv2 ?? false);
+        shader.SetShaderParameter("ao_light", material == null ? 0f : material.Get("ao_light_affect").AsSingle());
+        shader.SetShaderParameter("ao_uv2", material != null && material.Get("ao_on_uv2").AsBool());
+        shader.SetShaderParameter("emission_uv2", material != null && material.Get("emission_on_uv2").AsBool());
         Color emission = material is { EmissionEnabled: true } ? material.Emission : Colors.Black;
         shader.SetShaderParameter("emission_value", new Vector3(emission.R, emission.G, emission.B));
         shader.SetShaderParameter("emission_energy", material is { EmissionEnabled: true } ? material.EmissionEnergyMultiplier : 0);

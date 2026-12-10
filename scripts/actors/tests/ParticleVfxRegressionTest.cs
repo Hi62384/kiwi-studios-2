@@ -170,9 +170,11 @@ public partial class ParticleVfxRegressionTest : Node
         {
             AlbedoColor = Colors.Coral, Roughness = .4f, RoughnessTexture = pbrMap,
             Metallic = .6f, MetallicTexture = pbrMap, NormalEnabled = true, NormalTexture = pbrMap,
-            AoEnabled = true, AoTexture = pbrMap, EmissionEnabled = true, EmissionTexture = pbrMap,
+            EmissionEnabled = true, EmissionTexture = pbrMap,
             Emission = Colors.Blue, EmissionEnergyMultiplier = 1.7f
         };
+        material.Set("ao_enabled", true);
+        material.Set("ao_texture", pbrMap);
         var mesh = new MeshInstance3D { Mesh = new BoxMesh { Size = Vector3.One * 2 }, MaterialOverride = material };
         AddChild(source);
         source.AddChild(mesh);
