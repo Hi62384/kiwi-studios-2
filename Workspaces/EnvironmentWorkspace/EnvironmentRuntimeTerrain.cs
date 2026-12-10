@@ -35,7 +35,7 @@ public partial class EnvironmentRuntimeOperations
         using var image=TerrainDiagnosticOverlay.Create(terrain,mode);if(image==null){if(node.HasMeta("terrain_diagnostic")){node.RemoveMeta("terrain_diagnostic");node.RemoveMeta("terrain_diagnostic_key");}return null;}
         var material=node.HasMeta("terrain_diagnostic")?node.GetMeta("terrain_diagnostic").As<ShaderMaterial>():null;
         material??=new ShaderMaterial {Shader=GD.Load<Shader>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_diagnostic_overlay.gdshader")};
-        var texture=material.GetShaderParameter("fields").As<ImageTexture>();if(texture!=null&&texture.GetSize()==image.GetSize())texture.Update(image);else texture=ImageTexture.CreateFromImage(image);
+        var texture=material.GetShaderParameter("fields").As<ImageTexture>();if(texture!=null&&texture.GetSize()==new Vector2(image.GetWidth(),image.GetHeight()))texture.Update(image);else texture=ImageTexture.CreateFromImage(image);
         material.SetShaderParameter("fields",texture);material.SetShaderParameter("terrain_size",terrain.dimensions);node.SetMeta("terrain_diagnostic",material);node.SetMeta("terrain_diagnostic_key",key);return material;
     }
     public Material? biome_overlay(Node3D owner,Node3D node,Resource source)

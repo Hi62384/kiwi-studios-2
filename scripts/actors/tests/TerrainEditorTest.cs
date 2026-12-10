@@ -212,6 +212,16 @@ public partial class TerrainEditorTest : Node
         using var image = texture.GetImage();
         Check(Math.Abs(image.GetPixel(16, 16)[(capacity + 1) % 4] - 1.0 / capacity) < .00001,
             "Additional RGBA weight textures retain exact channel mapping");
+        var chunk=_runtime.nodes[item.id].As<Node3D>().GetNode<MeshInstance3D>("Chunk_0_0");
+        _runtime.terrain_debug_id=item.id;_runtime.terrain_debug_mode="Dominant biome";_runtime.terrain_preview_quality=0;
+        _runtime.sync();
+        Check(chunk.MaterialOverlay==null,"Normal scene runtime ignores terrain diagnostics");
+        _runtime.progressive=true;_runtime.sync();
+        Check(chunk.MaterialOverlay is ShaderMaterial overlay&&overlay.GetShaderParameter("fields").As<Texture2D>()!=null,"Editor runtime binds the diagnostic texture");
+        Check(Math.Abs(chunk.LodBias-(float)terrain.lod_bias*.25f)<.0001f&&_runtime.chunks_rebuilt==0,"Preview quality changes detail without rebuilding authored geometry");
+        _runtime.terrain_debug_mode="Off";_runtime.sync();
+        Check(chunk.MaterialOverlay==null,"Turning diagnostics off clears the overlay");
+        _runtime.terrain_debug_mode="Height";_runtime.sync();
         GD.Print($"TERRAIN PALETTE biome_materials={capacity} PBR_layers={capacity + 2}");
     }
 

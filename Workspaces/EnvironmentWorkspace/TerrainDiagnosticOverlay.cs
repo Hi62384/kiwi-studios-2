@@ -13,7 +13,10 @@ internal static class TerrainDiagnosticOverlay
     internal static long UploadBudget(int quality)=>new long[]{1000,4000,6000,8000}[Math.Clamp(quality,0,3)];
     private static readonly Color Cold=new(.055f,.09f,.24f), Middle=new(.1f,.75f,.67f), Hot=new(1f,.78f,.25f), Missing=new(.16f,.16f,.18f);
     private static float[] Field(Settings data,string name,int count)
-        =>data.TryGetValue(name,out var v)&&v.VariantType==Variant.Type.PackedFloat32Array&&v.AsFloat32Array() is var values&&values.Length==count?values:Array.Empty<float>();
+    {
+        if(!data.TryGetValue(name,out var v)||v.VariantType!=Variant.Type.PackedFloat32Array)return Array.Empty<float>();
+        var values=v.AsFloat32Array();return values.Length==count?values:Array.Empty<float>();
+    }
     internal static Image? Create(KiwiEnvironmentTerrain terrain,string mode)
     {
         if(mode=="Off"||!Modes.Contains(mode))return null;

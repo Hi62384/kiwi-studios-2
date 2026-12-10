@@ -72,7 +72,8 @@ public partial class ClipboardLibraryTest : Node
                 "Layer pixels survive independently of the output destination");
 
             using var session = new KiwiModelSession();
-            var parent = session.add("Cube");
+            // The native primitive catalog calls the cuboid primitive Box.
+            var parent = session.add("Box");
             var child = session.add("Sphere");
             child.parent_id = parent.id;
             string modelId = store.save(session.document, "Hierarchical model");
