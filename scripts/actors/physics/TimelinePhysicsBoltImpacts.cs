@@ -73,7 +73,7 @@ public partial class TimelinePhysicsOperations
                 }
                 Vector3 from = pose * origin, to = pose * destination, direction = (to - from).Normalized();
                 if (!from.IsFinite() || !to.IsFinite() || direction.IsZeroApprox()) continue;
-                using var excluded = new Godot.Collections.Array<Rid>();
+                var excluded = new Godot.Collections.Array<Rid>();
                 foreach (string id in new[] { actor.id, actor.parent_id, startActor }.Distinct(StringComparer.Ordinal))
                 {
                     if (owner.world.bodies.TryGetValue(id, out var raw) && raw.VariantType == Variant.Type.Dictionary)
