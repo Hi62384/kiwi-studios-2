@@ -24,7 +24,10 @@ public partial class TimelinePhysicsOperations
         }
         var controller = (KiwiTimelinePhysics)owner;
         if (!controller.pending)
+        {
+            controller.powder.SurfaceWear.ApplyVisual(controller, time);
             _authoring.apply_overrides(controller, time);
+        }
         if (controller.destruction is KiwiDestructionBridge destruction)
             destruction.apply(controller, time);
         if (controller.vfx is KiwiDestructionVFX effects)

@@ -6,7 +6,7 @@ using Settings = Godot.Collections.Dictionary;
 public partial class TimelinePhysicsOperations
 {
     private static readonly string[] PowderCollections =
-        { "powder_deposits", "powder_cells", "powder_inventory", "powder_supports", "powder_releases", "powder_cleared", "powder_bonds" };
+        { "powder_deposits", "powder_cells", "powder_inventory", "powder_supports", "powder_releases", "powder_cleared", "powder_bonds", PowderSurfaceWear.StateKey, "powder_wear_count", "powder_wear_restored", "powder_wear_warning" };
 
     private void InterpolatePowder(Settings result, Settings left, Settings right, double fraction)
     {
@@ -17,6 +17,7 @@ public partial class TimelinePhysicsOperations
             if (source.TryGetValue(key, out var value))
                 result[key] = value.VariantType == Variant.Type.Dictionary
                     ? Variant.From(value.AsGodotDictionary().Duplicate(true)) : value;
+            else result.Remove(key);
         foreach (string key in PowderFields)
         {
             var field = PowderField(source, key);

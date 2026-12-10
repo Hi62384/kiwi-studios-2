@@ -9,7 +9,7 @@ public partial class PowderBridgeOperations:RefCounted
     { "powder_enabled", "powder_source_mode", "powder_emit_rate", "powder_emit_start", "powder_emit_end", "powder_continuous", "powder_supply", "powder_budget" };
     private readonly PowderSourceOperations _source=new();private readonly ActorAnimationOperations _animation=new();private readonly PhysicsSettingsOperations _settings=new();private readonly PhysicsGeometryOperations _geometry=new();
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;private static ActorData Actor(KiwiTimelinePhysics controller,string id)=>controller.prototypes[id].AsGodotDictionary()["actor"].As<ActorData>();
-    public void reset(KiwiPowderBridge owner){owner.volumes.Clear();owner.reactions.Clear();}
+    public void reset(KiwiPowderBridge owner){owner.volumes.Clear();owner.reactions.Clear();owner.SurfaceWear.Reset();}
     public Settings values(KiwiTimelinePhysics controller,string id,double time){var actor=Actor(controller,id);return _animation.sampled_values(actor,controller._local(actor,time));}
     public Transform3D source(KiwiTimelinePhysics controller,string id,Settings config,double time)=>controller.source_transform(id,config,time);
     public void initialize(KiwiPowderBridge owner,KiwiTimelinePhysics controller,string id,Settings state,Settings config,double time)

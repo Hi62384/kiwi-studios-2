@@ -33,6 +33,7 @@ public partial class KiwiPowderTransport : RefCounted
         new GArray { "powder_erosion_resistance", "Erosion resistance", 1.0, new Settings { ["min"] = .01, ["max"] = 20.0 } },
         new GArray { "powder_wind_erosion", "Wind erosion influence", 1.0, new Settings { ["min"] = 0.0, ["max"] = 10.0 } },
         new GArray { "powder_fluid_erosion", "Fluid erosion influence", 1.0, new Settings { ["min"] = 0.0, ["max"] = 10.0 } },
+        new GArray { "powder_restore_surface_at", "Restore eroded surface at (-1 = never)", -1.0, new Settings { ["min"] = -1.0, ["max"] = 86400.0 } },
         new GArray { "powder_airborne", "Airborne classification", true, new Settings() },
         new GArray { "powder_airborne_threshold", "Airborne speed (m/s)", .2, new Settings { ["min"] = .01, ["max"] = 10.0 } },
         new GArray

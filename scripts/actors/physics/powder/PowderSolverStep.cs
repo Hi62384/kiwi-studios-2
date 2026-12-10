@@ -86,6 +86,19 @@ public partial class PowderSolverOperations
             using var supports = batch.State["powder_supports"].AsGodotDictionary();
             using var old = supports.TryGetValue(id, out var value) ? value.AsGodotDictionary() : new Settings();
             var gravity = -batch.Row["gravity"].AsVector3();
+            if (Get(hit, "powder_erodible", false).AsBool())
+            {
+                Vector3 velocity = f.Velocities[i] - Get(hit, "velocity", Vector3.Zero).AsVector3();
+                if (angular) velocity += AngularSurfaceVelocity(f, i, arm);
+                double closing = Math.Max(0, -velocity.Dot(normal));
+                double slip = (velocity - normal * velocity.Dot(normal)).Length();
+                double load = f.Masses[i] * (Math.Max(0, gravity.Dot(normal)) * h * settings["gravity_scale"].AsDouble() + closing);
+                double work = (slip > .02 ? load * slip * batch.SlidingFriction : 0) +
+                    (closing > .25 ? .5 * f.Masses[i] * closing * closing : 0);
+                if (old.Count > 0 && old["actor"].AsString() == hit["actor"].AsString())
+                    work += Get(old, "powder_wear_energy", 0).AsDouble();
+                if (double.IsFinite(work) && work > 0) hit["powder_wear_energy"] = work;
+            }
             if (old.Count == 0 || normal.Dot(gravity) >= old["normal"].AsVector3().Dot(gravity)) supports[id] = hit;
         }
         if (!correction.IsZeroApprox()) Reaction(f, reaction, i, hit, correction, h);

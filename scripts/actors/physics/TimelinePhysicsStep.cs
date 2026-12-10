@@ -25,6 +25,7 @@ public partial class TimelinePhysicsOperations
 
     private void StepActors(KiwiTimelinePhysics owner,double time,double dt)
     {
+        owner.powder.SurfaceWear.ApplyCollision(owner);
         var fluid=owner.fluid;var destruction=owner.destruction;var powder=owner.powder;var world=owner.world;fluid.prepare_environment(owner,time);destruction.synchronize(owner,time-dt);owner.debris.refresh(owner,time);var configs=new Settings();var targets=new Settings();var fluidSteps=new Settings();var powderSteps=new Settings();var fogSteps=new Settings();var oldPoses=new Settings();var states=owner.states;var prototypes=owner.prototypes;foreach(var id in states.Keys){var state=states[id].AsGodotDictionary();oldPoses[id]=state["pose"];state["destruction_impacts"]=Get(state,"structure_pending_impacts",new GArray());state["structure_pending_impacts"]=new GArray();state["structure_contacts"]=new GArray();}
         foreach(var id in prototypes.Keys)
         {

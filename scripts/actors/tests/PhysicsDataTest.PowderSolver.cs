@@ -89,6 +89,34 @@ public partial class PhysicsDataTest
         using var solver = new KiwiPowderSolver();
         using var definition = KiwiPowderDefinition.create();
         VerifyGrainSampleIdentity(definition);
+        using (var wear = new Settings())
+        using (var rule = KiwiPhysicsSettings.defaults())
+        {
+            rule["powder_erodible"] = true;
+            rule["body_mode"] = 1;
+            rule["shape"] = 6;
+            rule["powder_wear_cell"] = .2;
+            rule["powder_wear_limit"] = .1;
+            rule["powder_wear_rate"] = .05;
+            var contact = Vector3.One * .1f;
+            Check(PowderSurfaceWear.Add(wear, "surface", contact, Vector3.Down, 1, rule) &&
+                PowderSurfaceWear.SampleForTest(wear, "surface", contact).IsEqualApprox(Vector3.Down * .05f),
+                "Real contact energy accumulates inward local surface wear");
+            for (int i = 0; i < 10; i++) PowderSurfaceWear.Add(wear, "surface", contact, Vector3.Down, 1, rule);
+            Check(PowderSurfaceWear.SampleForTest(wear, "surface", contact).IsEqualApprox(Vector3.Down * .1f) &&
+                PowderSurfaceWear.SampleForTest(wear, "surface", Vector3.One * 10) == Vector3.Zero,
+                "Wear remains local and clamps to the authored maximum depth");
+            rule["powder_erodible"] = false;
+            Check(!PowderSurfaceWear.Add(wear, "other", contact, Vector3.Down, 1, rule), "Non-erodible colliders reject surface wear");
+            using var frame = new Settings { ["powder"] = wear };
+            using var cache = new KiwiPhysicsBakeCache();
+            string error = cache.append(frame);
+            if (error.Length == 0) error = cache.finish_stream();
+            using var decoded = cache.frame(0);
+            Check(error.Length == 0 && decoded.ContainsKey("powder") &&
+                PowderSurfaceWear.SampleForTest(decoded["powder"].AsGodotDictionary(), "surface", contact).IsEqualApprox(Vector3.Down * .1f),
+                "The native bake codec preserves sparse abrasion cells");
+        }
         double axialArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Up);
         double broadsideArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Right);
         Check(Math.Abs(axialArea - Math.PI * .05 * .05) < 1e-8 &&
