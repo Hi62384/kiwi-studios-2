@@ -99,7 +99,8 @@ internal partial class FogFieldSlicePreview : Window
         }
         var source = current.VariantType == Variant.Type.Object ? current.AsGodotObject() as ActorObjectData : null;
         using var settings = (source ?? _field!).Get("values").AsGodotDictionary();
-        using var prepared = _fields.prepare_cpu(settings, 0);
+        bool isMask = path.Length > 0 && path[^1] == "mask";
+        using var prepared = isMask ? _fields.PrepareMaskCpu(settings) : _fields.prepare_cpu(settings, 0);
         bool combined = _view.Selected == 1;
         string error = prepared.GetValueOrDefault("error", "").AsString();
         if (!combined && error.Length > 0) { _status.Text = error; _image.Texture = null; Snapshot?.Dispose(); Snapshot = null; return; }
@@ -115,7 +116,6 @@ internal partial class FogFieldSlicePreview : Window
             { transform = fog.GlobalTransform; dimensions = fog.Size; runtimeFog = fog; }
             break;
         }
-        bool isMask = path.Length > 0 && path[^1] == "mask";
         if (!combined && runtimeFog == null && !isMask && settings.GetValueOrDefault("world_space", false).AsBool())
         {
             _status.Text = "Move the playhead into this fog actor's clip to preview its world-space field.";

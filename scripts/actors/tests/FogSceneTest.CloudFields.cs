@@ -160,6 +160,7 @@ public partial class FogSceneTest
 
     private void CloudFields()
     {
+        NestedMasks();
         var signatures = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         bool populated = true;
         using var field = FogField.definition().create_object();

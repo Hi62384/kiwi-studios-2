@@ -49,11 +49,18 @@ public partial class FogFieldOperations:RefCounted
     }
     private double Shape(Settings v,Vector3 p){double distance=shape_distance(Basis.FromEuler(V(v,"shape_rotation",Vector3.Zero)*(Mathf.Pi/180)).Inverse()*(p-Vector3.One*.5f),V(v,"shape_size",Vector3.One),(int)N(v,"shape"));return Mathf.SmoothStep(0,(float)Math.Max(.0001,N(v,"shape_edge",.05)),(float)-distance);}
     public double sample_prepared(Settings source,Vector3 unit,Vector3 world)
+        => sample_prepared(source, unit, world, unit, world);
+    internal double sample_prepared(Settings source, Vector3 unit, Vector3 world, Vector3 groundUnit, Vector3 groundWorld)
     {
         // An unavailable texture is not a black texture: inverting it would
         // otherwise turn a missing mask into a fully enabled mask.
         if (source.GetValueOrDefault("error", "").AsString().Length > 0) return 0;
-        using var v=source["values"].AsGodotDictionary();int kind=(int)N(v,"mode");var p=(v.GetValueOrDefault("world_space",false).AsBool()?world:unit)*V(v,"scale",Vector3.One)+V(v,"offset",Vector3.Zero);double value=N(v,"value",1);switch(kind){case 1:value=p.Y;break;case 2:value=1-(p-Vector3.One*.5f).Length()*2;break;case 3:value=p.Dot(V(v,"direction",Vector3.Up).Normalized());break;case 4:case 5:case 7:case 8:value=SampleVolume(source["images"].AsGodotArray(),p,kind!=7);if(kind==7&&!new Aabb(Vector3.Zero,Vector3.One).HasPoint(p))value=0;if(kind==8&&(int)N(v,"cloud_type") is 4 or 5){double ground=N(v,"cloud_ground_height");if(source.TryGetValue("ground",out var groundImage)&&groundImage.VariantType==Variant.Type.Object&&groundImage.AsGodotObject() is Image image)ground=_ground.sample_height(image,unit);double height=Math.Max(0,world.Y-ground),attenuation=Math.Exp(-height/Math.Max(.01,N(v,"cloud_ground_falloff",2)));value=(int)N(v,"cloud_type")==5?attenuation:value*attenuation;}break;case 6:value=Shape(v,p);break;}return Finish(v,kind,value,false);
+        if (source.GetValueOrDefault("baked_local_mask", false).AsBool())
+        {
+            using var maskImages = source["images"].AsGodotArray();
+            return Math.Clamp(SampleVolume(maskImages, unit, false), 0, 1);
+        }
+        using var v=source["values"].AsGodotDictionary();int kind=(int)N(v,"mode");var p=(v.GetValueOrDefault("world_space",false).AsBool()?world:unit)*V(v,"scale",Vector3.One)+V(v,"offset",Vector3.Zero);double value=N(v,"value",1);switch(kind){case 1:value=p.Y;break;case 2:value=1-(p-Vector3.One*.5f).Length()*2;break;case 3:value=p.Dot(V(v,"direction",Vector3.Up).Normalized());break;case 4:case 5:case 7:case 8:value=SampleVolume(source["images"].AsGodotArray(),p,kind!=7);if(kind==7&&!new Aabb(Vector3.Zero,Vector3.One).HasPoint(p))value=0;if(kind==8&&(int)N(v,"cloud_type") is 4 or 5){double ground=N(v,"cloud_ground_height");if(source.TryGetValue("ground",out var groundImage)&&groundImage.VariantType==Variant.Type.Object&&groundImage.AsGodotObject() is Image image)ground=_ground.sample_height(image,groundUnit);double height=Math.Max(0,groundWorld.Y-ground),attenuation=Math.Exp(-height/Math.Max(.01,N(v,"cloud_ground_falloff",2)));value=(int)N(v,"cloud_type")==5?attenuation:value*attenuation;}break;case 6:value=Shape(v,p);break;}return Finish(v,kind,value,false);
     }
     public double sample_mask(Settings v,Vector3 point,FastNoiseLite noise,Settings paint,int size,Settings cloud) =>
         SampleMask(v, point, noise, paint, cloud.Count > 0 ? new FogCloudFieldOperations.CloudSampler(v, cloud) : null);

@@ -91,7 +91,7 @@ public partial class FogMotionBridgeOperations:RefCounted
             result["fog_density"] = density;
             result["fog_velocity"] = flow;
             result["fog_pressure"] = new float[density.Length];
-            result["fog_solid"] = new byte[density.Length];
+            result["fog_solid"] = FogTransportOperations.RemapSolid(weight < .5f ? left : right, blendedPose);
             result["fog_boundary_velocity"] = new Vector3[density.Length];
             result["fog_trapped"] = new Settings();
             result["fog_lost"] = Mathf.Lerp(a["fog_lost"].AsDouble(), b["fog_lost"].AsDouble(), (double)weight);

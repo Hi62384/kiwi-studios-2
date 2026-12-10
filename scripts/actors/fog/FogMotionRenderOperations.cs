@@ -72,7 +72,7 @@ public partial class FogMotionRenderOperations:RefCounted
             ulong started = Time.GetTicksUsec();
             // R = concentration, G = free space. One texture, no additional
             // sampler, and a bounded 256 KiB at the maximum 32-cubed grid.
-            using var slices = new Godot.Collections.Array<Image>();
+            var slices = new Godot.Collections.Array<Image>();
             var valuesRG = new float[n * n * 2];
             for (int z = 0; z < n; z++)
             {
