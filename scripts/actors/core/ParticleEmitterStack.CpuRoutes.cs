@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Settings = Godot.Collections.Dictionary;
 
 internal sealed partial class ParticleEmitterStack
 {
@@ -11,18 +12,28 @@ internal sealed partial class ParticleEmitterStack
 
     private void SeekCpuLayers(double localTime, bool force, KiwiPhysicsCollisionWorld? world,
         Func<double, Transform3D>? authoredPose, long poseRevision, double sceneTime, Func<string>? dependency,
-        bool ignoreBake, ParticleSceneColliders? colliders, Func<string, double, Transform3D>? linkedPose)
+        bool ignoreBake, ParticleSceneColliders? colliders, Func<string, double, Transform3D>? linkedPose, Settings? historical)
     {
+        foreach (var (id, layer) in _visualLayers)
+        {
+            if (layer is not ParticleCpuLayer { Historical: true } cpu) continue;
+            if (historical != null && historical.TryGetValue(id, out var raw) && raw.VariantType == Variant.Type.Dictionary)
+            {
+                using var frame = raw.AsGodotDictionary();
+                cpu.RenderHistorical(frame.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray());
+            }
+            else cpu.Hide();
+        }
         if (_nativeLinks.Length == 0)
         {
             foreach (var layer in _visualLayers.Values)
-                if (layer is ParticleCpuLayer cpu)
+                if (layer is ParticleCpuLayer { Historical: false } cpu)
                     cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, colliders, linkedPose);
             return;
         }
         var layers = new Dictionary<string, ParticleCpuLayer>(StringComparer.Ordinal);
         foreach (var (id, layer) in _visualLayers)
-            if (layer is ParticleCpuLayer cpu) layers.Add(id, cpu);
+            if (layer is ParticleCpuLayer { Historical: false } cpu) layers.Add(id, cpu);
         if (layers.Count == 0) return;
         var routes = new List<CpuRoute>();
         bool Reaches(string from, string to, HashSet<string> seen)

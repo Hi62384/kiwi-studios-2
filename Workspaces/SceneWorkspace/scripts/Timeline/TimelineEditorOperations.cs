@@ -179,6 +179,8 @@ public partial class TimelineEditorOperations:RefCounted
             return double.IsFinite(sceneAt) ? editor.physics.animated_world(actorId, sceneAt, false) : runtime.GlobalTransform;
         }
         bool baking = editor?.HasMeta(ParticleCpuBake.BakingMarker) == true;
+        using var state = physics.GetValueOrDefault(clip.actor_id, new Settings()).AsGodotDictionary();
+        using var historical = state.GetValueOrDefault(ParticleHistoricalSimulation.StateKey, new Settings()).AsGodotDictionary();
         effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world,
             authoredPose: editor == null ? null : AuthoredPose,
             poseRevision: editor == null ? 0 : unchecked((long)editor.model.history.GetVersion()),
@@ -186,7 +188,7 @@ public partial class TimelineEditorOperations:RefCounted
             dependency: editor != null && effect.HasCpuBake() && !baking ? () => ParticleCpuBakeDependencies.Current(editor) : null,
             ignoreBake: baking,
             sceneColliders: editor != null && effect.HasCpuCollisions() ? ParticleSceneColliders.Capture(editor) : null,
-            linkedPose: editor == null ? null : LinkedPose);
+            linkedPose: editor == null ? null : LinkedPose, historical: historical);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,

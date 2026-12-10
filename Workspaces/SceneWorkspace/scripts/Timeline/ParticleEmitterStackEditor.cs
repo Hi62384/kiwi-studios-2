@@ -607,24 +607,27 @@ internal sealed class ParticleEmitterStackEditor
             }
             return;
         }
-        Choice("backend", "Simulation backend", "Native GPU", "CPU collision / fixed-step");
-        bool cpu = Get("backend").AsInt32() == 1;
+        Choice("backend", "Simulation backend", _is2D ? new[] { "Native GPU", "CPU collision / fixed-step" } :
+            new[] { "Native GPU", "CPU collision / fixed-step", "CPU timeline physics" });
+        bool historical = !_is2D && Get("backend").AsInt32() == 2;
+        bool cpu = historical || Get("backend").AsInt32() == 1;
         if (cpu)
         {
             _fields.AddChild(new Label
             {
-                Text = "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native sub-emission and flipbooks are GPU-only.",
+                Text = historical ? "Timeline physics: world-space particles use fixed-step collider and wind history. 128 particles per layer, 512 across the scene; use the scene physics bake for coupled motion. Enable physics on target colliders. Positive-speed clips; secondary-emitter routing and linked source dissolve use the other CPU backend." :
+                    "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native flipbooks are GPU-only.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             });
         }
         Toggle("burst", "Single burst");
-        if (!cpu || !_is2D) Toggle("local", "Follow actor");
+        if (!historical && (!cpu || !_is2D)) Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
         Number("amount", "Capacity", 1, cpu ? ParticleCpuMotion.MaximumParticles : 4096, 1);
         Number("rate", "Particles/s (−1 = capacity / lifetime; capped by capacity)", -1, 100000, .1);
         Number("lifetime", "Lifetime (s)", .05, cpu ? ParticleCpuMotion.MaximumLifetime : 30, .01);
-        if (cpu)
+        if (cpu && !historical)
         {
             var saved = values.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
             if (saved != null)
@@ -696,7 +699,7 @@ internal sealed class ParticleEmitterStackEditor
             };
             Toggle("surface_normals", "Emit along surface normal");
         }
-        if (cpu)
+        if (cpu && !historical)
         {
             var source = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(150, 0), TooltipText = "Sample the evaluated surface of a linked actor. Overrides the emitter's ordinary shape." };
@@ -755,7 +758,12 @@ internal sealed class ParticleEmitterStackEditor
         var collision = Choice("collision", cpu ? "Swept CPU collision" : _is2D ? "Shape collision" : "GPU collision",
             cpu ? new[] { "Off", "Bounce and slide", "Hide on contact", "Stick on contact" } :
                 new[] { "Off", "Bounce and slide", "Hide on contact" });
-        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", "CPU collision layer mask (authored shapes use layer 1)", 0, int.MaxValue, 1);
+        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", historical ? "Physics collision layer mask" : "CPU collision layer mask (authored shapes use layer 1)", 0, int.MaxValue, 1);
+        if (historical)
+        {
+            Toggle("cpu_self_collision", "Particle-to-particle contacts");
+            if (Get("collision").AsInt32() == 1) Toggle("cpu_rigid_feedback", "Transfer contact impulse to rigid bodies");
+        }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
         if (collisionAvailable && Get("collision").AsInt32() > 0)

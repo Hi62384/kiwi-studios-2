@@ -15,6 +15,7 @@ public partial class SceneDataWorkflowTest : Node
     private int _failures;
     [Export] public bool ParticleWavesOnly { get; set; }
     [Export] public bool ParticleGpuOnly { get; set; }
+    [Export] public bool ParticleHistoricalOnly { get; set; }
     public override void _Ready() => Callable.From(Run).CallDeferred();
 
     private ActorDefinition ActorType(string name) => _editor.registry.get_definition(name)!;
@@ -66,7 +67,11 @@ public partial class SceneDataWorkflowTest : Node
             _camera = _viewport.GetNode<Node3D>("Freecam");
             var scenes = _workspace.FindChildren("*", "Button", true, false).OfType<ActorSceneMenuButton>().Single();
             Check(scenes.timeline == _editor && scenes.scene_tabs == _tabs && _tabs.shader_workspace is { Visible: false }, "Scene menu and dedicated tabs connect in Main");
-            if (ParticleWavesOnly)
+            if (ParticleHistoricalOnly)
+            {
+                await VerifyHistoricalVfx();
+            }
+            else if (ParticleWavesOnly)
             {
                 await VerifyParticleWaves();
                 await VerifyPhysicalWave();

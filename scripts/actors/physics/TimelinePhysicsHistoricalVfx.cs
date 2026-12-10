@@ -1,0 +1,298 @@
+using Godot;
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using Settings = Godot.Collections.Dictionary;
+using GArray = Godot.Collections.Array;
+
+internal static class ParticleHistoricalSimulation
+{
+    internal const int PhysicsType = 10;
+    internal const string StateKey = "historical_vfx";
+    internal const int SceneCapacity = 512;
+
+    internal static bool HasHistorical(ActorData actor)
+    {
+        if (actor.type_id.ToString() != "particles_3d") return false;
+        if (actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend"] &&
+            track.keys.Any(key => key.value.AsInt32() == 2))) return true;
+        var raw = actor.get_value(ParticleEmitterStack.Property);
+        if (raw.VariantType != Variant.Type.Dictionary) return false;
+        using var stack = raw.AsGodotDictionary();
+        using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+        foreach (var value in rows.Values)
+        {
+            if (value.VariantType != Variant.Type.Dictionary) continue;
+            using var row = value.AsGodotDictionary();
+            if (row.GetValueOrDefault("backend", 0).AsInt32() == 2 && row.GetValueOrDefault("render_mode", 0).AsInt32() == 0) return true;
+        }
+        return false;
+    }
+
+    internal static string[] SceneSources(ActorData actor)
+    {
+        if (!HasHistorical(actor)) return Array.Empty<string>();
+        using var stack = actor.get_value(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
+        using var graph = stack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
+        return graph.Count == 0 ? Array.Empty<string>() : ParticleCueGraph.Compile(graph).SceneSourceActors();
+    }
+
+    internal static long StateBytes(Settings state)
+    {
+        if (!state.TryGetValue(StateKey, out var raw) || raw.VariantType != Variant.Type.Dictionary) return 0;
+        using var rows = raw.AsGodotDictionary();
+        long bytes = 0;
+        foreach (var entry in rows.Values)
+        {
+            using var row = entry.AsGodotDictionary();
+            bytes += 256 + row.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray().LongLength;
+        }
+        return bytes;
+    }
+
+    internal sealed class Layer
+    {
+        internal ParticleCpuMotion? Motion;
+        internal int Capacity, TrailSections;
+        internal Mesh? Source;
+        internal uint SourceSeed;
+        internal int Shape = -1;
+        internal ParticleMeshEmission.Samples Samples;
+        internal void Configure(Settings row, int capacity, uint seed)
+        {
+            int trail = Math.Clamp(row.GetValueOrDefault("trail", 0).AsInt32(), 0, 2);
+            var config = ParticleCpuLayer.OptionsFor(row, false, seed, capacity, trail);
+            if (Motion == null || Capacity != capacity || TrailSections != config.TrailSections)
+            {
+                Motion = new ParticleCpuMotion(config);
+                Capacity = capacity; TrailSections = config.TrailSections;
+            }
+            else Motion.Reconfigure(config);
+            var raw = row.GetValueOrDefault("emission_mesh", default(Variant));
+            var source = config.Shape is 4 or 6 && raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
+            if (source != Source || config.Seed != SourceSeed || config.Shape != Shape)
+            {
+                Source = source; SourceSeed = config.Seed; Shape = config.Shape;
+                Samples = source != null ? ParticleMeshEmission.ReadSamples(source, config.Seed, config.Shape == 6) :
+                    new ParticleMeshEmission.Samples(Array.Empty<Vector3>(), Array.Empty<Vector3>(), "");
+            }
+            if (source != null) { config.Points = Samples.Points; config.Normals = Samples.Normals; }
+        }
+    }
+}
+
+public partial class TimelinePhysicsOperations
+{
+    private readonly Dictionary<(string Actor, string Emitter), ParticleHistoricalSimulation.Layer> _historicalVfx = new();
+
+    private void InitializeHistoricalVfx(KiwiTimelinePhysics owner, double at)
+    {
+        if (!owner.world.space.IsValid) return;
+        using var configs = new Settings();
+        using var targets = new Settings();
+        foreach (var id in owner.prototypes.Keys)
+        {
+            using var prototype = owner.prototypes[id].AsGodotDictionary();
+            var actor = prototype["actor"].As<Resource>();
+            using var config = _settings.sample(actor, local(owner, actor, at));
+            if (config["type"].AsInt32() != ParticleHistoricalSimulation.PhysicsType) continue;
+            config["environment_wind"] = environment_wind(owner, actor, at);
+            configs[id] = config;
+            targets[id] = animated_world(owner, id.AsString(), at, true, new Settings());
+        }
+        var previous = _stepScene;
+        _stepScene = Model(owner) is ActorTimeline timeline ? new StepSceneIndex(owner, timeline) : null;
+        try { StepHistoricalVfx(owner, configs, targets, at, 0); }
+        finally { _stepScene = previous; }
+    }
+
+    private void StepHistoricalVfx(KiwiTimelinePhysics owner, Settings configs, Settings targets, double time, double dt)
+    {
+        int sceneBudget = ParticleHistoricalSimulation.SceneCapacity;
+        foreach (var id in configs.Keys)
+        {
+            using var physical = configs[id].AsGodotDictionary();
+            if (physical["type"].AsInt32() != ParticleHistoricalSimulation.PhysicsType) continue;
+            using var state = owner.states[id].AsGodotDictionary();
+            if (!state["active"].AsBool() || !state["initialized"].AsBool())
+            { state.Remove(ParticleHistoricalSimulation.StateKey); continue; }
+            int mode = physical["mode"].AsInt32();
+            if (mode == 3) continue;
+            if (mode == 4 && !is_baking(owner, id.AsString()))
+            {
+                using var bake = physical["bake"].AsGodotDictionary();
+                using var bakedFrame = baked(owner, bake, time);
+                if (bakedFrame.Count > 0) continue;
+            }
+            using var prototype = owner.prototypes[id].AsGodotDictionary();
+            if (prototype["actor"].AsGodotObject() is not ActorData actor || prototype["clip"].AsGodotObject() is not ActorClip clip ||
+                !double.IsFinite(clip.playback_speed) || clip.playback_speed <= 0 || clip.playback_speed > 8)
+            {
+                state.Remove(ParticleHistoricalSimulation.StateKey);
+                warn(owner, "CPU timeline particles require a positive clip playback speed up to 8x.");
+                continue;
+            }
+            double to = clip.local_time(time), from = Math.Max(0, clip.local_time(time - dt));
+            if (!double.IsFinite(to) || to < 0 || !double.IsFinite(from) || to < from) continue;
+            Transform3D pose = targets[id].AsTransform3D();
+            state["pose"] = pose;
+            using var values = ActorAnimation.sampled_values(actor, to);
+            using var stack = values.GetValueOrDefault(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
+            using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+            using var graphData = stack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
+            var graph = graphData.Count == 0 ? null : ParticleCueGraph.Compile(graphData);
+            using var previous = state.GetValueOrDefault(ParticleHistoricalSimulation.StateKey, new Settings()).AsGodotDictionary();
+            using var next = new Settings();
+            int actorBudget = 512, layers = 0;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            bool global = values.GetValueOrDefault("emitting", true).AsBool();
+            var feedback = new RigidContactFeedback(owner, time, clip.playback_speed);
+            foreach (string emitter in stack.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray())
+            {
+                if (layers >= ParticleEmitterStack.MaximumEmitters || actorBudget <= 0 || !seen.Add(emitter)) continue;
+                if (!rows.TryGetValue(emitter, out var raw) || raw.VariantType != Variant.Type.Dictionary) continue;
+                layers++;
+                using var row = raw.AsGodotDictionary();
+                int backend = row.GetValueOrDefault("backend", 0).AsInt32();
+                if (row.GetValueOrDefault("render_mode", 0).AsInt32() != 0 || backend is not (1 or 2)) continue;
+                int capacity = Math.Clamp(row.GetValueOrDefault("amount", 64).AsInt32(), 1, Math.Min(actorBudget, ParticleCpuMotion.MaximumParticles));
+                actorBudget -= capacity;
+                if (backend != 2 || sceneBudget <= 0) continue;
+                capacity = Math.Min(capacity, sceneBudget);
+                sceneBudget -= capacity;
+                var key = (actor.id, emitter);
+                if (!_historicalVfx.TryGetValue(key, out var layer))
+                    _historicalVfx[key] = layer = new ParticleHistoricalSimulation.Layer();
+                layer.Configure(row, capacity, unchecked((uint)GD.Hash(emitter)));
+                var motion = layer.Motion!;
+                using var saved = previous.GetValueOrDefault(emitter, new Settings()).AsGodotDictionary();
+                long serial = saved.GetValueOrDefault("serial", 0L).AsInt64();
+                double carry = saved.GetValueOrDefault("carry", 0.0).AsDouble();
+                bool emitting = saved.GetValueOrDefault("emitting", false).AsBool();
+                if (!motion.LoadMotion(saved.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray()))
+                { serial = 0; carry = 0; emitting = false; }
+                var config = motion.Config;
+                config.Gravity += physical.GetValueOrDefault("environment_wind", Vector3.Zero).AsVector3() *
+                    ParticleEmitterStack.Number(row, "wind_influence", 0, 0, 20);
+                int mask = row.GetValueOrDefault("cpu_collision_mask", 1).AsInt32();
+                float mass = ParticleEmitterStack.Number(row, "mass", 1, .001f, 10000);
+                bool push = row.GetValueOrDefault("cpu_rigid_feedback", false).AsBool();
+                bool self = row.GetValueOrDefault("cpu_self_collision", false).AsBool();
+                bool Sweep(Vector3 a, Vector3 b, float radius, Vector3 velocity, out ParticleCpuMotion.HistoricalContact hit)
+                {
+                    hit = default;
+                    using var exclude = new GArray { actor.parent_id };
+                    using var result = owner.world.point_motion(actor.id, a, b, radius, 0, mask, exclude);
+                    using var hits = result["hits"].AsGodotArray();
+                    if (hits.Count == 0) return false;
+                    using var entry = hits[0].AsGodotDictionary();
+                    Vector3 normal = entry["normal"].AsVector3().Normalized(), point = entry["point"].AsVector3();
+                    string other = entry["actor"].AsString();
+                    Vector3 position = result["position"].AsVector3();
+                    if (normal.IsZeroApprox() || !normal.IsFinite() || !position.IsFinite()) return false;
+                    Vector3 bodyVelocity = Vector3.Zero;
+                    bool dynamic = feedback.TryContact(other, point, out var contact);
+                    if (dynamic) bodyVelocity = contact.Velocity;
+                    else if (owner.states.TryGetValue(other, out var bodyRaw))
+                    {
+                        using var body = bodyRaw.AsGodotDictionary();
+                        double ratio = 1;
+                        if (owner.prototypes.TryGetValue(other, out var bodyPrototype))
+                        {
+                            using var bp = bodyPrototype.AsGodotDictionary();
+                            ratio = bp["clip"].As<ActorClip>().playback_speed / clip.playback_speed;
+                        }
+                        if (double.IsFinite(ratio))
+                            bodyVelocity = (body["v"].AsVector3() + body["w"].AsVector3().Cross(point - body["pose"].AsTransform3D().Origin)) * (float)ratio;
+                    }
+                    if (!bodyVelocity.IsFinite()) bodyVelocity = Vector3.Zero;
+                    Vector3 relative = velocity - bodyVelocity;
+                    float normalSpeed = relative.Dot(normal);
+                    if (config.Collision == 1 && normalSpeed < 0)
+                    {
+                        float inverse = 1 / mass + (push && dynamic ? contact.EffectiveInverseMass(normal) : 0);
+                        float magnitude = -(1 + config.Bounce) * normalSpeed / Math.Max(1e-8f, inverse);
+                        Vector3 impulse = normal * magnitude;
+                        Vector3 tangent = relative - normal * normalSpeed;
+                        if (!tangent.IsZeroApprox())
+                        {
+                            Vector3 direction = tangent.Normalized();
+                            float tangentInverse = 1 / mass + (push && dynamic ? contact.EffectiveInverseMass(direction) : 0);
+                            impulse -= direction * Math.Min(tangent.Length() / Math.Max(1e-8f, tangentInverse), magnitude * config.Friction);
+                        }
+                        if (impulse.IsFinite()) { velocity += impulse / mass; if (push && dynamic) feedback.Apply(other, point, -impulse); }
+                    }
+                    hit = new(position + normal * .0001f, normal, velocity);
+                    return true;
+                }
+                ParticleCpuMotion.HistoricalSweep? sweep = config.Collision > 0 && mask != 0 ? Sweep : null;
+                if (to > from) motion.TickHistorical((float)(to - from), sweep, self);
+                bool enabled = global && row.GetValueOrDefault("enabled", true).AsBool();
+                double start = ParticleEmitterStack.Number(row, "start", 0, 0, 86400);
+                double stop = ParticleEmitterStack.Number(row, "end", -1, -1, 86400);
+                Vector3 offset = ParticleEmitterStack.Vector(row, "offset", Vector3.Zero);
+                Func<ParticleCueGraph.SceneQuery, IReadOnlyList<ParticleCueGraph.SceneCue>>? cues =
+                    graph?.HasSceneSource(emitter) == true ? q => ParticlePhysicsCues(owner, actor, clip, time, q) : null;
+                Transform3D BirthPose(double at, Vector3? position)
+                {
+                    double sceneAt = clip.start_time + (at - clip.source_offset) / clip.playback_speed;
+                    var birthPose = animated_world(owner, actor.id, sceneAt, true, new Settings());
+                    if (position is { } point && point.IsFinite()) birthPose.Origin = point;
+                    return birthPose;
+                }
+                void Birth(double at, Vector3 localOffset, Vector3? point, Vector3? direction)
+                {
+                    if (serial == long.MaxValue) return;
+                    float speed = direction is { } heading && heading.IsFinite() ? Math.Clamp(heading.Length(), 0, 1000) : 1;
+                    motion.BirthHistorical(serial++, at, offset + localOffset, config.Direction, BirthPose(at, point),
+                        direction, speed, (float)Math.Max(0, to - at), sweep);
+                }
+                if (enabled && config.Burst)
+                {
+                    var windows = new List<ParticleCueGraph.WaveWindow>();
+                    bool connected = graph != null && graph.TryWaveWindows(emitter, from - 1e-8, to, start,
+                        Math.Max(.05, config.Lifetime), cues, windows);
+                    if (!connected && start >= from - 1e-8 && start <= to + 1e-8)
+                        windows.Add(new ParticleCueGraph.WaveWindow(-1, start, config.Lifetime, 1, null, Vector3.Zero, ""));
+                    foreach (var window in windows)
+                    {
+                        // Initial zero-duration sample owns an event exactly at the origin.
+                        if (window.Start < from - 1e-8 || dt > 0 && window.Start <= from + 1e-8 ||
+                            window.Start > to + 1e-8 || stop >= 0 && window.Start >= stop) continue;
+                        int count = Math.Clamp((int)Math.Round(capacity * window.Amount), 0, capacity);
+                        for (int n = 0; n < count; n++) Birth(window.Start, window.Offset, window.Position, null);
+                    }
+                    emitting = false; carry = 0;
+                }
+                else if (enabled)
+                {
+                    double eventStart = start, duration = -1;
+                    float amount = 1;
+                    Vector3? point = null, localOffset = null, heading = null;
+                    if (graph != null && graph.TryWindow(emitter, to, start, cues, out var cueStart, out var cueDuration,
+                        out point, out amount, out localOffset, out _, out heading))
+                    { eventStart = cueStart; duration = cueDuration; }
+                    double end = stop < 0 ? double.PositiveInfinity : stop;
+                    if (duration >= 0) end = Math.Min(end, eventStart + duration);
+                    double left = Math.Max(from, eventStart), right = Math.Min(to, end);
+                    double maxRate = capacity / Math.Max(.05, config.Lifetime + config.TrailDuration);
+                    double rate = Math.Min(maxRate, config.Rate < 0 ? maxRate : config.Rate) * Math.Clamp(amount, 0, 1);
+                    if (double.IsFinite(left) && right >= left && left < end && rate > 0 && double.IsFinite(rate))
+                    {
+                        if (!emitting) { Birth(left, localOffset ?? Vector3.Zero, point, heading); carry = 0; }
+                        double progress = carry + (right - left) * rate;
+                        int count = Math.Clamp((int)Math.Floor(progress + 1e-9), 0, capacity);
+                        for (int n = 1; n <= count; n++)
+                            Birth(Math.Clamp(left + (n - carry) / rate, left, right), localOffset ?? Vector3.Zero, point, heading);
+                        carry = progress - Math.Floor(progress); emitting = true;
+                    }
+                    else { carry = 0; emitting = false; }
+                }
+                else { carry = 0; emitting = false; }
+                using var frame = new Settings { ["frame"] = motion.SaveMotion(), ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
+                next[emitter] = frame;
+            }
+            state[ParticleHistoricalSimulation.StateKey] = next;
+        }
+    }
+}

@@ -44,7 +44,8 @@ internal sealed partial class ParticleCpuMotion
         internal TrailPoint History(int index) => Trail[(TrailHead - TrailCount + index + Trail.Length) % Trail.Length];
     }
 
-    internal Options Config { get; }
+    internal Options Config { get; private set; }
+    internal void Reconfigure(Options config) => Config = config;
     internal Particle[] Particles { get; }
     private double _lastAmount = double.NaN;
     private Vector3 _lastOrigin, _lastDirection;

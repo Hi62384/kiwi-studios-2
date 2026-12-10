@@ -27,7 +27,7 @@ internal static class ParticleCpuBakeDependencies
             if (value.VariantType != Variant.Type.Dictionary) continue;
             using var row = value.AsGodotDictionary().Duplicate();
             row.Remove(ParticleCpuBake.Field);
-            if (appearance && row.GetValueOrDefault("backend", 0).AsInt32() == 1)
+            if (appearance && row.GetValueOrDefault("backend", 0).AsInt32() is 1 or 2)
                 foreach (var key in Appearance) row.Remove(key);
             cleanRows[id] = row;
         }
@@ -134,7 +134,7 @@ internal static class ParticleCpuBakeDependencies
                         if (rows.TryGetValue(track.path[2], out var raw) && raw.VariantType == Variant.Type.Dictionary)
                         {
                             using var row = raw.AsGodotDictionary();
-                            if (row.GetValueOrDefault("backend", 0).AsInt32() == 1) continue;
+                            if (row.GetValueOrDefault("backend", 0).AsInt32() is 1 or 2) continue;
                         }
                     }
                 }

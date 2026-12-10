@@ -52,11 +52,11 @@ jobs:
       - name: Targeted editable emitters and timeline replay (Compatibility)
         id: targeted
         run: |
-          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report vfx_targeted particle_vfx_regression_test particle_waves_test
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report vfx_targeted particle_vfx_regression_test particle_historical_test particle_waves_test
       - name: Native GPU particles, trails, sub-emitters and replay (Forward+)
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
-          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report vfx_gpu particle_vfx_regression_test particle_gpu_test particle_waves_test
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report vfx_gpu particle_vfx_regression_test particle_historical_test particle_gpu_test particle_waves_test
       - name: Physics and scene integrations (Compatibility)
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |

@@ -36,6 +36,7 @@ public partial class TimelinePhysicsOperations
                 initialize(owner,actorId,state,initialConfig,activationTime);
             }if(enabled&&(type is 0 or 2)&&(body is 1 or 2)&&(mode is 1 or 2)){state["v"]=body==2?(target.Origin-state["pose"].AsTransform3D().Origin)/(float)Math.Max(.00001,dt*speed):Vector3.Zero;state["w"]=body==2&&!Mathf.IsEqualApprox(state["initial_time"].AsDouble(),time)?KinematicAngularVelocity(oldPoses[id].AsTransform3D(),target,dt*speed):Vector3.Zero;state["pose"]=target;}state["responds"]=enabled&&(type is 0 or 2)&&body==0&&(mode is 1 or 2)&&(config["end"].AsDouble()<0||at<config["end"].AsDouble());world.place(id.AsString(),state["pose"].AsTransform3D(),config["collision"].AsBool()&&enabled&&(type is 0 or 2)&&!Get(state,"destruction_detached",false).AsBool());
         }
+        StepHistoricalVfx(owner, configs, targets, time, dt);
         ApplyParticleWaveImpacts(owner, configs, oldPoses, time, dt);
         foreach(var id in prototypes.Keys)
         {

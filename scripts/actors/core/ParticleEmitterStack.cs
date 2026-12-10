@@ -155,6 +155,7 @@ internal sealed partial class ParticleEmitterStack
         ["force"] = Vector3.Zero, ["physical_force"] = Vector3.Zero, ["mass"] = 1.0, ["damping"] = 0.0, ["turbulence"] = 0.0,
         ["turbulence_scale"] = 1.0, ["collision"] = 0, ["bounce"] = .35, ["friction"] = .15,
         ["collision_size"] = 1.0, ["cpu_collision_mask"] = 1,
+        ["cpu_self_collision"] = false, ["cpu_rigid_feedback"] = false,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
@@ -245,7 +246,7 @@ internal sealed partial class ParticleEmitterStack
                 live.Contains(id) || liveVisuals.Contains(id)) continue;
             using var row = item.AsGodotDictionary();
             int kind = row.GetValueOrDefault("render_mode", 0).AsInt32();
-            if (kind == 0 && Value(row, "backend", 0).AsInt32() == 1)
+            if (kind == 0 && Value(row, "backend", 0).AsInt32() is 1 or 2)
             {
                 if (cpuBudget <= 0) continue;
                 kind = ParticleCpuLayer.LayerKind;
@@ -1227,9 +1228,9 @@ internal sealed partial class ParticleEmitterStack
     internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
         Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
         Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null,
-        Func<string, double, Transform3D>? linkedPose = null)
+        Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null)
     {
-        SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose);
+        SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose, historical);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

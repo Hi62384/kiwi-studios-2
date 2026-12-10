@@ -17,7 +17,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private Transform3D _eventPose;
     private double _eventStart;
     internal float EventRetention => _motion == null ? 0 : _motion.Config.Lifetime + _motion.Config.TrailDuration;
-    internal bool CanReceiveEvents => _linkedActor.Length == 0;
+    internal bool CanReceiveEvents => !_historical && _linkedActor.Length == 0;
+    internal bool Historical => _historical;
+    private bool _historical;
     private readonly ParticleLinkedSurface _linked = new();
     private readonly ParticleDissolveVisual _dissolve = new();
     private ActorRuntime? _linkedSource;
@@ -54,6 +56,40 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private static float N(Settings row, string key, float fallback, float min, float max) => ParticleEmitterStack.Number(row, key, fallback, min, max);
     private static Vector3 V(Settings row, string key, Vector3 fallback) => ParticleEmitterStack.Vector(row, key, fallback);
     private static Color C(Settings row, string key, Color fallback) => ParticleEmitterStack.Tint(row, key, fallback);
+
+    internal static ParticleCpuMotion.Options OptionsFor(Settings row, bool canvas, uint seed, int capacity, int trailKind)
+    {
+        long authoredSeed = row.GetValueOrDefault("seed", -1).AsInt64();
+        var config = new ParticleCpuMotion.Options
+        {
+            Canvas = canvas, Capacity = capacity, Burst = row.GetValueOrDefault("burst", false).AsBool(),
+            Seed = authoredSeed < 0 ? seed : unchecked((uint)authoredSeed), Rate = N(row, "rate", -1, -1, 100000),
+            Lifetime = N(row, "lifetime", 1, .05f, ParticleCpuMotion.MaximumLifetime),
+            LifetimeVariation = N(row, "lifetime_randomness", 0, 0, .99f), SpawnVariation = N(row, "emission_randomness", 0, 0, 1),
+            Shape = row.GetValueOrDefault("shape", 0).AsInt32(),
+            Radius = N(row, "radius", canvas ? 18 : .2f, .001f, 10000), Box = V(row, "box_extents", Vector3.Zero).Abs(),
+            RingAxis = V(row, "ring_axis", Vector3.Back), RingHeight = N(row, "ring_height", .5f, .001f, 10000),
+            RingInner = N(row, "ring_inner_ratio", .995f, 0, .9999f), LineLength = N(row, "line_length", canvas ? 100 : 1, .001f, 10000),
+            Direction = V(row, "direction", canvas ? Vector3.Down : Vector3.Up), Spread = N(row, "spread", 30, 0, 180),
+            Speed = N(row, "velocity", canvas ? 120 : 2, 0, 5000), SpeedVariation = N(row, "speed_randomness", .15f, 0, 1),
+            Size = N(row, "size", canvas ? 4 : .08f, .001f, 500), SizeVariation = N(row, "size_randomness", 0, 0, .99f),
+            AngleMin = N(row, "angle_min", 0, -360, 360), AngleMax = N(row, "angle_max", 0, -360, 360),
+            SpinMin = N(row, "spin_min", 0, -720, 720), SpinMax = N(row, "spin_max", 0, -720, 720),
+            Radial = N(row, "radial_accel", 0, -1000, 1000), Tangential = N(row, "tangential_accel", 0, -1000, 1000),
+            Orbit = canvas ? N(row, "orbit_velocity", 0, -20, 20) : 0,
+            Gravity = V(row, "gravity", canvas ? Vector3.Up * 98 : Vector3.Down * 9.8f) + V(row, "force", Vector3.Zero)
+                + V(row, "physical_force", Vector3.Zero) / N(row, "mass", 1, .001f, 10000),
+            Damping = N(row, "damping", 0, 0, 100), Turbulence = N(row, "turbulence", 0, 0, 100), TurbulenceScale = N(row, "turbulence_scale", 1, .001f, 100),
+            Collision = Math.Clamp(row.GetValueOrDefault("collision", 0).AsInt32(), 0, 3),
+            Bounce = N(row, "bounce", .35f, 0, 1), Friction = N(row, "friction", .15f, 0, 1),
+            CollisionSize = N(row, "collision_size", 1, .01f, 20),
+            TrailSections = trailKind == 0 ? 0 : Math.Clamp(row.GetValueOrDefault("trail_sections", 6).AsInt32(), 2, ParticleCpuMotion.MaximumTrailSections),
+            TrailDuration = trailKind == 0 ? 0 : N(row, "trail_time", .25f, .01f, 10),
+            SurfaceNormals = row.GetValueOrDefault("surface_normals", false).AsBool()
+        };
+        if (canvas) { config.Direction.Z = 0; config.Gravity.Z = 0; }
+        return config;
+    }
 
     internal ParticleCpuLayer(ActorRuntime owner, string id)
     {
@@ -109,7 +145,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _dissolveEdge = N(row, "dissolve_edge_width", .03f, 0, .5f);
         _dissolveColor = C(row, "dissolve_edge_color", Colors.Orange);
         if (!_dissolveSource) _dissolve.Restore();
-        _worldSpace = !_canvas && !row.GetValueOrDefault("local", true).AsBool();
+        _historical = !_canvas && row.GetValueOrDefault("backend", 0).AsInt32() == 2;
+        _worldSpace = !_canvas && (_historical || !row.GetValueOrDefault("local", true).AsBool());
         _bake = row.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
         _windInfluence = N(row, "wind_influence", 0, 0, 20);
         int previousGeometry = _geometry, previousTrail = _trailKind;
@@ -143,35 +180,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_motion == null || _motionSignature != motionSignature)
         {
         _motionSignature = motionSignature;
-        long authoredSeed = row.GetValueOrDefault("seed", -1).AsInt64();
-        var config = new ParticleCpuMotion.Options
-        {
-            Canvas = _canvas, Capacity = capacity, Burst = row.GetValueOrDefault("burst", false).AsBool(),
-            Seed = authoredSeed < 0 ? _seed : unchecked((uint)authoredSeed), Rate = N(row, "rate", -1, -1, 100000),
-            Lifetime = N(row, "lifetime", 1, .05f, ParticleCpuMotion.MaximumLifetime),
-            LifetimeVariation = N(row, "lifetime_randomness", 0, 0, .99f), SpawnVariation = N(row, "emission_randomness", 0, 0, 1),
-            Shape = row.GetValueOrDefault("shape", 0).AsInt32(),
-            Radius = N(row, "radius", _canvas ? 18 : .2f, .001f, 10000), Box = V(row, "box_extents", Vector3.Zero).Abs(),
-            RingAxis = V(row, "ring_axis", Vector3.Back), RingHeight = N(row, "ring_height", .5f, .001f, 10000),
-            RingInner = N(row, "ring_inner_ratio", .995f, 0, .9999f), LineLength = N(row, "line_length", _canvas ? 100 : 1, .001f, 10000),
-            Direction = V(row, "direction", _canvas ? Vector3.Down : Vector3.Up), Spread = N(row, "spread", 30, 0, 180),
-            Speed = N(row, "velocity", _canvas ? 120 : 2, 0, 5000), SpeedVariation = N(row, "speed_randomness", .15f, 0, 1),
-            Size = N(row, "size", _canvas ? 4 : .08f, .001f, 500), SizeVariation = N(row, "size_randomness", 0, 0, .99f),
-            AngleMin = N(row, "angle_min", 0, -360, 360), AngleMax = N(row, "angle_max", 0, -360, 360),
-            SpinMin = N(row, "spin_min", 0, -720, 720), SpinMax = N(row, "spin_max", 0, -720, 720),
-            Radial = N(row, "radial_accel", 0, -1000, 1000), Tangential = N(row, "tangential_accel", 0, -1000, 1000),
-            Orbit = _canvas ? N(row, "orbit_velocity", 0, -20, 20) : 0,
-            Gravity = V(row, "gravity", _canvas ? Vector3.Up * 98 : Vector3.Down * 9.8f) + V(row, "force", Vector3.Zero)
-                + V(row, "physical_force", Vector3.Zero) / N(row, "mass", 1, .001f, 10000),
-            Damping = N(row, "damping", 0, 0, 100), Turbulence = N(row, "turbulence", 0, 0, 100), TurbulenceScale = N(row, "turbulence_scale", 1, .001f, 100),
-            Collision = Math.Clamp(row.GetValueOrDefault("collision", 0).AsInt32(), 0, 3),
-            Bounce = N(row, "bounce", .35f, 0, 1), Friction = N(row, "friction", .15f, 0, 1),
-            CollisionSize = N(row, "collision_size", 1, .01f, 20),
-            TrailSections = _trailKind == 0 ? 0 : Math.Clamp(row.GetValueOrDefault("trail_sections", 6).AsInt32(), 2, ParticleCpuMotion.MaximumTrailSections),
-            TrailDuration = _trailKind == 0 ? 0 : N(row, "trail_time", .25f, .01f, 10),
-            SurfaceNormals = row.GetValueOrDefault("surface_normals", false).AsBool()
-        };
-        if (_canvas) { config.Direction.Z = 0; config.Gravity.Z = 0; }
+        var config = OptionsFor(row, _canvas, _seed, capacity, _trailKind);
         var raw = row.GetValueOrDefault("emission_mesh", default(Variant));
         var mesh = !_canvas && config.Shape is 4 or 6 && raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
         if (_source != mesh)
@@ -593,6 +602,21 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
         Color color = _startColor * _tint * _trailTail.Lerp(_trailHead, weight);
         _trails.SetInstanceColor(count++, color);
+    }
+
+    internal void RenderHistorical(byte[] frame)
+    {
+        _eventQuery = null;
+        _dissolve.Restore();
+        if (_motion == null || frame.Length < sizeof(int)) { Hide(); return; }
+        Transform3D pose = Pose();
+        if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f) { Hide(); return; }
+        using var stream = new System.IO.MemoryStream(frame, false);
+        using var reader = new System.IO.BinaryReader(stream);
+        if (!_motion.ReadFrame(reader, stream.Length)) { Hide(); return; }
+        _renderInverse = pose.AffineInverse();
+        _tint = Colors.White;
+        Draw();
     }
 
     internal bool Capture(System.IO.BinaryWriter writer)
