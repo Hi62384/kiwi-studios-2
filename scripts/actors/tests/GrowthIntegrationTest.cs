@@ -345,6 +345,30 @@ public partial class GrowthIntegrationTest : Node
             Check(Current().groom_layers.Count == count, "Cancellation discards uncommitted grooming");
             Check(session.document.component(sourceId)!.mesh!.vertices.SequenceEqual(sourceVertices), "Grooming preserves the base surface");
 
+            // An explicit individual edit retains precedence over old
+            // layers, but a new brush must still be able to change it.
+            var targetRoot = Current().roots[0];
+            string directId = targetRoot["id"].AsString();
+            Current().individual[directId] = new Settings { ["length"] = .2 };
+            Current().revision++;
+            double DirectLength() => KiwiSurfaceGrowth.style(Current(), targetRoot)["length"].AsDouble();
+            tool.tool = "Grow";
+            tool.radius = .05; tool.value = .3; tool.strength = 1; tool.through = true;
+            tool.drawing = true; tool.component_id = growthId; tool.stroke_id = "direct-grow";
+            tool.apply_at(Current(), targetRoot["position"].AsVector3(), Vector3.Zero, Vector3.Up);
+            Check(Math.Abs(DirectLength() - .5) < .0001, "Brush preview updates individually edited strand length");
+            tool.finish(false);
+            Check(Math.Abs(DirectLength() - .5) < .0001, "Commit preserves the direct strand brush preview");
+            session.undo();
+            Check(Math.Abs(DirectLength() - .2) < .0001, "Undo restores the previous individual strand length");
+            session.redo();
+            Check(Math.Abs(DirectLength() - .5) < .0001, "Redo restores the direct strand brush change");
+            tool.drawing = true; tool.component_id = growthId; tool.stroke_id = "direct-cancel";
+            tool.apply_at(Current(), targetRoot["position"].AsVector3(), Vector3.Zero, Vector3.Up);
+            tool.finish(true);
+            Check(Math.Abs(DirectLength() - .5) < .0001, "Cancelling a direct brush restores its original length");
+            Current().individual.Remove(directId); Current().revision++;
+            tool.radius = .65; tool.strength = .8; tool.through = false;
             tool.tool = "Guide";
             tool.create_guide(0);
             await Frames(5);
@@ -511,6 +535,13 @@ public partial class GrowthIntegrationTest : Node
             await Seek(editor, 0.8);
             visual.update_growth();
             Check(visual.Mesh == cached, "Paused skeletal playback reuses the groom geometry");
+            live.growth_style = new KiwiGrowthStyle { values = new Settings { ["length"] = .7 } };
+            var longer = Vertices();
+            Check(!longer.SequenceEqual(deformed), "A shared style refreshes geometry at a paused skeletal pose");
+            live.growth_style.values["length"] = .15;
+            var shorter = Vertices();
+            Check(!shorter.SequenceEqual(longer) && live.roots.Count == roots.Length,
+                "Editing a shared style in place refreshes posed strands without moving roots");
             using var snapshot = editor.capture_scene_data();
             Error saved = ResourceSaver.Save(snapshot, scenePath);
             using var reopened = ResourceLoader.Load<ActorSceneData>(scenePath, cacheMode: ResourceLoader.CacheMode.Ignore);

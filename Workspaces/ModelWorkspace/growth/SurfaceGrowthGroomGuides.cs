@@ -242,7 +242,7 @@ public partial class SurfaceGrowthGeometry
     {
         var component = item(tool)!; var data = component.Get("growth").As<Resource>(); var canvas = tool.Get("canvas").As<Control>(); var visual = Visual(canvas, component);
         var skeleton = visual?.Get("growth_skeleton").As<Skeleton3D>();
-        var points = posed_points(data, skeleton); Transform3D world = skeleton != null ? skeleton.GlobalTransform : ComponentWorld(canvas, component);
+        var points = posed_points(data, skeleton); Transform3D world = GrowthWorld(canvas, component, data, skeleton);
         var guide = Get(Dict(data, "guides"), tool.Get("selected_guide"), new Settings()).AsGodotDictionary(); long id = Get(guide, "root", -1).AsInt64();
         foreach (var row in data.Get("roots").AsGodotArray()) { var root = row.AsGodotDictionary(); if (root["id"].AsInt64() == id) return world * point_frame(data, root, points); }
         return world;
@@ -333,11 +333,12 @@ public partial class SurfaceGrowthGeometry
     private int PickGrowthRoot(GodotObject tool, Resource component, Resource data, Control canvas, Vector2 pointer, bool respectMask)
     {
         var visual = Visual(canvas, component); var skeleton = visual?.Get("growth_skeleton").As<Skeleton3D>();
-        var world = skeleton != null ? skeleton.GlobalTransform : ComponentWorld(canvas, component);
+        var world = GrowthWorld(canvas, component, data, skeleton);
+        if (!world.IsFinite() || world.Basis.Determinant() == 0) return -1;
         var posed = posed_points(data, skeleton); var roots = data.Get("roots").AsGodotArray(); var camera = canvas.Get("camera").As<Camera3D>();
         bool through = tool.Get("through").AsBool();
         if (!through) { using var surfaceHit = hit(tool, pointer); }
-        var triangles = tool.Get("triangle_mesh").As<TriangleMesh>();
+        var triangles = tool.Get("occlusion_mesh").As<TriangleMesh>() ?? tool.Get("triangle_mesh").As<TriangleMesh>();
         var inverseWorld = world.AffineInverse();
         var allowed = respectMask && tool is KiwiGroomTool activeTool && data is KiwiSurfaceGrowthData growth ? activeTool.MaskFor(growth) : null;
         float closest = 12; int chosen = -1;
