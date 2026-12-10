@@ -353,7 +353,7 @@ void fog(){
 		float height_density=exp(-max(0.0,WORLD_POSITION.y-haze_height)*haze_height_falloff);
 		float horizontal_view=1.0-abs(normalize(WORLD_POSITION-viewer_position+vec3(0.000001)).y);
 		float horizon=smoothstep(0.45,1.0,horizontal_view)*haze_horizon_blend;
-		haze_density=(2.9957323/max(1.0,haze_visibility_distance))*height_density*(1.0+horizon)*(1.0-haze_sky_influence);
+		haze_density=(2.9957323/max(1.0,haze_visibility_distance))*height_density*(1.0+horizon);
 	}
 	float total_density=max(0.0,density)+haze_density;
 	vec3 total_scattering=total_density>0.000001?(tint*scattering*max(0.0,density)+haze_color.rgb*haze_scattering*haze_density)/total_density:vec3(0.0);

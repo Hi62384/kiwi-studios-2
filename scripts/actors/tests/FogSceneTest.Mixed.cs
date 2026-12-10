@@ -11,13 +11,14 @@ public partial class FogSceneTest
     {
         RenderingServer.EnvironmentSetVolumetricFogVolumeSize(64, 32);
         view.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
-        view.FindWorld3D().Environment = new Godot.Environment
+        var sourceEnvironment = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = new Color(.12f, .22f, .4f),
             AmbientLightSource = Godot.Environment.AmbientSource.Color, AmbientLightColor = Colors.White,
             AmbientLightEnergy = .5f, VolumetricFogDensity = 0, VolumetricFogLength = 40,
-            VolumetricFogTemporalReprojectionEnabled = false
+            VolumetricFogTemporalReprojectionEnabled = false, VolumetricFogSkyAffect = 1
         };
+        view.FindWorld3D().Environment = sourceEnvironment;
         var camera = new Camera3D { Current = true, Position = new Vector3(0, 2, 3) };
         view.AddChild(camera);
         camera.LookAt(new Vector3(0, 3, -9));
@@ -64,7 +65,13 @@ public partial class FogSceneTest
             return Place("fog_volume", preset);
         }
         Place("global_fog", new Settings { ["haze_enabled"] = true, ["haze_visibility_distance"] = 40.0,
-            ["density"] = .015 });
+            ["haze_sky_influence"] = 0.0, ["density"] = .015 });
+        editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+        await Seek(editor, 0);
+        await Frames(6);
+        Check(Mathf.IsZeroApprox(view.FindWorld3D().Environment.VolumetricFogSkyAffect) &&
+            Mathf.IsEqualApprox(sourceEnvironment.VolumetricFogSkyAffect, 1),
+            "Haze-only sky blending uses an overlay without mutating the authored environment");
         var moving = Cloud(1, new Vector3(-1.5f, 3.5f, -7), new Vector3(7, 4, 5), true);
         Cloud(2, new Vector3(3, 5, -12), new Vector3(8, 2, 6));
         Cloud(13, new Vector3(0, .8f, -7), new Vector3(10, 2, 10));
@@ -75,6 +82,9 @@ public partial class FogSceneTest
         var stopwatch = Stopwatch.StartNew();
         using var start = await CaptureFog(view);
         GD.Print($"FOG_MIXED quality=64x32 six_frame_ms={stopwatch.Elapsed.TotalMilliseconds:F1} managed_mib={GC.GetTotalMemory(false)/1048576.0:F1}");
+        Check(Mathf.IsEqualApprox(view.FindWorld3D().Environment.VolumetricFogSkyAffect, 1) &&
+            Mathf.IsEqualApprox(sourceEnvironment.VolumetricFogSkyAffect, 1),
+            "Adding local clouds restores authored sky blending even when haze sky influence is zero");
         Check(PixelDifference(clear, start) > 10, "Global haze, simulated cloud, stratus and local mist render together with toon-shaded scene geometry");
         float[] Density() => physics.display_states[moving.actor_id].AsGodotDictionary()["fog_density"].AsFloat32Array();
         var initial = Density();
@@ -101,5 +111,13 @@ public partial class FogSceneTest
         camera.Rotation = Vector3.Zero;
         using var inside = await CaptureFog(view);
         Check(PixelDifference(higher, inside) > 10, "Camera can move from a mixed scene into its dense transported cloud");
+        var cameraSource = (Godot.Environment)sourceEnvironment.Duplicate();
+        cameraSource.VolumetricFogSkyAffect = .65f;
+        camera.Environment = cameraSource;
+        await Frames(6);
+        Check(camera.Environment != cameraSource &&
+            Mathf.IsEqualApprox(camera.Environment.VolumetricFogSkyAffect, .65f) &&
+            Mathf.IsEqualApprox(cameraSource.VolumetricFogSkyAffect, .65f),
+            "Camera environment overlays preserve their own authored sky blend in mixed atmosphere");
     }
 }
