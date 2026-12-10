@@ -70,6 +70,23 @@ public partial class EnvironmentWorkspaceOperations
         using var settings = Get(componentSettings, id, new Settings()).AsGodotDictionary();
         TerrainMaterialButton("material", "Ground material", paint: false);
         TerrainMaterialButton("paint_material", "Paint material", paint: true);
+        if(terrain is KiwiEnvironmentTerrain paletteTerrain)
+        {
+            Heading(parent,"Manual material layers");
+            if(paletteTerrain.paint_layers.Count<TerrainMaterialLayers.MaxLayers)
+                Button(parent,"＋ Add paint layer…",()=>choose_file(owner,"terrain_layer",id,-1));
+            for(int i=0;i<paletteTerrain.paint_layers.Count;i++)
+            {
+                int slot=i;using var layer=paletteTerrain.paint_layers[i].AsGodotDictionary();
+                string layerId=Get(layer,"id","").AsString(),name=Get(layer,"name","Material").AsString();
+                var row=new HBoxContainer();parent.AddChild(row);
+                Button(row,name,()=>{var canvas=owner.Get("canvas").As<Control>();canvas.Set("material_brush_layer",layerId);canvas.Set("environment_tool","Paint material");refresh_context(owner);canvas.GrabFocus();});
+                Button(row,"Change…",()=>choose_file(owner,"terrain_layer",id,slot));
+                Button(row,"Clear",()=>EditTerrain(owner,id,terrain,"Clear terrain layer paint",()=>{using var target=TerrainMaterialLayers.Find(paletteTerrain,layerId);if(target!=null)target["mask"]=Array.Empty<float>();}));
+                Button(row,"×",()=>EditTerrain(owner,id,terrain,"Remove terrain paint layer",()=>paletteTerrain.paint_layers.RemoveAt(slot)));
+            }
+            var hint=new Label {Text="Four extra masks maximum. Manual layers share the renderer's finite material palette with biomes. Overlapping masks blend; erase reveals underlying materials."};hint.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(hint);
+        }
         if(terrain is KiwiEnvironmentTerrain erosionTerrain)
         {
             var choice=new OptionButton {FitToLongestItem=false,TooltipText="Blend the paint material into areas affected by erosion."};parent.AddChild(choice);

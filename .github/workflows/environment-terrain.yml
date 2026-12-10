@@ -66,7 +66,7 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report terrain_ci_targeted \
-            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test terrain_cave_biome_paint_test terrain_lod_test terrain_biomes_test super_clipboard_resources_test
+            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test terrain_cave_biome_paint_test terrain_lod_test terrain_biomes_test super_clipboard_resources_test terrain_multi_material_test
       - name: Comprehensive terrain and environment scenes
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
@@ -104,7 +104,7 @@ jobs:
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report terrain_ci_forward \
             terrain_palette_test terrain_lod_test terrain_cliff_texture_test terrain_biome_material_test \
-            terrain_paint_render_test terrain_cave_biomes_test terrain_cave_runtime_test terrain_water_runtime_test terrain_acceptance_test
+            terrain_paint_render_test terrain_cave_biomes_test terrain_cave_runtime_test terrain_water_runtime_test terrain_acceptance_test terrain_multi_material_test
           result=$?
           set -e
           # Fail instead of silently accepting a GL compatibility fallback.

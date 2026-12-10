@@ -13,6 +13,18 @@ public partial class EnvironmentWorkspaceOperations
             parent.AddChild(new Label {Text=tool});foreach(var spec in new[]{("Radius","brush_radius",.05,1000.0,.05),("Strength","brush_strength",.001,tool is "Paint material" or "Paint cave biome" or "Erase cave biome"?1.0:10.0,.01),("Falloff","brush_falloff",.01,8.0,.01),("Spacing","brush_spacing",.05,1.0,.05)})Number(parent,spec.Item1,canvas.Get(spec.Item2).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>canvas.Set(spec.Item2,value));
             if(tool=="Paint material")
             {
+                var selectedTerrain=Session(owner).Call("primary").As<Resource>();
+                var terrain=selectedTerrain==null?null:_documents.terrain(Document(Session(owner)),selectedTerrain.Get("id").AsString()) as KiwiEnvironmentTerrain;
+                var layerChoice=new OptionButton {FitToLongestItem=false,TooltipText="Select an independent authored material mask."};parent.AddChild(layerChoice);
+                layerChoice.AddItem("Ground / legacy paint");layerChoice.SetItemMetadata(0,"");
+                if(terrain!=null)foreach(var entry in terrain.paint_layers)
+                {
+                    using var layer=entry.AsGodotDictionary();string layerId=Get(layer,"id","").AsString();
+                    layerChoice.AddItem(Get(layer,"name","Material").AsString());layerChoice.SetItemMetadata(layerChoice.ItemCount-1,layerId);
+                    if(layerId==canvas.Get("material_brush_layer").AsString())layerChoice.Select(layerChoice.ItemCount-1);
+                }
+                if(layerChoice.Selected==0)canvas.Set("material_brush_layer","");
+                layerChoice.ItemSelected+=index=>{canvas.Set("material_brush_layer",layerChoice.GetItemMetadata((int)index));refresh_context(owner);};
                 var mode=new OptionButton {FitToLongestItem=false,TooltipText="Ctrl temporarily erases; Ctrl in erase mode paints."};parent.AddChild(mode);
                 foreach(string label in new[]{"Paint","Erase","Blend weight","Smooth weights","Replace opposite material","Fill brush region"})mode.AddItem(label);
                 mode.Select(Math.Clamp(canvas.Get("material_brush_mode").AsInt32(),0,5));
@@ -22,7 +34,7 @@ public partial class EnvironmentWorkspaceOperations
                 if(selected==4)
                 {
                     var target=new OptionButton {FitToLongestItem=false};parent.AddChild(target);
-                    target.AddItem("Replace with ground");target.AddItem("Replace with paint");
+                    target.AddItem("Replace with underlying materials");target.AddItem("Replace with selected material");
                     target.Select(canvas.Get("material_brush_weight").AsDouble()>=.5?1:0);
                     target.ItemSelected+=index=>canvas.Set("material_brush_weight",(double)index);
                 }

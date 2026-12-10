@@ -41,19 +41,26 @@ public partial class TerrainDataOperations : RefCounted
     {if(samples.Count==0)return;source.Call("prepare");var mask=source.Get("material_mask").AsFloat32Array();foreach(var pair in samples){int index=pair.Key.AsInt32();if(index>=0&&index<mask.Length)mask[index]=(float)Math.Clamp(pair.Value.AsDouble(),0,1);}source.Set("material_mask",mask);mark_samples_dirty(source,samples);}
     public Settings paint_material(Resource source,Vector2 center,double radius,double strength,double falloff,bool erase)
         =>paint_material_mode(source,center,radius,strength,falloff,erase?1:0,1,false);
-    // All six operations edit only the authored two-layer mask. Derived
-    // biome/erosion weights and the terrain geometry remain untouched.
     public Settings paint_material_mode(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double target,bool square)
+        =>PaintMaterialMask(source,center,radius,strength,falloff,mode,target,square,"");
+    internal Settings PaintMaterialMask(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double target,bool square,string layerId)
     {
         var before=new Settings();var after=new Settings();
         var result=new Settings {["before"]=before,["after"]=after};
         if(!center.IsFinite()||!double.IsFinite(radius)||radius<=0||!double.IsFinite(strength)||strength<=0||
             !double.IsFinite(falloff)||!double.IsFinite(target)||mode<0||mode>5)return result;
         source.Call("prepare");var data=ReadSamples(source);var bounds=data.Bounds(center,radius);
+        float[] mask=data.Mask;
+        if(layerId.Length>0)
+        {
+            if(source is not KiwiEnvironmentTerrain native)return result;
+            using var layer=TerrainMaterialLayers.Find(native,layerId);if(layer==null)return result;
+            mask=TerrainMaterialLayers.Mask(layer);
+        }
         strength=Math.Clamp(strength,0,1);target=Math.Clamp(target,0,1);
         double MaskAt(int x,int z)
         {
-            float value=data.Mask[Math.Clamp(x,0,data.N-1)+Math.Clamp(z,0,data.N-1)*data.N];
+            float value=mask.Length==data.N*data.N?mask[Math.Clamp(x,0,data.N-1)+Math.Clamp(z,0,data.N-1)*data.N]:0;
             return float.IsFinite(value)?Math.Clamp(value,0,1):0;
         }
         for(int z=bounds.Low.Y;z<=bounds.High.Y;z++)for(int x=bounds.Low.X;x<=bounds.High.X;x++)
@@ -83,9 +90,10 @@ public partial class TerrainDataOperations : RefCounted
             }
             value=Math.Clamp(value,0,1);
             if(Mathf.IsEqualApprox(value,original))continue;
-            before[index]=data.Mask[index];after[index]=value;
+            before[index]=mask.Length==data.N*data.N?mask[index]:0;after[index]=value;
         }
-        apply_material_samples(source,after);
+        if(layerId.Length==0)apply_material_samples(source,after);
+        else if(source is KiwiEnvironmentTerrain nativeTerrain)TerrainMaterialLayers.Apply(nativeTerrain,layerId,after);
         return result;
     }
     public Settings sculpt(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double flattenHeight,Settings options)

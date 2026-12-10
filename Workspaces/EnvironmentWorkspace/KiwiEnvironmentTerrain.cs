@@ -20,6 +20,7 @@ public partial class KiwiEnvironmentTerrain : Resource
     [Export] public double frequency { get; set; } = .05;
     [Export] public float[] edits { get; set; } = Array.Empty<float>();
     [Export] public float[] material_mask { get; set; } = Array.Empty<float>();
+    [Export] public GArray paint_layers { get; set; } = new();
     [Export(PropertyHint.Enum, "Off,Erosion,Deposition,Water accumulation")] public int erosion_paint_field { get; set; }
     [Export] public Vector2 erosion_paint_range { get; set; } = new Vector2(0,1);
     [Export(PropertyHint.Range, "0,1,0.01")] public float erosion_paint_strength { get; set; } = 1;

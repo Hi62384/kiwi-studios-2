@@ -75,12 +75,14 @@ public partial class TerrainDataOperations
         var oldBase=source.Get("_base");
         var oldEdits=source.Get("edits");
         var oldMask=source.Get("material_mask");
+        var oldPaintLayers=source.Get("paint_layers");
         var oldFields=source.Get("derived_fields");
         using var oldChunks=source.Get("_chunk_cache").AsGodotDictionary().Duplicate();
         bool committed=false;
         try
         {
         SampleCache.Remove(source);int n=source.Get("resolution").AsInt32();var dimensions=source.Get("dimensions").AsVector2();source.Set("_base_key",long.MinValue);var heights=new float[n*n];source.Set("_base",heights);source.Get("_chunk_cache").AsGodotDictionary().Clear();source.Set("material_mask",ResizeMask(source.Get("material_mask").AsFloat32Array(),n));source.Set("edits",ResizeEdits(source.Get("edits").AsFloat32Array(),n));
+        source.Set("paint_layers",TerrainMaterialLayers.Resize(oldPaintLayers.AsGodotArray(),n,ResizeMask));
         lock(BaseLock){if(BaseCache.TryGetValue(key,out var cached)){source.Set("_base",cached.Heights);source.Set("derived_fields",cached.Fields.Duplicate());source.Set("_base_key",key);source.Call("mark_all_dirty");committed=true;return;}}
         long seed=source.Get("seed").AsInt64();double frequency=source.Get("frequency").AsDouble(),amplitude=source.Get("amplitude").AsDouble(),baseHeight=source.Get("base_height").AsDouble();using var noise=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)Math.Max(.000001,frequency),FractalType=FastNoiseLite.FractalTypeEnum.Fbm,FractalOctaves=4};var generation=source.Get("generation").As<Resource>();if(generation!=null)_generation.prepare(generation,seed,frequency);
         var sample = generation == null ? null : _generation.PrepareSampler(generation, dimensions, amplitude, baseHeight);
@@ -110,6 +112,7 @@ public partial class TerrainDataOperations
                 source.Set("_base",oldBase);
                 source.Set("edits",oldEdits);
                 source.Set("material_mask",oldMask);
+                source.Set("paint_layers",oldPaintLayers);
                 source.Set("derived_fields",oldFields);
                 source.Set("_chunk_cache",oldChunks);
                 source.Set("_base_key",long.MinValue);

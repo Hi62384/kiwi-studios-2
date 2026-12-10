@@ -11,6 +11,7 @@ public partial class EnvironmentSessionOperations : RefCounted
     private readonly ModelComponentOperations _components = new();
     private readonly ModelReferenceRemap _remap = new();
     private readonly ModelMeshOperations _meshes = new();
+    private readonly TerrainDataOperations _terrainPaint = new();
     private static Resource Doc(RefCounted session) => session.Get("document").As<Resource>();
     private static Settings Dict(GodotObject value, string key) => value.Get(key).AsGodotDictionary();
     private static Variant Get(Settings values, Variant key, Variant fallback = default) => values.TryGetValue(key, out var value) ? value : fallback;
@@ -34,7 +35,10 @@ public partial class EnvironmentSessionOperations : RefCounted
             // Ctrl reverses painting/erasing; in the other modes it provides
             // a temporary eraser without changing the selected brush.
             if(operation==1)mode=mode==1?0:1;
-            edits=terrain.Call("paint_material_mode",center,radius,amount,falloff,mode,Get(options,"material_brush_weight",1.0),Get(options,"square",false)).AsGodotDictionary();
+            // Lock the selected material for the lifetime of this stroke.
+            string layer=Get(stroke,"paint_layer",Get(options,"material_brush_layer","")).AsString();
+            stroke["paint_layer"]=layer;
+            edits=_terrainPaint.PaintMaterialMask(terrain,center,radius,amount,falloff,mode,Get(options,"material_brush_weight",1.0).AsDouble(),Get(options,"square",false).AsBool(),layer);
         }
         else edits=terrain.Call("sculpt", center, radius, amount, falloff, operation, flatten, options).AsGodotDictionary();
         var before = stroke["before"].AsGodotDictionary(); var after = stroke["after"].AsGodotDictionary(); var next = edits["after"].AsGodotDictionary();
@@ -60,16 +64,24 @@ public partial class EnvironmentSessionOperations : RefCounted
         mesh.Set("vertices", vertices);
     }
     public void apply_terrain(RefCounted session, string id, Settings samples, bool material)
+        =>ApplyTerrainLayer(session,id,samples,material,"");
+    private void ApplyTerrainLayer(RefCounted session,string id,Settings samples,bool material,string layer)
     {
-        var terrain = Terrain(session, id); if (terrain == null) return;
-        if (material) terrain.Call("apply_material_samples", samples); else { terrain.Call("apply_samples", samples); patch_editable(session, id, samples); }
+        var terrain=Terrain(session,id);if(terrain==null)return;
+        if(material)
+        {
+            if(layer.Length>0&&terrain is KiwiEnvironmentTerrain native)TerrainMaterialLayers.Apply(native,layer,samples);
+            else if(layer.Length==0)terrain.Call("apply_material_samples",samples);
+        }
+        else {terrain.Call("apply_samples",samples);patch_editable(session,id,samples);}
     }
     public void finish_terrain(RefCounted session, bool cancelled)
     {
         var stroke = Dict(session, "_terrain_stroke"); if (stroke.Count == 0) return; session.Set("_terrain_stroke", new Settings()); string id = stroke["id"].AsString(); bool material = stroke["material"].AsBool(); var before = stroke["before"].AsGodotDictionary(); var after = stroke["after"].AsGodotDictionary();
-        if (cancelled) { apply_terrain(session, id, before, material); Changed(session); return; } if (after.Count == 0) return;
+        string layer=Get(stroke,"paint_layer","").AsString();
+        if (cancelled) { ApplyTerrainLayer(session,id,before,material,layer); Changed(session); return; } if (after.Count == 0) return;
         before = before.Duplicate(); after = after.Duplicate(); var reference = GodotObject.WeakRef(session) ?? throw new InvalidOperationException("Cannot retain terrain history owner.");
-        void Apply(Settings samples) { var owner = reference.GetRef().As<RefCounted>(); if (owner != null) apply_terrain(owner, id, samples, material); }
+        void Apply(Settings samples) { var owner = reference.GetRef().As<RefCounted>(); if (owner != null) ApplyTerrainLayer(owner,id,samples,material,layer); }
         session.Call("custom_action", material ? "Paint terrain material" : "Sculpt terrain", Callable.From(() => Apply(before)), Callable.From(() => Apply(after)), after.Count);
     }
     public void regenerate_terrain(RefCounted session, string id, Settings settings, bool resetEdits)
