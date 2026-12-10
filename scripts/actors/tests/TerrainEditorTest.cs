@@ -26,7 +26,7 @@ public partial class TerrainEditorTest : Node
         {
             switch (Suite)
             {
-                case 0: Brushes(); break;
+                case 0: Brushes(); Diagnostics(); break;
                 case 1:
                     Palette();
                     if (DisplayServer.GetName() != "headless")
@@ -91,6 +91,24 @@ public partial class TerrainEditorTest : Node
             "Square brush uses its square footprint");
         MaterialBrushes();
         TriangleSampling();
+    }
+
+    private void Diagnostics()
+    {
+        using var terrain=BrushTerrain();
+        terrain.apply_samples(new Settings {[16+16*33]=4.0});
+        terrain.apply_material_samples(new Settings {[16+16*33]=1.0});
+        var before=terrain.edits.ToArray();var mask=terrain.material_mask.ToArray();
+        foreach(string mode in new[]{"Chunk boundaries","Vertex normals","Height","Slope","Material weight"})
+        {
+            using var image=TerrainDiagnosticOverlay.Create(terrain,mode);
+            Check(image!=null&&image.GetWidth()==33&&image.GetHeight()==33,$"{mode} produces a real bounded editor map");
+        }
+        using var height=TerrainDiagnosticOverlay.Create(terrain,"Height");
+        Check(height!=null&&height.GetPixel(16,16)!=height.GetPixel(0,0),"Height diagnostics distinguish sculpted peaks");
+        Check(TerrainDiagnosticOverlay.Create(terrain,"Off")==null&&TerrainDiagnosticOverlay.Create(terrain,"River flow")==null,"Disabled or absent diagnostics do not allocate maps");
+        Check(terrain.edits.SequenceEqual(before)&&terrain.material_mask.SequenceEqual(mask),"Diagnostics preserve authored terrain");
+        Check(TerrainDiagnosticOverlay.LodFactor(0)<TerrainDiagnosticOverlay.LodFactor(3)&&TerrainDiagnosticOverlay.UploadBudget(0)<TerrainDiagnosticOverlay.UploadBudget(3),"Preview presets change rendering and upload budgets");
     }
 
     private void TriangleSampling()

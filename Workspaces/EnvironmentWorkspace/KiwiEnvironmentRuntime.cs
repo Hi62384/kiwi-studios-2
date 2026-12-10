@@ -35,6 +35,9 @@ public partial class KiwiEnvironmentRuntime : Node3D
     public bool animate_preview { get; set; } = false;
     public string biome_preview_id { get; set; } = "";
     public string biome_preview_terrain { get; set; } = "";
+    public string terrain_debug_id { get; set; } = "";
+    public string terrain_debug_mode { get; set; } = "Off";
+    public int terrain_preview_quality { get; set; } = 1;
     public Settings scatter_jobs { get; set; } = new();
     public Godot.Collections.Array<RefCounted> _retired_scatter { get; set; } = new();
     public double _stream_time { get; set; } = 0.0;

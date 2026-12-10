@@ -93,7 +93,19 @@ public partial class EnvironmentWorkspaceOperations
         }
         Button(parent,"Reset sculpt edits",()=>regenerate_terrain(owner,id,new Settings(),true,false));Button(parent,"Bake to editable model…",()=>owner.Call("_bake_terrain",id));Button(parent,"Paint terrain",()=>{var canvas=owner.Get("canvas").As<Control>();canvas.Set("environment_tool","Paint material");owner.Call("_refresh_context");canvas.GrabFocus();});Heading(parent,"Render detail");
         var lod=new CheckButton {Text="Automatic terrain LOD",ButtonPressed=terrain.Get("lod_enabled").AsBool()};parent.AddChild(lod);lod.Toggled+=value=>EditTerrain(owner,id,terrain,"Toggle terrain LOD",()=>terrain.Set("lod_enabled",value));Number(parent,"LOD detail bias",terrain.Get("lod_bias").AsDouble(),.1,4,.1,value=>EditTerrain(owner,id,terrain,"Change terrain LOD",()=>terrain.Set("lod_bias",value)));Number(parent,"Render distance (0 = all)",terrain.Get("render_distance").AsDouble(),0,100000,10,value=>EditTerrain(owner,id,terrain,"Change terrain render distance",()=>terrain.Set("render_distance",value)));
-        if (terrain is KiwiEnvironmentTerrain native) PuddleMaskProperties(owner, parent, id, native);
+        if (terrain is KiwiEnvironmentTerrain native)
+        {
+            Heading(parent,"Editor preview");
+            var canvas=owner.Get("canvas").As<Control>();
+            var quality=new OptionButton {FitToLongestItem=false,TooltipText="Changes editor LOD bias and per-frame mesh upload budget, not saved geometry or scene quality."};
+            parent.AddChild(quality);foreach(string name in TerrainDiagnosticOverlay.Quality)quality.AddItem(name);
+            quality.Select(Math.Clamp(canvas.Get("terrain_preview_quality").AsInt32(),0,3));quality.ItemSelected+=index=>{canvas.Set("terrain_preview_quality",(int)index);canvas.Call("request_sync");};
+            var diagnostic=new OptionButton {FitToLongestItem=false,TooltipText="Preview only. Generate the relevant water, erosion or biome fields before selecting a derived diagnostic."};
+            parent.AddChild(diagnostic);foreach(string mode in TerrainDiagnosticOverlay.Modes)diagnostic.AddItem(mode);
+            diagnostic.Select(Math.Max(0,Array.IndexOf(TerrainDiagnosticOverlay.Modes,canvas.Get("terrain_debug_mode").AsString())));diagnostic.ItemSelected+=index=>{canvas.Set("terrain_debug_mode",TerrainDiagnosticOverlay.Modes[(int)index]);canvas.Call("request_sync");};
+            var legend=new Label {Text="Scalar fields: dark = low, teal = middle, gold = high. Flow: hue shows direction. Biomes: separate colors."};legend.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(legend);
+            PuddleMaskProperties(owner, parent, id, native);
+        }
 
         void TerrainMaterialButton(string property, string name, bool paint)
         {

@@ -18,6 +18,8 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     [Signal] public delegate void world_replacedEventHandler(string world_id, Resource source);
     public Node3D renderer { get; set; } = new KiwiEnvironmentRuntime();
     public string environment_tool { get; set; } = "Select";
+    public string terrain_debug_mode { get; set; } = "Off";
+    public int terrain_preview_quality { get; set; } = 1;
     public double brush_radius { get; set; } = 2.0;
     public double brush_strength { get; set; } = .2;
     public double brush_falloff { get; set; } = 1.0;
