@@ -28,5 +28,5 @@ public partial class TerrainHydrologyOperations
     {Existing(owner).Carve(path,source,delta,levels,flow,waterfalls);return new Settings {["delta"]=delta,["levels"]=levels,["flow"]=flow};}
     public float[] distance(Resource owner,byte[] wet,bool toWater,Settings cancellation)=>Existing(owner,cancellation).Distance(wet,toWater);
     public void build_water(Resource owner,GArray paths,float[] ground,float[] levels,byte[] kinds,Settings cancellation)
-    {var context=Existing(owner,cancellation);context.BuildWater(paths.Select(value=>value.AsGodotDictionary()).ToList(),ground,levels,kinds);context.Publish();}
+    {var context=Existing(owner,cancellation);context.BuildWater(paths.Select(value=>value.AsGodotDictionary()).ToList(),ground,levels,kinds);if(context.Cancelled())return;if(context.MeshError.Length>0){owner.Set("_mesh_error",context.MeshError);return;}context.Publish();}
 }

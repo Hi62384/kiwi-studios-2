@@ -13,8 +13,8 @@ public partial class TerrainHydrologyOperations
     public Vector3[] clip(Vector3[] polygon,double level)=>Clip(polygon,level).ToArray();
     private sealed partial class Context
     {
-        private bool MeshBudget()
-        {if(Vertices.Count<=Math.Max(1,I("mesh_vertex_budget")))return false;MeshError="Water mesh vertex budget exceeded. Reduce path density or terrain water resolution.";return true;}
+        private bool MeshBudget(int additional=0)
+        {if((long)Vertices.Count+additional<=Math.Max(1,I("mesh_vertex_budget")))return false;MeshError="Water mesh vertex budget exceeded. Reduce path density or terrain water resolution.";return true;}
         internal void BuildWater(List<Settings> paths,float[] ground,float[] levels,byte[] kinds)
         {
             Vertices.Clear();Normals.Clear();Uv.Clear();Uv2.Clear();Colors.Clear();Indices.Clear();MeshError="";
@@ -25,7 +25,7 @@ public partial class TerrainHydrologyOperations
                 {
                     if(Cancelled()||MeshBudget())return;var a=points[index];var b=points[index+1];int ca=Cell(new Vector2(a.X,a.Z)),cb=Cell(new Vector2(b.X,b.Z));var tangent=b-a;var side=new Vector3(tangent.Z,0,-tangent.X).Normalized();if(side.LengthSquared()<.5)continue;
                     if(kinds[ca]!=0&&kinds[cb]!=0&&Math.Abs((double)a.Y-levels[ca])<.05&&Math.Abs((double)b.Y-levels[cb])<.05){distance+=tangent.Length();continue;}
-                    var normal=tangent.Cross(side).Normalized();var direction=new Vector2(tangent.X,tangent.Z).Normalized();double foam=Math.Clamp(((double)a.Y-b.Y)/Math.Max(.1,new Vector2(tangent.X,tangent.Z).Length())*.3,0,1);int start=Vertices.Count;
+                    var normal=tangent.Cross(side).Normalized();var direction=new Vector2(tangent.X,tangent.Z).Normalized();double foam=Math.Clamp(((double)a.Y-b.Y)/Math.Max(.1,new Vector2(tangent.X,tangent.Z).Length())*.3,0,1);if(MeshBudget(6))return;int start=Vertices.Count;
                     for(int corner=0;corner<6;corner++)
                     {
                         var center=corner<3?a:b;float width=corner<3?widths[index]:widths[index+1];double across=(corner%3)*.5;var point=center+side*width*(float)(across-.5);double depth=Math.Max(0,point.Y-Sample(ground,new Vector2(point.X,point.Z)));
@@ -44,7 +44,7 @@ public partial class TerrainHydrologyOperations
                     foreach(var triangle in new[]{new[]{a,b,c},new[]{b,d,c}})
                     {
                         double level=Dry;foreach(int index in triangle)if(kinds[index]!=0)level=Math.Max(level,levels[index]);if(level<=Dry*.5)continue;
-                        var polygon=new Vector3[3];for(int i=0;i<3;i++){var point=Point(triangle[i]);point.Y=ground[triangle[i]];polygon[i]=point;}var clipped=Clip(polygon,level);if(clipped.Count<3)continue;int start=Vertices.Count;
+                        var polygon=new Vector3[3];for(int i=0;i<3;i++){var point=Point(triangle[i]);point.Y=ground[triangle[i]];polygon[i]=point;}var clipped=Clip(polygon,level);if(clipped.Count<3)continue;if(MeshBudget(clipped.Count))return;int start=Vertices.Count;
                         foreach(var original in clipped){var point=original;double depth=Math.Max(0,level-point.Y);point.Y=(float)level;Vertices.Add(point);Normals.Add(Vector3.Up);Uv.Add(new Vector2(point.X,point.Z));Uv2.Add(wave);Colors.Add(new Color(0,(float)Math.Clamp(depth/20,0,1),0,1));}
                         for(int index=1;index<clipped.Count-1;index++){Indices.Add(start);Indices.Add(start+index);Indices.Add(start+index+1);}
                     }

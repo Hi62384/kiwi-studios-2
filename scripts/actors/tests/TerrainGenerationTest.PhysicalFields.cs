@@ -65,6 +65,21 @@ public partial class TerrainGenerationTest
         terrain.erosion.Clear();
         terrain.prepare();
         Check(terrain._base.SequenceEqual(before), "Removing erosion restores the procedural source");
+
+        thermal.include_sculpt = true;
+        terrain.erosion.Add(thermal);
+        terrain.apply_samples(new Settings { [16+16*33]=2.0 });
+        terrain.resolution=65;
+        terrain.prepare();
+        using var operations=new TerrainDataOperations();
+        Check(terrain.edits.Length==65*65 && terrain._base_key==operations.base_signature(terrain),
+            "Resizing sculpt-aware erosion commits the signature of the actual resampled grid");
+        var committedBase=terrain._base;
+        terrain.prepare();
+        Check(ReferenceEquals(committedBase,terrain._base),"An unchanged resized terrain does not regenerate again");
+        terrain.resolution=129;
+        Check(!terrain.prepare_water(Callable.From(()=>true)) && terrain._base_key==long.MinValue,
+            "Cancelling base preparation prevents downstream water publication");
     }
 
     private void DrainageFields()
@@ -142,5 +157,25 @@ public partial class TerrainGenerationTest
             FloatField(ocean, "depth")[4 + 16 * size] > 1, "Ocean geometry clips to the actual coastline");
         using var cancelled = water.generate(coast, size, dimensions, 1, Callable.From(() => true));
         Check(cancelled["cancelled"].AsBool(), "Cancelling hydrology leaves partial output unpublished");
+        var committedVertices=(Vector3[])water._vertices.Clone();
+        var committedGround=(float[])water._ground.Clone();
+        long oldSignature=water.geometry_signature();
+        water.wave_direction=Vector2.Up;
+        Check(water.geometry_signature()!=oldSignature,"Changing baked ocean flow direction invalidates the water mesh");
+        water.mesh_vertex_budget=3;
+        using var overBudget=water.generate(coast,size,dimensions,1);
+        Check(overBudget.ContainsKey("error") && water._vertices.SequenceEqual(committedVertices) && water._ground.SequenceEqual(committedGround),
+            "A water mesh that exceeds its budget leaves the last complete output intact");
+        using var invalidGrid=water.generate(new float[5],size,dimensions,1);
+        Check(invalidGrid.ContainsKey("error"),"Invalid water source grids are rejected before allocation or publication");
+        water.mesh_vertex_budget=500000;
+        water.manual_lakes.Add(new Settings { ["center"]=new Vector2(float.NaN,0),["level"]=0.0 });
+        using var invalidLake=water.generate(coast,size,dimensions,1);
+        Check(invalidLake.ContainsKey("error"),"Nonfinite lake controls are rejected");
+        water.manual_lakes.Clear();
+        water.enabled=false;
+        using var disabled=water.generate(coast,size,dimensions,1);
+        Check(water._vertices.Length==0 && water._indices.Length==0 && FloatField(disabled,"depth").All(depth=>depth==0),
+            "Disabling water clears previously published geometry and depth");
     }
 }

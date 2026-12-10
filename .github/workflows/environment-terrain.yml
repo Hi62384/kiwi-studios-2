@@ -1,0 +1,94 @@
+name: Environment and terrain regressions
+on:
+  push:
+    branches: [dev/environment-terrain-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: environment-terrain-verification
+  cancel-in-progress: true
+jobs:
+  compatibility-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      KIWI_TEST_VAULT: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Godot .NET 4.6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          executable=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux.x86_64' -print -quit)
+          test -n "$executable"
+          chmod +x "$executable"
+          echo "GODOT=$executable" >> "$GITHUB_ENV"
+          sdk=$(find "$(dirname "$executable")" -type f -iname "Godot.NET.Sdk.4.6.1.nupkg" -print -quit)
+          test -n "$sdk" || { echo "::error::Godot 4.6.1 bundled SDK package not found"; exit 1; }
+          packages=$(dirname "$sdk")
+          echo "GODOT_NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+          printf "Godot bundled packages:\n"
+          ls -1 "$packages"/*.nupkg
+      - name: Configure runner-specific bundled NuGet source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked-in configuration points to a Windows-local Godot installation.
+          # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
+          dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
+          dotnet nuget list source --configfile NuGet.Config
+      - name: Verify scene video encoder
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+      - name: Build C# project with one MSBuild worker
+        id: build
+        run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
+      - name: Import project
+        id: import
+        run: timeout 600 "$GODOT" --headless --editor --path . --rendering-method gl_compatibility --import
+      - name: Targeted terrain regression scenes (no application export)
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report terrain_ci_targeted \
+            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test
+      - name: Comprehensive terrain and environment scenes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report terrain_ci_full \
+            environment_document_test environment_generation_test environment_workspace_test environment_material_test \
+            environment_save_workflow_test environment_portability_test environment_runtime_test environment_scene_integration_test \
+            environment_scatter_test environment_scatter_async_test environment_world_test \
+            terrain_acceptance_test terrain_actor_prepare_test terrain_bake_test terrain_biome_material_test terrain_biome_paint_test \
+            terrain_biomes_test terrain_biomes_workspace_test terrain_cave_biomes_test terrain_cave_flood_test terrain_cave_geometry_test \
+            terrain_cave_physics_test terrain_cave_runtime_test terrain_cave_seams_test terrain_cave_tools_test terrain_cave_water_test \
+            terrain_cave_workspace_test terrain_cliff_texture_test terrain_erosion_workspace_test terrain_geology_test \
+            terrain_large_world_test terrain_lod_test terrain_paint_render_test terrain_scene_scale_test terrain_water_handles_test \
+            terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test
+      - name: Report failed assertions
+        if: always()
+        run: |
+          grep -H -E '^FAIL |^TERRAIN_|^ENVIRONMENT_' .godot/verification/terrain_ci*.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terrain-test-reports
+          path: .godot/verification/terrain_ci*
+          if-no-files-found: ignore
+          include-hidden-files: true
