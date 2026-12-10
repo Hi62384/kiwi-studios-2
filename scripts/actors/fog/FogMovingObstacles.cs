@@ -185,7 +185,32 @@ public partial class FogMotionBridgeOperations
             if (actorBoundary) state["fog_boundary_to_unit"] = map;
             else state.Remove("fog_boundary_to_unit");
         }
-        else state.Remove("fog_boundary_to_unit");
+        else
+        {
+            state.Remove("fog_boundary_to_unit");
+            // In open mode a primitive is an initial density shape inside
+            // the transport window. In sealed mode its actual surface is the
+            // physical enclosure, not the surrounding rectangular grid.
+            int shape = (int)N(values, "shape", 3);
+            if ((int)N(values, "fog_boundaries") == 1 && shape is 0 or 1 or 2 or 5 or 6)
+            {
+                var dimensions = state["fog_size"].AsVector3();
+                if (!dimensions.IsFinite() || dimensions.X <= 0 || dimensions.Y <= 0 || dimensions.Z <= 0)
+                {
+                    state["fog_transport_error"] = "Fog primitive boundary dimensions are invalid.";
+                    return;
+                }
+                int primitive = shape switch { 0 => 2, 1 => 4, 2 => 3, 5 => 1, 6 => 5, _ => 0 };
+                for (int i = 0; i < points.Length; i++)
+                {
+                    if (_field.shape_distance(points[i] * dimensions, dimensions, primitive) <= 0) continue;
+                    solid[i] = 1;
+                    // The enclosure is stationary in its own local frame;
+                    // scene obstacle velocities must not drive its exterior.
+                    velocities[i] = Vector3.Zero;
+                }
+            }
+        }
         state["fog_obstacle_previous"] = next;
         _solver.set_obstacles(state, solid, velocities);
     }

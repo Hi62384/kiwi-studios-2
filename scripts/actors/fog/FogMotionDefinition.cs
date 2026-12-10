@@ -93,7 +93,7 @@ public partial class FogMotionDefinition : RefCounted
             "Domain boundaries",
             0,
             "Domain",
-            new Settings { ["choices"] = new GArray { "Open · concentration can leave", "Sealed" }, ["no_keyframes"] = true }
+            new Settings { ["choices"] = new GArray { "Open · concentration can leave", "Sealed" }, ["no_keyframes"] = true, ["tooltip"] = "Open primitive regions seed density inside a rectangular simulation window. Sealed primitives also constrain transport to their authored surface. Closed mesh enclosures always constrain transport. A moving world-space window can discard concentration outside its extent." }
         },
         new GArray
         {

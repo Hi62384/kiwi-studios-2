@@ -575,6 +575,7 @@ public partial class FogSceneTest
             Check(boxCells[middle + cellsPerSide * (middle + cellsPerSide * middle)] == 1 && boxCells[0] == 0,
                 "A watertight mesh occupies its interior while preserving the surrounding free cells");
             await CharacterFogWake(editor, fog);
+            await PrimitiveDomainTimeline(editor);
         }
         finally
         {
