@@ -182,6 +182,33 @@ public partial class FogSceneTest : Node
         map = Sample();
         Check(map["key"].AsInt64() != previous && FogGroundSampler.sample_height(map["image"].As<Image>(), peak) > high + .8,
             "Moving a collider invalidates the field and updates the mist");
+        if (FogEnvironmentCoordinator.SupportsRendering)
+        {
+            // Two layers independently select real collision receiver groups.
+            hill.values[new StringName("physics")] = new Settings { ["enabled"] = true, ["body_mode"] = 1, ["layer"] = 2 };
+            settings["cloud_ground_mask"] = 1;
+            using var layer = FogField.definition().create_object();
+            layer.values.Merge(settings.Duplicate(true), true);
+            layer.set_value("cloud_ground_mask", 2);
+            using var appearance = FogAppearance.definition().create_object();
+            appearance.set_value("layer_0", ActorObjectReference.from_object(layer));
+            Data(editor, fog).set_value("appearance", ActorObjectReference.from_object(appearance));
+            editor.model.EmitSignal("changed");
+            ((KiwiTimelinePhysics)editor.physics).mark_dirty();
+            await Seek(editor, 0);
+            await Frames(3);
+            content = Runtime(editor, fog).Get("content").As<FogVolume>();
+            var program = (ShaderMaterial)content.Material;
+            using var groundImages = content.GetMeta("kiwi_fog_ground_images", new Godot.Collections.Array()).AsGodotArray();
+            var flags = program.GetShaderParameter("scene_ground_flags").AsFloat32Array();
+            Check(flags.Length == 5 && flags[0] == 1 && flags[1] == 1 &&
+                program.GetShaderParameter("scene_ground_height").As<Texture2D>().GetWidth() == 80,
+                "Multiple mist layers share a bounded height atlas without sharing their collision masks");
+            Check(groundImages.Count == 5 && groundImages[0].AsGodotObject() is Image lower &&
+                groundImages[1].AsGodotObject() is Image upper &&
+                FogGroundSampler.sample_height(upper,peak) > FogGroundSampler.sample_height(lower,peak)+2,
+                "The terrain atlas retains the independent floor and elevated receiver heights");
+        }
     }
 
     private async Task SettingsPanel(Node main, ActorSceneTabs tabs, ActorTimelineEditor editor, Project project, string folder)

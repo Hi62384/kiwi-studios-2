@@ -107,13 +107,14 @@ internal partial class FogFieldSlicePreview : Window
         var transform = Transform3D.Identity;
         var dimensions = new Vector3(4, 2, 4);
         FogVolume? runtimeFog = null;
+        RefCounted? terrainController = null;
         foreach (var node in GetTree().GetNodesInGroup("actor_timeline_editors"))
         {
             if (node is not ActorTimelineEditor editor || editor.model != _model) continue;
             var clip = _model.clip_for_actor_id(_actor!.id);
             var runtime = clip != null ? editor._runtime_for_clip(clip.id) : null;
             if (runtime?.active == true && runtime.Get("content").AsGodotObject() is FogVolume fog)
-            { transform = fog.GlobalTransform; dimensions = fog.Size; runtimeFog = fog; }
+            { transform = fog.GlobalTransform; dimensions = fog.Size; runtimeFog = fog; terrainController = editor.physics; }
             break;
         }
         if (!combined && runtimeFog == null && !isMask && settings.GetValueOrDefault("world_space", false).AsBool())
@@ -123,6 +124,13 @@ internal partial class FogFieldSlicePreview : Window
             Snapshot?.Dispose(); Snapshot = null;
             return;
         }
+        void PrepareGround(Settings field, Settings values)
+        {
+            if (runtimeFog == null || !FogGroundSamplerOperations.UsesGround(values)) return;
+            using var map = FogGroundSampler.prepare(terrainController, transform, dimensions, values);
+            if (map.GetValueOrDefault("image", default(Variant)).AsGodotObject() is Image image) field["ground"] = image;
+        }
+        if (!isMask) PrepareGround(prepared, settings);
         var layers = new List<Settings>();
         if (combined)
         {
@@ -142,7 +150,9 @@ internal partial class FogFieldSlicePreview : Window
                 var layer = Resolve(value);
                 if (layer == null || !layer.values.GetValueOrDefault("enabled", true).AsBool() ||
                     layer.values.GetValueOrDefault("target", 0).AsInt32() != 0) return;
-                layers.Add(_fields.prepare_cpu(layer.values, 0));
+                var layerData = _fields.prepare_cpu(layer.values, 0);
+                PrepareGround(layerData, layer.values);
+                layers.Add(layerData);
             }
             AddLayer(actorValues.GetValueOrDefault("field", default));
             var appearance = Resolve(actorValues.GetValueOrDefault("appearance", default));

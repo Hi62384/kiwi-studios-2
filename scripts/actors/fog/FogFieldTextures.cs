@@ -77,7 +77,7 @@ public partial class FogFieldOperations
     public long mask_signature(Settings v)=>GD.Hash(new GArray{v.GetValueOrDefault("scale",Vector3.One),v.GetValueOrDefault("offset",Vector3.Zero),v.GetValueOrDefault("direction",Vector3.Up),v.GetValueOrDefault("start",0.0),v.GetValueOrDefault("end",1.0),v.GetValueOrDefault("falloff",1.0),v.GetValueOrDefault("invert",false),v.GetValueOrDefault("contrast",1.0),v.GetValueOrDefault("threshold",0.0),v.GetValueOrDefault("value",1.0),v.GetValueOrDefault("shape",0),v.GetValueOrDefault("shape_size",Vector3.One),v.GetValueOrDefault("shape_rotation",Vector3.Zero),v.GetValueOrDefault("shape_edge",.05)});
     public Texture3D? texture(Settings v, bool asMask) => Texture(v, asMask, 0);
 
-    private Resource? ResolveMask(Settings values, out bool invalid)
+    internal Resource? ResolveMask(Settings values, out bool invalid)
     {
         invalid = false;
         var candidate = values.GetValueOrDefault("mask", default(Variant));

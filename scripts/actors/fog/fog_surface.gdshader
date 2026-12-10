@@ -20,6 +20,7 @@ uniform bool cloud_lod=false;
 uniform float cloud_detail_distance=50.0;
 uniform sampler3D cloud_low:filter_linear,repeat_enable;
 uniform bool scene_ground=false;
+uniform float scene_ground_flags[5];
 uniform sampler2D scene_ground_height:filter_linear,repeat_disable;
 uniform vec3 sun_direction=vec3(0.0,1.0,0.0);
 uniform vec4 sun_color:source_color=vec4(0.0);
@@ -181,7 +182,7 @@ float sample_field(int i,vec3 p,vec3 unit,vec3 world){
 		if(i==0&&mode==8&&cloud_lod){float blend=smoothstep(cloud_detail_distance,cloud_detail_distance*1.5,length(world-viewer_position));f=mix(f,textureLod(cloud_low,p,0.0).r,blend);}
 		if(mode==8&&field_cloud_ground[i].x>3.5){
 			float ground=field_cloud_ground[i].y;
-			if(i==0&&scene_ground){ground=textureLod(scene_ground_height,unit.xz,0.0).r;}
+			if(scene_ground&&scene_ground_flags[i]>0.5){vec2 ground_uv=clamp(unit.xz,vec2(0.03125),vec2(0.96875));ground_uv.x=(float(i)+ground_uv.x)/5.0;ground=textureLod(scene_ground_height,ground_uv,0.0).r;}
 			float height_falloff=exp(-max(0.0,world.y-ground)/max(0.01,field_cloud_ground[i].z));
 			f=field_cloud_ground[i].x>4.5?height_falloff:f*height_falloff;
 		}

@@ -55,7 +55,7 @@ jobs:
       - name: Forward+ rendering, shadows, painting and integrated motion
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
-          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report fog_native fog_fields_test fog_motion_timeline_test fog_render_test fog_appearance_test fog_cloud_render_test fog_cloud_shadow_test fog_exclusion_render_test fog_lighting_render_test fog_window_shafts_test fog_paint_gizmo_test fog_motion_render_test fog_lighting_performance_test
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report fog_native fog_fields_test fog_ground_sampler_test fog_motion_timeline_test fog_render_test fog_appearance_test fog_cloud_render_test fog_cloud_shadow_test fog_exclusion_render_test fog_lighting_render_test fog_window_shafts_test fog_paint_gizmo_test fog_motion_render_test fog_lighting_performance_test
       - name: Print failed assertions
         if: always() && !cancelled()
         run: |
