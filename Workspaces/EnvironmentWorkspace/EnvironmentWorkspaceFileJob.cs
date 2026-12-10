@@ -50,7 +50,7 @@ public partial class EnvironmentWorkspaceFileJob : Node
                         if(index<0&&paintTerrain.paint_layers.Count<TerrainMaterialLayers.MaxLayers)
                         {
                             session.Call("begin");string added=TerrainMaterialLayers.Add(paintTerrain,path,path.GetFile().GetBaseName());session.Call("commit","Add terrain material layer");
-                            var canvas=owner.Get("canvas").As<Control>();canvas.Set("material_brush_layer",added);canvas.Set("environment_tool","Paint material");native.refresh_context(owner);
+                            var paintCanvas=owner.Get("canvas").As<Control>();paintCanvas.Set("material_brush_layer",added);paintCanvas.Set("environment_tool","Paint material");native.refresh_context(owner);
                         }
                         else if(layer!=null){session.Call("begin");layer["source"]=path;layer["name"]=path.GetFile().GetBaseName();session.Call("commit","Relink terrain material layer");}
                     }
