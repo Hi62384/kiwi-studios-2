@@ -85,7 +85,7 @@ public partial class DestructionBridgeOperations
                     child["v"]=parent["v"].AsVector3()+parent["w"].AsVector3().Cross(pose.Basis*center);
                     if(parts.Count>1)child["v"]=child["v"].AsVector3()+(pose.Basis*center).Normalized()*(float)(Get(source,"impulse",1).AsDouble()*Get(values,"debris_impulse",1).AsDouble());
                     child["w"]=parent["w"];child["mass"]=Math.Max(1e-12,parent["mass"].AsDouble()*weight[i]/Math.Max(1e-12,denominator));
-                    child["sleep"]=0.0;child["structure_origin"]=origin+center;child["depth"]=Get(parent,"depth",0);
+                    child["sleep"]=0.0;child["structure_origin"]=origin+center;child["depth"]=Get(parent,"depth",0);child["source_surface"]=DestructionGeometryOperations.DominantSurface(local,interior);
                     child["structure_contacts"]=new GArray();next.Add(child);
                     if(next.Count>limit){failure="Later destruction exceeded the physical debris budget.";break;}
                 }

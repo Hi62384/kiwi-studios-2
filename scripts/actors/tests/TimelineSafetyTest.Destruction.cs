@@ -88,6 +88,26 @@ public partial class TimelineSafetyTest
                 "Collision exclusions remove ignored bodies from contact queries");
             for (int step = 0; step < 20; step++) debris.step(physics, (step + 31) / 60.0, 1.0 / 60);
             Check(targetState["v"].AsVector3().X > .1f, "Debris impulses push live rigid bodies");
+
+            collision.remove(target.id);
+            physics.states.Remove(target.id);physics.prototypes.Remove(target.id);
+            var cloth=Body(new Settings{["enabled"]=true,["type"]=4,["mass"]=3.0,["gravity"]=0.0,["collision"]=true});
+            var points=new[]{new Vector3(-2,0,-2),new Vector3(2,0,-2),new Vector3(0,0,2)};
+            var clothState=new Settings{["pose"]=Transform3D.Identity,["active"]=true,["initialized"]=true,["type"]=4,
+                ["points"]=points,["velocities"]=new Vector3[3],["v"]=Vector3.Zero,["w"]=Vector3.Zero};
+            physics.states[cloth.id]=clothState;
+            var prototype=physics.prototypes[cloth.id].AsGodotDictionary();
+            prototype["geometry"]=new Settings{["bounds"]=new Aabb(new Vector3(-2,0,-2),new Vector3(4,0,4)),["meshes"]=new GArray()};
+            prototype["graph"]=new Settings{["local"]=points,["contact_faces"]=new[]{0,1,2}};
+            left["pose"]=new Transform3D(Basis.Identity,Vector3.Up);
+            left["v"]=Vector3.Down*6;left["w"]=Vector3.Zero;left["sleep"]=0.0;
+            destruction.sync_actor_world(physics,source.id,state,1);
+            debris.step(physics,1,.2);
+            var clothVelocities=clothState["velocities"].AsVector3Array();
+            Check(left["pose"].AsTransform3D().Origin.Y>.2f&&clothVelocities.Sum(v=>v.Y)<-.1f&&left["v"].AsVector3().Y>-5,
+                "Swept debris contacts a cloth triangle between solver vertices and transfers momentum");
+            Check(Math.Abs(clothVelocities.Sum(v=>v.Y)+left["v"].AsVector3().Y+6)<.01,
+                "Cloth and debris share equal and opposite impulse at the same timeline time");
         }
         finally
         {

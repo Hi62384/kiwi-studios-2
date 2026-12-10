@@ -56,6 +56,8 @@ public partial class KiwiDebris : RefCounted
             .08,
             new Settings { ["min"] = .005, ["max"] = 1.0, ["advanced"] = true }
         },
+        new GArray { "debris_deformables", "Collide with cloth, soft bodies and ropes", true, new Settings { ["advanced"] = true } },
+        new GArray { "debris_characters", "Collide with animated bone proxies", true, new Settings { ["advanced"] = true } },
         new GArray { "debris_sleep", "Sleep settled fragments", true, new Settings { ["advanced"] = true } },
         new GArray
         {

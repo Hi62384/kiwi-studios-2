@@ -80,9 +80,14 @@ internal sealed class ClothSurfaceCollision
     // Bounded iterations, no temporal sample buffers.
     private static bool SweptContact(Vector3 p0, Vector3 p1, Vector3 a0, Vector3 b0, Vector3 c0,
         Vector3 a1, Vector3 b1, Vector3 c1, float thickness, out Vector3 weights, out Vector3 normal)
+        => SweptContactFraction(p0,p1,a0,b0,c0,a1,b1,c1,thickness,out weights,out normal,out _);
+
+    internal static bool SweptContactFraction(Vector3 p0, Vector3 p1, Vector3 a0, Vector3 b0, Vector3 c0,
+        Vector3 a1, Vector3 b1, Vector3 c1, float thickness, out Vector3 weights, out Vector3 normal,out float fraction)
     {
         weights = default;
         normal = default;
+        fraction = 1;
         var dp = p1 - p0;
         var da = a1 - a0;
         var db = b1 - b0;
@@ -109,6 +114,7 @@ internal sealed class ClothSurfaceCollision
                     var relative = dp - (da * weights.X + db * weights.Y + dc * weights.Z);
                     if (relative.Dot(normal) > 0) normal = -normal;
                 }
+                fraction=t;
                 return normal.IsFinite() && !normal.IsZeroApprox();
             }
             if (speed <= 1e-7f || t >= 1) return false;
