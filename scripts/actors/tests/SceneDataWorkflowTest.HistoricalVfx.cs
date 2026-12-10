@@ -180,6 +180,33 @@ public partial class SceneDataWorkflowTest
         Check(bubble.Particles[0].Position.Y > 0 && bubble.Particles[0].Position.X > 0,
             "Fixed-step historical motion uses liquid forces before integrating position");
 
+        // The live evaluator initially clones the future sample whereas a
+        // bake starts from the earlier sample; both must agree on discrete
+        // destruction state and preserve independent snapshots.
+        using (var beforeDamage = new Settings())
+        using (var afterDamage = new Settings
+        {
+            ["destruction_geometry"] = new Settings { ["key"] = 42 },
+            ["destruction_damage_serial"] = 1L,
+            ["destruction_damage"] = new Settings { ["impact:0"] = new Settings { ["amount"] = .2 } },
+            ["destruction_events"] = new Godot.Collections.Array { new Settings { ["time"] = .5 } }
+        })
+        using (var liveDisplay = afterDamage.Duplicate(true))
+        using (var bakeDisplay = beforeDamage.Duplicate(true))
+        {
+            KiwiDestructionBridge.interpolate(liveDisplay, beforeDamage, afterDamage, .9);
+            KiwiDestructionBridge.interpolate(bakeDisplay, beforeDamage, afterDamage, .9);
+            Check(!liveDisplay.ContainsKey("destruction_geometry") && !liveDisplay.ContainsKey("destruction_damage_serial") &&
+                !liveDisplay.ContainsKey("destruction_damage") && !liveDisplay.ContainsKey("destruction_events") &&
+                !bakeDisplay.ContainsKey("destruction_damage_serial") && afterDamage["destruction_damage_serial"].AsInt64() == 1,
+                "Fractional live and baked samples do not expose future damage geometry or event history");
+            KiwiDestructionBridge.interpolate(bakeDisplay, beforeDamage, afterDamage, 1);
+            Check(bakeDisplay["destruction_damage_serial"].AsInt64() == 1 &&
+                bakeDisplay["destruction_geometry"].AsGodotDictionary()["key"].AsInt32() == 42 &&
+                bakeDisplay["destruction_events"].AsGodotArray().Count == 1,
+                "The exact right sample exposes the new destruction state coherently");
+        }
+
         var lightning = Create("particles_3d", new Vector3(200, 100, 100));
         var struck = Create("basic_shape", new Vector3(204, 100, 100));
         struck.set_value("box_size", Vector3.One * 2);
@@ -206,11 +233,19 @@ public partial class SceneDataWorkflowTest
         }
         await Seek(.4);
         Check(DamageSerial() == 0, "Physical lightning cannot damage before the authored onset");
+        await Seek(.49);
+        Check(DamageSerial() == 0, $"Fractional seek just before the first strike shows no future damage ({DamageSerial()})");
+        await Seek(.5);
+        Check(DamageSerial() == 1, $"First strike is visible at its exact fixed-step time ({DamageSerial()})");
         await Seek(.8);
         long firstDamage = DamageSerial();
         Check(firstDamage == 1, $"Lightning applies persistent destruction damage once per strike ({firstDamage})");
         await Seek(.99);
-        Check(DamageSerial() == 1, "Repeated lightning does not deposit another impact between authored pulses");
+        Check(DamageSerial() == 1, $"Repeated lightning does not deposit another impact between authored pulses ({DamageSerial()})");
+        await Seek(1);
+        Check(DamageSerial() == 2, $"Second strike is visible at its exact fixed-step time ({DamageSerial()})");
+        await Seek(.99);
+        Check(DamageSerial() == 1, $"Rewind inside the strike's fixed-step bracket restores the previous damage state ({DamageSerial()})");
         await Seek(1.2);
         long secondDamage = DamageSerial();
         Check(secondDamage == 2, $"A repeated bolt deposits a second impact, not damage every frame ({secondDamage})");

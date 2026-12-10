@@ -14,7 +14,7 @@ public partial class TimelinePhysicsOperations
             using var frame = (fraction >= 1 ? right : left).GetValueOrDefault(ParticleHistoricalSimulation.StateKey, new Settings()).AsGodotDictionary();
             result[ParticleHistoricalSimulation.StateKey] = frame.Duplicate(true);
         }
-        FogMotionBridge.interpolate(result,left,right,fraction);KiwiDestructionBridge.interpolate(result,left,right,fraction);if(left.ContainsKey("structural"))result["structural"]=left["structural"].AsGodotDictionary().Duplicate(true);if(left.ContainsKey("destruction_events"))result["destruction_events"]=left["destruction_events"].AsGodotArray().Duplicate(true);else result.Remove("destruction_events");float weight=(float)fraction;
+        FogMotionBridge.interpolate(result,left,right,fraction);KiwiDestructionBridge.interpolate(result,left,right,fraction);if(left.ContainsKey("structural"))result["structural"]=left["structural"].AsGodotDictionary().Duplicate(true);float weight=(float)fraction;
         if (left.ContainsKey("powder_ids") || right.ContainsKey("powder_ids")) InterpolatePowder(result, left, right, fraction);
         else if (left.ContainsKey("fluid_ids") || right.ContainsKey("fluid_ids"))
         {
