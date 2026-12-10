@@ -9,14 +9,28 @@ public partial class EnvironmentRuntimeOperations
     private void SyncScatterLayers(Node3D owner, Dictionary<string, (Resource Item, Node3D Node, Settings Metadata)> layers)
     {
         var visited = new Dictionary<string, bool>(StringComparer.Ordinal);
-        bool Visit(string id, int depth)
+        // Check each chain independently: memoized traversal must not make the
+        // 16-link limit depend on which layer is listed first in the document.
+        string Source(string id) => EcologySource(Get(layers[id].Metadata, "scatter").AsGodotObject() as KiwiEnvironmentScatter);
+        bool ValidChain(string id)
+        {
+            var chain = new HashSet<string>(StringComparer.Ordinal) { id };
+            for (int links = 0; ; links++)
+            {
+                string source = Source(id);
+                if (source.Length == 0) return true;
+                if (links >= 16 || !layers.ContainsKey(source) || !chain.Add(source)) return false;
+                id = source;
+            }
+        }
+        bool Visit(string id)
         {
             if (visited.TryGetValue(id, out bool valid)) return valid;
             var layer = layers[id];
             var rules = Get(layer.Metadata, "scatter").AsGodotObject() as KiwiEnvironmentScatter;
             string source = EcologySource(rules);
             visited[id] = false;
-            if (source.Length > 0 && (depth >= 16 || !layers.ContainsKey(source) || !Visit(source, depth + 1)))
+            if (!ValidChain(id) || source.Length > 0 && !Visit(source))
             {
                 Error(owner, $"{layer.Item.Get("title").AsString()}: invalid scatter relationship. Choose an existing layer without a cycle (16 links maximum).");
                 var signatures = State(owner, "signatures");
@@ -34,7 +48,7 @@ public partial class EnvironmentRuntimeOperations
             return visited[id] = true;
         }
 
-        foreach (string id in layers.Keys) Visit(id, 0);
+        foreach (string id in layers.Keys) Visit(id);
     }
 
     private static string EcologySource(KiwiEnvironmentScatter? rules) =>

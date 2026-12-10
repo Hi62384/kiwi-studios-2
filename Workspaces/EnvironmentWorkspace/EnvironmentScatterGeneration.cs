@@ -11,6 +11,16 @@ public partial class EnvironmentScatterOperations
     public Settings generate(Resource owner, Resource? terrain, Settings cancellation) =>
         Generate(owner, terrain, cancellation, null, Vector3.Up);
 
+    // Habitat rolls are independent of position, palette and transform randomness.
+    // Changing an ecological rule must not reroll the appearance of surviving IDs.
+    private static double FilterRoll(ulong seed, uint salt)
+    {
+        uint x = unchecked((uint)seed + salt * 0x9e3779b9u);
+        x = unchecked((x ^ (x >> 16)) * 0x7feb352du);
+        x = unchecked((x ^ (x >> 15)) * 0x846ca68bu);
+        return (x ^ (x >> 16)) / 4294967296.0;
+    }
+
     internal Settings Generate(Resource owner, Resource? terrain, Settings cancellation, Vector3[]? reference, Vector3 sun)
     {
         ulong started=Time.GetTicksUsec();var batches=new Settings();var ids=new Settings();var placements=new Settings();var errors=validate(owner);
@@ -25,11 +35,11 @@ public partial class EnvironmentScatterOperations
             ? new ScatterNeighbors(reference!, scatter!.ecology_radius, canopy ? sun : Vector3.Zero) : null;
         terrain.Call("prepare");long seed=owner.Get("seed").AsInt64();using var rng=new RandomNumberGenerator {Seed=unchecked((ulong)seed)};var bounds=owner.Get("region").AsRect2().Abs();var palette=owner.Get("palette").AsGodotArray();double totalWeight=0;var weights=new double[palette.Count];var masks=new Masks(owner);double patchScale=owner.Get("patch_scale").AsDouble(),patchStrength=owner.Get("patch_strength").AsDouble();using var noise=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)(1/Math.Max(.01,patchScale)),FractalOctaves=2};
         for(int index=0;index<palette.Count;index++){totalWeight+=Math.Max(0,Get(palette[index].AsGodotDictionary(),"weight",1.0).AsDouble());weights[index]=totalWeight;}if(!double.IsFinite(totalWeight)||totalWeight<=0)return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite positive total."};
-        int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble()),gridSize=spacing/Math.Sqrt(2);
+        int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
         bool useAnchors=owner.Get("use_anchors").AsBool(),align=owner.Get("align_normal").AsBool();var anchors=owner.Get("anchor_points").AsGodotArray().Select(value=>value.AsTransform3D()).ToArray();var anchorIds=owner.Get("anchor_ids").AsStringArray();if(useAnchors){desired=Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),anchors.Length);maxAttempts=anchors.Length;}
         var clusters=new Vector2[Math.Clamp(owner.Get("cluster_count").AsInt32(),0,4096)];for(int index=0;index<clusters.Length;index++)clusters[index]=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
         int domain=owner.Get("surface_domain").AsInt32();var caves=new List<TerrainCaveField>();if(domain>0){using var operations=new TerrainCaveOperations();foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;operations.prepare(cave);caves.Add(new TerrainCaveField(cave));}if(caves.Count==0)return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Cave scatter requires an enabled cave."};}
-        using var sampler=new EnvironmentTerrainSampler(terrain);var occupied=new Dictionary<(long X,long Y),Vector2>();var paint=owner.Get("paint_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var erase=owner.Get("erase_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var overrides=owner.Get("overrides").AsGodotDictionary();
+        using var sampler=new EnvironmentTerrainSampler(terrain);var occupied=new ScatterPlacementGrid(spacing,domain>0);var paint=owner.Get("paint_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var erase=owner.Get("erase_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var overrides=owner.Get("overrides").AsGodotDictionary();
         int groundFilter = domain == 0 ? scatter?.ground_filter ?? 0 : 0;
         var ground = groundFilter == 0 ? Array.Empty<float>() : TerrainMaterialLayers.Coverage(terrain);
         float[] erosionField=Array.Empty<float>();
@@ -62,7 +72,7 @@ public partial class EnvironmentScatterOperations
         while(count+reserved<desired&&attempts<maxAttempts)
         {
             if(attempts%(domain>0?8:128)==0&&canCancel&&WorldGenerationCallbacks.Cancelled(cancellation))return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Generation canceled."};
-            attempts++;string identity=useAnchors&&anchorIds.Length>0?anchorIds[attempts-1]:seed.ToString(CultureInfo.InvariantCulture)+":"+attempts.ToString(CultureInfo.InvariantCulture);candidateHash[1]=useAnchors?Variant.From(identity):Variant.From(attempts);rng.Seed=unchecked((ulong)Hash(candidateHash));var replacement=overrides.TryGetValue(identity,out var overridden)?overridden.AsGodotDictionary():emptyOverride;
+            attempts++;string identity=useAnchors&&anchorIds.Length>0?anchorIds[attempts-1]:seed.ToString(CultureInfo.InvariantCulture)+":"+attempts.ToString(CultureInfo.InvariantCulture);candidateHash[1]=useAnchors?Variant.From(identity):Variant.From(attempts);ulong candidateSeed=unchecked((ulong)Hash(candidateHash));rng.Seed=candidateSeed;var replacement=overrides.TryGetValue(identity,out var overridden)?overridden.AsGodotDictionary():emptyOverride;
             bool suppressed = Get(replacement, "deleted", false).AsBool();
             if (suppressed && !Get(replacement, "reserve_slot", false).AsBool()) continue;
             var point=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
@@ -75,16 +85,15 @@ public partial class EnvironmentScatterOperations
                 float coverage = sampler.GroundPaint(ground, point);
                 if ((groundFilter == 1 ? 1 - coverage : coverage) < scatter!.ground_coverage) continue;
             }
-            if(patchScale>0&&patchStrength>0){double coverage=Mathf.SmoothStep(-.35,.35,noise.GetNoise2Dv(point)),probability=Mathf.Lerp(1,coverage,patchStrength);if(rng.Randf()>probability)continue;}
+            if(patchScale>0&&patchStrength>0){double coverage=Mathf.SmoothStep(-.35,.35,noise.GetNoise2Dv(point)),probability=Mathf.Lerp(1,coverage,patchStrength);if(FilterRoll(candidateSeed,1)>probability)continue;}
             bool permitted=paint.Length==0;foreach(var area in paint)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=true;break;}if(!permitted)continue;foreach(var area in erase)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=false;break;}if(!permitted)continue;
-            var cell=((long)Math.Floor(point.X/gridSize),(long)Math.Floor(point.Y/gridSize));bool close=false;for(int y=-2;y<=2&&!close;y++)for(int x=-2;x<=2;x++)if(occupied.TryGetValue((cell.Item1+x,cell.Item2+y),out var other)&&point.DistanceSquaredTo(other)<spacing*spacing){close=true;break;}if(close)continue;
             if (!canopy && neighbors != null && !replacement.ContainsKey("transform"))
             {
                 var root = new Vector3(point.X, 0, point.Y);
                 float pressure = competition ? neighbors.RootPressure(root) :
                     neighbors.HasNearby(root) == (scatter!.ecology_mode == 0) ? 1 : 0;
                 float influence = pressure * scatter!.ecology_strength;
-                if (influence >= 1 || influence > 0 && rng.Randf() < influence) continue;
+                if (influence >= 1 || influence > 0 && FilterRoll(candidateSeed,2) < influence) continue;
             }
             if(domain==0&&!sampler.Inside(point))continue;double elevation=domain>0?caveHit!.Value.Position.Y:sampler.Height(point);var normal=domain>0?caveHit!.Value.Normal:sampler.Normal(point);int sampleIndex=sampler.Index(point);
             if(erosionFilter>0&&!replacement.ContainsKey("transform"))
@@ -97,7 +106,7 @@ public partial class EnvironmentScatterOperations
                     double distance=amount<range.X?range.X-amount:amount-range.Y;
                     double t=Math.Clamp(1-distance/falloff,0,1);
                     double probability=t*t*(3-2*t);
-                    if(probability<=0||rng.Randf()>probability)continue;
+                    if(probability<=0||FilterRoll(candidateSeed,3)>probability)continue;
                 }
             }
             if (canopy && !replacement.ContainsKey("transform"))
@@ -107,7 +116,7 @@ public partial class EnvironmentScatterOperations
                     : (float)elevation;
                 bool shaded = neighbors?.HasNearby(new Vector3(point.X, surfaceY, point.Y)) == true;
                 bool disfavored = scatter!.ecology_mode == 2 ? !shaded : shaded;
-                if (disfavored && (scatter.ecology_strength >= 1 || rng.Randf() < scatter.ecology_strength)) continue;
+                if (disfavored && (scatter.ecology_strength >= 1 || FilterRoll(candidateSeed,4) < scatter.ecology_strength)) continue;
             }
             bool unsuitable=Outside(sampler.Temperature,sampleIndex,temperatureRange)||Outside(sampler.Humidity,sampleIndex,humidityRange)||Outside(sampler.Shore,sampleIndex,shoreRange);double waterDepth=0;
             if(waterRange.X>0||waterRange.Y<1000000)
@@ -120,17 +129,24 @@ public partial class EnvironmentScatterOperations
                 float exposure = sampler.DirectLight(point, elevation, normal, sun);
                 if (exposure < sunlight.X || exposure > sunlight.Y) continue;
             }
-            if(biomeIds.Length>0){double suitability=0;var biome=domain>0?sampler.CaveBiome(caveHit!.Value.Position):sampler.Biome(point);foreach(string id in biomeIds)if(biome.TryGetValue(id,out double value))suitability+=value;if(suitability<minimumBiome||rng.Randf()>Math.Clamp(suitability,0,1))continue;}
+            if(biomeIds.Length>0){double suitability=0;var biome=domain>0?sampler.CaveBiome(caveHit!.Value.Position):sampler.Biome(point);foreach(string id in biomeIds)if(biome.TryGetValue(id,out double value))suitability+=value;if(suitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(suitability,0,1))continue;}
+            // Terrain uses planar spacing; caves use full 3D separation so wall
+            // and multi-level cave decorations can coexist above each other.
+            var surfacePosition = new Vector3(point.X, (float)elevation, point.Y);
+            if(useAnchors&&heightMode!=0)surfacePosition.Y=anchors[attempts-1].Origin.Y+(heightMode==1?(float)elevation:0);
+            var spacingPosition = replacement.TryGetValue("transform", out var authoredPose)
+                ? authoredPose.AsTransform3D().Origin : surfacePosition;
+            if (!occupied.CanPlace(spacingPosition)) continue;
             if (suppressed)
             {
-                occupied[cell] = point;
+                occupied.Add(spacingPosition);
                 reserved++;
                 reservedIds.Add(identity);
                 continue;
             }
             double choice=Math.Min(rng.Randf(),.99999994f)*totalWeight;int selected=0;while(selected<weights.Length-1&&choice>=weights[selected])selected++;selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
             var basis=align?new Basis(new Quaternion(Vector3.Up,normal)):Basis.Identity;if(useAnchors)basis*=anchors[attempts-1].Basis;basis*=new Basis(Vector3.Up,(float)Mathf.DegToRad((double)rng.RandfRange(yaw.X,yaw.Y)));basis=basis.Scaled(Vector3.One*rng.RandfRange((float)Math.Max(.001,Math.Min(scales.X,scales.Y)),(float)Math.Max(.001,Math.Max(scales.X,scales.Y))));
-            if(!batchLists.ContainsKey(selected)){var batch=new GArray();var identities=new GArray();batchLists[selected]=batch;idLists[selected]=identities;batches[selected]=batch;ids[selected]=identities;}if(useAnchors&&heightMode!=0)elevation=anchors[attempts-1].Origin.Y+(heightMode==1?elevation:0);var pose=Get(replacement,"transform",new Transform3D(basis,new Vector3(point.X,(float)elevation,point.Y))).AsTransform3D();batchLists[selected].Add(pose);idLists[selected].Add(identity);placements[identity]=new Settings {["transform"]=pose,["palette"]=selected};occupied[cell]=point;count++;
+            if(!batchLists.ContainsKey(selected)){var batch=new GArray();var identities=new GArray();batchLists[selected]=batch;idLists[selected]=identities;batches[selected]=batch;ids[selected]=identities;}if(useAnchors&&heightMode!=0)elevation=anchors[attempts-1].Origin.Y+(heightMode==1?elevation:0);var pose=Get(replacement,"transform",new Transform3D(basis,new Vector3(point.X,(float)elevation,point.Y))).AsTransform3D();batchLists[selected].Add(pose);idLists[selected].Add(identity);placements[identity]=new Settings {["transform"]=pose,["palette"]=selected};occupied.Add(pose.Origin);count++;
         }
         int remaining = desired - reserved;
         return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};

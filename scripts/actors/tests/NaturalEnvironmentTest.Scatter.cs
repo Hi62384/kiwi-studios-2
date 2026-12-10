@@ -18,8 +18,38 @@ public partial class NaturalEnvironmentTest
     private static MultiMeshInstance3D ScatterBatch(KiwiEnvironmentRuntime runtime, string id) =>
         runtime.nodes[id].As<Node3D>().GetChild<MultiMeshInstance3D>(0);
 
+    private void ScatterEcologyKernels()
+    {
+        var roots = new ScatterNeighbors(new[] { Vector3.Zero }, 2);
+        Check(roots.RootPressure(Vector3.Zero) == 1 && roots.RootPressure(Vector3.Right) > 0 &&
+            roots.RootPressure(Vector3.Right) < 1 && roots.RootPressure(Vector3.Right * 2) == 0,
+            "Root competition falls off continuously and ends at the authored radius");
+        var dense = new ScatterNeighbors(new[] { Vector3.Zero, Vector3.Zero }, 2);
+        Check(dense.RootPressure(Vector3.Right) > roots.RootPressure(Vector3.Right) &&
+            dense.RootPressure(Vector3.Zero) == 1, "Root pressure accumulates and saturates");
+        var canopy = new ScatterNeighbors(new[] { Vector3.Up * 3 }, 1, Vector3.Up);
+        Check(canopy.HasNearby(Vector3.Zero) && !canopy.HasNearby(Vector3.Right * 2) &&
+            !canopy.HasNearby(Vector3.Up * 4), "Canopy shade affects points below, not above or outside the projected crown");
+        var east = new ScatterNeighbors(new[] { Vector3.Up * 3 }, .5f, new Vector3(1, 1, 0));
+        Check(east.HasNearby(Vector3.Left * 3) && !east.HasNearby(Vector3.Zero),
+            "Angled sunlight displaces the canopy shade footprint");
+        var grid = new ScatterPlacementGrid(1, true);
+        grid.Add(Vector3.Zero);
+        grid.Add(new Vector3(.8f, .8f, .8f));
+        Check(grid.CanPlace(Vector3.Up * 2) && !grid.CanPlace(Vector3.One),
+            "Cave spacing distinguishes elevations and retains multiple entries per cell");
+        var planar = new ScatterPlacementGrid(1, false);
+        planar.Add(Vector3.Zero);
+        Check(!planar.CanPlace(Vector3.Up * 100), "Terrain spacing remains horizontal");
+        var far = new ScatterPlacementGrid(1, false);
+        far.Add(new Vector3(3e9f, 0, -3e9f));
+        Check(!far.CanPlace(new Vector3(3e9f, 0, -3e9f)) && far.CanPlace(new Vector3(-3e9f, 0, 3e9f)),
+            "Placement coordinates beyond 32-bit cells do not wrap");
+    }
+
     private async Task ScatterEcology()
     {
+        ScatterEcologyKernels();
         using var model = new KiwiModelDocument();
         model.components.Add(new KiwiModelComponent { title = "Plant", mesh = KiwiModelPrimitives.box(Vector3.One) });
         using var document = new KiwiEnvironmentDocument();
@@ -52,6 +82,29 @@ public partial class NaturalEnvironmentTest
             runtime.configure(document);
             Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }),
                 "A scatter layer avoids trees in a later layer and uses their composed positions");
+            Settings CurrentPlacements() => runtime.nodes[grassLayer.id].As<Node3D>()
+                .GetMeta("scatter_result").AsGodotDictionary()["placements"].AsGodotDictionary();
+            using var avoided = CurrentPlacements().Duplicate(true);
+            grass.ecology_strength = 0;
+            runtime.sync();
+            using var unrestricted = CurrentPlacements();
+            Check(avoided.All(pair => unrestricted.TryGetValue(pair.Key, out var value) &&
+                value.AsGodotDictionary().RecursiveEqual(pair.Value.AsGodotDictionary())),
+                "Changing habitat influence never rerolls surviving asset choices and transforms");
+            grass.ecology_strength = 1;
+            grass.ecology_mode = KiwiEnvironmentScatter.RootCompetition;
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }),
+                "Root competition suppresses planting directly at a linked tree root");
+            grass.ecology_mode = 2;
+            document.sunlight["rotation"] = new Vector3(-90, 0, 0);
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { 1f }), "Vertical sunlight selects the linked canopy footprint");
+            grass.ecology_mode = 3;
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }), "Avoiding canopy shade inverts the footprint");
+            grass.ecology_mode = 0;
+            runtime.sync();
             using var session = new KiwiEnvironmentSession { document = document };
             session.begin();
             grass.ecology_mode = 1;
