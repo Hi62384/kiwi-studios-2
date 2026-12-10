@@ -52,6 +52,11 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public static string[] brush_tools() => (string[])_brush_tools.Clone();
 
     public override void _Ready() => _environment.setup(this);
+    public override void _ExitTree()
+    {
+        _environment.release_diagnostics(this);
+        base._ExitTree();
+    }
     public override Settings capture_state() => _environment.capture(this);
     public override void restore_state(Settings state) => _environment.restore(this, state);
     public bool terrain_base_wireframe()=>_environment.base_wireframe(this);

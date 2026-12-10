@@ -33,6 +33,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
     {
         var state = _state.capture(canvas); var water = Tool(canvas, "water_tool"); state["water_handle"] = new Settings { ["path"] = water.Get("river_index"), ["point"] = water.Get("point_index") }; state["biome_id"] = Tool(canvas, "biome_tool").Get("biome_id"); state["terrain_debug_mode"]=canvas.Get("terrain_debug_mode");state["terrain_preview_quality"]=canvas.Get("terrain_preview_quality");return state;
     }
+    public void release_diagnostics(Control canvas)=>_terrainDiagnostics.Reset(canvas.Get("viewport").As<SubViewport>());
     public bool base_wireframe(Control canvas)=>_terrainDiagnostics.BaseWireframe(canvas.Get("viewport").As<SubViewport>());
     public void toggle_wireframe(Control canvas)=>_terrainDiagnostics.ToggleBaseWireframe(canvas.Get("viewport").As<SubViewport>());
     public void restore(Control canvas, Settings state)

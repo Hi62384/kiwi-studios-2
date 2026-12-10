@@ -60,7 +60,7 @@ internal sealed class TerrainViewportDiagnostics
         return wire;
     }
 
-    internal void SyncCollision(Node3D world,Node3D? terrain,Camera3D camera)
+    internal void SyncCollision(Node world,Node3D? terrain,Camera3D camera)
     {
         if(terrain==null||!GodotObject.IsInstanceValid(terrain)||!terrain.IsVisibleInTree())
         {ClearCollision();_summary="Select a visible terrain to inspect collision.";return;}
