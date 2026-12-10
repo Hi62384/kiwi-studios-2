@@ -30,7 +30,7 @@ public partial class FogMotionRenderOperations:RefCounted
     }
     public void clear(Node? runtime)
     {
-        if(runtime==null||Content(runtime) is not FogVolume fog)return;if(fog.Material is ShaderMaterial material)material.SetShaderParameter(material.Shader==BuiltIn?"has_simulation":"kiwi_simulation_enabled",false);foreach(string key in new[]{"kiwi_fog_simulation_texture","kiwi_fog_simulation_key","kiwi_fog_shadow_grid"})if(fog.HasMeta(key))fog.RemoveMeta(key);
+        if(runtime==null||Content(runtime) is not FogVolume fog)return;if(fog.Material is ShaderMaterial material)material.SetShaderParameter(material.Shader==BuiltIn?"has_simulation":"kiwi_simulation_enabled",false);foreach(string key in new[]{"kiwi_fog_simulation_texture","kiwi_fog_simulation_key","kiwi_fog_solid_key","kiwi_fog_shadow_grid"})if(fog.HasMeta(key))fog.RemoveMeta(key);
     }
     public Settings apply(Node runtime,Settings state,Settings values)
     {
@@ -57,8 +57,47 @@ public partial class FogMotionRenderOperations:RefCounted
             return result;
         }
         for(int i=0;i<density.Length;i++) if(!float.IsFinite(density[i]) || density[i]<0) density[i]=0;
+        var solid = state.GetValueOrDefault("fog_solid", Array.Empty<byte>()).AsByteArray();
+        if (solid.Length != density.Length)
+        {
+            clear(runtime); result["error"] = "Fog simulation occupancy does not match the grid."; return result;
+        }
+        long maskKey = GD.Hash(solid);
         long key=GD.Hash(new Godot.Collections.Array{n,density});var texture=fog.HasMeta("kiwi_fog_simulation_texture")?fog.GetMeta("kiwi_fog_simulation_texture").As<ImageTexture3D>():null;
-        if(texture==null||!GodotObject.IsInstanceValid(texture)||texture.GetWidth()!=n||!fog.HasMeta("kiwi_fog_simulation_key")||fog.GetMeta("kiwi_fog_simulation_key").AsInt64()!=key){ulong started=Time.GetTicksUsec();var bytes=new byte[density.Length*4];Buffer.BlockCopy(density,0,bytes,0,bytes.Length);var slices=new Godot.Collections.Array<Image>();for(int z=0;z<n;z++){var slice=new byte[n*n*4];Buffer.BlockCopy(bytes,z*slice.Length,slice,0,slice.Length);slices.Add(Image.CreateFromData(n,n,false,Image.Format.Rf,slice));}if(texture==null||!GodotObject.IsInstanceValid(texture)||texture.GetWidth()!=n){texture=new ImageTexture3D();texture.Create(Image.Format.Rf,n,n,n,false,slices);fog.SetMeta("kiwi_fog_simulation_texture",texture);}else texture.Update(slices);fog.SetMeta("kiwi_fog_simulation_key",key);result["upload_ms"]=(Time.GetTicksUsec()-started)/1000.0;}
-        fog.GlobalTransform=pose;fog.Size=dimensions;fog.Shape=RenderingServer.FogVolumeShape.Box;fog.SetMeta("kiwi_fog_shadow_grid",new Settings{["n"]=n,["density"]=density,["key"]=key,["time"]=state["fog_time"]});var toUnit=new Transform3D(Basis.FromScale(Vector3.One/dimensions),Vector3.One*.5f)*pose.AffineInverse();material.SetShaderParameter(builtIn?"simulation_density":"kiwi_density",texture!);material.SetShaderParameter(builtIn?"simulation_to_unit":"kiwi_density_world_to_unit",toUnit);material.SetShaderParameter(builtIn?"has_simulation":"kiwi_simulation_enabled",true);if(builtIn){material.SetShaderParameter("world_to_local",pose.AffineInverse());material.SetShaderParameter("volume_dimensions",dimensions);material.SetShaderParameter("shape_kind",3);material.SetShaderParameter("global_volume",false);procedural(runtime,values,state["fog_time"].AsDouble());}return result;
+        bool rebuild = texture == null || !GodotObject.IsInstanceValid(texture) || texture.GetWidth() != n ||
+            texture.GetHeight() != n || texture.GetDepth() != n || texture.GetFormat() != Image.Format.Rgf;
+        if (rebuild || fog.GetMeta("kiwi_fog_simulation_key", -1L).AsInt64() != key ||
+            fog.GetMeta("kiwi_fog_solid_key", -1L).AsInt64() != maskKey)
+        {
+            ulong started = Time.GetTicksUsec();
+            // R = concentration, G = free space. One texture, no additional
+            // sampler, and a bounded 256 KiB at the maximum 32-cubed grid.
+            using var slices = new Godot.Collections.Array<Image>();
+            var valuesRG = new float[n * n * 2];
+            for (int z = 0; z < n; z++)
+            {
+                for (int i = 0; i < n * n; i++)
+                {
+                    int cell = z * n * n + i;
+                    valuesRG[i * 2] = density[cell];
+                    valuesRG[i * 2 + 1] = solid[cell] == 0 ? 1 : 0;
+                }
+                var bytes = new byte[valuesRG.Length * sizeof(float)];
+                Buffer.BlockCopy(valuesRG, 0, bytes, 0, bytes.Length);
+                slices.Add(Image.CreateFromData(n, n, false, Image.Format.Rgf, bytes));
+            }
+            if (rebuild)
+            {
+                texture = new ImageTexture3D();
+                if (texture.Create(Image.Format.Rgf, n, n, n, false, slices) != Error.Ok)
+                { clear(runtime); result["error"] = "Fog simulation texture creation failed."; return result; }
+                fog.SetMeta("kiwi_fog_simulation_texture", texture);
+            }
+            else texture!.Update(slices);
+            fog.SetMeta("kiwi_fog_simulation_key", key);
+            fog.SetMeta("kiwi_fog_solid_key", maskKey);
+            result["upload_ms"] = (Time.GetTicksUsec() - started) / 1000.0;
+        }
+        fog.GlobalTransform=pose;fog.Size=dimensions;fog.Shape=RenderingServer.FogVolumeShape.Box;fog.SetMeta("kiwi_fog_shadow_grid",new Settings{["n"]=n,["density"]=density,["solid"]=solid,["key"]=key,["solid_key"]=maskKey,["time"]=state["fog_time"]});var toUnit=new Transform3D(Basis.FromScale(Vector3.One/dimensions),Vector3.One*.5f)*pose.AffineInverse();material.SetShaderParameter(builtIn?"simulation_density":"kiwi_density",texture!);material.SetShaderParameter(builtIn?"simulation_to_unit":"kiwi_density_world_to_unit",toUnit);material.SetShaderParameter(builtIn?"has_simulation":"kiwi_simulation_enabled",true);if(builtIn){material.SetShaderParameter("world_to_local",pose.AffineInverse());material.SetShaderParameter("volume_dimensions",dimensions);material.SetShaderParameter("has_simulation_mask",true);material.SetShaderParameter("global_volume",false);procedural(runtime,values,state["fog_time"].AsDouble());}return result;
     }
 }

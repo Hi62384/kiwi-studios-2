@@ -60,6 +60,10 @@ public partial class FogMotionBridgeOperations
             if (!float.IsFinite(motion)) motion = 0;
             string boundaryActor = (int)N(values, "shape", 3) == 7
                 ? values.GetValueOrDefault("boundary_actor", "").AsString() : "";
+            bool characterProxies = values.GetValueOrDefault("fog_character_proxies", true).AsBool();
+            if (characterProxies)
+                RasterizeCharacters(controller, id, boundaryActor, time, values, dimensions, n, inverseDomain, previousInverseDomain,
+                    motion, points, previous, next, solid, velocities);
             var sets = new List<Settings> { controller.world.bodies };
             if (values.GetValueOrDefault("fog_character_proxies", true).AsBool())
                 sets.Add(controller.fluid.proxies.bodies);
@@ -76,6 +80,16 @@ public partial class FogMotionBridgeOperations
                     if (key == id || (boundaryActor.Length > 0 && key == boundaryActor) ||
                         key.StartsWith("@probe:", StringComparison.Ordinal) ||
                         !entry.GetValueOrDefault("enabled", false).AsBool()) continue;
+                    // Bone segments are sampled directly by fog; do not add
+                    // the shared fluid joint spheres a second time. Retain
+                    // the shared particle proxies for cloth, rope and soft bodies.
+                    if (setIndex == 1 && controller.fluid.proxy_owners.TryGetValue(key, out var ownerId))
+                    {
+                        string proxyActor = ownerId.AsString();
+                        if (proxyActor == boundaryActor || proxyActor == id) continue;
+                        if (controller._model is ActorTimeline model && model.actor_for_id(proxyActor) is ActorData owner &&
+                            owner.type_id.ToString() == "skeleton_rig") continue;
+                    }
                     var pose = entry.GetValueOrDefault("pose", Transform3D.Identity).AsTransform3D();
                     using var pieces = entry.TryGetValue("compound", out var compound) ? compound.AsGodotArray() :
                         new GArray { new Settings { ["shape"] = entry["shape"], ["offset"] = entry["offset"] } };

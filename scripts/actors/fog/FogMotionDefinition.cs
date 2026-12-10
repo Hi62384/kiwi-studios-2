@@ -114,7 +114,9 @@ public partial class FogMotionDefinition : RefCounted
             "Obstacles",
             new Settings { ["min"] = 0.0, ["max"] = 4.0 }
         },
-        new GArray { "fog_character_proxies", "Character / deformable proxies", true, "Obstacles", new Settings() }
+        new GArray { "fog_character_proxies", "Character / deformable proxies", true, "Obstacles", new Settings() },
+        new GArray { "fog_character_radius", "Character limb radius (m)", .12, "Obstacles",
+            new Settings { ["min"] = .01, ["max"] = 2.0, ["tooltip"] = "Approximate the body with capsules joining animated bones. Change radius to suit the character's size." } }
     };
     internal static readonly GArray EMITTER_ROWS = new GArray
     {

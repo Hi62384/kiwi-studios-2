@@ -581,6 +581,7 @@ public partial class FogSceneTest
             DirAccess.RemoveAbsolute(openPath);
             DirAccess.RemoveAbsolute(boxPath);
         }
+        await CharacterFogWake(editor, fog);
     }
 
     private void Appearance()

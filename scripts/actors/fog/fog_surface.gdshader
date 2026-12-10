@@ -56,6 +56,7 @@ uniform float exclusion_strength = 1.0;
 uniform sampler3D exclusion_mesh : filter_linear, repeat_disable;
 uniform vec3 volume_dimensions=vec3(4.0,2.0,4.0);
 uniform bool has_simulation=false;
+uniform bool has_simulation_mask=false;
 // Editor-only source preview while a density field is being painted.
 uniform bool editor_paint_preview=false;
 uniform bool has_source_field=false;
@@ -202,11 +203,21 @@ float sample_field_mask(int i,vec3 unit){
 	return textureLod(mask_4,unit,0.0).r;
 }
 float actor_boundary_transmission(vec3 world){
+	if(has_simulation&&!editor_paint_preview&&has_simulation_mask){return 1.0;}
 	if(!boundary_actor){return 1.0;}
 	if(!has_boundary){return 0.0;}
 	vec3 point=(boundary_world_to_unit*vec4(world,1.0)).xyz;
 	if(any(lessThan(point,vec3(0.0)))||any(greaterThan(point,vec3(1.0)))){return 0.0;}
 	return textureLod(boundary_map,point,0.0).r;
+}
+float simulation_transmission(vec3 world){
+	if(!has_simulation||editor_paint_preview||!has_simulation_mask){return 1.0;}
+	vec3 p=(simulation_to_unit*vec4(world,1.0)).xyz;
+	if(any(lessThan(p,vec3(0.0)))||any(greaterThan(p,vec3(1.0)))){return 0.0;}
+	return textureLod(simulation_density,p,0.0).g;
+}
+int display_shape(){
+	return has_simulation&&!editor_paint_preview?3:shape_kind;
 }
 float cloud_concentration(vec3 world,vec3 object_position){
 	vec3 local=(world_to_local*vec4(world,1.0)).xyz;
@@ -244,16 +255,17 @@ float cloud_concentration(vec3 world,vec3 object_position){
 	float boundary=1.0;
 	if(!global_volume){
 		int primitive=0;
-		if(shape_kind==0){primitive=2;}
-		else if(shape_kind==1){primitive=4;}
-		else if(shape_kind==2){primitive=3;}
-		else if(shape_kind==5){primitive=1;}
-		else if(shape_kind==6){primitive=5;}
+		int kind=display_shape();
+		if(kind==0){primitive=2;}
+		else if(kind==1){primitive=4;}
+		else if(kind==2){primitive=3;}
+		else if(kind==5){primitive=1;}
+		else if(kind==6){primitive=5;}
 		float inside=-shape_distance(local,vec4(volume_dimensions,float(primitive)));
 		boundary=smoothstep(0.0,max(0.0001,edge_fade),inside);
-		if(shape_kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
+		if(kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
 	}
-	return clamp(pow(max(0.0,concentration+density_offset-threshold),contrast)*density_multiplier*opacity*(1.0+absorption),0.0,maximum_density)*boundary*actor_boundary_transmission(world);
+	return clamp(pow(max(0.0,concentration+density_offset-threshold),contrast)*density_multiplier*opacity*(1.0+absorption),0.0,maximum_density)*boundary*actor_boundary_transmission(world)*simulation_transmission(world);
 }
 void fog(){
 	vec3 local=(world_to_local*vec4(WORLD_POSITION,1.0)).xyz;
@@ -301,11 +313,17 @@ void fog(){
 	float boundary=1.0;
 	if(!global_volume){
 		float distance_inside=-SDF;
-		// Capsule and sphere are explicit SDFs; existing native shapes retain their IDs.
-		if(shape_kind==5){distance_inside=min(SIZE.x,min(SIZE.y,SIZE.z))*0.5-length(local);}
-		if(shape_kind==6){vec3 q=local;float r=min(SIZE.x,SIZE.z)*0.5;q.y-=clamp(q.y,-max(0.0,SIZE.y*0.5-r),max(0.0,SIZE.y*0.5-r));distance_inside=r-length(q);}
+		int kind=display_shape();
+		// The native volume is a box while simulating. Source painting still
+		// needs the authored primitive rather than the temporary simulation box.
+		if(has_simulation&&editor_paint_preview&&kind<3){
+			int primitive=kind==0?2:(kind==1?4:3);
+			distance_inside=-shape_distance(local,vec4(volume_dimensions,float(primitive)));
+		}
+		if(kind==5){distance_inside=min(SIZE.x,min(SIZE.y,SIZE.z))*0.5-length(local);}
+		if(kind==6){vec3 q=local;float r=min(SIZE.x,SIZE.z)*0.5;q.y-=clamp(q.y,-max(0.0,SIZE.y*0.5-r),max(0.0,SIZE.y*0.5-r));distance_inside=r-length(q);}
 		boundary=smoothstep(0.0,max(0.0001,edge_fade),distance_inside);
-		if(shape_kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
+		if(kind==7&&!boundary_actor){boundary*=has_boundary?textureLod(boundary_map,unit,0.0).r:0.0;}
 	}
 	density=pow(max(0.0,density+density_offset-threshold),contrast)*density_multiplier;
 	if(cloud_lighting||render_style>0){
@@ -327,7 +345,7 @@ void fog(){
 		float edge=exp(-density*2.0)*(1.0-exp(-density*8.0));
 		emitted+=sun_color.rgb*silver_lining*backlight*edge*transmission;
 	}
-	boundary*=exclusion_transmission(WORLD_POSITION)*actor_boundary_transmission(WORLD_POSITION);
+	boundary*=exclusion_transmission(WORLD_POSITION)*actor_boundary_transmission(WORLD_POSITION)*simulation_transmission(WORLD_POSITION);
 	float haze_density=0.0;
 	if(haze_enabled){
 		float distance_to_camera=length(WORLD_POSITION-viewer_position);
