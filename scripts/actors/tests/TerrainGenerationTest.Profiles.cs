@@ -152,7 +152,7 @@ public partial class TerrainGenerationTest
             var saved=ResourceSaver.Save(terrain,path);
             using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
             loaded?.prepare();
-            Check(saved==Error.Ok&&loaded!=null&&loaded._base.SequenceEqual(terrain._base)&&loaded.generation!.signature()==generator.signature(),
+            Check(saved==Error.Ok&&loaded!=null&&loaded._base.SequenceEqual(terrain._base)&&loaded.generation is KiwiTerrainGenerator loadedGenerator&&loadedGenerator.signature()==generator.signature(),
                 "Mountain, valley and dune controls survive saving and reopening");
         }
         finally {DirAccess.RemoveAbsolute(path);}

@@ -183,6 +183,10 @@ public partial class TerrainCaveTest : Node
             runtime.configure(document);
             Mesh MeshAtSeam() => runtime.nodes[item.id].As<Node3D>().GetNode<MeshInstance3D>("Chunk_1_0").Mesh;
             var untouched = MeshAtSeam();
+            MeshInstance3D LeftChunk()=>runtime.nodes[item.id].As<Node3D>().GetNode<MeshInstance3D>("Chunk_0_0");
+            ConcavePolygonShape3D LeftCollision()=>(ConcavePolygonShape3D)LeftChunk().GetNode<CollisionShape3D>("Collision/Shape").Shape;
+            var oldFaces=LeftCollision().GetFaces();
+            Check(oldFaces.SequenceEqual(LeftChunk().Mesh.GetFaces()),"Cave collision initially matches every visible triangle");
             long key = right["key"].AsInt64();
             cave.edits.Add(new Settings { ["center"] = new Vector3(-8, -3, -8), ["radius"] = 2.5, ["fill"] = false });
             Check(terrain.prepare_volumes() && terrain.volume_chunks_rebuilt == 1 &&
@@ -190,6 +194,9 @@ public partial class TerrainCaveTest : Node
                 "A local dig preserves the neighboring generated data");
             runtime.sync();
             Check(runtime.chunks_rebuilt == 1 && MeshAtSeam() == untouched, "Regional edits retain untouched native meshes");
+            var newFaces=LeftCollision().GetFaces();
+            Check(!newFaces.SequenceEqual(oldFaces)&&newFaces.SequenceEqual(LeftChunk().Mesh.GetFaces()),
+                "A local cave excavation replaces the actual collider with the edited visual mesh");
         }
         finally
         {

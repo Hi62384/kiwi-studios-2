@@ -15,7 +15,7 @@ public partial class EnvironmentViewportRuntime
             clear_preview(canvas); preview = new Node3D(); canvas.Set("_drop_preview", preview); canvas.Get("world").As<Node3D>().AddChild(preview); canvas.Set("_drop_path", path);
             foreach (var value in source["parts"].AsGodotArray()) { var part = value.AsGodotDictionary(); preview.AddChild(new MeshInstance3D { Mesh = part["mesh"].As<Mesh>(), Transform = part["transform"].AsTransform3D(), Transparency = .45f }); }
         }
-        preview.Show(); preview.Position = placement_point(canvas, hit["point"].AsVector3(), hit["id"].AsString()); preview.Basis = canvas.Get("align_surface").AsBool() ? new Basis(new Quaternion(Vector3.Up, hit["normal"].AsVector3().Normalized())) : Basis.Identity; return true;
+        preview.Show(); preview.Transform=EnvironmentSessionOperations.SurfacePlacement(source["parts"].AsGodotArray(),placement_point(canvas,hit["point"].AsVector3(),hit["id"].AsString()),hit["normal"].AsVector3(),canvas.Get("align_surface").AsBool()); return true;
     }
     public void drop_data(Control canvas, Vector2 point, Variant payload)
     {
