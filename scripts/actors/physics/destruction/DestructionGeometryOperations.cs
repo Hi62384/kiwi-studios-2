@@ -37,6 +37,40 @@ public partial class DestructionGeometryOperations:RefCounted
         return result/6;
     }
 
+    // Integrate mass moments rather than using the bounding-box midpoint.
+    // Relative coordinates keep distant imported meshes numerically stable;
+    // signed tetrahedra subtract enclosed inward-wound cavities.
+    internal Vector3 CenterOfMass(Resource mesh)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);
+        if(data.Vertices.Length==0)return Vector3.Zero;
+        var origin=data.Vertices[0];bool solid=closed(mesh);
+        double weight=0,x=0,y=0,z=0,absolute=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            for(int i=0;i+2<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[face[triangles[i]]];
+                var b=data.Vertices[face[triangles[i+1]]];
+                var c=data.Vertices[face[triangles[i+2]]];
+                double ax=(double)a.X-origin.X,ay=(double)a.Y-origin.Y,az=(double)a.Z-origin.Z;
+                double bx=(double)b.X-origin.X,by=(double)b.Y-origin.Y,bz=(double)b.Z-origin.Z;
+                double cx=(double)c.X-origin.X,cy=(double)c.Y-origin.Y,cz=(double)c.Z-origin.Z;
+                double w=solid?ax*(by*cz-bz*cy)+ay*(bz*cx-bx*cz)+az*(bx*cy-by*cx):(b-a).Cross(c-a).Length();
+                double divisor=solid?4:3;
+                weight+=w;absolute+=Math.Abs(w);
+                x+=w*(ax+bx+cx)/divisor;y+=w*(ay+by+cy)/divisor;z+=w*(az+bz+cz)/divisor;
+            }
+        }
+        if(absolute>0&&Math.Abs(weight)>absolute*1e-12)
+        {
+            var center=origin+new Vector3((float)(x/weight),(float)(y/weight),(float)(z/weight));
+            if(center.IsFinite())return center;
+        }
+        return _meshes.bounds(mesh).GetCenter();
+    }
+
     // Sutherland-Hodgman clipping can bridge disjoint portions of a concave
     // n-gon. Tessellate those faces only, retaining source corner attributes.
     private Resource ClipInput(Resource mesh)
@@ -152,7 +186,7 @@ public partial class DestructionGeometryOperations:RefCounted
     }
     private List<Resource> Subtract(Resource mesh,Resource cutter,int interior)
     {
-        var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
+        if(!_meshes.bounds(mesh).Intersects(_meshes.bounds(cutter)))return new List<Resource>{mesh};var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
         double initial=volume(mesh);
         var data=new ModelMeshOperations.Snapshot(cutter);
         // An entirely enclosed convex cutter is a cavity, not dozens of separately clipped solids.
@@ -184,6 +218,7 @@ public partial class DestructionGeometryOperations:RefCounted
         if(result.Any(p=>!closed(p))||
             Math.Abs(result.Sum(volume)+volume(inside)-initial)>Math.Max(1e-12,initial*.002))
             throw new InvalidOperationException("Carving failed closed-volume conservation.");
+        if(volume(inside)<=initial*1e-9)return new List<Resource>{_meshes.copy_mesh(mesh)};
         return result;
     }
     public GArray subtract(Resource mesh,Resource cutter,int interior)
@@ -193,6 +228,52 @@ public partial class DestructionGeometryOperations:RefCounted
         catch(InvalidOperationException){result.Clear();}
         return result;
     }
+    internal static int NearestSurface(Resource mesh,Vector3 point,int exclude=-1)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);double best=double.PositiveInfinity;int result=-1;
+        for(int face=0;face<data.Faces.Length;face++)
+        {
+            if(data.Materials[face]==exclude)continue;
+            var corners=data.Faces[face];var triangles=data.Triangles(face);
+            for(int i=0;i<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[corners[triangles[i]]];var b=data.Vertices[corners[triangles[i+1]]];var c=data.Vertices[corners[triangles[i+2]]];
+                var u=b-a;var v=c-a;var n=u.Cross(v);double nn=n.LengthSquared();double distance=double.PositiveInfinity;
+                if(nn>1e-20)
+                {
+                    double d=(point-a).Dot(n);var q=point-a-n*(float)(d/nn);
+                    double uu=u.Dot(u),vv=v.Dot(v),uv=u.Dot(v),qu=q.Dot(u),qv=q.Dot(v),den=uu*vv-uv*uv;
+                    if(den>1e-20)
+                    {
+                        double x=(vv*qu-uv*qv)/den,y=(uu*qv-uv*qu)/den;
+                        if(x>=0&&y>=0&&x+y<=1)distance=d*d/nn;
+                    }
+                }
+                double Edge(Vector3 x,Vector3 y){var edge=y-x;float length=edge.LengthSquared();return point.DistanceSquaredTo(x+edge*(length>0?Math.Clamp((point-x).Dot(edge)/length,0,1):0));}
+                distance=Math.Min(distance,Math.Min(Edge(a,b),Math.Min(Edge(b,c),Edge(c,a))));
+                if(distance<best){best=distance;result=data.Materials[face];}
+            }
+        }
+        return result;
+    }
+
+    internal static int DominantSurface(Resource mesh,int interior)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);var areas=new Dictionary<int,double>();
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            int surface=data.Materials[f];if(surface==interior)continue;
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            double area=0;for(int i=0;i<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[face[triangles[i]]];var b=data.Vertices[face[triangles[i+1]]];var c=data.Vertices[face[triangles[i+2]]];
+                area+=(b-a).Cross(c-a).Length()*.5;
+            }
+            areas[surface]=areas.GetValueOrDefault(surface)+area;
+        }
+        return areas.Count==0?-1:areas.OrderByDescending(pair=>pair.Value).ThenBy(pair=>pair.Key).First().Key;
+    }
+
     private bool StrictlyInsideConvex(Resource mesh,Vector3[] points)
     {
         if(!_geometry.convex(mesh)||points.Length==0)return false;
@@ -278,7 +359,7 @@ public partial class DestructionGeometryOperations:RefCounted
     // Oppositely oriented, enclosed shells represent voids, not loose solids.
     private List<Resource> SolidComponents(Resource source)
     {
-        var islands=Islands(source);if(islands.Count<2)return islands;
+        var islands=Islands(source);if(islands.Count<2||islands.Count>48)return islands;
         var signed=islands.Select(SignedVolume).ToArray();var keep=new List<Resource>();
         var attached=new HashSet<int>();
         for(int i=0;i<islands.Count;i++)
@@ -298,7 +379,48 @@ public partial class DestructionGeometryOperations:RefCounted
         return keep;
     }
     private static int Root(int[] parents,int index){while(parents[index]!=index){parents[index]=parents[parents[index]];index=parents[index];}return index;}
-    private List<Resource> Islands(Resource source){var data=new ModelMeshOperations.Snapshot(source);var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();foreach(var face in data.Faces){if(face.Length==0)continue;for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);}var islands=new Dictionary<int,ModelGeometryOperations.Topology>();var mappings=new Dictionary<int,Dictionary<int,int>>();for(int f=0;f<data.Faces.Length;f++){var face=data.Faces[f];if(face.Length==0)continue;int id=Root(parents,face[0]);if(!islands.TryGetValue(id,out var mesh)){mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};islands[id]=mesh;mappings[id]=new Dictionary<int,int>();}var mapping=mappings[id];var indices=new int[face.Length];for(int i=0;i<face.Length;i++){int vertex=face[i];if(!mapping.TryGetValue(vertex,out int mapped)){mapped=mesh.Points.Count;mapping[vertex]=mapped;mesh.Points.Add(data.Vertices[vertex]);}indices[i]=mapped;}mesh.AddFace(indices,data.Uv[f],data.Materials[f],colors:f<data.CornerColors.Length?data.CornerColors[f]:null);}return islands.Values.Select(mesh=>mesh.Build()).ToList();}
+    private List<Resource> Islands(Resource source)
+    {
+        var data=new ModelMeshOperations.Snapshot(source);
+        var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();
+        foreach(var face in data.Faces)
+            for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);
+        var islands=new Dictionary<int,ModelGeometryOperations.Topology>();
+        var mappings=new Dictionary<int,Dictionary<int,int>>();
+        int pinOffset=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];if(face.Length==0)continue;
+            int id=Root(parents,face[0]);
+            if(!islands.TryGetValue(id,out var mesh))
+            {
+                islands[id]=mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};
+                mappings[id]=new Dictionary<int,int>();
+            }
+            var mapping=mappings[id];var indices=new int[face.Length];var pins=new byte[face.Length];
+            for(int i=0;i<face.Length;i++)
+            {
+                int vertex=face[i];
+                if(!mapping.TryGetValue(vertex,out int mapped))
+                {mapping[vertex]=mapped=mesh.Points.Count;mesh.Points.Add(data.Vertices[vertex]);}
+                indices[i]=mapped;
+                if(pinOffset+i<data.UvPins.Length)pins[i]=data.UvPins[pinOffset+i];
+            }
+            mesh.AddFace(indices,data.Uv[f],data.Materials[f],
+                f<data.CornerNormals.Length?data.CornerNormals[f]:null,pins:pins,
+                colors:f<data.CornerColors.Length?data.CornerColors[f]:null);
+            pinOffset+=face.Length;
+        }
+        foreach(var entry in islands)
+        {
+            var mapping=mappings[entry.Key];
+            for(int i=0;i+1<data.HardEdges.Length;i+=2)
+                if(mapping.TryGetValue(data.HardEdges[i],out int a)&&mapping.TryGetValue(data.HardEdges[i+1],out int b))entry.Value.MarkHard(a,b);
+            for(int i=0;i+1<data.UvSeams.Length;i+=2)
+                if(mapping.TryGetValue(data.UvSeams[i],out int a)&&mapping.TryGetValue(data.UvSeams[i+1],out int b))entry.Value.MarkUvSeam(a,b);
+        }
+        return islands.Values.Select(mesh=>mesh.Build()).ToList();
+    }
     public GArray solid_islands(Resource source){var result=new GArray();foreach(var mesh in SolidComponents(source))result.Add(mesh);return result;}
     private static Settings Failure(string error)=>new Settings{["error"]=error,["parts"]=new GArray()};
     private static Aabb Bounds(Vector3[] points){var result=points.Length>0?new Aabb(points[0],Vector3.Zero):new Aabb();foreach(var point in points)result=result.Expand(point);return result;}

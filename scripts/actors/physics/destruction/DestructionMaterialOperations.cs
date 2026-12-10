@@ -10,8 +10,47 @@ public partial class DestructionMaterialOperations:RefCounted
     public Resource definition(){var definition=NewDefinition("destruction_material","Destruction Material");var properties=definition.Get("properties").AsGodotArray();var family=_properties.create(new StringName("vfx_family"),"Debris effect family",0,true);family.Get("options").AsGodotDictionary().Merge(new Settings{["choices"]=new GArray{"Automatic","Glass / ceramic","Metal","Wood","Stone / concrete / dirt"},["group"]="Debris effects"});properties.Add(family);var effect=_properties.create(new StringName("vfx_preset"),"Default VFX preset",default,true);effect.Set("object_type",new StringName("debris_vfx"));effect.Get("options").AsGodotDictionary()["group"]="Debris effects";properties.Add(effect);foreach(var value in Constants("FIELD_ROWS")){var row=value.AsGodotArray();var hints=row[3].AsGodotDictionary();string key=row[0].AsString();var property=_properties.create(new StringName(key),row[1].AsString(),row[2],!Get(hints,"no_keyframes",false).AsBool());var options=property.Get("options").AsGodotDictionary();options.Merge(hints);options["group"]="Physical material";if(key is "yield_energy" or "fracture_energy" or "stiffness" or "tensile" or "compressive" or "shear" or "plastic_limit"){options["group"]="Advanced";options["visible_when"]=new Settings{["property"]="advanced",["values"]=new GArray{true}};}properties.Add(property);}foreach(string key in new[]{"interior","exterior"}){var property=_properties.create(new StringName(key),key=="interior"?"Fracture interior":"Associated exterior",default,true);property.Set("object_type",new StringName("material"));property.Set("options",new Settings{["default"]=default(Variant),["group"]="Appearance association",["accepted_object_types"]=new GArray{"material","shader_material","natural_material"}});properties.Add(property);}return definition;}
     public Resource preset(int index){index=Math.Clamp(index,0,8);var data=_definitions.create_object(definition());var values=Values(data);values[new StringName("vfx_family")]=new[]{1,2,2,3,4,4,4,1,4}[index];values[new StringName("debris_friction")]=new[]{.35,.4,.45,.6,.8,.85,.4,.4,.9}[index];values[new StringName("debris_restitution")]=new[]{.45,.2,.25,.15,.08,.05,.35,.25,.7}[index];values[new StringName("material_name")]=Constants("NAMES")[index];values[new StringName("material_id")]=_data.new_id();string[] names={"strength","toughness","bendability","hardness","brittleness","density","branching","irregularity","fragment_size"};double[][] recipes={new[]{8.0,90,40,16,45,28,20,18,35},new[]{3.0,120,55,25,14,8,25,4,100},new[]{.03,.45,.65,.15,.02,.03,.65,.015,.98},new[]{12.0,100,45,12,80,35,12,90,2},new[]{.98,.08,.12,.55,.88,.8,.3,.99,.01},new[]{2500.0,7850,2700,650,2600,2400,1100,2300,1000},new[]{.95,.1,.2,.15,.4,.7,.2,.8,.05},new[]{.05,.2,.2,.05,.9,.7,.3,.12,.15},new[]{.3,1.2,1,1.6,1.2,.7,1,.45,1.8}};for(int i=0;i<names.Length;i++)values[new StringName(names[i])]=recipes[i][index];values[new StringName("anisotropy")]=index==3?.92:0.0;return data;}
     private Resource? Reference(Variant value)=>value.VariantType==Variant.Type.Object&&value.AsGodotObject() is Resource reference&&ActorDataOperations.ScriptIs(reference,"res://scripts/actors/core/actor_object_reference.gd")?_animation.resolve_reference(reference):null;
-    public Resource? resolve(Settings values,Vector3 point){foreach(string key in new[]{"destruction_region","destruction_region_2"}){var region=Reference(Get(values,key));if(region!=null&&point.DistanceTo(Get(Values(region),"center",Vector3.Zero).AsVector3())<=Get(Values(region),"radius",.5).AsDouble()){var value=Get(Values(region),"material");if(value.VariantType==Variant.Type.Object&&value.AsGodotObject() is Resource reference&&ActorDataOperations.ScriptIs(reference,"res://scripts/actors/core/actor_object_reference.gd"))return _animation.resolve_reference(reference);}}var explicitValue=Get(values,"destruction_material");if(explicitValue.VariantType==Variant.Type.Object&&explicitValue.AsGodotObject() is Resource explicitReference&&ActorDataOperations.ScriptIs(explicitReference,"res://scripts/actors/core/actor_object_reference.gd"))return _animation.resolve_reference(explicitReference);var visual=Reference(Get(values,"material"));return visual!=null?Reference(Get(Values(visual),"damage_material")):null;}
-    public Resource region_definition(){var definition=NewDefinition("destruction_region","Damage Material Region");var properties=definition.Get("properties").AsGodotArray();properties.Add(_properties.create(new StringName("center"),"Center (actor local)",Vector3.Zero,true));properties.Add(_properties.create(new StringName("radius"),"Region radius (m)",.5,true));var material=_properties.create(new StringName("material"),"Physical material",default,true);material.Set("object_type",new StringName("destruction_material"));properties.Add(material);return definition;}
+    // A region can target a sphere, an explicitly chosen source surface,
+    // or their intersection. Slots are ordered; a missing material falls through.
+    internal static readonly string[] RegionSlots={"destruction_region","destruction_region_2","destruction_region_3","destruction_region_4"};
+    internal Resource? region(Settings values,Vector3 point,int surface=-1)
+    {
+        foreach(string key in RegionSlots)
+        {
+            var region=Reference(Get(values,key));if(region==null)continue;
+            var settings=Values(region);int required=Get(settings,"surface_index",-1).AsInt32();
+            if(required>=0&&required!=surface)continue;
+            if(Get(settings,"limit_to_radius",true).AsBool()&&point.DistanceTo(Get(settings,"center",Vector3.Zero).AsVector3())>Math.Max(0,Get(settings,"radius",.5).AsDouble()))continue;
+            if(Reference(Get(settings,"material"))!=null)return region;
+        }
+        return null;
+    }
+    internal bool has_surface_regions(Settings values)
+    {
+        foreach(string key in RegionSlots){var region=Reference(Get(values,key));if(region!=null&&Get(Values(region),"surface_index",-1).AsInt32()>=0)return true;}
+        return false;
+    }
+    public Resource? resolve(Settings values,Vector3 point,int surface=-1)
+    {
+        var matched=region(values,point,surface);
+        if(matched!=null)return Reference(Get(Values(matched),"material"));
+        var explicitValue=Reference(Get(values,"destruction_material"));
+        if(explicitValue!=null)return explicitValue;
+        var visual=Reference(Get(values,"material"));return visual!=null?Reference(Get(Values(visual),"damage_material")):null;
+    }
+    internal void apply_region(Settings operation,Resource region)
+    {
+        var settings=Values(region);
+        if(Get(settings,"limit_to_radius",true).AsBool())
+        {
+            operation["region_enabled"]=true;
+            operation["region_center"]=Get(settings,"center",Vector3.Zero);
+            operation["region_radius"]=Get(settings,"radius",.5);
+        }
+        int surface=Get(settings,"surface_index",-1).AsInt32();
+        if(surface>=0)operation["region_surface"]=surface;
+    }
+    public Resource region_definition(){var definition=NewDefinition("destruction_region","Damage Material Region");var properties=definition.Get("properties").AsGodotArray();properties.Add(_properties.create(new StringName("center"),"Center (actor local)",Vector3.Zero,true));properties.Add(_properties.create(new StringName("radius"),"Region radius (m)",.5,true));properties.Add(_properties.create(new StringName("limit_to_radius"),"Limit to spherical region",true,true));var surface=_properties.create(new StringName("surface_index"),"Source surface index (-1 = all)",-1,false);surface.Get("options").AsGodotDictionary().Merge(new Settings{["min"]=-1,["max"]=1024,["step"]=1});properties.Add(surface);var material=_properties.create(new StringName("material"),"Physical material",default,true);material.Set("object_type",new StringName("destruction_material"));properties.Add(material);return definition;}
     public Variant physical(Variant value){if(value.VariantType==Variant.Type.Object&&value.AsGodotObject() is Resource resource){if(ActorDataOperations.ScriptIs(resource,"res://scripts/actors/core/actor_object_reference.gd"))return physical(Reference(value) is Resource reference?Variant.From(reference):default);if(ActorDataOperations.ScriptIs(resource,"res://scripts/actors/core/actor_object_data.gd")){var result=new Settings();var visual=Constants("VISUAL");foreach(var entry in Values(resource))if(!visual.Contains(entry.Key.ToString()))result[entry.Key.ToString()]=physical(entry.Value);return result;}}return value;}
     public Settings response(Resource material,Settings impact,Settings cell,double thickness)
     {

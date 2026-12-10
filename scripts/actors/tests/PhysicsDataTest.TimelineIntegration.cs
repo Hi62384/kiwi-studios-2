@@ -155,6 +155,22 @@ public partial class PhysicsDataTest
             Edit(garment, "enabled", false);
             await Seek(1.3);
             Check(visual.Mesh == mesh && visual.Skin == skin, "Disabling cloth restores mesh and skin binding");
+            // A fracture at a later timeline time uses the actual posed skin,
+            // not the actor's bind-pose polygon metadata.
+            garment.set_value("physics",new Settings{["enabled"]=true,["gravity"]=0.0,["collision"]=false});
+            garment.set_value("destruction_enabled",true);
+            var posedCut=KiwiDestructionDefinition.operation(0,1);
+            posedCut["direction"]=Vector3.Up;posedCut["impulse"]=0.0;
+            KiwiDestructionDefinition.edit(model,garment,new Settings{["posed_cut"]=posedCut});
+            await Seek(1.1);
+            var posedState=Data(garment);
+            Check(Detached(posedState)&&Fragments(posedState).Length>=2,
+                $"Posed rig detaches actual native fracture meshes ({posedState.GetValueOrDefault("destruction_error","")})");
+            await Seek(.5);
+            Check(!Detached(Data(garment))&&visual.Skin==skin,"Rewind restores the original rig binding");
+            garment.set_value("destruction_enabled",false);
+            garment.set_value("physics",new Settings{["enabled"]=false});
+            Sync();
             await Seek(0.8);
             var animatedRoot = ((ActorSkeletonRigRuntime)Runtime(rig)).skeleton!.GetBonePoseRotation(0);
             Edit(rig, "enabled", true);

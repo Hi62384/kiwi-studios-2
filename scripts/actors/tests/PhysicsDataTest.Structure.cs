@@ -21,6 +21,13 @@ public partial class PhysicsDataTest
         static Variant Read(Settings result, string key, Variant fallback = default) =>
             result.TryGetValue(key, out Variant value) ? value : fallback;
         static int Kind(Settings result) => Read(result, "type", -1).AsInt32();
+        var resolver=new DestructionMaterialOperations();
+        var mapped=KiwiDestructionMaterial.region_definition().create_object();
+        mapped.set_value("surface_index",2);mapped.set_value("limit_to_radius",false);
+        mapped.set_value("material",ActorObjectReference.from_object(wood));
+        var regional=new Settings{["destruction_material"]=ActorObjectReference.from_object(steel),["destruction_region_3"]=ActorObjectReference.from_object(mapped)};
+        Check(resolver.resolve(regional,Vector3.Zero,2)==wood&&resolver.resolve(regional,Vector3.Zero,1)==steel,
+            "Explicit source surface mapping selects physical material without changing other faces");
         var brittle = Response(glass, 12);
         var ductile = Response(steel, 12);
         var grain = Response(wood, 12);

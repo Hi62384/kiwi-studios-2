@@ -1,7 +1,7 @@
 name: Destruction regression
 on:
   push:
-    branches: [dev/destruction-reliability]
+    branches: [dev/destruction-reliability, dev/destruction-completion]
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
           test -f .godot/verification/destruction_targeted.json
-          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report destruction_integration debris_collision_test debris_fluid_test debris_vfx_test destruction_authoring_test destruction_gizmo_test physics_integration_test destruction_authoring_workspace_test structure_workspace_test
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report destruction_integration debris_collision_test debris_fluid_test debris_vfx_test destruction_authoring_test destruction_gizmo_test physics_integration_test destruction_authoring_workspace_test structure_workspace_test bake_storage_test bake_interval_test bake_assembly_test structure_performance_test
       - name: Print regression failures
         if: always()
         run: |

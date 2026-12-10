@@ -142,6 +142,11 @@ public partial class PhysicsDataTest : Node
         Check(parts.All(KiwiDestructionGeometry.closed) && Math.Abs(parts.Sum(KiwiDestructionGeometry.volume) - 1) < 0.00001,
             "Cut solids are closed and conserve volume");
         Check(parts.All(part => part.materials.Contains(1)), "Fresh cut surfaces use the interior material");
+        Check(parts.All(part=>Math.Abs(Math.Abs(KiwiDestructionGeometry.center_of_mass(part).X)-.25f)<1e-5), "Half-cube fragments have their volume centroid at the correct position");
+        using var shifted=KiwiModelPrimitives.box(Vector3.One);
+        using var smaller=KiwiModelPrimitives.box(Vector3.One*.5f);
+        new ModelMeshOperations().append_mesh(shifted,smaller,new Transform3D(Basis.Identity,Vector3.Right*2),0);
+        Check(KiwiDestructionGeometry.center_of_mass(shifted).DistanceTo(new Vector3(2f/9f,0,0))<1e-5f,"Unequal disconnected volumes use a mass-weighted centroid, not a bounds midpoint");
         cut["type"] = 1;
         cut["pieces"] = 7;
         using var multi = KiwiDestructionGeometry.evaluate(cube, new Settings { ["multi"] = cut }, 1);
@@ -215,6 +220,31 @@ public partial class PhysicsDataTest : Node
         using var missed=KiwiDestructionGeometry.evaluate(cube,new Settings { ["miss"]=torusCut },1);
         Check(Success(missed)&&Parts(missed).Length==1&&!missed["detached"].AsBool()&&
             Parts(missed)[0].materials.SequenceEqual(cube.materials),"Missed cut does not detach or repaint a solid");
+        var colored=KiwiModelPrimitives.box(Vector3.One);
+        colored.corner_colors=new Godot.Collections.Array<Color[]>(colored.faces.Select(face=>face.Select(index=>new Color(.2f+index*.05f,.3f,.7f,1)).ToArray()));
+        using var colorCut=KiwiDestructionDefinition.operation(0);
+        using var coloredSplit=KiwiDestructionGeometry.evaluate(colored,new Settings{["color"]=colorCut},1);
+        Check(Success(coloredSplit)&&Parts(coloredSplit).All(piece=>piece.corner_colors.Any(colors=>colors.Any(color=>color!=Colors.White))),
+            "Fracture retains imported exterior vertex colors");
+        using var missCarve=KiwiDestructionDefinition.operation(7);
+        missCarve["position"]=Vector3.One*5;
+        using var missedCarve=KiwiDestructionGeometry.evaluate(cube,new Settings{["miss"]=missCarve},1);
+        Check(Success(missedCarve)&&Parts(missedCarve).Length==1&&Parts(missedCarve)[0].vertices.SequenceEqual(original),
+            "A missed carving leaves source geometry intact");
+        var assembly=KiwiModelPrimitives.box(Vector3.One);
+        new ModelMeshOperations().append_mesh(assembly,cube,new Transform3D(Basis.Identity,Vector3.Right*2),1);
+        using var localized=KiwiDestructionDefinition.operation(1);
+        localized["pieces"]=6;localized["region_surface"]=0;
+        using var localResult=KiwiDestructionGeometry.evaluate(assembly,new Settings{["local"]=localized},2);
+        Check(Success(localResult)&&Parts(localResult).Count(piece=>piece.materials.Contains(1))==1&&
+            Math.Abs(Parts(localResult).Single(piece=>piece.materials.Contains(1)).vertices.Min(v=>v.X)-1.5f)<.0001,
+            "Surface-targeted fracture preserves the neighboring material component");
+        using var pathCut=KiwiDestructionDefinition.operation(7);
+        pathCut["radius"]=.15;pathCut["amount"]=1.2;pathCut["direction"]=Vector3.Up;
+        pathCut["path"]=new[]{new Vector3(-.15f,0,0),new Vector3(.15f,0,0)};pathCut["path_spacing"]=.1;
+        using var pathResult=KiwiDestructionGeometry.evaluate(cube,new Settings{["path"]=pathCut},1);
+        Check(Success(pathResult)&&!pathResult["detached"].AsBool()&&Parts(pathResult).Sum(KiwiDestructionGeometry.volume)<.9,
+            $"Drawn cutter path removes material instead of detaching plane fragments ({pathResult["error"]})");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
     }
 
