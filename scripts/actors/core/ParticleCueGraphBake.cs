@@ -29,7 +29,7 @@ internal sealed partial class ParticleCueGraph
         }
     }
 
-    private static string AuthoredSignature(Settings graph)
+    internal static string AuthoredSignature(Settings graph)
     {
         using var buffer = new MemoryStream();
         using var input = new BinaryWriter(buffer, Encoding.UTF8, true);

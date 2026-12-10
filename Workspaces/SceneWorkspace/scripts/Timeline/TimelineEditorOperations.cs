@@ -164,7 +164,20 @@ public partial class TimelineEditorOperations:RefCounted
             editor == null ? null : id => editor.model.clip_for_actor_id(id) is { } target
                 ? editor._runtime_for_clip(target.id) as ActorRuntime
                 : null);
-        effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world);
+        Transform3D AuthoredPose(double localAt)
+        {
+            if (editor == null || !double.IsFinite(clip.playback_speed) || Math.Abs(clip.playback_speed) < 1e-9)
+                return runtime.GlobalTransform;
+            double sceneAt = clip.start_time + (localAt - clip.source_offset) / clip.playback_speed;
+            return double.IsFinite(sceneAt) ? editor.physics.animated_world(clip.actor_id, sceneAt, false) : runtime.GlobalTransform;
+        }
+        bool baking = editor?.HasMeta(ParticleCpuBake.BakingMarker) == true;
+        effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world,
+            authoredPose: editor == null ? null : AuthoredPose,
+            poseRevision: editor == null ? 0 : unchecked((long)editor.model.history.GetVersion()),
+            sceneTime: time,
+            dependency: editor != null && effect.HasCpuBake() && !baking ? () => ParticleCpuBakeDependencies.Current(editor) : null,
+            ignoreBake: baking);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,

@@ -19,7 +19,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private float _windInfluence;
     internal bool UsesWind => _enabled && _windInfluence > 0;
     private int _collisionMask, _geometry, _trailKind;
-    private bool _enabled, _gradient, _fade, _sprite, _streak;
+    private bool _enabled, _gradient, _fade, _sprite, _streak, _worldSpace, _wasBaked;
+    private ParticleCpuBake? _bake;
+    private long _poseRevision = long.MinValue;
+    private Transform3D _renderInverse = Transform3D.Identity;
+    internal bool HasBake => _bake != null;
+    internal bool WorldSpace => _worldSpace;
     private double _end, _time, _start;
     private float _endSize, _transition, _fadeStart, _trailWidth, _tailWidth, _taper, _amount, _streakLength;
     private Color _startColor, _endColor, _trailHead, _trailTail, _tint = Colors.White;
@@ -78,6 +83,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_signature == signature) return;
         _signature = signature;
         _offset = V(row, "offset", Vector3.Zero);
+        _worldSpace = !_canvas && !row.GetValueOrDefault("local", true).AsBool();
+        _bake = row.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
         _windInfluence = N(row, "wind_influence", 0, 0, 20);
         int previousGeometry = _geometry, previousTrail = _trailKind;
         float previousStreak = _streakLength;
@@ -103,7 +110,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         foreach (string key in new[] { "title", "enabled", "start", "end", "color", "end_color",
             "gradient", "fade", "fade_start", "color_transition_speed", "end_size", "sprite",
             "sprite_sheet", "additive", "mesh", "canvas_streak", "streak_length", "depth_fade",
-            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint" })
+            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint", ParticleCpuBake.Field })
             inputs.Remove(key);
         long motionSignature = unchecked((uint)GD.Hash(inputs)) * 257L + capacity;
         if (_motion == null || _motionSignature != motionSignature)
@@ -253,16 +260,26 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     internal void ApplyWind(Vector3 wind) => _worldWind = wind.IsFinite() ? wind : Vector3.Zero;
 
-    internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force)
+    internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force, Func<double, Transform3D>? authoredPose = null,
+        long poseRevision = 0, double sceneTime = double.NaN, Func<string>? dependency = null, bool ignoreBake = false)
     {
         if (!_enabled || _motion == null || !double.IsFinite(_time) || !double.IsFinite(_start) || _time < _start || _amount <= 0)
         { Hide(); return; }
         var pose = Pose();
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f) { Hide(); return; }
         Transform3D inverse = pose.AffineInverse();
+        _renderInverse = _worldSpace ? inverse : Transform3D.Identity;
         var config = _motion.Config;
+        if (!ignoreBake && _bake != null && dependency != null && _bake.world_space == _worldSpace &&
+            _bake.Contains(sceneTime) && _bake.dependency == dependency() && _bake.TryApply(_motion, sceneTime))
+        {
+            _wasBaked = true;
+            Draw();
+            return;
+        }
+        if (_wasBaked) { _motion.Reset(); _wasBaked = false; }
         Vector3 wind = _canvas ? new Vector3(_worldWind.X, -_worldWind.Z, 0) : _worldWind;
-        Vector3 acceleration = _authoredGravity + pose.Basis.Orthonormalized().Inverse() * wind * _windInfluence;
+        Vector3 acceleration = _authoredGravity + (_worldSpace ? wind : pose.Basis.Orthonormalized().Inverse() * wind) * _windInfluence;
         if (_canvas) acceleration.Z = 0;
         if (!config.Gravity.IsEqualApprox(acceleration))
         {
@@ -281,23 +298,49 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                     origin += inverse * new Vector3(projected.X, projected.Y, 0);
                 }
             }
-            else origin += inverse * hit;
+            else if (!_worldSpace) origin += inverse * hit;
         }
         Vector3 direction = config.Direction;
+        Vector3? worldDirection = null;
+        float speedScale = 1;
         if (!_canvas && _direction is { } heading && heading.IsFinite() && !heading.IsZeroApprox())
-            direction = (inverse.Basis * heading).Normalized();
-        // CPU collision replay is deterministic for a fixed geometry snapshot.
-        // If a timeline collider moves, regenerate against its current pose.
-        // CPU simulations follow the actor. World-space emission requires historical birth transforms.
-        int snapshot = config.Collision == 0 ? 0 : Snapshot(world, pose);
-        if (force || snapshot != _snapshot || config.Collision != 0 && (_canvas || world == null || !world.space.IsValid))
-        { _motion.Reset(); _snapshot = snapshot; }
+        {
+            speedScale = Math.Clamp(heading.Length(), 0, 1000);
+            if (_worldSpace) worldDirection = heading.Normalized();
+            else direction = (inverse.Basis * heading).Normalized();
+        }
+        else if (_canvas && _direction is { } canvasHeading && canvasHeading.IsFinite() && !canvasHeading.IsZeroApprox() &&
+                 _hit is { } screenOrigin && _owner.GetViewport().GetCamera3D() is { } camera &&
+                 !camera.IsPositionBehind(screenOrigin) && !camera.IsPositionBehind(screenOrigin + canvasHeading.Normalized()))
+        {
+            Vector2 delta = camera.UnprojectPosition(screenOrigin + canvasHeading.Normalized()) - camera.UnprojectPosition(screenOrigin);
+            Vector3 local = inverse.Basis * new Vector3(delta.X, delta.Y, 0);
+            if (local.IsFinite() && !local.IsZeroApprox())
+            { direction = local.Normalized(); speedScale = Math.Clamp(canvasHeading.Length(), 0, 1000); }
+        }
+        // World-space particles sample the authored hierarchy at each birth,
+        // independent of the current emitter transform. Moving colliders and
+        // weather still use the evaluated scene snapshot.
+        Transform3D AtBirth(double birth)
+        {
+            Transform3D result = authoredPose?.Invoke(_start + birth) ?? pose;
+            if (!result.IsFinite() || Math.Abs(result.Basis.Determinant()) < 1e-8f) result = pose;
+            if (_hit is { } point && point.IsFinite()) result.Origin = point;
+            return result;
+        }
+        Transform3D collisionPose = _worldSpace ? Transform3D.Identity : pose;
+        Transform3D collisionInverse = _worldSpace ? Transform3D.Identity : inverse;
+        int snapshot = config.Collision == 0 ? 0 : Snapshot(world, collisionPose);
+        if (_worldSpace && authoredPose == null) snapshot = HashCode.Combine(snapshot, pose);
+        if (force || snapshot != _snapshot || _worldSpace && poseRevision != _poseRevision ||
+            config.Collision != 0 && (_canvas || world == null || !world.space.IsValid))
+        { _motion.Reset(); _snapshot = snapshot; _poseRevision = poseRevision; }
 
         bool Sweep(Vector3 from, Vector3 to, float radius, out ParticleCpuMotion.Contact contact)
         {
             contact = default;
-            Vector3 a = pose * from, b = pose * to;
-            Vector3 scale = pose.Basis.Scale.Abs();
+            Vector3 a = collisionPose * from, b = collisionPose * to;
+            Vector3 scale = collisionPose.Basis.Scale.Abs();
             float worldRadius = radius * Math.Max(.0001f, Math.Max(scale.X, Math.Max(scale.Y, scale.Z)));
             if (!_canvas && world != null && world.space.IsValid)
             {
@@ -307,8 +350,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 if (hits.Count > 0)
                 {
                     using var entry = hits[0].AsGodotDictionary();
-                    var normal = pose.Basis.Transposed() * entry["normal"].AsVector3();
-                    contact = new(inverse * result["position"].AsVector3(), normal.Normalized());
+                    var normal = collisionPose.Basis.Transposed() * entry["normal"].AsVector3();
+                    contact = new(collisionInverse * result["position"].AsVector3(), normal.Normalized());
                     return true;
                 }
             }
@@ -320,7 +363,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 if (result.Count == 0) return false;
                 Vector2 p = result["position"].AsVector2(), n = result["normal"].AsVector2();
                 var normal = new Vector3(n.X, n.Y, 0);
-                contact = new(inverse * (new Vector3(p.X, p.Y, 0) + normal * worldRadius), (pose.Basis.Transposed() * normal).Normalized());
+                contact = new(collisionInverse * (new Vector3(p.X, p.Y, 0) + normal * worldRadius), (collisionPose.Basis.Transposed() * normal).Normalized());
                 return true;
             }
             if (!_canvas)
@@ -329,13 +372,14 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 using var result = _owner.GetWorld3D().DirectSpaceState.IntersectRay(query);
                 if (result.Count == 0) return false;
                 Vector3 n = result["normal"].AsVector3();
-                contact = new(inverse * (result["position"].AsVector3() + n * worldRadius), (pose.Basis.Transposed() * n).Normalized());
+                contact = new(collisionInverse * (result["position"].AsVector3() + n * worldRadius), (collisionPose.Basis.Transposed() * n).Normalized());
                 return true;
             }
             return false;
         }
         double stop = _end < 0 ? double.PositiveInfinity : _end - _start;
-        _motion.Sample(_time - _start, stop, _amount, origin, direction, config.Collision == 0 ? null : Sweep);
+        _motion.Sample(_time - _start, stop, _amount, origin, direction, config.Collision == 0 ? null : Sweep,
+            _worldSpace ? AtBirth : null, worldDirection, speedScale);
         Draw();
     }
 
@@ -354,7 +398,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_motion == null) return;
         int particles = 0, trails = 0;
         var camera = !_canvas ? _owner.GetViewport().GetCamera3D() : null;
-        Basis cameraBasis = camera == null ? Basis.Identity : _owner.GlobalBasis.Inverse() * camera.GlobalBasis;
+        Basis cameraBasis = camera == null ? Basis.Identity :
+            _worldSpace ? camera.GlobalBasis : _owner.GlobalBasis.Inverse() * camera.GlobalBasis;
         foreach (var p in _motion.Particles)
         {
             if (p.Generation == long.MinValue) continue;
@@ -374,7 +419,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 {
                     Basis b = _geometry == 1 ? cameraBasis.Orthonormalized() * new Basis(Vector3.Back, angle) :
                         _geometry == 3 && !p.Velocity.IsZeroApprox() ? AxisBasis(p.Velocity.Normalized()) : new Basis(Vector3.Up, angle);
-                    _mesh.SetInstanceTransform(particles, new Transform3D(b.Scaled(Vector3.One * scale), p.Position));
+                    _mesh.SetInstanceTransform(particles, _renderInverse * new Transform3D(b.Scaled(Vector3.One * scale), p.Position));
                 }
                 _mesh.SetInstanceColor(particles++, ColorAt(p));
             }
@@ -418,23 +463,31 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         else if (_trailKind == 2)
         {
             Basis axes = AxisBasis(delta / length);
-            _trails.SetInstanceTransform(count, new Transform3D(new Basis(axes.X * width, delta, axes.Z * width), mid));
+            _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(axes.X * width, delta, axes.Z * width), mid));
         }
         else
         {
             Vector3 x = delta / length;
             Vector3 y = cameraNormal.Cross(x).Normalized();
             if (y.IsZeroApprox()) y = AxisBasis(x).X;
-            _trails.SetInstanceTransform(count, new Transform3D(new Basis(delta, y * width, x.Cross(y)), mid));
+            _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(delta, y * width, x.Cross(y)), mid));
         }
         Color color = _startColor * _tint * _trailTail.Lerp(_trailHead, weight);
         _trails.SetInstanceColor(count++, color);
+    }
+
+    internal bool Capture(System.IO.BinaryWriter writer)
+    {
+        if (_motion == null) return false;
+        _motion.WriteFrame(writer);
+        return true;
     }
 
     public void Hide()
     {
         _node.Set("visible", false);
         _motion?.Reset();
+        _wasBaked = false;
         _mesh.VisibleInstanceCount = _trails.VisibleInstanceCount = 0;
     }
 

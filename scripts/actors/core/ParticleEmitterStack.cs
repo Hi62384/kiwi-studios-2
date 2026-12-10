@@ -1196,10 +1196,27 @@ internal sealed class ParticleEmitterStack
         foreach (var visual in _visualLayers.Values) visual.Hide();
     }
 
-    internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null)
+    internal bool HasCpuBake()
     {
         foreach (var layer in _visualLayers.Values)
-            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force);
+            if (layer is ParticleCpuLayer { HasBake: true }) return true;
+        return false;
+    }
+
+    internal bool CaptureCpuFrame(string id, System.IO.BinaryWriter writer, out bool worldSpace)
+    {
+        worldSpace = false;
+        if (!_visualLayers.TryGetValue(id, out var layer) || layer is not ParticleCpuLayer cpu) return false;
+        worldSpace = cpu.WorldSpace;
+        return cpu.Capture(writer);
+    }
+
+    internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
+        Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
+        Func<string>? dependency = null, bool ignoreBake = false)
+    {
+        foreach (var layer in _visualLayers.Values)
+            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

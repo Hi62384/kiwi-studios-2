@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.IO;
 
 internal sealed class ParticleCpuMotion
 {
@@ -43,6 +44,9 @@ internal sealed class ParticleCpuMotion
     internal Particle[] Particles { get; }
     private double _lastAmount = double.NaN;
     private Vector3 _lastOrigin, _lastDirection;
+    private float _lastSpeedScale = 1;
+    private Vector3? _lastWorldDirection;
+    private bool _lastWorldSpace;
     private readonly int _trailInterval;
 
     internal ParticleCpuMotion(Options options)
@@ -149,7 +153,8 @@ internal sealed class ParticleCpuMotion
         return direction * z + (a * Mathf.Cos(azimuth) + b * Mathf.Sin(azimuth)) * r;
     }
 
-    private void Begin(Particle p, int slot, long generation, double birth, Vector3 origin, Vector3 direction)
+    private void Begin(Particle p, int slot, long generation, double birth, Vector3 origin, Vector3 direction,
+        Func<double, Transform3D>? poseAtBirth, Vector3? worldDirection, float speedScale)
     {
         uint random = Seed(slot, generation);
         p.Generation = generation;
@@ -161,9 +166,23 @@ internal sealed class ParticleCpuMotion
         p.Death = p.Life;
         p.Origin = origin;
         p.Position = origin + SpawnOffset(ref random, out Vector3 normal);
-        p.Velocity = Heading(Config.SurfaceNormals && !normal.IsZeroApprox() ? normal : direction, ref random) *
-            (Config.Speed * Mathf.Lerp(1 - Config.SpeedVariation, 1, Next(ref random)));
+        Transform3D? birthPose = poseAtBirth?.Invoke(birth);
+        if (birthPose is { } pose && (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f))
+            birthPose = Transform3D.Identity;
+        Vector3 heading = Config.SurfaceNormals && !normal.IsZeroApprox() ? normal : direction;
+        if (birthPose is { } at && worldDirection is { } world && world.IsFinite() && !world.IsZeroApprox())
+            heading = at.Basis.Orthonormalized().Inverse() * world;
+        p.Velocity = Heading(heading, ref random) *
+            (Math.Min(5000, Config.Speed * speedScale) * Mathf.Lerp(1 - Config.SpeedVariation, 1, Next(ref random)));
         p.Size = Config.Size * Mathf.Lerp(1 - Config.SizeVariation, 1, Next(ref random));
+        if (birthPose is { } transform)
+        {
+            p.Origin = transform * p.Origin;
+            p.Position = transform * p.Position;
+            p.Velocity = transform.Basis.Orthonormalized() * p.Velocity;
+            Vector3 scale = transform.Basis.Scale.Abs();
+            p.Size *= Math.Max(.0001f, Math.Max(scale.X, Math.Max(scale.Y, scale.Z)));
+        }
         p.Angle = Mathf.DegToRad(Mathf.Lerp(Config.AngleMin, Config.AngleMax, Next(ref random)));
         p.Spin = Mathf.DegToRad(Mathf.Lerp(Config.SpinMin, Config.SpinMax, Next(ref random)));
         p.TrailCount = p.TrailHead = 0;
@@ -180,7 +199,8 @@ internal sealed class ParticleCpuMotion
 
     // Each slot has its own absolute emission index. A seek only reconstructs
     // live particles and their surviving trail, never the whole timeline.
-    internal void Sample(double time, double stop, float amount, Vector3 origin, Vector3 direction, Sweep? sweep = null)
+    internal void Sample(double time, double stop, float amount, Vector3 origin, Vector3 direction, Sweep? sweep = null,
+        Func<double, Transform3D>? poseAtBirth = null, Vector3? worldDirection = null, float speedScale = 1)
     {
         if (!double.IsFinite(time) || time < 0 || !float.IsFinite(amount) || amount <= 0 ||
             !origin.IsFinite() || !direction.IsFinite())
@@ -189,10 +209,13 @@ internal sealed class ParticleCpuMotion
             return;
         }
         amount = Math.Clamp(amount, 0, 1);
-        if (_lastAmount != amount || _lastOrigin != origin || _lastDirection != direction)
+        speedScale = float.IsFinite(speedScale) ? Math.Clamp(speedScale, 0, 1000) : 1;
+        if (_lastAmount != amount || _lastOrigin != origin || _lastDirection != direction || _lastSpeedScale != speedScale ||
+            _lastWorldDirection != worldDirection || _lastWorldSpace != (poseAtBirth != null))
         {
             Reset();
             _lastAmount = amount; _lastOrigin = origin; _lastDirection = direction;
+            _lastSpeedScale = speedScale; _lastWorldDirection = worldDirection; _lastWorldSpace = poseAtBirth != null;
         }
         float retention = Config.Lifetime + Config.TrailDuration;
         double maximumRate = Particles.Length / Math.Max(.05, retention);
@@ -224,7 +247,7 @@ internal sealed class ParticleCpuMotion
             if (age < 0 || age > retention + StepSeconds) { Clear(p); continue; }
             int target = (int)Math.Floor(age * FixedRate + 1e-7);
             if (p.Generation != generation || p.Birth != birth || p.Steps > target)
-                Begin(p, slot, generation, birth, origin, direction);
+                Begin(p, slot, generation, birth, origin, direction, poseAtBirth, worldDirection, speedScale);
             while (p.Steps < target && p.Steps * StepSeconds < p.Death)
                 Advance(p, sweep);
             p.Age = (float)age;
@@ -237,6 +260,90 @@ internal sealed class ParticleCpuMotion
     {
         uint seed = Seed(slot, generation);
         return generation * period + slot / rate + Config.SpawnVariation * Next(ref seed) * .999 / rate;
+    }
+
+    // Sparse immutable frame representation: no rendered colors or mesh
+    // resources, so appearance remains editable. Include full visible history.
+    internal void WriteFrame(BinaryWriter output)
+    {
+        int count = 0;
+        foreach (var p in Particles) if (p.Generation != long.MinValue) count++;
+        output.Write(count);
+        for (int slot = 0; slot < Particles.Length; slot++)
+        {
+            var p = Particles[slot];
+            if (p.Generation == long.MinValue) continue;
+            output.Write(slot); output.Write(p.Generation); output.Write(p.Birth);
+            output.Write(p.Visible); output.Write(p.Stuck);
+            output.Write(p.Life); output.Write(p.Death); output.Write(p.Age);
+            output.Write(p.Size); output.Write(p.Angle); output.Write(p.Spin);
+            WriteVector(output, p.Position); WriteVector(output, p.Velocity); WriteVector(output, p.Origin);
+            output.Write(p.TrailCount);
+            for (int j = 0; j < p.TrailCount; j++)
+            {
+                var point = p.History(j);
+                WriteVector(output, point.Position); output.Write(point.Age);
+            }
+        }
+    }
+
+    private static void WriteVector(BinaryWriter output, Vector3 value)
+    { output.Write(value.X); output.Write(value.Y); output.Write(value.Z); }
+
+    private static float Finite(BinaryReader input)
+    {
+        float number = input.ReadSingle();
+        if (!float.IsFinite(number)) throw new InvalidDataException("Non-finite particle bake value.");
+        return number;
+    }
+
+    private static Vector3 ReadVector(BinaryReader input) => new(Finite(input), Finite(input), Finite(input));
+
+    internal bool ReadFrame(BinaryReader input, long end)
+    {
+        Reset();
+        try
+        {
+            int count = input.ReadInt32();
+            if (count < 0 || count > Particles.Length) return false;
+            for (int i = 0; i < count; i++)
+            {
+                int slot = input.ReadInt32();
+                if (slot < 0 || slot >= Particles.Length || Particles[slot].Generation != long.MinValue)
+                    throw new InvalidDataException("Invalid particle slot.");
+                var p = Particles[slot];
+                p.Generation = input.ReadInt64(); p.Birth = input.ReadDouble();
+                if (p.Generation < 0 || !double.IsFinite(p.Birth)) throw new InvalidDataException("Invalid particle identity.");
+                p.Visible = input.ReadBoolean(); p.Stuck = input.ReadBoolean();
+                p.Life = Finite(input); p.Death = Finite(input); p.Age = Finite(input);
+                p.Size = Finite(input); p.Angle = Finite(input); p.Spin = Finite(input);
+                if (p.Life <= 0 || p.Death < 0 || p.Age < 0 || p.Size <= 0)
+                    throw new InvalidDataException("Invalid particle lifetime or size.");
+                p.Position = ReadVector(input); p.Velocity = ReadVector(input); p.Origin = ReadVector(input);
+                int history = input.ReadInt32();
+                if (history < 0 || history > p.Trail.Length) throw new InvalidDataException("Invalid trail history.");
+                p.TrailCount = p.TrailHead = 0;
+                float previous = -1;
+                for (int j = 0; j < history; j++)
+                {
+                    Vector3 position = ReadVector(input);
+                    float age = Finite(input);
+                    if (age < previous || age < 0) throw new InvalidDataException("Invalid trail time.");
+                    previous = age;
+                    p.Trail[p.TrailHead] = new TrailPoint(position, age);
+                    p.TrailHead = (p.TrailHead + 1) % p.Trail.Length;
+                    p.TrailCount++;
+                }
+                if (input.BaseStream.Position > end) throw new InvalidDataException("Truncated particle frame.");
+            }
+            if (input.BaseStream.Position != end) throw new InvalidDataException("Particle frame length mismatch.");
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException)
+        {
+            Reset();
+            return false;
+        }
     }
 
     private static void Clear(Particle p)

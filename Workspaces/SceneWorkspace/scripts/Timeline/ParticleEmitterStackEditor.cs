@@ -296,6 +296,69 @@ internal sealed class ParticleEmitterStackEditor
         DrawFields();
     }
 
+    private ActorTimelineEditor? FindTimelineEditor()
+    {
+        foreach (var node in _dialog.GetTree().GetNodesInGroup("actor_timeline_editors"))
+            if (node is ActorTimelineEditor candidate && candidate.model == _model) return candidate;
+        return null;
+    }
+
+    private void OpenCpuBake(string emitterId)
+    {
+        var editor = FindTimelineEditor();
+        var clip = _model.clip_for_actor_id(_actor.id);
+        if (editor == null || clip == null || !double.IsFinite(clip.duration) || clip.duration <= 0 ||
+            !double.IsFinite(clip.start_time) || clip.start_time < 0)
+        { _presetStatus.Text = "Select an active scene clip before baking motion."; return; }
+        var interval = new AcceptDialog { Title = "Bake CPU motion", OkButtonText = "Choose save location…" };
+        _dialog.AddChild(interval);
+        var fields = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
+        interval.AddChild(fields);
+        fields.AddChild(new Label { Text = "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        SpinBox Bound(string label, double initial)
+        {
+            var row = new HBoxContainer();
+            fields.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var value = new SpinBox { MinValue = clip.start_time, MaxValue = clip.start_time + clip.duration, Step = .001, Value = initial };
+            row.AddChild(value);
+            return value;
+        }
+        var from = Bound("From (s)", clip.start_time);
+        var to = Bound("To (s)", Math.Min(clip.start_time + clip.duration, clip.start_time + 10));
+        interval.Canceled += interval.QueueFree;
+        interval.Confirmed += () =>
+        {
+            double start = from.Value, end = to.Value;
+            interval.QueueFree();
+            if (end <= start || end - start > ParticleCpuBake.MaximumDuration)
+            { _presetStatus.Text = "Choose a positive interval of at most 30 seconds."; return; }
+            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save CPU motion bake", _actor.display_name + " motion",
+                "res", false, Array.Empty<string>(), default);
+            save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
+            {
+                if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
+                string path = result["path"].AsString();
+                _presetStatus.Text = "Baking CPU motion…";
+                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path,
+                    text => { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; });
+                if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                _presetStatus.Text = outcome.Error;
+                if (outcome.Bake is not { } bake) return;
+                Change(stack =>
+                {
+                    using var rows = Rows(stack);
+                    if (!rows.TryGetValue(emitterId, out var raw)) return;
+                    using var row = raw.AsGodotDictionary();
+                    row[ParticleCpuBake.Field] = bake;
+                }, true);
+                _presetStatus.Text = "Motion bake saved; procedural settings retained.";
+                LocalProjectFilesystem.update_root_folder();
+            }), (uint)GodotObject.ConnectFlags.OneShot);
+        };
+        interval.PopupCentered();
+    }
+
     private void DrawFields()
     {
         _rebuilding = true;
@@ -550,17 +613,44 @@ internal sealed class ParticleEmitterStackEditor
         {
             _fields.AddChild(new Label
             {
-                Text = "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. Particles follow the actor. Moving colliders and wind use the current scene snapshot, not historical poses. Native world-space emission, sub-emission and flipbooks are GPU-only.",
+                Text = "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native sub-emission and flipbooks are GPU-only.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             });
         }
         Toggle("burst", "Single burst");
-        if (!cpu) Toggle("local", "Follow actor");
+        if (!cpu || !_is2D) Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
         Number("amount", "Capacity", 1, cpu ? ParticleCpuMotion.MaximumParticles : 4096, 1);
         Number("rate", "Particles/s (−1 = capacity / lifetime; capped by capacity)", -1, 100000, .1);
         Number("lifetime", "Lifetime (s)", .05, cpu ? ParticleCpuMotion.MaximumLifetime : 30, .01);
+        if (cpu)
+        {
+            var saved = values.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
+            if (saved != null)
+            {
+                var timeline = FindTimelineEditor();
+                bool current = timeline != null && saved.dependency == ParticleCpuBakeDependencies.Current(timeline);
+                _fields.AddChild(new Label
+                {
+                    Text = current ? $"Motion bake: {saved.from:0.00}–{saved.to:0.00} s · {saved.FrameCount} samples" :
+                        "Motion bake is stale; live CPU evaluation is used.",
+                    AutowrapMode = TextServer.AutowrapMode.WordSmart
+                });
+                Button(_fields, "Clear motion bake", "Keep procedural settings; remove only the attached bake", () =>
+                {
+                    Change(stack =>
+                    {
+                        using var all = Rows(stack);
+                        if (!all.TryGetValue(_selected, out var raw)) return;
+                        using var row = raw.AsGodotDictionary();
+                        row.Remove(ParticleCpuBake.Field);
+                    }, true);
+                });
+            }
+            Button(_fields, "Bake CPU motion…", "Sample this emitter over a timeline interval into a reusable binary resource",
+                () => OpenCpuBake(_selected));
+        }
         Number("lifetime_randomness", "Lifetime variation", 0, .99, .01);
         Number("emission_randomness", "Spawn timing variation", 0, 1, .01);
         Number("seed", "Random seed (−1 = automatic)", -1, int.MaxValue, 1);

@@ -65,6 +65,38 @@ public partial class ParticleVfxRegressionTest : Node
         orbit.Sample(1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
         Check(initial.IsEqualApprox(orbit.Particles[0].Position) && orbit.Particles[0].Velocity.IsZeroApprox(),
             "One full planar orbit preserves radius and does not inject accumulating linear velocity");
+        var world = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 4, Rate = 2, Lifetime = 2, Seed = 18, Speed = 0, Size = .05f, Spread = 0,
+            TrailDuration = .25f, TrailSections = 4
+        });
+        Transform3D Moving(double at) => new(Basis.Identity, Vector3.Right * (float)at * 10);
+        world.Sample(1.1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        Check(world.Particles[0].Position.IsZeroApprox() && Math.Abs(world.Particles[1].Position.X - 5) < .001f,
+            "World-space births retain historical emitter positions rather than following the current actor");
+        world.Sample(3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        world.Sample(1.1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        Check(world.Particles[0].Position.IsZeroApprox() && Math.Abs(world.Particles[1].Position.X - 5) < .001f,
+            "Historical birth transforms reconstruct after rewind");
+        using var memory = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(memory);
+        world.WriteFrame(writer);
+        int middle = (int)memory.Position;
+        world.Sample(1.1 + 1.0 / 30, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        world.WriteFrame(writer);
+        using var bake = new ParticleCpuBake { from = 0, to = 1.0 / 30, dependency = "fixture", world_space = true,
+            payload = memory.ToArray(), offsets = new[] { 0, middle, (int)memory.Position } };
+        world.Reset();
+        Check(bake.TryApply(world, 0) && world.Particles[1].Visible && Math.Abs(world.Particles[1].Position.X - 5) < .001f &&
+            world.Particles[1].TrailCount > 1, "Motion bake restores identities, positions and recorded trail history");
+        string path = "user://particle_motion_bake_fixture.res";
+        Check(ResourceSaver.Save(bake, path) == Error.Ok, "CPU motion bake saves as a native resource");
+        using var reopened = ResourceLoader.Load<ParticleCpuBake>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        world.Reset();
+        Check(reopened != null && reopened.TryApply(world, 0) && world.Particles[1].Visible &&
+            Math.Abs(world.Particles[1].Position.X - 5) < .001f, "Saved CPU motion bake restores the same state after resource reload");
+        bake.offsets = new[] { 0, 3, bake.payload.Length };
+        Check(!bake.TryApply(world, 0), "Invalid motion bake frame is rejected");
         using var clip = new ActorClip();
         Check(TimelineEditorOperations.NativeParticlePlayback(clip), "Ordinary 1x clips retain native playback");
         clip.playback_speed = -1;
