@@ -9,7 +9,7 @@ public partial class SurfaceGrowthGeometry
     internal static readonly (string Name, string[] Fields)[] ResetChannels =
     {
         ("All brush edits", Array.Empty<string>()),
-        ("Length", new[] { "length", "trim_fraction", "trim_curve", "trim_length" }),
+        ("Length", new[] { "length", "trim_fraction", "trim_curve", "trim_length", "trim_nominal", "trim_guide_reference" }),
         ("Direction and shape", new[] { "direction", "offset", "width" }),
         ("Curl", new[] { "curl", "frequency" }),
         ("Clump", new[] { "clump", "clump_target", "clump_id", "clump_start", "clump_end", "clump_variation" }),
@@ -191,13 +191,32 @@ public partial class SurfaceGrowthGeometry
                     change["density"] = Mathf.Lerp(density, (float)averageDensity, weight);
                     break;
                 case "Relax": change["offset"] = offset.Lerp(Vector3.Zero, weight); change["curl"] = Mathf.Lerp(Get(edit, "curl", 0).AsSingle(), 0, weight); change["direction"] = direction.Lerp(Vector3.Up, weight).Normalized(); break;
-                case "Part": Vector3 axis = movement.Normalized(), away = position - center; away -= axis * away.Dot(axis); if (!away.IsZeroApprox()) change["direction"] = Vector3.Up.Lerp(inverse * away.Normalized() * sign, Math.Clamp(weight * 2, 0, 1)).Normalized(); break;
+                case "Part":
+                    // A part has a tangent and two sides. Do not create an
+                    // arbitrary direction on its centerline or on a click.
+                    var axis = movement.Normalized();
+                    if (axis.IsZeroApprox()) break;
+                    var away = position - center;
+                    away -= axis * away.Dot(axis);
+                    away -= frame.Basis.Y * away.Dot(frame.Basis.Y);
+                    if (away.LengthSquared() <= radius * radius * 1e-10f) break;
+                    var targetDirection = (Vector3.Up + inverse * away.Normalized() * sign).Normalized();
+                    change["direction"] = direction.Lerp(targetDirection, Math.Clamp(weight * 2, 0, 1)).Normalized();
+                    break;
                 case "Feather width": change["width"] = Math.Max(.001f, Get(edit, "width", Get(settings, "width", .14)).AsSingle() + weight * value * sign); break;
                 case "Spread": change["offset"] = offset + inverse * (position - center) * weight * sign; break;
                 case "Protect":
                     if (Get(edit, "locked", false).AsBool() != !invert) change["locked"] = !invert;
                     break;
                 case "Reset region": change["reset_channel"] = resetChannel; break;
+            }
+            // Growing a strand cut exactly to its root must restore a
+            // nonzero visible curve, not keep a zero trim fraction forever.
+            if (change.TryGetValue("length", out var nextLength) && nextLength.AsDouble() > 0 &&
+                Get(edit, "trim_fraction", 1).AsDouble() <= 1e-7)
+            {
+                change["trim_fraction"] = 1.0;
+                change["trim_nominal"] = false;
             }
             if (change.Count == 0 || Get(edit, "locked", false).AsBool() && kind != "Protect") continue;
             if (!pending.ContainsKey(id)) pending[id] = new Settings();

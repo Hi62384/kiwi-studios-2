@@ -29,7 +29,12 @@ public partial class SurfaceGrowthNativeTest : Node
             data.Get("groom_layers").AsGodotArray().Add(new Settings { ["changes"] = new Settings { ["3"] = new Settings { ["length"] = .6 } } });
             data.Set("pending", new Settings { ["3"] = new Settings { ["length"] = .8 } }); data.Set("individual", new Settings { ["3"] = new Settings { ["length"] = 1.2 } });
             Check(geometry.style(data, root)["length"].AsDouble() == 1.2 && geometry.style(data, root)["curl"].AsDouble() == .2, "Individual edits override pending and layered groom while preserving other fields");
-            data.Set("groom_enabled", false); Check(geometry.style(data, root)["length"].AsDouble() == 1.2, "Individual strand edits remain active when layered grooming is disabled");
+            data.Set("groom_enabled", false);
+            var disabled = geometry.style(data, root);
+            Check(disabled["length"].AsDouble() == 1.2 && !disabled.ContainsKey("curl"),
+                "Individual strand edits remain active when layered grooming is disabled");
+            data.Set("groom_enabled", true);
+            Check(geometry.style(data, root)["curl"].AsDouble() == .2, "Re-enabling layers restores their original changes");
             var points = new[] { Vector3.Zero, Vector3.Right, Vector3.Back };
             var frame = geometry.point_frame(data, root, points);
             Check(frame.Origin.IsEqualApprox(new Vector3(.3f, 0, .5f)) && frame.Basis.Y.IsEqualApprox(Vector3.Up), "Barycentric surface frame preserves attachment position and normal");

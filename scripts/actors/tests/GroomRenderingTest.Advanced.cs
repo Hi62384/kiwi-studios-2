@@ -162,8 +162,13 @@ public partial class GroomRenderingTest
             ["id"] = "test", ["enabled"] = true, ["changes"] = new Settings { [id] = new Settings { ["length"] = 2.0 } }
         });
         data.revision++;
-        Check(Mathf.IsEqualApprox(KiwiSurfaceGrowth.style(data, root)["length"].AsDouble(), .25),
-            "Individual strand overrides take precedence over groom layers");
+        Check(Mathf.IsEqualApprox(KiwiSurfaceGrowth.style(data, root)["length"].AsDouble(), .25) &&
+            Math.Abs((KiwiSurfaceGrowth.point_frame(data, root, data.source_points) * KiwiSurfaceGrowth.curve(data, root)[^1]).Y - .25) < .0001,
+            "Individual plane-cut length and actual tip take precedence over groom layers");
+        data.individual[id].AsGodotDictionary()["length"] = .5;
+        data.revision++;
+        Check(Math.Abs((KiwiSurfaceGrowth.point_frame(data, root, data.source_points) * KiwiSurfaceGrowth.curve(data, root)[^1]).Y - .5) < .0001,
+            "Editing a cut strand length changes its real tip without freezing the curve");
         using var brush = new KiwiGroomTool { tool = "Color paint", paint_color = Colors.Red, through = true, radius = 3, strength = 1, falloff = 0 };
         brush.apply_at(data, root["position"].AsVector3(), Vector3.Zero, Vector3.Up);
         var painted = KiwiSurfaceGrowth.style(data, root)["color"].AsColor();
@@ -233,12 +238,18 @@ public partial class GroomRenderingTest
                 original["points"].AsVector3Array()[1] * original["length_scale"].AsSingle();
             expected.X = -expected.X;
             Vector3 result = targetFrame.Basis * mirrored["points"].AsVector3Array()[1];
-            Check(mirrored["root"].AsInt32() == 2 && result.IsEqualApprox(expected) && data.groom.ContainsKey("2") &&
-                !data.groom.ContainsKey("1"), "A mirrored guide preserves its reflected pose and assigns only the other side");
+            string mirroredId = tool.selected_guide;
+            bool Assigned(Settings candidate) => KiwiSurfaceGrowth.style(data, candidate)
+                .GetValueOrDefault("guide", "").AsString() == mirroredId;
+            Check(mirrored["root"].AsInt32() == 2 && result.IsEqualApprox(expected) && Assigned(right) && !Assigned(left) &&
+                data.groom_layers.Count == 1 && data.groom.Count == 0,
+                "A mirrored guide preserves its reflected pose and assigns only the other side in an editable layer");
             session.undo();
-            Check(data.guides.Count == 1 && data.groom.Count == 0, "Undo removes the mirrored guide and its assignments together");
+            Check(data.guides.Count == 1 && data.groom_layers.Count == 0 && !Assigned(right),
+                "Undo removes the mirrored guide and its assignments together");
             session.redo();
-            Check(data.guides.Count == 2 && data.groom.ContainsKey("2"), "Redo restores the mirrored guide and its assignment");
+            Check(data.guides.Count == 2 && data.groom_layers.Count == 1 && Assigned(right) && !Assigned(left),
+                "Redo restores the mirrored guide and its assignment");
         }
         finally { viewport.Free(); }
     }

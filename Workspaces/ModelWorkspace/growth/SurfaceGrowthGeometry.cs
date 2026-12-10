@@ -87,12 +87,12 @@ public partial class SurfaceGrowthGeometry : RefCounted
         string id = root["id"].AsInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
         var result = data.groom_enabled && data.effective.TryGetValue(id, out var edit)
             ? edit.AsGodotDictionary().Duplicate(true) : new Settings();
-        if (data.groom_enabled && data.individual.TryGetValue(id, out var individual))
+        if (data.individual.TryGetValue(id, out var individual))
         {
             // Individual edits normally take precedence over groom layers.
             // During a reset stroke, temporarily mask the affected fields so
             // the live preview matches the result committed on mouse release.
-            if (data.pending.TryGetValue(id, out var pending) && pending.AsGodotDictionary().TryGetValue("reset_channel", out var reset))
+            if (data.groom_enabled && data.pending.TryGetValue(id, out var pending) && pending.AsGodotDictionary().TryGetValue("reset_channel", out var reset))
             {
                 using var overrides = individual.AsGodotDictionary().Duplicate(true);
                 int channel = Math.Clamp(reset.AsInt32(), 0, ResetChannels.Length - 1);
@@ -194,7 +194,17 @@ public partial class SurfaceGrowthGeometry : RefCounted
         bool final = data.render_final;
         int count = new[] { 3, 6, 10, 16 }[Math.Clamp((int)B("quality", 1), 0, 3)];
         Vector4 random = root["random"].AsVector4();
-        float length = E("length", .5) * (1 + (random.X * 2 - 1) * B("variation", .25));
+        float nominal = E("length", .5);
+        float trimFraction = Get(edit, "trim_fraction", 1).AsSingle();
+        if (!float.IsFinite(trimFraction)) trimFraction = 1;
+        trimFraction = Math.Clamp(trimFraction, 0, 1);
+        bool nominalTrim = Get(edit, "trim_nominal", false).AsBool();
+        // New plane cuts store the visible nominal length as well as the
+        // fraction of the live uncut curve. Legacy cuts keep their old
+        // untrimmed length semantics. No baked geometry is required.
+        float uncut = nominalTrim && trimFraction > 1e-7f ? nominal / trimFraction : nominal;
+        if (!float.IsFinite(uncut)) uncut = nominal;
+        float length = uncut * (1 + (random.X * 2 - 1) * B("variation", .25));
         Vector3 direction = Get(edit, "direction", Vector3.Up).AsVector3();
         if (type == 2) length *= (int)B("feather_type", 1) == 0 ? .45f : (int)B("feather_type", 1) == 2 ? 1.5f : 1;
         if (type == 1 && random.W < B("guard_hairs", .12)) length *= 1.6f;
@@ -240,12 +250,20 @@ public partial class SurfaceGrowthGeometry : RefCounted
             result[i] = point;
         }
         if (!Mathf.IsZeroApprox(curl) || frizz > 0)
+        {
+            // Preserve the authored tangent of each original segment, not
+            // the vector from an already-rescaled previous point.
+            Vector3 originalPrevious = result[0];
             for (int i = 1; i < result.Length; i++)
             {
-                var previous = result[i - 1]; var current = result[i];
-                var directionAlong = GrowthUnit((double)current.X-previous.X,(double)current.Y-previous.Y,(double)current.Z-previous.Z);
-                result[i] = previous + directionAlong * length / count;
+                var current = result[i];
+                var directionAlong = GrowthUnit((double)current.X-originalPrevious.X,
+                    (double)current.Y-originalPrevious.Y,(double)current.Z-originalPrevious.Z);
+                if (directionAlong.IsZeroApprox()) directionAlong = direction.IsZeroApprox() ? Vector3.Up : direction;
+                result[i] = result[i - 1] + directionAlong * length / count;
+                originalPrevious = current;
             }
+        }
         var weights = Get(edit, "guide_weights", new Settings()).AsGodotDictionary().Duplicate();
         string single = Get(edit, "guide", "").AsString(); if (weights.Count == 0 && single.Length > 0) weights[single] = 1.0;
         var guides = data.guides; float total = 0, influence = 0; var blended = new Vector3[result.Length];
@@ -269,7 +287,15 @@ public partial class SurfaceGrowthGeometry : RefCounted
                 blended[i] += rotation * (points[index].Lerp(points[index + 1], at - index) - points[0]) * scale * contribution;
             }
         }
-        if (total > 0 && influence > 0) for (int i = 1; i < result.Length; i++) result[i] = result[i].Lerp(blended[i] / influence, Math.Clamp(influence / total, 0, 1));
+        if (total > 0 && influence > 0)
+        {
+            float reference = Get(edit, "trim_guide_reference", uncut).AsSingle();
+            float guideScale = nominalTrim && float.IsFinite(reference) && reference > 1e-7f
+                ? uncut / reference : 1;
+            if (!float.IsFinite(guideScale)) guideScale = 1;
+            for (int i = 1; i < result.Length; i++)
+                result[i] = result[i].Lerp(blended[i] * guideScale / influence, Math.Clamp(influence / total, 0, 1));
+        }
         var trimmed = Get(edit, "trim_curve", Array.Empty<Vector3>()).AsVector3Array();
         if (trimmed.Length > 1)
         {
@@ -285,10 +311,9 @@ public partial class SurfaceGrowthGeometry : RefCounted
             // Keep a plane cut as a fraction of the live curve, rather than
             // freezing its points. Later combing, guide edits and length
             // changes can then continue to shape the cut strand.
-            float fraction = Get(edit, "trim_fraction", 1).AsSingle();
-            if (float.IsFinite(fraction) && fraction < 1)
+            float fraction = trimFraction;
+            if (fraction < 1)
             {
-                fraction = Math.Clamp(fraction, 0, 1);
                 double fullLength = 0;
                 for (int i = 1; i < result.Length; i++) fullLength += GrowthDistance(result[i], result[i - 1]);
                 double remaining = fullLength * fraction;
@@ -355,7 +380,16 @@ public partial class SurfaceGrowthGeometry : RefCounted
                         for (int segment = 1; segment < points.Length; segment++) fullLength += GrowthDistance(points[segment], points[segment - 1]);
                         float previous = Get(edit, "trim_fraction", 1).AsSingle();
                         if (!float.IsFinite(previous)) previous = 1;
-                        target["trim_fraction"] = Math.Clamp(previous, 0, 1) * (fullLength > 0 && double.IsFinite(fullLength) ? Math.Clamp(length / fullLength, 0, 1) : 0);
+                        previous = Math.Clamp(previous, 0, 1);
+                        double ratio = fullLength > 0 && double.IsFinite(fullLength) ? Math.Clamp(length / fullLength, 0, 1) : 0;
+                        double currentLength = edit["length"].AsDouble();
+                        bool alreadyNominal = Get(edit, "trim_nominal", false).AsBool();
+                        double uncutLength = alreadyNominal && previous > 1e-7f ? currentLength / previous : currentLength;
+                        target["length"] = uncutLength * previous * ratio;
+                        target["trim_fraction"] = previous * ratio;
+                        target["trim_nominal"] = true;
+                        if (!target.ContainsKey("trim_guide_reference"))
+                            target["trim_guide_reference"] = uncutLength;
                     }
                     changed++; break;
                 }

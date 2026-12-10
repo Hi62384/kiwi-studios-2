@@ -24,10 +24,18 @@ public partial class GroomRenderingTest
             data.pending.Clear();
             data.revision++;
             tool.tool = name;
-            int affected = tool.apply_at(data, center, Vector3.Right * 0.2f, Vector3.Up);
+            // The root exactly on a parting line intentionally has no
+            // lateral direction; move the part line beside it.
+            Vector3 dab = name == "Part" ? center + Vector3.Back * .1f : center;
+            int affected = tool.apply_at(data, dab, Vector3.Right * 0.2f, Vector3.Up);
             Check(affected > 0 && data.pending.TryGetValue(rootId, out Variant change) && change.AsGodotDictionary().Count > 0,
                 $"{name} alters a sparse set of strands");
         }
+        data.pending.Clear();
+        data.revision++;
+        tool.tool = "Part";
+        tool.apply_at(data, center, Vector3.Right * .2f, Vector3.Up);
+        Check(!data.pending.ContainsKey(rootId), "Part leaves the exact centerline root unchanged");
         data.pending.Clear();
         data.revision++;
         tool.tool = "Brush";
