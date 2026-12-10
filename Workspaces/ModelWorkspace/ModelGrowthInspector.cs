@@ -102,10 +102,22 @@ public partial class ModelWorkspaceOperations
                     Number(workspace, parent, caption, GrowthValue(settings, field, fallback).AsDouble(), lower, upper, .01,
                         next => { settings[field] = next; GrowthChanged(data); });
                 }
-                Number(workspace, parent, "Rows", GrowthValue(settings, "rows", 4).AsDouble(), 1, 32, 1, next => settings["rows"] = (long)next);
+                Number(workspace, parent, "Geometric barbs per side (0 = vane)", GrowthValue(settings, "barb_geometry", 0).AsDouble(), 0, 24, 1,
+                    next => { settings["barb_geometry"] = (long)next; GrowthChanged(data); });
+                Number(workspace, parent, "Barb separation", GrowthValue(settings, "barb_gap", .12).AsDouble(), 0, .8, .01,
+                    next => { settings["barb_gap"] = next; GrowthChanged(data); });
+                Number(workspace, parent, "Barb sweep", GrowthValue(settings, "barb_sweep", .22).AsDouble(), 0, .45, .01,
+                    next => { settings["barb_sweep"] = next; GrowthChanged(data); });
+                Number(workspace, parent, "Rows", GrowthValue(settings, "rows", 4).AsDouble(), 1, 32, 1, next => { settings["rows"] = (long)next; GrowthChanged(data); });
                 Number(workspace, parent, "Overlap", GrowthValue(settings, "overlap", .3).AsDouble(), 0, .95, .01, next => { settings["overlap"] = next; GrowthChanged(data); });
             }
-            else GrowthChoice(workspace, parent, data, "shape", "Strands", "Straight", "Curved", "Wavy", "Curly");
+            else
+            {
+                GrowthChoice(workspace, parent, data, "shape", "Strands", "Straight", "Curved", "Wavy", "Curly");
+                if (GrowthValue(settings, "type", 0).AsInt32() == 1)
+                    Number(workspace, parent, "Guard hair fraction", GrowthValue(settings, "guard_hairs", .12).AsDouble(), 0, 1, .01,
+                        next => { settings["guard_hairs"] = next; GrowthChanged(data); });
+            }
         }
         var actions = new HFlowContainer(); parent.AddChild(actions);
         AddButton(actions, "Regenerate", () => Action(session, "Regenerate growth", () => { if (!data.Get("source_valid").AsBool()) ResetGrowthAttachments(data, tool); data.Set("generation_key", 0); GrowthChanged(data); }));

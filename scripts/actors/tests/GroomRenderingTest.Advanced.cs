@@ -112,6 +112,22 @@ public partial class GroomRenderingTest
                     Math.Max(after.R, Math.Max(after.G, after.B)) < .035) openings++;
             }
             Check(openings > 15, $"Barb separation opens visible gaps in the actual vane edge ({openings} pixels)");
+            featherData.settings["barb_geometry"] = 12;
+            featherData.settings["barb_gap"] = .2;
+            featherData.settings["barb_sweep"] = .25;
+            local.feather_barb_separation = 0;
+            using var detailed = KiwiSurfaceGrowth.render_roots(featherData, featherData.source_points, 0, 1, -1);
+            using var detailedArrays = detailed.SurfaceGetArrays(0);
+            var detailedVertices = detailedArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var detailedFlags = detailedArrays[(int)Mesh.ArrayType.Custom0].AsFloat32Array();
+            int barbVertices = Enumerable.Range(0, detailedVertices.Length).Count(i => detailedFlags[i*4+3] > 0);
+            var detailedIndices = detailedArrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+            Check(barbVertices == 12 * 12 && detailedVertices.All(v => v.IsFinite()) &&
+                detailedIndices.All(i => i >= 0 && i < detailedVertices.Length),
+                "Detailed feather builds actual independent paired barb ribbons with valid indices");
+            renderer.update_growth();
+            using var realBarbs = await Read();
+            Check(!realBarbs.GetData().SequenceEqual(shaped.GetData()), "Geometric feather barbs change actual rendered pixels");
             marked.SavePng("user://feather_markings.png");
             GD.Print($"Feather pixels red={red} blue={blue}");
         }

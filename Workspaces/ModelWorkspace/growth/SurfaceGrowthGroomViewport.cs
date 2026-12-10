@@ -28,7 +28,7 @@ public partial class SurfaceGrowthGeometry
         var canvas = tool.Get("canvas").As<Control>(); var visual = Visual(canvas, component); var skeleton = visual?.Get("growth_skeleton").As<Skeleton3D>(); var points = posed_points(data, skeleton);
         Transform3D world = GrowthWorld(canvas, component, data, skeleton);
         if (!world.IsFinite() || !float.IsFinite(world.Basis.Determinant()) || world.Basis.Determinant() == 0) return new Settings();
-        using var keyInput = new GArray { data.Get("topology"), data.Get("generation_key"), points };
+        using var keyInput = new GArray { data.Get("topology"), data.Get("generation_key"), data.Get("collision_indices"), points };
         long key = Hash(keyInput);
         var triangleMesh = tool.Get("triangle_mesh").As<TriangleMesh>();
         if (triangleMesh == null || key != tool.Get("hit_key").AsInt64())

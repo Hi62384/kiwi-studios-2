@@ -99,7 +99,8 @@ public partial class KiwiGrowthStyle : Resource
             result["Contour"] = data;
         }
         {
-            var data = new Settings { ["feather_type"] = 2, ["width"] = 0.16, ["length"] = 0.6, ["feather_asymmetry"] = 0.4 };
+            var data = new Settings { ["feather_type"] = 2, ["width"] = 0.16, ["length"] = 0.6, ["feather_asymmetry"] = 0.4,
+                ["barb_geometry"] = 12, ["barb_gap"] = .09, ["barb_sweep"] = .25 };
             data.MakeReadOnly();
             result["Flight"] = data;
         }

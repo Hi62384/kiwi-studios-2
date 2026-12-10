@@ -42,6 +42,17 @@ public partial class ModelWorkspaceOperations
         Label(parent, style.Get("title").AsString()); growth_name_field(workspace, parent, style);
         foreach (var (field, title, minimum, maximum, step) in new[] { ("thickness", "Root thickness", .0001, 2.0, .001), ("tip_thickness", "Tip thickness (-1 = taper)", -1.0, 2.0, .001), ("taper", "Taper", 0.0, 1.0, .01), ("twist", "Twist", -12.0, 12.0, .01), ("frizz", "Frizz", 0.0, 2.0, .01), ("frizz_frequency", "Frizz frequency", .1, 24.0, .1), ("flatten", "Cross-section depth", .05, 1.0, .01), ("feather_asymmetry", "Vane asymmetry", -.8, .8, .01) })
             Number(workspace, parent, title, GrowthValue(_growthSettings.base_settings(data), field, field == "flatten" ? 1.0 : field == "tip_thickness" ? -1.0 : 0.0).AsDouble(), minimum, maximum, step, next => { GrowthDict(style, "values")[field] = next; GrowthChanged(data); });
+        if (GrowthValue(GrowthDict(data, "settings"), "type", 0).AsInt32() == 2)
+        {
+            foreach (var (field, title, fallback, maximum, step) in new[]
+            {
+                ("barb_geometry", "Style geometric barbs / side", 0.0, 24.0, 1.0),
+                ("barb_gap", "Style barb separation", .12, .8, .01),
+                ("barb_sweep", "Style barb sweep", .22, .45, .01)
+            })
+                Number(workspace, parent, title, GrowthValue(_growthSettings.base_settings(data), field, fallback).AsDouble(),
+                    0, maximum, step, next => { GrowthDict(style, "values")[field] = field == "barb_geometry" ? Variant.From((long)next) : Variant.From(next); GrowthChanged(data); });
+        }
         var shape = new OptionButton { FitToLongestItem = false }; parent.AddChild(shape); foreach (string title in new[] { "Ribbon", "Card lock", "Rounded strand", "Tube" }) shape.AddItem(title); shape.Select(GrowthValue(GrowthDict(style, "values"), "cross_section", 0).AsInt32());
         shape.ItemSelected += index => Action(session, "Growth cross-section", () => { GrowthDict(style, "values")["cross_section"] = index; GrowthChanged(data); }); var row = new HFlowContainer(); parent.AddChild(row);
         AddButton(row, "Clear style", () => Action(session, "Clear growth style", () => { data.Set("growth_style", default(Variant)); GrowthChanged(data); })); AddButton(row, "Save style…", () => growth_save_style(workspace, data));

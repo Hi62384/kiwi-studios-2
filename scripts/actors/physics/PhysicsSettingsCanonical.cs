@@ -6,7 +6,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class PhysicsSettingsOperations
 {
     private readonly SurfaceGrowthSettings _surfaceSettings=new();
-    private static readonly string[] GrowthAppearance={"color","quality","cross_section","flatten","twist","thickness","tip_thickness","taper","width","feather_tip","feather_asymmetry","shaft_width","shaft_taper","vane_cup"};
+    private static readonly string[] GrowthAppearance={"color","quality","cross_section","flatten","twist","thickness","tip_thickness","taper","width","feather_tip","feather_asymmetry","shaft_width","shaft_taper","vane_cup","barb_geometry","barb_gap","barb_sweep","overlap"};
     public Settings physical_groom(Settings edits){var result=new Settings();foreach(var entry in edits){var values=entry.Value.AsGodotDictionary().Duplicate();foreach(string key in new[]{"color","density","width","thickness","tip_thickness","roll","locked","material"})values.Remove(key);if(values.Count>0)result[entry.Key]=values;}return result;}
     public Variant canonical(Variant value)
     {

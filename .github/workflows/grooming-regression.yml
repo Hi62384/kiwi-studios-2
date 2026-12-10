@@ -63,7 +63,11 @@ jobs:
           LP_NUM_THREADS: "2"
         run: |
           test -f .godot/verification/groom_targeted.json
-          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 180 --report groom_forward growth_gpu_test groom_tools_test surface_growth_scene_test growth_feather_render_test
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 180 --report groom_forward growth_gpu_test groom_tools_test groom_advanced_test surface_growth_scene_test growth_feather_render_test growth_physics_test
+      - name: Print failed assertions and grooming memory measurements
+        if: always() && !cancelled()
+        run: |
+          grep -E '^(FAIL |ERROR: |DENSE_GROOM)' .godot/verification/groom_*.log | head -n 100 || true
       - name: Retain regression reports only
         if: always()
         uses: actions/upload-artifact@v4

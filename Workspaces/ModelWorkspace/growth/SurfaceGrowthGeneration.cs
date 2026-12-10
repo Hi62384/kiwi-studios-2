@@ -123,13 +123,23 @@ public partial class SurfaceGrowthGeometry
     public string add_layered_fur(RefCounted session)
     {
         var document = session.Get("document").As<Resource>(); var source = session.Call("primary").As<Resource>();
-        if (source != null && source.Get("growth").As<Resource>() is Resource oldGrowth) source = document.Call("component", oldGrowth.Get("source_id")).As<Resource>();
+        int[]? inheritedMask = null;
+        if (source != null && source.Get("growth").As<Resource>() is Resource oldGrowth)
+        {
+            inheritedMask = oldGrowth.Get("faces").AsInt32Array();
+            source = document.Call("component", oldGrowth.Get("source_id")).As<Resource>();
+        }
         if (source == null || source.Get("mesh").As<Resource>() == null) return "Select a source mesh for the coat.";
         var layers = new Resource[2];
         for (int i = 0; i < 2; i++)
         {
             bool guard = i == 1; var item = NewGrowthComponent(source, 1, session); item.Set("title", guard ? "Guard hairs" : "Undercoat"); var data = item.Get("growth").As<Resource>();
-            Dict(data, "settings").Merge(new Settings { ["density"] = guard ? 24.0 : 240.0, ["length"] = guard ? .22 : .07, ["thickness"] = guard ? .005 : .002, ["seed"] = guard ? 72 : 31, ["guard_hairs"] = 0.0, ["variation"] = .35 }, true);
+            if (inheritedMask != null) data.Set("faces", inheritedMask);
+            Dict(data, "settings").Merge(new Settings { ["density"] = guard ? 24.0 : 240.0,
+                ["length"] = guard ? .22 : .07, ["thickness"] = guard ? .005 : .002,
+                ["seed"] = guard ? 72 : 31, ["guard_hairs"] = 0.0, ["variation"] = guard ? .42 : .3,
+                ["shape"] = guard ? 1 : 0, ["curvature"] = guard ? .27 : .12,
+                ["orientation_variation"] = guard ? .32 : .24 }, true);
             string error = prepare(document, item, source); if (error.Length > 0) return error;
             var appearance = data.Get("appearance").As<Resource>(); appearance.Set("root_color", new Color(.12f, .105f, .09f)); appearance.Set("tip_color", guard ? new Color(.22f, .19f, .15f) : new Color(.42f, .4f, .36f)); appearance.Set("roughness", guard ? .55 : .8); layers[i] = item;
         }
