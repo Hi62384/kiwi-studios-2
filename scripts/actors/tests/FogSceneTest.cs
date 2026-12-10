@@ -188,10 +188,10 @@ public partial class FogSceneTest : Node
             // Two layers independently select real collision receiver groups.
             hill.values[new StringName("physics")] = new Settings { ["enabled"] = true, ["body_mode"] = 1, ["layer"] = 2 };
             settings["cloud_ground_mask"] = 1;
-            using var layer = FogField.definition().create_object();
+            var layer = FogField.definition().create_object();
             layer.values.Merge(settings.Duplicate(true), true);
             layer.set_value("cloud_ground_mask", 2);
-            using var appearance = FogAppearance.definition().create_object();
+            var appearance = FogAppearance.definition().create_object();
             appearance.set_value("layer_0", ActorObjectReference.from_object(layer));
             Data(editor, fog).set_value("appearance", ActorObjectReference.from_object(appearance));
             editor.model.EmitSignal("changed");

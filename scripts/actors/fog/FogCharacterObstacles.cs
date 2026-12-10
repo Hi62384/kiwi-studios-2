@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using Settings = Godot.Collections.Dictionary;
 using GArray = Godot.Collections.Array;
 
@@ -8,22 +9,22 @@ public partial class FogMotionBridgeOperations
     // Capsule segments give articulated characters continuous coverage between
     // joints, without creating PhysicsServer shapes or rebuilding render meshes.
     // Only active clips are sampled; history is stored in the existing snapshots.
-    private void RasterizeCharacters(KiwiTimelinePhysics controller, string id, string boundaryActor,
+    private HashSet<string> RasterizeCharacters(KiwiTimelinePhysics controller, string id, string boundaryActor,
         double time, Settings values, Vector3 dimensions, int n, Transform3D inverse, Transform3D priorInverse,
         float motion, Vector3[] points, Settings previous, Settings next, byte[] solid, Vector3[] velocity)
     {
-        if (controller._model is not ActorTimeline model) return;
+        var handled = new HashSet<string>(StringComparer.Ordinal);
+        if (controller._model is not ActorTimeline model) return handled;
         double requestedRadius = N(values, "fog_character_radius", .12);
         float radius = (float)Math.Clamp(double.IsFinite(requestedRadius) ? requestedRadius : .12, .01, 2);
         int remaining = 512;
-        string boundaryRig = model.actor_for_id(boundaryActor)?.get_value("model_skeleton_actor", "").AsString() ?? "";
+        string boundaryRig = boundaryActor.Length > 0 ? model.actor_for_id(boundaryActor)?.get_value("model_skeleton_actor", "").AsString() ?? "" : "";
         foreach (var actor in model.actors)
         {
-            if (actor.id == id || actor.id == boundaryActor || actor.id == boundaryRig ||
-                actor.type_id.ToString() != "skeleton_rig") continue;
+            if (actor.id == id || actor.id == boundaryActor || actor.id == boundaryRig) continue;
             var clip = model.clip_for_actor_id(actor.id);
             if (clip == null || time < clip.start_time || time >= clip.start_time + clip.duration) continue;
-            using var bones = actor.get_value("rig_bones", new GArray()).AsGodotArray();
+            using var bones = actor.values.GetValueOrDefault("rig_bones", new GArray()).AsGodotArray();
             int count = Math.Min(128, bones.Count);
             if (bones.Count > count) controller._warn("Fog character collision uses up to 128 bones per rig.");
             if (count == 0) continue;
@@ -54,6 +55,7 @@ public partial class FogMotionBridgeOperations
                 next[key] = new Transform3D(Basis.Identity, world.Origin);
                 valid[i] = true;
             }
+            if (Array.Exists(valid, value => value)) handled.Add(actor.id);
             for (int i = 0; i < count; i++)
             {
                 if (!valid[i]) continue;
@@ -63,6 +65,7 @@ public partial class FogMotionBridgeOperations
                     radius, motion, dimensions, n, points, solid, velocity);
             }
         }
+        return handled;
     }
 
     internal static void RasterizeCharacterSegment(Vector3 a, Vector3 b, Vector3 oldA, Vector3 oldB,

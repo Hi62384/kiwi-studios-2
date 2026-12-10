@@ -61,9 +61,9 @@ public partial class FogMotionBridgeOperations
             string boundaryActor = (int)N(values, "shape", 3) == 7
                 ? values.GetValueOrDefault("boundary_actor", "").AsString() : "";
             bool characterProxies = values.GetValueOrDefault("fog_character_proxies", true).AsBool();
-            if (characterProxies)
-                RasterizeCharacters(controller, id, boundaryActor, time, values, dimensions, n, inverseDomain, previousInverseDomain,
-                    motion, points, previous, next, solid, velocities);
+            var handledRigs = characterProxies
+                ? RasterizeCharacters(controller, id, boundaryActor, time, values, dimensions, n, inverseDomain, previousInverseDomain,
+                    motion, points, previous, next, solid, velocities) : null;
             var sets = new List<Settings> { controller.world.bodies };
             if (values.GetValueOrDefault("fog_character_proxies", true).AsBool())
                 sets.Add(controller.fluid.proxies.bodies);
@@ -87,8 +87,7 @@ public partial class FogMotionBridgeOperations
                     {
                         string proxyActor = ownerId.AsString();
                         if (proxyActor == boundaryActor || proxyActor == id) continue;
-                        if (controller._model is ActorTimeline model && model.actor_for_id(proxyActor) is ActorData owner &&
-                            owner.type_id.ToString() == "skeleton_rig") continue;
+                        if (handledRigs?.Contains(proxyActor) == true) continue;
                     }
                     var pose = entry.GetValueOrDefault("pose", Transform3D.Identity).AsTransform3D();
                     using var pieces = entry.TryGetValue("compound", out var compound) ? compound.AsGodotArray() :
