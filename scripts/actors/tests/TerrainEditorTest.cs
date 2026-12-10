@@ -108,6 +108,10 @@ public partial class TerrainEditorTest : Node
         Check(height!=null&&height.GetPixel(16,16)!=height.GetPixel(0,0),"Height diagnostics distinguish sculpted peaks");
         Check(TerrainDiagnosticOverlay.Create(terrain,"Off")==null&&TerrainDiagnosticOverlay.Create(terrain,"River flow")==null,"Disabled or absent diagnostics do not allocate maps");
         Check(terrain.edits.SequenceEqual(before)&&terrain.material_mask.SequenceEqual(mask),"Diagnostics preserve authored terrain");
+        using var caves=BrushTerrain();
+        using var opening=new KiwiTerrainCave {roughness=0,radius_variation=0,chambers=new[]{new Vector4(-4,0,0,1.5f),new Vector4(4,-5,0,1.5f)}};
+        caves.caves.Add(opening);using var openings=TerrainDiagnosticOverlay.Create(caves,"Cave entrances");
+        Check(openings!=null&&openings.GetPixel(8,16).R>openings.GetPixel(24,16).R+.4f,"Cave entrance diagnostic distinguishes a real surface opening from a buried chamber");
         Check(TerrainDiagnosticOverlay.LodFactor(0)<TerrainDiagnosticOverlay.LodFactor(3)&&TerrainDiagnosticOverlay.UploadBudget(0)<TerrainDiagnosticOverlay.UploadBudget(3),"Preview presets change rendering and upload budgets");
     }
 

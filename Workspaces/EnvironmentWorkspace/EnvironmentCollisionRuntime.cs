@@ -16,7 +16,7 @@ public partial class EnvironmentCollisionRuntime : RefCounted
         if (chunk.Mesh.HasMeta("kiwi_terrain_collision")) chunk.Mesh.RemoveMeta("kiwi_terrain_collision");
         // The collider retains a native resource reference. Release the managed
         // creation reference now rather than during late engine finalization.
-        using var shape = new ConcavePolygonShape3D(); shape.SetFaces(chunk.Mesh.GetFaces()); collider.Shape = shape;
+        var faces=chunk.Mesh.GetFaces();using var shape = new ConcavePolygonShape3D(); shape.SetFaces(faces); collider.Shape = shape;collider.SetMeta("terrain_collision_triangles",faces.Length/3);
     }
     public void assign_chunk_materials(MeshInstance3D chunk, Material? material, Material? paint, bool collision)
     {

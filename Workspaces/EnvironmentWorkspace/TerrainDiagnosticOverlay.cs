@@ -6,7 +6,7 @@ using Settings=Godot.Collections.Dictionary;
 // Editor-only, bounded diagnostic textures; never written into a terrain resource.
 internal static class TerrainDiagnosticOverlay
 {
-    internal static readonly string[] Modes={"Off","Chunk boundaries","Vertex normals","Height","Slope","Dominant biome","Material weight","Temperature","Humidity","River flow","Flow accumulation","Erosion","Sediment","Water depth","Shore distance"};
+    internal static readonly string[] Modes={"Off","Chunk boundaries","Vertex normals","Height","Slope","Dominant biome","Material weight","Temperature","Humidity","River flow","Flow accumulation","Erosion","Sediment","Water depth","Shore distance","Cave entrances",TerrainViewportDiagnostics.CollisionMode,TerrainViewportDiagnostics.LodMode,TerrainViewportDiagnostics.FullMode};
     internal static readonly string[] Quality={"Fast Preview","Normal Editing","Detailed Preview","Final Quality"};
     internal const int MaxSide=257;
     internal static float LodFactor(int quality)=>new[]{.25f,1f,2f,4f}[Math.Clamp(quality,0,3)];
@@ -19,7 +19,7 @@ internal static class TerrainDiagnosticOverlay
     }
     internal static Image? Create(KiwiEnvironmentTerrain terrain,string mode)
     {
-        if(mode=="Off"||!Modes.Contains(mode))return null;
+        if(mode=="Off"||mode==TerrainViewportDiagnostics.CollisionMode||TerrainViewportDiagnostics.IsLod(mode)||!Modes.Contains(mode))return null;
         terrain.prepare();
         int n=terrain.resolution;if(n<2)return null;
         int count=n*n,side=Math.Min(n,MaxSide),pixels=side*side;
@@ -29,6 +29,25 @@ internal static class TerrainDiagnosticOverlay
         if(mode=="Chunk boundaries")
         {
             for(int i=0;i<pixels;i++){int j=Source(i),x=j%n,z=j/n;Pixel(i,x%32==0||z%32==0||x==n-1||z==n-1?Hot:Cold);}
+        }
+        else if(mode=="Cave entrances")
+        {
+            // Mark the actual surface/SDF intersections, not arbitrary path endpoints.
+            var caves=new System.Collections.Generic.List<(TerrainCaveField Field,Aabb Bounds)>();
+            float lip=Math.Max(terrain.dimensions.X,terrain.dimensions.Y)/Math.Max(1,side-1)*1.5f;
+            foreach(var value in terrain.caves)
+            {
+                if(value.As<Resource>() is not KiwiTerrainCave cave||!cave.enabled)continue;
+                cave.prepare();var field=new TerrainCaveField(cave);caves.Add((field,field.Bounds().Grow(lip)));
+            }
+            if(caves.Count==0)return null;
+            for(int i=0;i<pixels;i++)
+            {
+                int j=Source(i);var point=terrain.position(j%n,j/n);double nearest=double.PositiveInfinity;
+                foreach(var cave in caves)if(cave.Bounds.HasPoint(point))nearest=Math.Min(nearest,cave.Field.Distance(point));
+                float strength=double.IsFinite(nearest)?(float)Math.Clamp(1-nearest/Math.Max(.001,lip),0,1):0;
+                Pixel(i,Cold.Lerp(Hot,strength));
+            }
         }
         else if(mode=="Vertex normals")
         {

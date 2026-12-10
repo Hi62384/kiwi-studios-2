@@ -83,6 +83,30 @@ jobs:
             terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test \
             world_terrain_field_test world_terrain_test environment_upload_test environment_inline_scatter_test \
             model_workspace_operations_test super_clipboard_resources_test timeline_physics_test physics_integration_test fluid_physics_test
+      - name: Forward+ Vulkan software renderer regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        env:
+          LP_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          fi
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_ICD_FILENAMES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer forward_plus --timeout 240 --report terrain_ci_forward \
+            terrain_palette_test terrain_lod_test terrain_cliff_texture_test terrain_biome_material_test \
+            terrain_paint_render_test terrain_cave_biomes_test terrain_cave_runtime_test terrain_water_runtime_test terrain_acceptance_test
+          # Fail instead of silently accepting a GL compatibility fallback.
+          grep -H -E 'Vulkan.*Forward\+' .godot/verification/terrain_ci_forward*.log
+          for log in .godot/verification/terrain_ci_forward*.log; do
+            grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer was not active in $log"; exit 1; }
+          done
       - name: Report failed assertions
         if: always()
         run: |

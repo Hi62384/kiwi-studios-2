@@ -103,7 +103,7 @@ public partial class EnvironmentWorkspaceOperations
             var diagnostic=new OptionButton {FitToLongestItem=false,TooltipText="Preview only. Generate the relevant water, erosion or biome fields before selecting a derived diagnostic."};
             parent.AddChild(diagnostic);foreach(string mode in TerrainDiagnosticOverlay.Modes)diagnostic.AddItem(mode);
             diagnostic.Select(Math.Max(0,Array.IndexOf(TerrainDiagnosticOverlay.Modes,canvas.Get("terrain_debug_mode").AsString())));diagnostic.ItemSelected+=index=>{canvas.Set("terrain_debug_mode",TerrainDiagnosticOverlay.Modes[(int)index]);canvas.Call("request_sync");};
-            var legend=new Label {Text="Scalar fields: dark = low, teal = middle, gold = high. Flow: hue shows direction. Biomes: separate colors."};legend.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(legend);
+            var legend=new Label {Text="Scalar fields: dark = low, teal = middle, gold = high. Flow: hue = direction. Cave entrances: gold = surface opening. Collision: exact nearest active shapes. LOD: live renderer statistics; wireframe in Forward+."};legend.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(legend);
             PuddleMaskProperties(owner, parent, id, native);
         }
 

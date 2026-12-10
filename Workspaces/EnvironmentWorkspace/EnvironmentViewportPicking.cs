@@ -51,7 +51,7 @@ public partial class EnvironmentViewportRuntime
                 overlay.DrawLine(_picking.project(canvas, points[corner]), _picking.project(canvas, points[other]), item == primary ? new Color("ffca7d") : new Color("6bbfee"), 1.5f, true);
             }
         }
-        _overlay.draw_handles_and_navigation(canvas, "RMB fly · MMB orbit · Shift+MMB pan · F frame · W/E/R transform"); foreach (string name in new[] { "cave_tool", "water_tool", "road_tool" }) Tool(canvas, name).Call("draw");
+        _overlay.draw_handles_and_navigation(canvas, "RMB fly · MMB orbit · Shift+MMB pan · F frame · W/E/R transform"); _terrainDiagnostics.Draw(overlay); foreach (string name in new[] { "cave_tool", "water_tool", "road_tool" }) Tool(canvas, name).Call("draw");
         string mode = Mode(canvas); var hit = Dict(canvas, "_brush_hit");
         if (mode is "Paint cave biome" or "Erase cave biome")
         {

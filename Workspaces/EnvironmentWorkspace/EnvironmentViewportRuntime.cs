@@ -5,6 +5,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class EnvironmentViewportRuntime : RefCounted
 {
+    private readonly TerrainViewportDiagnostics _terrainDiagnostics=new();
     private readonly ModelViewportState _state = new();
     private readonly ModelViewportNavigation _navigation = new();
     private readonly ModelViewportSync _sync = new();
@@ -32,8 +33,11 @@ public partial class EnvironmentViewportRuntime : RefCounted
     {
         var state = _state.capture(canvas); var water = Tool(canvas, "water_tool"); state["water_handle"] = new Settings { ["path"] = water.Get("river_index"), ["point"] = water.Get("point_index") }; state["biome_id"] = Tool(canvas, "biome_tool").Get("biome_id"); state["terrain_debug_mode"]=canvas.Get("terrain_debug_mode");state["terrain_preview_quality"]=canvas.Get("terrain_preview_quality");return state;
     }
+    public bool base_wireframe(Control canvas)=>_terrainDiagnostics.BaseWireframe(canvas.Get("viewport").As<SubViewport>());
+    public void toggle_wireframe(Control canvas)=>_terrainDiagnostics.ToggleBaseWireframe(canvas.Get("viewport").As<SubViewport>());
     public void restore(Control canvas, Settings state)
     {
+        _terrainDiagnostics.Reset(canvas.Get("viewport").As<SubViewport>());
         var settings = state.Duplicate(); settings["grid_visible"] = Get(settings, "grid_visible", false).AsBool(); _state.restore(canvas, settings);
         var water = Get(state, "water_handle", new Settings()).AsGodotDictionary(); Tool(canvas, "water_tool").Set("river_index", Get(water, "path", 0).AsInt32()); Tool(canvas, "water_tool").Set("point_index", Get(water, "point", 0).AsInt32()); Tool(canvas, "biome_tool").Set("biome_id", Get(state, "biome_id", "").AsString());canvas.Set("terrain_debug_mode",Get(state,"terrain_debug_mode","Off"));canvas.Set("terrain_preview_quality",Math.Clamp(Get(state,"terrain_preview_quality",1).AsInt32(),0,3));
     }
@@ -101,6 +105,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
             string debugId=debug!="Off"&&primary!=null?primary.Get("id").AsString():"";int quality=Math.Clamp(canvas.Get("terrain_preview_quality").AsInt32(),0,3);
             if(native.terrain_debug_id!=debugId||native.terrain_debug_mode!=debug||native.terrain_preview_quality!=quality)
             {native.terrain_debug_id=debugId;native.terrain_debug_mode=debug;native.terrain_preview_quality=quality;native.upload_budget_usec=TerrainDiagnosticOverlay.UploadBudget(quality);canvas.Call("request_sync");}
+            if(canvas is KiwiEnvironmentViewport editor)_terrainDiagnostics.Process(editor,native,delta);
         }
         var preview = canvas.Get("_drop_preview").As<Node3D>(); if (preview != null && GodotObject.IsInstanceValid(preview) && !new Rect2(Vector2.Zero, canvas.Size).HasPoint(canvas.GetLocalMousePosition())) preview.Hide();
     }

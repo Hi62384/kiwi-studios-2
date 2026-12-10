@@ -261,6 +261,31 @@ public partial class TerrainRuntimeTest
                 GD.Print($"Terrain primitives full={high} coarse={low}");
             }
 
+            var diagnostics=new TerrainViewportDiagnostics();
+            var originalDraw=view.DebugDraw;float originalThreshold=view.MeshLodThreshold;
+            diagnostics.ApplyLod(view,TerrainViewportDiagnostics.FullMode);
+            Check(view.MeshLodThreshold==0,"Full-detail diagnostics disable automatic LOD only in the editor viewport");
+            diagnostics.ApplyLod(view,TerrainViewportDiagnostics.LodMode);
+            Check(view.MeshLodThreshold>0&&(RenderingServer.GetCurrentRenderingMethod()!="forward_plus"||view.DebugDraw==Viewport.DebugDrawEnum.Wireframe),
+                "LOD diagnostics use the native renderer wireframe and automatic threshold");
+            diagnostics.ApplyLod(view,"Off");
+            Check(view.DebugDraw==originalDraw&&view.MeshLodThreshold==originalThreshold,"Leaving LOD diagnostics restores previous viewport settings");
+            var terrainNode=runtime.nodes[id].As<Node3D>();
+            diagnostics.SyncCollision(view.GetChild<Node3D>(0),terrainNode,camera);
+            Check(diagnostics.CollisionChunks==4&&diagnostics.CollisionTriangles==4*32*32*2,"Collision diagnostics read the actual active concave shapes");
+            var actual=CollisionFaces(chunk);
+            var wire=TerrainViewportDiagnostics.WireVertices(actual);
+            Check(wire.Length==actual.Length*2&&wire[0]==actual[0]&&wire[1]==actual[1]&&wire[2]==actual[1]&&wire[3]==actual[2]&&wire[4]==actual[2]&&wire[5]==actual[0],
+                "Collision wire vertices reproduce the physics triangle edges exactly");
+            var debugRoot=view.GetChild<Node3D>(0).GetNodeOrNull<Node3D>("TerrainCollisionDebug");
+            Check(debugRoot!=null&&debugRoot.GetChildCount()==4&&terrainNode.GetChildCount()==4,"Debug lines stay outside the reusable terrain hierarchy");
+            var collisionBody=chunk.GetNode<StaticBody3D>("Collision");collisionBody.CollisionLayer=0;
+            diagnostics.SyncCollision(view.GetChild<Node3D>(0),terrainNode,camera);
+            Check(diagnostics.CollisionChunks==3,"Disabled colliders are excluded from the diagnostic");
+            collisionBody.CollisionLayer=1;
+            diagnostics.ClearCollision();
+            Check(diagnostics.CollisionTriangles==0&&diagnostics.CollisionChunks==0,"Closing collision diagnostics releases preview meshes");
+
             var progressive = new KiwiEnvironmentRuntime { progressive = true, upload_budget_usec = 1, priority_camera = camera };
             view.AddChild(progressive);
             camera.Position = new Vector3(14, 8, 14);

@@ -54,6 +54,8 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public override void _Ready() => _environment.setup(this);
     public override Settings capture_state() => _environment.capture(this);
     public override void restore_state(Settings state) => _environment.restore(this, state);
+    public bool terrain_base_wireframe()=>_environment.base_wireframe(this);
+    public void toggle_terrain_wireframe()=>_environment.toggle_wireframe(this);
     public override void frame(bool all) => _environment.frame(this, all);
     public KiwiEnvironmentSession? environment_session() => _environment.environment_session(this) as KiwiEnvironmentSession;
     public override void sync() => _environment.sync(this);
