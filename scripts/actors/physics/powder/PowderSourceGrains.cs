@@ -59,6 +59,15 @@ public partial class PowderSourceOperations
     }
     internal bool Append(GrainBuffer buffer,Vector3 point,Vector3 velocity,Settings values,Transform3D pose,double birth,int source)
     {
+        // Enforce the authored budget at birth, even when it changes within a timeline slice.
+        int budget = Math.Clamp(values["powder_budget"].AsInt32(), 1, 65536);
+        if (buffer.Vectors["points"].Count >= budget)
+        {
+            buffer.State["powder_warning"] = "Maximum grain count reached; emission is capped.";
+            return false;
+        }
+        if (source == 1 && !values["powder_continuous"].AsBool() &&
+            buffer.Emitted >= Math.Max(0, values["powder_supply"].AsInt64())) return false;
         if (buffer.Next < 0 || buffer.Next > int.MaxValue)
         {
             buffer.State["powder_error"] = "The grain identifier limit was reached. Recalculate the simulation from the start.";
@@ -69,7 +78,7 @@ public partial class PowderSourceOperations
         var scale = pose.Basis.Scale.Abs();
         double baseRadius = values["powder_radius"].AsDouble(), density = values["powder_density"].AsDouble();
         double variation = Get(values, "powder_size_variation", 0).AsDouble();
-        if (!scale.IsFinite() || !double.IsFinite(baseRadius) || baseRadius <= 0 || !double.IsFinite(density) || density <= 0 ||
+        if (!scale.IsFinite() || Math.Min(scale.X, Math.Min(scale.Y, scale.Z)) <= 0 || !double.IsFinite(baseRadius) || baseRadius <= 0 || !double.IsFinite(density) || density <= 0 ||
             !double.IsFinite(variation)) return false;
         double radius = Math.Max(.0001, baseRadius * Math.Min(scale.X, Math.Min(scale.Y, scale.Z)));
         using var rng = rng_for(values["powder_seed"].AsInt64(), buffer.Next + 1000000);

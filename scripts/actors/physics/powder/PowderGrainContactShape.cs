@@ -15,6 +15,37 @@ internal static class PowderGrainContactShape
     internal static double Volume(double radius, float aspect) =>
         Math.PI * radius * radius * radius * (4.0 / 3 + 2 * (aspect - 1));
 
+    // A capsule is a sphere swept along its spine. Its projected area is
+    // a circle plus the projected rectangular section, not a larger sphere.
+    internal static double ProjectedArea(double radius, float aspect, Vector3 axis, Vector3 flow)
+    {
+        double area = Math.PI * radius * radius;
+        if (aspect <= 1 || flow.IsZeroApprox() || !flow.IsFinite() || !axis.IsFinite()) return area;
+        double cosine = Math.Clamp(axis.Normalized().Dot(flow.Normalized()), -1, 1);
+        return area + 4 * radius * radius * (aspect - 1) * Math.Sqrt(Math.Max(0, 1 - cosine * cosine));
+    }
+
+    internal static Vector3 ClosestPoint(Vector3 center, Vector3 halfSpine, Vector3 point)
+    {
+        float lengthSquared = halfSpine.LengthSquared();
+        if (lengthSquared <= 1e-14f) return center;
+        return center + halfSpine * Math.Clamp((point - center).Dot(halfSpine) / lengthSquared, -1, 1);
+    }
+
+    // Principal moments of a uniform solid capsule, divided by mass.
+    internal static Vector3 AngularResponse(float radius, float aspect, Vector3 axis, Vector3 torquePerMass)
+    {
+        if (aspect <= 1) return torquePerMass * (2.5f / (radius * radius));
+        float half = aspect - 1;
+        float cylinder = 2 * half / (4f / 3 + 2 * half), caps = 1 - cylinder;
+        float axial = .5f * cylinder + .4f * caps;
+        float perpendicular = cylinder * (3 + 4 * half * half) / 12 +
+            caps * (.4f + half * half + .75f * half);
+        axis = axis.Normalized();
+        var parallel = axis * axis.Dot(torquePerMass);
+        return (parallel / axial + (torquePerMass - parallel) / perpendicular) / (radius * radius);
+    }
+
     internal static void ClosestSpines(Vector3 centerA, Vector3 halfA, Vector3 centerB, Vector3 halfB,
         out Vector3 offsetA, out Vector3 offsetB)
     {

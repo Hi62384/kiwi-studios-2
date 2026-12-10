@@ -88,7 +88,7 @@ public partial class PhysicsDataTest
                     var signal = result.AsSignal();
                     result = (await ToSignal(signal.Owner, signal.Name))[0];
                 }
-                Check(result.AsString().Length == 0 && Godot.FileAccess.FileExists(path), "A synthetic scene clip renders through the normal viewport");
+                Check(result.AsString().Length == 0 && Godot.FileAccess.FileExists(path), $"A synthetic scene clip renders through the normal viewport ({result.AsString()})");
                 takes.Add(frames);
             }
             finally { DirAccess.RemoveAbsolute(path); }

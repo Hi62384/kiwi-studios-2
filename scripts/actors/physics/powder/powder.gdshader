@@ -8,6 +8,7 @@ uniform float roughness_variation = 0.15;
 uniform float metallic = 0.0;
 uniform float specular = 0.4;
 uniform float opacity = 1.0;
+uniform float airborne_opacity : hint_range(0.0, 1.0) = 0.7;
 uniform vec2 texture_scale = vec2(1.0);
 uniform vec2 texture_offset = vec2(0.0);
 uniform float texture_rotation = 0.0;
@@ -39,5 +40,8 @@ void fragment(){
 	METALLIC=metallic; SPECULAR=specular;
 	if(has_normal){ NORMAL_MAP=texture(normal_map,p).rgb; NORMAL_MAP_DEPTH=normal_strength; }
 	if(flat_shading){ EMISSION=ALBEDO; ALBEDO=vec3(0.0); }
-	ALPHA=tint.a*opacity;
+	// INSTANCE_CUSTOM.w is 0.5 only for airborne grains; ordinary
+	// instances use 1, and standalone meshes use 0.
+	float airborne=step(0.25,grain_data.w)*(1.0-step(0.75,grain_data.w));
+	ALPHA=tint.a*opacity*mix(1.0,airborne_opacity,airborne);
 }

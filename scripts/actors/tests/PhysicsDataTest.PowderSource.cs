@@ -82,6 +82,14 @@ public partial class PhysicsDataTest
         Check(radii.Length == 20 && radii.Min() >= 0.028f && radii.Max() <= 0.052f && radii.Max() > radii.Min() * 1.2 &&
             radii.Zip(masses).All(pair => Math.Abs(pair.Second - 1600.0 * (4.0 / 3.0) * Math.PI * Math.Pow(pair.First, 3)) < 0.00001),
             "Seeded size variation adjusts physical radius and density-derived mass");
+        distribution.set_value("powder_budget", 20);
+        KiwiPowderSource.append(grains, Vector3.Zero, Vector3.Zero, distribution.values, Transform3D.Identity, 0, 0);
+        Check(grains["points"].AsVector3Array().Length == 20 &&
+            grains["powder_warning"].AsString().Length > 0, "Every source append respects its current grain budget");
+        distribution.set_value("powder_budget", 21);
+        KiwiPowderSource.append(grains, Vector3.Zero, Vector3.Zero, distribution.values,
+            new Transform3D(Basis.FromScale(new Vector3(1, 0, 1)), Vector3.Zero), 0, 0);
+        Check(grains["points"].AsVector3Array().Length == 20, "Collapsed source transforms cannot create grains");
         distribution.set_value("powder_density", -1.0);
         Check(KiwiPowderSource.validate(distribution.values).Length > 0, "Negative density cannot enter source data");
 

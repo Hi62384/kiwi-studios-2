@@ -35,8 +35,17 @@ public partial class PhysicsDataTest
         var points = result["points"].AsVector3Array();
         Check(result["powder_ids"].AsInt32Array().SequenceEqual(new[] { 1, 2, 3, 4 }) &&
             points.Length == 4 && points[0].X == 2 && points[1].X == 10 && points[2].X == 22 &&
-            Math.Abs(points[3].X - (100 + 4.0 / 3)) < .0001 && result["powder_radii"].AsFloat32Array().Length == 4,
-            "Granular scrubbing follows stable identities through reordered, removed and newly emitted grains");
+            Math.Abs(points[3].X - (100 + 4.0 * (3.0 / 9 - 2.0 / 27))) < .0001 && result["powder_radii"].AsFloat32Array().Length == 4,
+            "Granular scrubbing follows stable identities and zero-tangent Hermite newborn trajectories");
+        // A legacy bake without a recorded birth velocity must still use
+        // linear motion, and recover the corresponding linear velocity.
+        var birthVelocities = right["powder_birth_velocities"];
+        right.Remove("powder_birth_velocities");
+        physics.interpolate_points(result, left, right, .5);
+        Check(Math.Abs(result["points"].AsVector3Array()[3].X - (100 + 4.0 / 3)) < .0001 &&
+            Math.Abs(result["velocities"].AsVector3Array()[3].X - 4.0 / .75) < .0001,
+            "Legacy granular playback interpolates newborns linearly without inventing birth velocity");
+        right["powder_birth_velocities"] = birthVelocities;
         physics.interpolate_points(result, left, right, .125);
         Check(result["powder_ids"].AsInt32Array().Length == 3, "A substep before birth shows no future grain");
         physics.interpolate_points(result, left, right, 1);
@@ -80,6 +89,40 @@ public partial class PhysicsDataTest
         using var solver = new KiwiPowderSolver();
         using var definition = KiwiPowderDefinition.create();
         VerifyGrainSampleIdentity(definition);
+        using (var wear = new Settings())
+        using (var rule = KiwiPhysicsSettings.defaults())
+        {
+            rule["powder_erodible"] = true;
+            rule["body_mode"] = 1;
+            rule["shape"] = 6;
+            rule["powder_wear_cell"] = .2;
+            rule["powder_wear_limit"] = .1;
+            rule["powder_wear_rate"] = .05;
+            var contact = Vector3.One * .1f;
+            Check(PowderSurfaceWear.Add(wear, "surface", contact, Vector3.Down, 1, rule) &&
+                PowderSurfaceWear.SampleForTest(wear, "surface", contact).IsEqualApprox(Vector3.Down * .05f),
+                "Real contact energy accumulates inward local surface wear");
+            for (int i = 0; i < 10; i++) PowderSurfaceWear.Add(wear, "surface", contact, Vector3.Down, 1, rule);
+            Check(PowderSurfaceWear.SampleForTest(wear, "surface", contact).IsEqualApprox(Vector3.Down * .1f) &&
+                PowderSurfaceWear.SampleForTest(wear, "surface", Vector3.One * 10) == Vector3.Zero,
+                "Wear remains local and clamps to the authored maximum depth");
+            rule["powder_erodible"] = false;
+            Check(!PowderSurfaceWear.Add(wear, "other", contact, Vector3.Down, 1, rule), "Non-erodible colliders reject surface wear");
+            using var frame = new Settings { ["powder"] = wear };
+            using var cache = new KiwiPhysicsBakeCache();
+            string error = cache.append(frame);
+            if (error.Length == 0) error = cache.finish_stream();
+            using var decoded = cache.frame(0);
+            Check(error.Length == 0 && decoded.ContainsKey("powder") &&
+                PowderSurfaceWear.SampleForTest(decoded["powder"].AsGodotDictionary(), "surface", contact).IsEqualApprox(Vector3.Down * .1f),
+                "The native bake codec preserves sparse abrasion cells");
+        }
+        double axialArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Up);
+        double broadsideArea = PowderGrainContactShape.ProjectedArea(.05, 3, Vector3.Up, Vector3.Right);
+        Check(Math.Abs(axialArea - Math.PI * .05 * .05) < 1e-8 &&
+            Math.Abs(broadsideArea - axialArea - .02) < 1e-8 &&
+            PowderGrainContactShape.ClosestPoint(Vector3.Zero, Vector3.Up * .1f, Vector3.Up * .2f).IsEqualApprox(Vector3.Up * .1f),
+            "Capsule aerodynamic area and nearest point use the actual oriented spine");
         Settings Batch(Vector3[] points, Settings? extra = null, double radius = 0.05, double density = 1600)
         {
             using var actor = definition.create_actor();
@@ -291,6 +334,30 @@ public partial class PhysicsDataTest
         GrainState(impact)["velocities"] = new[] { Vector3.Right, Vector3.Left };
         Advance(1, empty, impact);
         Check(GrainVelocities(impact)[0].X < -0.2 && GrainVelocities(impact)[1].X > 0.2, "Grain impact preserves pre-projection speed for rebound");
+        // A deposited grain may be dislodged by another grain, not only by
+        // rigid bodies or wind. Its stable identity and mass must survive.
+        foreach (bool canMove in new[] { true, false })
+        {
+            using var coating = Batch(new[] { Vector3.Zero }, new Settings
+            {
+                ["powder_deposition"] = true, ["powder_displacement"] = canMove,
+                ["powder_displacement_resistance"] = .05
+            });
+            using var striker = Batch(new[] { Vector3.Right * .103f });
+            coating["gravity"] = striker["gravity"] = Vector3.Zero;
+            using var coatingState = GrainState(coating);
+            int id = coatingState["powder_ids"].AsInt32Array()[0];
+            coatingState["powder_phase"] = new byte[] { 1 };
+            coatingState["powder_deposits"] = new Settings { [id] = new Settings { ["actor"] = "floor" } };
+            GrainState(striker)["velocities"] = new[] { Vector3.Left * 2 };
+            float mass = coatingState["powder_masses"].AsFloat32Array()[0];
+            Advance(1, empty, coating, striker);
+            Check(coatingState["powder_ids"].AsInt32Array()[0] == id &&
+                Math.Abs(coatingState["powder_masses"].AsFloat32Array()[0] - mass) < 1e-6 &&
+                coatingState["powder_phase"].AsByteArray()[0] == (canMove ? 0 : 1) &&
+                coatingState["powder_deposits"].AsGodotDictionary().Count == (canMove ? 0 : 1),
+                $"Grain impacts respect deposit displacement and preserve grain mass/identity ({canMove})");
+        }
         using var first = Batch(new[] { Vector3.Zero });
         using var other = Batch(new[] { Vector3.Right * 0.05f });
         first["gravity"] = other["gravity"] = Vector3.Zero;

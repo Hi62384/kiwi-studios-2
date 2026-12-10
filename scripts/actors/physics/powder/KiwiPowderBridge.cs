@@ -10,6 +10,7 @@ public partial class KiwiPowderBridge : RefCounted
     public long generation_count { get; set; } = 0;
     public KiwiPowderSolver solver { get; set; } = new();
     public Settings reactions { get; set; } = new();
+    internal readonly PowderSurfaceWear SurfaceWear = new();
 
     public void reset() => Operations.reset(this);
 

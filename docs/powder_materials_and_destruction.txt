@@ -213,3 +213,6 @@ powder_footprint.png, powder_wheel_track.png and powder_fluid_erosion.png.
 The three interaction captures are small controlled physical test scenes, not
 claims of a production-scale microscopic coating or terrain erosion solver.
 The unsupported capabilities listed in the sections above remain unsupported.
+
+
+Source update (granular development branch): static triangle-mesh colliders can opt into Erodible Surface. Contact work is accumulated as bounded sparse actor-local displacement cells; matching visual and native collision triangles are rebuilt at quantized depth changes. Original geometry is retained. A source-time Restore eroded surface control clears that powder actor's wear contribution. The field is included in physics snapshots and bakes. Use subdivided unskinned static meshes; dynamic, skinned and topology-changing surfaces are not supported. Runtime verification is pending.

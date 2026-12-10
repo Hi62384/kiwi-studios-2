@@ -98,7 +98,7 @@ public partial class PhysicsDataTest
         Check(pile.Length == 36 && pile.Max(point => point.Y) > 0.13, "Emitted grains accumulate into a supported pile");
         await Seek(2.3);
         float Drift() => pile.Zip(Points(editor, emitter)).Max(pair => pair.First.DistanceTo(pair.Second));
-        Check(Drift() < 0.15, "The emitted pile settles after the source stops");
+        Check(Drift() < 0.15, $"The emitted pile settles after the source stops (drift={Drift():F5}m)");
         var tool = Box(Vector3.Zero, new Vector3(0.22f, 0.8f, 0.8f), 2);
         var start = new Vector3(1.2f, 0.4f, 0);
         TransportKey(tool, new[] { "position" }, 0, start);
@@ -214,7 +214,7 @@ public partial class PhysicsDataTest
         Check(emitted.Length == 12 && identities.SequenceEqual(Enumerable.Range(0, 12)), "A known rate yields exact counts and stable IDs");
         Check(Math.Abs(emitted[0].X - 1.0 / 6) < 0.001 && Math.Abs(emitted[^1].X - 2) < 0.001, "The moving parent is sampled at each birth time");
         await Seek(2);
-        Check(Grains(emitter) == 24 && Sample(emitter)[0] == emitted[0], "Released grains stop following the moving parent");
+        Check(Grains(emitter) == 24 && Sample(emitter)[0] == emitted[0], $"Released grains stop following the moving parent (count={Grains(emitter)}, original={emitted[0]}, actual={Sample(emitter).FirstOrDefault()})");
         long steps = physics.steps_taken;
         await Seek(2);
         Check(steps == physics.steps_taken, "Pausing emits nothing");
@@ -228,7 +228,7 @@ public partial class PhysicsDataTest
         Key(emitter, "powder_emit_rate", 2, 24.0);
         Sync();
         await Seek(2);
-        Check(Grains(emitter) == 24, "Ordinary animation tracks integrate variable emission rate");
+        Check(Grains(emitter) == 24, $"Ordinary animation tracks integrate variable emission rate (count={Grains(emitter)})");
         emitter.animation_tracks.Clear();
         emitter.set_value("powder_continuous", false);
         emitter.set_value("powder_supply", 5);
@@ -284,7 +284,7 @@ public partial class PhysicsDataTest
         clip.playback_speed = 2;
         Sync();
         await Seek(1);
-        Check(Grains(trimmed) == 5, "Trimmed clips replay source-time emission history");
+        Check(Grains(trimmed) == 5, $"Trimmed clips replay source-time emission history (count={Grains(trimmed)})");
         trimmed.get_value("physics").AsGodotDictionary()["activation"] = 0.25;
         Sync();
         await Seek(1);
@@ -320,7 +320,7 @@ public partial class PhysicsDataTest
         await Seek(0.399);
         await Seek(0.5);
         Check(Grains(toggled) == 3 && State(editor, toggled)["powder_birth_times"].AsFloat64Array()[0] >= 0.4,
-            "Animated disabling and enabling resets births across fractional seeks");
+            $"Animated disabling and enabling resets births across fractional seeks (count={Grains(toggled)})");
         var delayed = Add("powder");
         delayed.get_value("physics").AsGodotDictionary()["activation"] = 1.0;
         Sync();

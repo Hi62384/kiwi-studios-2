@@ -11,7 +11,7 @@ public partial class PowderSolverOperations:RefCounted
     {
         internal readonly Settings Row, State, Settings, Config, Bonds;
         internal readonly int[] Ids, Contacts;
-        internal readonly float[] Compaction, Sleep, Masses, Radii;
+        internal readonly float[] Compaction, Sleep, Masses, Radii, Settle;
         internal readonly double[] Births;
         internal readonly byte[] Phase;
         internal readonly Vector3[] Points, Velocities;
@@ -36,6 +36,7 @@ public partial class PowderSolverOperations:RefCounted
             Compaction = State["powder_compaction"].AsFloat32Array();
             Sleep = State["powder_sleep"].AsFloat32Array();
             Phase = Get(State, "powder_phase", Array.Empty<byte>()).AsByteArray();
+            Settle = Get(State, "powder_settle", Array.Empty<float>()).AsFloat32Array();
             Points = State["points"].AsVector3Array();
             Velocities = State["velocities"].AsVector3Array();
             Aspect = PowderGrainContactShape.Aspect(Settings);
@@ -67,6 +68,8 @@ public partial class PowderSolverOperations:RefCounted
             State["powder_contacts"] = Contacts;
             State["powder_compaction"] = Compaction;
             State["powder_sleep"] = Sleep;
+            if (Phase.Length == Points.Length) State["powder_phase"] = Phase;
+            if (Settle.Length == Points.Length) State["powder_settle"] = Settle;
             if (Orientations.Length == 0) return;
             State[PowderAngularMotion.Orientations] = Orientations;
             State[PowderAngularMotion.Spins] = Spins;
@@ -74,7 +77,7 @@ public partial class PowderSolverOperations:RefCounted
     }
     private sealed class Frame
     {
-        internal readonly RefCounted Owner;internal readonly GArray Rows;internal readonly Batch[] Batches;internal Vector3[] Positions,Previous,Velocities;internal float[] Radii,Masses,Inverse,Lambdas;internal int[] Owners,Slots,Contacts,Pairs;internal bool[] Active = Array.Empty<bool>();internal float[] ActiveFraction = Array.Empty<float>();internal long Checks;internal string Error;
+        internal readonly RefCounted Owner;internal readonly GArray Rows;internal readonly Batch[] Batches;internal Vector3[] Positions,Previous,Velocities;internal float[] Radii,Masses,Inverse,Lambdas;internal int[] Owners,Slots,Contacts,Pairs;internal float[] AuthoredInverse = Array.Empty<float>();internal readonly Dictionary<Vector3I,int> Grid = new();internal readonly List<int> PairBuffer = new();internal Vector3I[] Cells = Array.Empty<Vector3I>();internal int[] Next = Array.Empty<int>();internal bool[] Active = Array.Empty<bool>();internal float[] ActiveFraction = Array.Empty<float>();internal long Checks;internal string Error;
         internal Frame(RefCounted owner){Owner=owner;Rows=owner.Get("batches").AsGodotArray();Batches=Rows.Select(row=>new Batch(row.AsGodotDictionary())).ToArray();Positions=owner.Get("positions").AsVector3Array();Previous=owner.Get("previous").AsVector3Array();Velocities=owner.Get("velocities").AsVector3Array();Radii=owner.Get("radii").AsFloat32Array();Masses=owner.Get("masses").AsFloat32Array();Inverse=owner.Get("inverse_masses").AsFloat32Array();Owners=owner.Get("owners").AsInt32Array();Slots=owner.Get("slots").AsInt32Array();Contacts=owner.Get("contacts").AsInt32Array();Pairs=owner.Get("pairs").AsInt32Array();Lambdas=owner.Get("lambdas").AsFloat32Array();Checks=owner.Get("checks").AsInt64();Error=owner.Get("error").AsString();}
         internal void Commit(){Owner.Set("positions",Positions);Owner.Set("previous",Previous);Owner.Set("velocities",Velocities);Owner.Set("radii",Radii);Owner.Set("masses",Masses);Owner.Set("inverse_masses",Inverse);Owner.Set("owners",Owners);Owner.Set("slots",Slots);Owner.Set("contacts",Contacts);Owner.Set("pairs",Pairs);Owner.Set("lambdas",Lambdas);Owner.Set("checks",Checks);Owner.Set("error",Error);foreach(var batch in Batches)batch.Commit();}
     }
@@ -97,9 +100,11 @@ public partial class PowderSolverOperations:RefCounted
             f.Pairs = Array.Empty<int>();
             return false;
         }
-        var grid = new Dictionary<Vector3I, int>();
-        var cells = new Vector3I[f.Positions.Length];
-        var next = new int[f.Positions.Length];
+        var grid = f.Grid; grid.Clear();
+        if (f.Cells.Length != f.Positions.Length) f.Cells = new Vector3I[f.Positions.Length];
+        if (f.Next.Length != f.Positions.Length) f.Next = new int[f.Positions.Length];
+        var cells = f.Cells;
+        var next = f.Next;
         for (int i = f.Positions.Length - 1; i >= 0; i--)
         {
             if (f.Active.Length == f.Positions.Length && !f.Active[i]) continue;
@@ -117,7 +122,7 @@ public partial class PowderSolverOperations:RefCounted
             next[i] = grid.GetValueOrDefault(cell, -1);
             grid[cell] = i;
         }
-        var pairs = new List<int>();
+        var pairs = f.PairBuffer; pairs.Clear();
         for (int i = 0; i < f.Positions.Length; i++)
         {
             if (f.Active.Length == f.Positions.Length && !f.Active[i]) continue;
@@ -156,12 +161,20 @@ public partial class PowderSolverOperations:RefCounted
                 }
             }
         }
-        f.Pairs = pairs.ToArray();
+        if (f.Pairs.Length != pairs.Count) f.Pairs = new int[pairs.Count];
+        pairs.CopyTo(f.Pairs);
         return true;
     }
     private static void Contact(Frame f,int pair,int iterations,int substeps,bool countContact)
     {
-        int i=f.Pairs[pair*2],j=f.Pairs[pair*2+1];double w=f.Inverse[i]+f.Inverse[j];if(w<=0)return;var a=f.Batches[f.Owners[i]];var b=f.Batches[f.Owners[j]];double stepA=a.Step*ActivePortion(f,i),stepB=b.Step*ActivePortion(f,j);double h=Math.Max(.000001,Math.Min(a.Moving?stepA:stepB,b.Moving?stepB:stepA)/substeps);var delta=SpineDelta(f,i,j,f.Positions,out var offsetI,out var offsetJ);double distance=delta.Length();var normal=ContactNormal(f,i,j,delta,distance);double rest=f.Radii[i]+f.Radii[j],penetration=rest-distance,initialOverlap=rest-SpineDelta(f,i,j,f.Previous,out _,out _).Length();if(f.Lambdas[pair]==0&&initialOverlap>rest*.05){var repair=normal*(float)(initialOverlap/w);f.Previous[i]+=repair*f.Inverse[i];f.Previous[j]-=repair*f.Inverse[j];}if(distance<rest*.9){var hardLimit=normal*(float)((rest*.9-distance)/w);f.Positions[i]+=hardLimit*f.Inverse[i];f.Positions[j]-=hardLimit*f.Inverse[j];penetration=rest*.1;}if(penetration>0||f.Lambdas[pair]>0){double packing=Math.Sqrt(a.Packing*b.Packing),compliance=Math.Pow(1-packing,2)*.05/(h*h),change=(penetration-compliance*f.Lambdas[pair])/(w+compliance);change=Math.Max(-f.Lambdas[pair],change);f.Lambdas[pair]+=(float)change;f.Positions[i]+=normal*(float)(change*f.Inverse[i]);f.Positions[j]-=normal*(float)(change*f.Inverse[j]);if(countContact)
+        int i=f.Pairs[pair*2],j=f.Pairs[pair*2+1];double w=f.Inverse[i]+f.Inverse[j];if(w<=0)return;var a=f.Batches[f.Owners[i]];var b=f.Batches[f.Owners[j]];double stepA=a.Step*ActivePortion(f,i),stepB=b.Step*ActivePortion(f,j);double h=Math.Max(.000001,Math.Min(a.Moving?stepA:stepB,b.Moving?stepB:stepA)/substeps);var delta=SpineDelta(f,i,j,f.Positions,out var offsetI,out var offsetJ);double distance=delta.Length();var normal=ContactNormal(f,i,j,delta,distance);double rest=f.Radii[i]+f.Radii[j],penetration=rest-distance;
+        if (penetration > 0 && countContact == false)
+        {
+            TryDislodge(f, i, j, normal, penetration, h);
+            TryDislodge(f, j, i, -normal, penetration, h);
+            w = f.Inverse[i] + f.Inverse[j];
+        }
+        double initialOverlap=rest-SpineDelta(f,i,j,f.Previous,out _,out _).Length();if(f.Lambdas[pair]==0&&initialOverlap>rest*.05){var repair=normal*(float)(initialOverlap/w);f.Previous[i]+=repair*f.Inverse[i];f.Previous[j]-=repair*f.Inverse[j];}if(distance<rest*.9){var hardLimit=normal*(float)((rest*.9-distance)/w);f.Positions[i]+=hardLimit*f.Inverse[i];f.Positions[j]-=hardLimit*f.Inverse[j];penetration=rest*.1;}if(penetration>0||f.Lambdas[pair]>0){double packing=Math.Sqrt(a.Packing*b.Packing),compliance=Math.Pow(1-packing,2)*.05/(h*h),change=(penetration-compliance*f.Lambdas[pair])/(w+compliance);change=Math.Max(-f.Lambdas[pair],change);f.Lambdas[pair]+=(float)change;f.Positions[i]+=normal*(float)(change*f.Inverse[i]);f.Positions[j]-=normal*(float)(change*f.Inverse[j]);if(countContact)
         {
             var armI=offsetI-normal*f.Radii[i];
             var armJ=offsetJ+normal*f.Radii[j];
@@ -202,7 +215,45 @@ public partial class PowderSolverOperations:RefCounted
         if (deposit.TryGetValue("surface_normal_local", out var surfaceNormal)) hit["surface_normal_local"] = surfaceNormal;
         supports[id] = hit;
     }
-    private static void VelocityContact(Frame f,int pair,Vector3[] incoming){int i=f.Pairs[pair*2],j=f.Pairs[pair*2+1];double w=f.Inverse[i]+f.Inverse[j];if(w<=0)return;var delta=SpineDelta(f,i,j,f.Positions,out _,out _);if(delta.LengthSquared()>Math.Pow((f.Radii[i]+f.Radii[j])*1.04,2))return;var normal=ContactNormal(f,i,j,delta,delta.Length());double speed=(f.Velocities[i]-f.Velocities[j]).Dot(normal);var a=f.Batches[f.Owners[i]];var b=f.Batches[f.Owners[j]];double impact=(incoming[i]-incoming[j]).Dot(normal),restitution=impact<-.3?Math.Sqrt(a.Restitution*b.Restitution):0,damping=Math.Max(a.ContactDamping,b.ContactDamping),target=Math.Max(0,-impact*restitution),change=restitution>0?Math.Max(0,target-speed):Math.Max(0,-speed*damping);var impulse=normal*(float)(change/w);f.Velocities[i]+=impulse*f.Inverse[i];f.Velocities[j]-=impulse*f.Inverse[j];}
+    private static void VelocityContact(Frame f, int pair, Vector3[] incoming, Vector3[]? incomingSpins = null)
+    {
+        int i = f.Pairs[pair * 2], j = f.Pairs[pair * 2 + 1];
+        double inverse = f.Inverse[i] + f.Inverse[j];
+        if (inverse <= 0) return;
+        var delta = SpineDelta(f, i, j, f.Positions, out var offsetI, out var offsetJ);
+        if (delta.LengthSquared() > Math.Pow((f.Radii[i] + f.Radii[j]) * 1.04, 2)) return;
+        var normal = ContactNormal(f, i, j, delta, delta.Length());
+        var armI = offsetI - normal * f.Radii[i];
+        var armJ = offsetJ + normal * f.Radii[j];
+        var relative = f.Velocities[i] + AngularSurfaceVelocity(f, i, armI) -
+            f.Velocities[j] - AngularSurfaceVelocity(f, j, armJ);
+        double speed = relative.Dot(normal);
+        var a = f.Batches[f.Owners[i]];
+        var b = f.Batches[f.Owners[j]];
+        var before = incoming[i] - incoming[j];
+        if (incomingSpins != null)
+            before += incomingSpins[i].Cross(armI) - incomingSpins[j].Cross(armJ);
+        double impact = before.Dot(normal);
+        double restitution = impact < -.3 ? Math.Sqrt(a.Restitution * b.Restitution) : 0;
+        double damping = Math.Max(a.ContactDamping, b.ContactDamping);
+        double target = Math.Max(0, -impact * restitution);
+        double change = restitution > 0 ? Math.Max(0, target - speed) : Math.Max(0, -speed * damping);
+        // Position projection can manufacture separating speed in a compressed
+        // stack. Remove only the excess caused by this actual contact, not
+        // authored separation or the physically requested rebound.
+        if (f.Lambdas[pair] > 0 && speed > Math.Max(target, Math.Max(0, impact)))
+            change = (Math.Max(target, Math.Max(0, impact)) - speed) * damping;
+        double effective = inverse + RotationalInverseMass(f, i, armI, normal) +
+            RotationalInverseMass(f, j, armJ, normal);
+        if (!double.IsFinite(effective) || effective <= 0 || !double.IsFinite(change) || Math.Abs(change) <= 1e-10) return;
+        var impulse = normal * (float)(change / effective);
+        var dvI = impulse * f.Inverse[i];
+        var dvJ = -impulse * f.Inverse[j];
+        f.Velocities[i] += dvI;
+        f.Velocities[j] += dvJ;
+        ApplyTangentialTorque(f, i, armI, dvI);
+        ApplyTangentialTorque(f, j, armJ, dvJ);
+    }
     private static void Prune(Frame f)
     {
         if (!f.Batches.Any(batch => batch.Bonds.Count > 0))

@@ -85,6 +85,10 @@ public partial class KiwiPhysicsSettings : RefCounted
         ["powder_accumulation"] = true,
         ["powder_adhesion"] = 0.0,
         ["powder_max_coating"] = 1.0,
+        ["powder_erodible"] = false,
+        ["powder_wear_rate"] = .02,
+        ["powder_wear_limit"] = .1,
+        ["powder_wear_cell"] = .1,
     };
 
     public static Settings defaults() => Defaults.Duplicate(true);

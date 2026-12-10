@@ -29,6 +29,9 @@ public partial class PhysicsDataTest
                 var channels = meshes[0].SurfaceGetArrays(0);
                 shapes.Add(GD.Hash(channels));
                 density.Add(preset.get_value("powder_density").AsDouble());
+                Check(KiwiPowderMaterial.Physics.All(key => preset.values.ContainsKey(key)) &&
+                    KiwiPowderMaterial.Transport.All(key => preset.values.ContainsKey(key)),
+                    "Each built-in recipe contains a complete reusable physics and transport configuration");
                 Check(meshes.Count == 3 && channels[(int)Mesh.ArrayType.TexUV].AsVector2Array().Length > 0,
                     $"{KiwiPowderMaterial.preset_name(index)} creates cached textured geometry");
             }
