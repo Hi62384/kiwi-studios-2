@@ -27,7 +27,9 @@ public partial class KiwiDestructionAuthoring : RefCounted
         "path",
         "region_enabled",
         "region_center",
-        "region_radius"
+        "region_radius",
+        "region_surface",
+        "path_spacing"
     };
 
     internal static readonly GArray SetupFields = new GArray
@@ -37,6 +39,8 @@ public partial class KiwiDestructionAuthoring : RefCounted
         "destruction_material",
         "destruction_region",
         "destruction_region_2",
+        "destruction_region_3",
+        "destruction_region_4",
         "destruction_mode",
         "debris_secondary",
         "debris_vfx_preset"

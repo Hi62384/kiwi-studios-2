@@ -14,7 +14,7 @@ public partial class DestructionGeometryOperations
 
     private Settings EvaluateChecked(Resource source,Settings operations,int interior)
     {
-        if(_meshes.validate(source,true).Length>0)return Failure("Invalid source geometry; repair the mesh before destroying it.");var parts=new List<Resource>{_meshes.copy_mesh(source)};bool detached=false,needsSolids=false;foreach(var value in operations.Values){var operation=value.AsGodotDictionary();needsSolids|=Get(operation,"enabled",true).AsBool()&&Fracture(Get(operation,"type",0).AsInt32());}if(needsSolids){var islands=SolidComponents(source);if(islands.Count>1)parts=islands;}if(parts.Count>48)return Failure("Source contains more than 48 solid sections. Split it into smaller actors before fracturing.");var expanded=new Settings();foreach(var entry in operations){var operation=entry.Value.AsGodotDictionary();var path=Get(operation,"path",Array.Empty<Vector3>()).AsVector3Array();if(path.Length>1){if(path.Length>33)return Failure("Fracture paths support at most 32 segments.");for(int i=0;i<path.Length-1;i++){var copy=operation.Duplicate();copy.Remove("path");copy["type"]=0;copy["position"]=(path[i]+path[i+1])*.5f;copy["direction"]=(path[i+1]-path[i]).Cross(Get(operation,"direction",Vector3.Forward).AsVector3()).Normalized();expanded[entry.Key.AsString()+":"+i]=copy;}}else expanded[entry.Key]=operation;}
+        if(_meshes.validate(source,true).Length>0)return Failure("Invalid source geometry; repair the mesh before destroying it.");var parts=new List<Resource>{_meshes.copy_mesh(source)};bool detached=false,needsSolids=false;foreach(var value in operations.Values){var operation=value.AsGodotDictionary();needsSolids|=Get(operation,"enabled",true).AsBool()&&Fracture(Get(operation,"type",0).AsInt32());}if(needsSolids){var islands=SolidComponents(source);if(islands.Count>1)parts=islands;}if(parts.Count>48)return Failure("Source contains more than 48 solid sections. Split it into smaller actors before fracturing.");var expanded=ExpandPaths(operations);
         foreach(var entry in expanded)
         {
             string id=entry.Key.AsString();var operation=entry.Value.AsGodotDictionary();int rawKind=Get(operation,"type",0).AsInt32();if(!Get(operation,"enabled",true).AsBool()||rawKind is 12 or 13 or 14)continue;int kind=Math.Clamp(rawKind,0,14);var next=new List<Resource>();var point=Get(operation,"position",Vector3.Zero).AsVector3();var axis=Get(operation,"direction",Vector3.Right).AsVector3().Normalized();double radius=Math.Max(.001,Get(operation,"radius",.5).AsDouble()),amount=Get(operation,"amount",1.0).AsDouble();if(!point.IsFinite()||!axis.IsFinite()||!double.IsFinite(amount)||!double.IsFinite(radius))return Failure("Damage parameters must be finite.");if(axis.IsZeroApprox())axis=Vector3.Right;
@@ -29,7 +29,7 @@ public partial class DestructionGeometryOperations
                 }
                 else if(kind is 3 or 6 or 7 or 8)
                 {
-                    var cutter=kind==6?_primitives.create("Sphere",new Settings{["radius"]=radius,["segments"]=8,["rings"]=4}):kind==8?_primitives.create("Cylinder",new Settings{["radius"]=radius,["height"]=Math.Max(.001,Math.Abs(amount)),["segments"]=10}):_primitives.box(new Vector3((float)(kind==3?Math.Max(.002,radius*.06):radius*2),(float)Math.Max(.002,Math.Abs(amount)),(float)(radius*2)));var rotation=new Quaternion(Vector3.Up,axis);var vertices=cutter.Get("vertices").AsVector3Array();for(int i=0;i<vertices.Length;i++)vertices[i]=rotation*vertices[i]+point;cutter.Set("vertices",vertices);next.AddRange(Subtract(part,cutter,interior));
+                    var cutter=kind==6?_primitives.create("Sphere",new Settings{["radius"]=radius,["segments"]=8,["rings"]=4}):kind==8?_primitives.create("Cylinder",new Settings{["radius"]=radius,["height"]=Math.Max(.001,Math.Abs(amount)),["segments"]=10}):_primitives.box(new Vector3((float)(kind==3?Math.Max(.002,radius*.06):radius*2),(float)Math.Max(.002,Math.Abs(amount)),(float)(radius*2)));var rotation=new Quaternion(Vector3.Up,axis);var vertices=cutter.Get("vertices").AsVector3Array();for(int i=0;i<vertices.Length;i++)vertices[i]=rotation*vertices[i]+point;cutter.Set("vertices",vertices);var cutterBounds=_meshes.bounds(cutter);bool protectedCut=false;foreach(var item in Get(operation,"protected_regions",new GArray()).AsGodotArray()){var region=item.AsGodotDictionary();var center=region["position"].AsVector3();if(center.DistanceTo(center.Clamp(cutterBounds.Position,cutterBounds.End))<region["radius"].AsDouble()){protectedCut=true;break;}}if(protectedCut)next.Add(part);else next.AddRange(Subtract(part,cutter,interior));
                 }
                 else
                 {
@@ -39,6 +39,52 @@ public partial class DestructionGeometryOperations
             parts=next;if(parts.Count>48)return Failure("Damage exceeded the 48-piece safety limit; reduce cut or fracture detail.");
         }
         foreach(var part in parts)if(_meshes.validate(part,true).Length>0)return Failure("The operation produced degenerate geometry. Adjust its position or amount; original geometry was preserved.");var result=new GArray();foreach(var part in parts)result.Add(part);return new Settings{["error"]="",["parts"]=result,["detached"]=detached};
+    }
+
+    private Settings ExpandPaths(Settings operations)
+    {
+        var expanded=new Settings();
+        foreach(var entry in operations)
+        {
+            var operation=entry.Value.AsGodotDictionary();
+            var path=Get(operation,"path",Array.Empty<Vector3>()).AsVector3Array();
+            int kind=Get(operation,"type",0).AsInt32();
+            if(!Get(operation,"enabled",true).AsBool()||path.Length<2||kind is not (0 or 1 or 2 or 3 or 5 or 6 or 7 or 8))
+            {expanded[entry.Key]=operation;continue;}
+            if(path.Length>33||path.Any(p=>!p.IsFinite()))throw new InvalidOperationException("A damage path needs at most 32 finite segments.");
+            bool carve=kind is 3 or 6 or 7 or 8;
+            double spacing=Math.Max(.005,Math.Min(Get(operation,"radius",.5).AsDouble()*.75,Get(operation,"path_spacing",.1).AsDouble()));
+            if(!double.IsFinite(spacing))throw new InvalidOperationException("Invalid carving path spacing.");
+            int count=0;
+            void Add(Vector3 position,Vector3 direction)
+            {
+                if(++count>48)throw new InvalidOperationException("Damage path exceeds 48 geometry samples. Increase spacing or shorten the path.");
+                var copy=operation.Duplicate();copy.Remove("path");
+                copy["type"]=carve?kind:kind==5?5:0;copy["position"]=position;copy["direction"]=direction;
+                expanded[entry.Key.AsString()+":path:"+(count-1)]=copy;
+            }
+            var axis=Get(operation,"direction",Vector3.Forward).AsVector3().Normalized();
+            if(carve)Add(path[0],axis);
+            for(int k=0;k<path.Length-1;k++)
+            {
+                var delta=path[k+1]-path[k];float length=delta.Length();
+                if(length<=1e-7f)continue;
+                if(carve)
+                {
+                    double requested=Math.Ceiling(length/spacing);
+                    if(requested>48-count)throw new InvalidOperationException("Carving path exceeds the bounded sample count.");
+                    int samples=Math.Max(1,(int)requested);
+                    for(int sample=1;sample<=samples;sample++)Add(path[k].Lerp(path[k+1],(float)sample/samples),axis);
+                }
+                else
+                {
+                    var normal=delta.Cross(axis).Normalized();
+                    if(!normal.IsZeroApprox())Add((path[k]+path[k+1])*.5f,normal);
+                }
+            }
+            if(count==0)expanded[entry.Key]=operation;
+        }
+        return expanded;
     }
 
     private Resource Deform(Resource part, int kind, Vector3 point, Vector3 axis, double radius, double amount, double falloff)

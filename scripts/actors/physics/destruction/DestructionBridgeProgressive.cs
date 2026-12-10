@@ -13,17 +13,16 @@ public partial class DestructionBridgeOperations
     private void ApplyLaterOperations(KiwiDestructionBridge owner,KiwiTimelinePhysics controller,string id,
         Settings state,Settings values,Settings authored,double time)
     {
-        var applied=Get(state,"destruction_applied",new Settings()).AsGodotDictionary();
+        var applied=Get(state,"destruction_applied",new Settings()).AsGodotDictionary();var failed=Get(state,"destruction_failed",new Settings()).AsGodotDictionary();state["destruction_failed"]=failed;
         state["destruction_applied"]=applied;
         var geometryOps=_authoring.geometry_operations(authored);
         foreach(var entry in authored)
         {
             string key=entry.Key.AsString();
             var source=entry.Value.AsGodotDictionary();
-            if(applied.ContainsKey(key)||!Get(source,"enabled",true).AsBool())continue;
+            if(applied.ContainsKey(key)||failed.ContainsKey(key)||!Get(source,"enabled",true).AsBool())continue;
             if(Get(source,"depends_on",new GArray()).AsGodotArray().Any(dep=>!applied.ContainsKey(dep)))continue;
-            applied[key]=true;
-            if(!geometryOps.ContainsKey(key))continue;
+            if(!geometryOps.ContainsKey(key)){applied[key]=true;continue;}
             var old=Get(state,"destruction_fragments",new GArray()).AsGodotArray();
             var next=new GArray();
             var replaced=new List<string>();
@@ -94,9 +93,9 @@ public partial class DestructionBridgeOperations
             if(failure.Length>0||next.Count>limit)
             {
                 state["destruction_error"]=failure.Length>0?failure:"Later destruction exceeded the physical debris budget.";
-                controller._warn(state["destruction_error"].AsString());continue;
+                failed[key]=state["destruction_error"];controller._warn(state["destruction_error"].AsString());continue;
             }
-            if(replaced.Count==0)continue;
+            applied[key]=true;if(replaced.Count==0)continue;
             foreach(string fragmentId in replaced){_collision.remove(controller.world,fragmentId);owner.collider_keys.Remove(fragmentId);}
             state["destruction_fragments"]=next;state["destruction_error"]="";
             controller.EmitSignal("mesh_fractured",id,time,next.Count);

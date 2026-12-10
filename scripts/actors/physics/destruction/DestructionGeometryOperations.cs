@@ -152,7 +152,7 @@ public partial class DestructionGeometryOperations:RefCounted
     }
     private List<Resource> Subtract(Resource mesh,Resource cutter,int interior)
     {
-        var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
+        if(!_meshes.bounds(mesh).Intersects(_meshes.bounds(cutter)))return new List<Resource>{mesh};var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
         double initial=volume(mesh);
         var data=new ModelMeshOperations.Snapshot(cutter);
         // An entirely enclosed convex cutter is a cavity, not dozens of separately clipped solids.

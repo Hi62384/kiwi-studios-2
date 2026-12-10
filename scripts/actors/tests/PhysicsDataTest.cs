@@ -234,6 +234,12 @@ public partial class PhysicsDataTest : Node
         Check(Success(localResult)&&Parts(localResult).Count(piece=>piece.materials.Contains(1))==1&&
             Math.Abs(Parts(localResult).Single(piece=>piece.materials.Contains(1)).vertices.Min(v=>v.X)-1.5f)<.0001,
             "Surface-targeted fracture preserves the neighboring material component");
+        using var pathCut=KiwiDestructionDefinition.operation(7);
+        pathCut["radius"]=.15;pathCut["amount"]=1.2;pathCut["direction"]=Vector3.Up;
+        pathCut["path"]=new[]{new Vector3(-.15f,0,0),new Vector3(.15f,0,0)};pathCut["path_spacing"]=.1;
+        using var pathResult=KiwiDestructionGeometry.evaluate(cube,new Settings{["path"]=pathCut},1);
+        Check(Success(pathResult)&&!pathResult["detached"].AsBool()&&Parts(pathResult).Sum(KiwiDestructionGeometry.volume)<.9,
+            $"Drawn cutter path removes material instead of detaching plane fragments ({pathResult["error"]})");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
     }
 

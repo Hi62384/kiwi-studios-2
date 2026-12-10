@@ -29,13 +29,14 @@ internal sealed class DebrisDeformableContacts
         internal void Apply(Vector3 impulse)
         {
             if(Body.InverseMass<=0||!impulse.IsFinite()||!float.IsFinite(Ratio)||Ratio<=0)return;
+            var body=Body;float ratio=Ratio;
             ApplyPoint(A,Weights.X);ApplyPoint(B,Weights.Y);ApplyPoint(C,Weights.Z);
             void ApplyPoint(int point,float weight)
             {
-                if(weight<=0||Body.Pins.Contains(point))return;
-                var velocity=(Body.Velocities[point]+impulse*(Body.InverseMass*weight/Ratio)).LimitLength(100);
+                if(weight<=0||body.Pins.Contains(point))return;
+                var velocity=(body.Velocities[point]+impulse*(body.InverseMass*weight/ratio)).LimitLength(100);
                 if(!velocity.IsFinite())return;
-                Body.Velocities[point]=velocity;Body.Changed=true;
+                body.Velocities[point]=velocity;body.Changed=true;
             }
         }
     }
