@@ -215,6 +215,17 @@ public partial class PhysicsDataTest : Node
         using var missed=KiwiDestructionGeometry.evaluate(cube,new Settings { ["miss"]=torusCut },1);
         Check(Success(missed)&&Parts(missed).Length==1&&!missed["detached"].AsBool()&&
             Parts(missed)[0].materials.SequenceEqual(cube.materials),"Missed cut does not detach or repaint a solid");
+        var colored=KiwiModelPrimitives.box(Vector3.One);
+        colored.corner_colors=new Godot.Collections.Array<Color[]>(colored.faces.Select(face=>face.Select(index=>new Color(.2f+index*.05f,.3f,.7f,1)).ToArray()));
+        using var colorCut=KiwiDestructionDefinition.operation(0);
+        using var coloredSplit=KiwiDestructionGeometry.evaluate(colored,new Settings{["color"]=colorCut},1);
+        Check(Success(coloredSplit)&&Parts(coloredSplit).All(piece=>piece.corner_colors.Any(colors=>colors.Any(color=>color!=Colors.White))),
+            "Fracture retains imported exterior vertex colors");
+        using var missCarve=KiwiDestructionDefinition.operation(7);
+        missCarve["position"]=Vector3.One*5;
+        using var missedCarve=KiwiDestructionGeometry.evaluate(cube,new Settings{["miss"]=missCarve},1);
+        Check(Success(missedCarve)&&Parts(missedCarve).Length==1&&Parts(missedCarve)[0].vertices.SequenceEqual(original),
+            "A missed carving leaves source geometry intact");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
     }
 

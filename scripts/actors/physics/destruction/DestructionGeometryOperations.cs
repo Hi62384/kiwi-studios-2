@@ -184,6 +184,7 @@ public partial class DestructionGeometryOperations:RefCounted
         if(result.Any(p=>!closed(p))||
             Math.Abs(result.Sum(volume)+volume(inside)-initial)>Math.Max(1e-12,initial*.002))
             throw new InvalidOperationException("Carving failed closed-volume conservation.");
+        if(volume(inside)<=initial*1e-9)return new List<Resource>{_meshes.copy_mesh(mesh)};
         return result;
     }
     public GArray subtract(Resource mesh,Resource cutter,int interior)
@@ -278,7 +279,7 @@ public partial class DestructionGeometryOperations:RefCounted
     // Oppositely oriented, enclosed shells represent voids, not loose solids.
     private List<Resource> SolidComponents(Resource source)
     {
-        var islands=Islands(source);if(islands.Count<2)return islands;
+        var islands=Islands(source);if(islands.Count<2||islands.Count>48)return islands;
         var signed=islands.Select(SignedVolume).ToArray();var keep=new List<Resource>();
         var attached=new HashSet<int>();
         for(int i=0;i<islands.Count;i++)
@@ -298,7 +299,48 @@ public partial class DestructionGeometryOperations:RefCounted
         return keep;
     }
     private static int Root(int[] parents,int index){while(parents[index]!=index){parents[index]=parents[parents[index]];index=parents[index];}return index;}
-    private List<Resource> Islands(Resource source){var data=new ModelMeshOperations.Snapshot(source);var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();foreach(var face in data.Faces){if(face.Length==0)continue;for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);}var islands=new Dictionary<int,ModelGeometryOperations.Topology>();var mappings=new Dictionary<int,Dictionary<int,int>>();for(int f=0;f<data.Faces.Length;f++){var face=data.Faces[f];if(face.Length==0)continue;int id=Root(parents,face[0]);if(!islands.TryGetValue(id,out var mesh)){mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};islands[id]=mesh;mappings[id]=new Dictionary<int,int>();}var mapping=mappings[id];var indices=new int[face.Length];for(int i=0;i<face.Length;i++){int vertex=face[i];if(!mapping.TryGetValue(vertex,out int mapped)){mapped=mesh.Points.Count;mapping[vertex]=mapped;mesh.Points.Add(data.Vertices[vertex]);}indices[i]=mapped;}mesh.AddFace(indices,data.Uv[f],data.Materials[f],colors:f<data.CornerColors.Length?data.CornerColors[f]:null);}return islands.Values.Select(mesh=>mesh.Build()).ToList();}
+    private List<Resource> Islands(Resource source)
+    {
+        var data=new ModelMeshOperations.Snapshot(source);
+        var parents=Enumerable.Range(0,data.Vertices.Length).ToArray();
+        foreach(var face in data.Faces)
+            for(int i=1;i<face.Length;i++)parents[Root(parents,face[i])]=Root(parents,face[0]);
+        var islands=new Dictionary<int,ModelGeometryOperations.Topology>();
+        var mappings=new Dictionary<int,Dictionary<int,int>>();
+        int pinOffset=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];if(face.Length==0)continue;
+            int id=Root(parents,face[0]);
+            if(!islands.TryGetValue(id,out var mesh))
+            {
+                islands[id]=mesh=new ModelGeometryOperations.Topology{Smooth=data.Smooth};
+                mappings[id]=new Dictionary<int,int>();
+            }
+            var mapping=mappings[id];var indices=new int[face.Length];var pins=new byte[face.Length];
+            for(int i=0;i<face.Length;i++)
+            {
+                int vertex=face[i];
+                if(!mapping.TryGetValue(vertex,out int mapped))
+                {mapping[vertex]=mapped=mesh.Points.Count;mesh.Points.Add(data.Vertices[vertex]);}
+                indices[i]=mapped;
+                if(pinOffset+i<data.UvPins.Length)pins[i]=data.UvPins[pinOffset+i];
+            }
+            mesh.AddFace(indices,data.Uv[f],data.Materials[f],
+                f<data.CornerNormals.Length?data.CornerNormals[f]:null,pins:pins,
+                colors:f<data.CornerColors.Length?data.CornerColors[f]:null);
+            pinOffset+=face.Length;
+        }
+        foreach(var entry in islands)
+        {
+            var mapping=mappings[entry.Key];
+            for(int i=0;i+1<data.HardEdges.Length;i+=2)
+                if(mapping.TryGetValue(data.HardEdges[i],out int a)&&mapping.TryGetValue(data.HardEdges[i+1],out int b))entry.Value.MarkHard(a,b);
+            for(int i=0;i+1<data.UvSeams.Length;i+=2)
+                if(mapping.TryGetValue(data.UvSeams[i],out int a)&&mapping.TryGetValue(data.UvSeams[i+1],out int b))entry.Value.MarkUvSeam(a,b);
+        }
+        return islands.Values.Select(mesh=>mesh.Build()).ToList();
+    }
     public GArray solid_islands(Resource source){var result=new GArray();foreach(var mesh in SolidComponents(source))result.Add(mesh);return result;}
     private static Settings Failure(string error)=>new Settings{["error"]=error,["parts"]=new GArray()};
     private static Aabb Bounds(Vector3[] points){var result=points.Length>0?new Aabb(points[0],Vector3.Zero):new Aabb();foreach(var point in points)result=result.Expand(point);return result;}
