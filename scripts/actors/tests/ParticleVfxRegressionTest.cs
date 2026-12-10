@@ -55,6 +55,18 @@ public partial class ParticleVfxRegressionTest : Node
         motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
         Check(motion.Particles[0].Visible && late.Length() > .1f && late.IsEqualApprox(motion.Particles[0].Position),
             "Long looping CPU seek reconstructs absolute seeded births without replaying all previous cycles");
+        var colliders = new ParticleSceneColliders();
+        Check(colliders.AddPolygon(new[] { new Vector2(-3, 0), new Vector2(3, 0), new Vector2(3, 1), new Vector2(-3, 1) }),
+            "Authored canvas polygon is a valid CPU collider");
+        Check(colliders.Sweep(true, new Vector3(0, -10, 0), new Vector3(0, 10, 0), .2f, 1, out var canvasHit) &&
+            Math.Abs(canvasHit.Position.Y + .2f) < .002f && canvasHit.Normal.Y < -.9f,
+            "Fast 2D particles sweep against authored shape edges at their radius");
+        Check(!colliders.Sweep(true, new Vector3(0, -10, 0), new Vector3(0, 10, 0), .2f, 2, out _),
+            "CPU authored canvas collision honors layer masks");
+        Check(colliders.AddBox(new Transform3D(Basis.Identity, new Vector3(0, -1, 0)), new Vector3(4, 1, 4)) &&
+            colliders.Sweep(false, Vector3.Up * 10, Vector3.Down * 10, .1f, 1, out var spatialHit) &&
+            Math.Abs(spatialHit.Position.Y + .4f) < .002f && spatialHit.Normal.Y > .9f,
+            "Fast 3D particles sweep against the existing authored bounds collider");
         var orbit = new ParticleCpuMotion(new ParticleCpuMotion.Options
         {
             Canvas = true, Burst = true, Capacity = 1, Shape = 2, Radius = 3, RingInner = .9999f,
@@ -67,7 +79,7 @@ public partial class ParticleVfxRegressionTest : Node
             "One full planar orbit preserves radius and does not inject accumulating linear velocity");
         var world = new ParticleCpuMotion(new ParticleCpuMotion.Options
         {
-            Capacity = 4, Rate = 2, Lifetime = 2, Seed = 18, Speed = 0, Size = .05f, Spread = 0,
+            Capacity = 5, Rate = 2, Lifetime = 2, Seed = 18, Speed = 0, Size = .05f, Spread = 0,
             TrailDuration = .25f, TrailSections = 4
         });
         Transform3D Moving(double at) => new(Basis.Identity, Vector3.Right * (float)at * 10);

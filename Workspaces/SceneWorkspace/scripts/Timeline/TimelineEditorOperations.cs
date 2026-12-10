@@ -177,7 +177,8 @@ public partial class TimelineEditorOperations:RefCounted
             poseRevision: editor == null ? 0 : unchecked((long)editor.model.history.GetVersion()),
             sceneTime: time,
             dependency: editor != null && effect.HasCpuBake() && !baking ? () => ParticleCpuBakeDependencies.Current(editor) : null,
-            ignoreBake: baking);
+            ignoreBake: baking,
+            sceneColliders: editor != null && effect.HasCpuCollisions() ? ParticleSceneColliders.Capture(editor) : null);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,

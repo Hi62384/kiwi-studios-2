@@ -25,6 +25,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private Transform3D _renderInverse = Transform3D.Identity;
     internal bool HasBake => _bake != null;
     internal bool WorldSpace => _worldSpace;
+    internal bool UsesCollision => _enabled && _motion?.Config.Collision > 0;
     private double _end, _time, _start;
     private float _endSize, _transition, _fadeStart, _trailWidth, _tailWidth, _taper, _amount, _streakLength;
     private Color _startColor, _endColor, _trailHead, _trailTail, _tint = Colors.White;
@@ -261,7 +262,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     internal void ApplyWind(Vector3 wind) => _worldWind = wind.IsFinite() ? wind : Vector3.Zero;
 
     internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force, Func<double, Transform3D>? authoredPose = null,
-        long poseRevision = 0, double sceneTime = double.NaN, Func<string>? dependency = null, bool ignoreBake = false)
+        long poseRevision = 0, double sceneTime = double.NaN, Func<string>? dependency = null, bool ignoreBake = false,
+        ParticleSceneColliders? sceneColliders = null)
     {
         if (!_enabled || _motion == null || !double.IsFinite(_time) || !double.IsFinite(_start) || _time < _start || _amount <= 0)
         { Hide(); return; }
@@ -330,7 +332,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
         Transform3D collisionPose = _worldSpace ? Transform3D.Identity : pose;
         Transform3D collisionInverse = _worldSpace ? Transform3D.Identity : inverse;
-        int snapshot = config.Collision == 0 ? 0 : Snapshot(world, collisionPose);
+        int snapshot = config.Collision == 0 ? 0 : HashCode.Combine(Snapshot(world, collisionPose), sceneColliders?.Signature ?? 0);
         if (_worldSpace && authoredPose == null) snapshot = HashCode.Combine(snapshot, pose);
         if (force || snapshot != _snapshot || _worldSpace && poseRevision != _poseRevision ||
             config.Collision != 0 && (_canvas || world == null || !world.space.IsValid))
@@ -342,6 +344,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             Vector3 a = collisionPose * from, b = collisionPose * to;
             Vector3 scale = collisionPose.Basis.Scale.Abs();
             float worldRadius = radius * Math.Max(.0001f, Math.Max(scale.X, Math.Max(scale.Y, scale.Z)));
+            ParticleCpuMotion.Contact authoredContact = default;
+            bool authoredHit = sceneColliders != null && sceneColliders.Sweep(_canvas, a, b, worldRadius,
+                unchecked((uint)_collisionMask), out authoredContact);
+            if (authoredHit)
+                contact = new(collisionInverse * authoredContact.Position,
+                    (collisionPose.Basis.Transposed() * authoredContact.Normal).Normalized());
             if (!_canvas && world != null && world.space.IsValid)
             {
                 using var excluded = new Godot.Collections.Array();
@@ -351,11 +359,13 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 {
                     using var entry = hits[0].AsGodotDictionary();
                     var normal = collisionPose.Basis.Transposed() * entry["normal"].AsVector3();
-                    contact = new(collisionInverse * result["position"].AsVector3(), normal.Normalized());
+                    Vector3 position = result["position"].AsVector3();
+                    if (!authoredHit || position.DistanceSquaredTo(a) < authoredContact.Position.DistanceSquaredTo(a))
+                        contact = new(collisionInverse * position, normal.Normalized());
                     return true;
                 }
             }
-            if (a.IsEqualApprox(b)) return false;
+            if (authoredHit || a.IsEqualApprox(b)) return authoredHit;
             if (_canvas && _owner is ActorUIRuntime ui)
             {
                 using var query = PhysicsRayQueryParameters2D.Create(new Vector2(a.X, a.Y), new Vector2(b.X, b.Y), unchecked((uint)_collisionMask));

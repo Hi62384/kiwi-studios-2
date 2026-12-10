@@ -1196,6 +1196,13 @@ internal sealed class ParticleEmitterStack
         foreach (var visual in _visualLayers.Values) visual.Hide();
     }
 
+    internal bool HasCpuCollisions()
+    {
+        foreach (var layer in _visualLayers.Values)
+            if (layer is ParticleCpuLayer { UsesCollision: true }) return true;
+        return false;
+    }
+
     internal bool HasCpuBake()
     {
         foreach (var layer in _visualLayers.Values)
@@ -1213,10 +1220,10 @@ internal sealed class ParticleEmitterStack
 
     internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
         Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
-        Func<string>? dependency = null, bool ignoreBake = false)
+        Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null)
     {
         foreach (var layer in _visualLayers.Values)
-            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake);
+            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

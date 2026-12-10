@@ -717,7 +717,7 @@ internal sealed class ParticleEmitterStackEditor
         var collision = Choice("collision", cpu ? "Swept CPU collision" : _is2D ? "Shape collision" : "GPU collision",
             cpu ? new[] { "Off", "Bounce and slide", "Hide on contact", "Stick on contact" } :
                 new[] { "Off", "Bounce and slide", "Hide on contact" });
-        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", "CPU collision layer mask", 0, int.MaxValue, 1);
+        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", "CPU collision layer mask (authored shapes use layer 1)", 0, int.MaxValue, 1);
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
         if (collisionAvailable && Get("collision").AsInt32() > 0)
