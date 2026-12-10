@@ -547,6 +547,23 @@ public partial class FogLightingTest : Node
                 restoredAlpha += restoredBoxShadow.GetPixel(x, y).A;
             Check(restoredAlpha > .1 && !Content<FogVolume>(runtime).HasMeta("kiwi_actor_boundary_slices"),
                 "Switching away from an actor boundary restores the projected shadow and releases its mesh data");
+            // The live scene-mesh mask and the CPU shadow projection must
+            // use the same geometry, even when the mesh is hidden from view.
+            Edit(runtime, "fog_exclusion_shape", 7);
+            Edit(runtime, "fog_exclusion_actor", meshActor.actor!.id);
+            meshActor.apply_remote_transform(new Transform3D(Basis.Identity, new Vector3(0, 4, 0)), true, false, false);
+            FogActorOperations.UpdateExclusion((BasicActorRuntime)runtime, meshActor);
+            using var geometryCutFrame = await Capture();
+            using var geometryCut = texture.GetImage();
+            Check(geometryCut.GetPixel(8, 8).A + .1f < restoredBoxShadow.GetPixel(8, 8).A,
+                "A scene actor mesh cuts the corresponding projected cloud shadow");
+            meshActor.apply_remote_transform(new Transform3D(Basis.Identity, new Vector3(3, 4, 0)), true, false, false);
+            FogActorOperations.UpdateExclusion((BasicActorRuntime)runtime, meshActor);
+            using var geometryMovedFrame = await Capture();
+            using var geometryMoved = texture.GetImage();
+            Check(geometryMoved.GetPixel(8, 8).A > geometryCut.GetPixel(8, 8).A + .1f,
+                "Moving the scene-mesh exclusion restores shadow density");
+            Edit(runtime, "fog_exclusion_actor", "");
             after.SavePng("user://cloud_shadow.png");
         }
         appearance.values[new StringName("projected_shadow")] = false;

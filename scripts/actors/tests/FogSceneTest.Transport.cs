@@ -432,6 +432,7 @@ public partial class FogSceneTest
                 "A closed mesh file constrains the simulated fog domain");
         }
         finally { DirAccess.RemoveAbsolute(meshPath); }
+        await MovingWindowTimeline(editor, fog);
     }
 
     private async Task TransportObstacles(ActorTimelineEditor editor)
