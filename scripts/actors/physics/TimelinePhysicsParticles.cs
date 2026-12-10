@@ -88,8 +88,18 @@ public partial class TimelinePhysicsOperations
             if (groups.Length == points.Length)
                 guideGroups = groups;
             if (guideSelfCollision && guideGroups != null)
-                selfCollision = new ClothSelfCollision(points.Length, Get(config, "growth_contact_distance", .012).AsSingle(),
+            {
+                float distance = Get(config, "growth_contact_distance", .012).AsSingle();
+                selfCollision = new ClothSelfCollision(points.Length, distance,
                     Array.Empty<(int, int)>(), guideGroups);
+                // A guide can cross another guide between two sampled
+                // particles even when every particle is outside its radius.
+                // Adjacent links are excluded; the bounded sweep also catches
+                // fast crossings within a step and respects pinned roots.
+                var links = Enumerable.Range(0, points.Length - 1)
+                    .Where(i => groups[i] == groups[i + 1]).Select(i => (i, i + 1));
+                edgeContacts = new ClothEdgeCollision(points.Length, links, distance);
+            }
         }
         bool ropeContacts = type == 5 && edges.Length > 0 && Get(config, "rope_self_collision", false).AsBool();
         float ropeContactRadius = ropeContacts ? config["rope_radius"].AsSingle() : 0;
@@ -134,6 +144,8 @@ public partial class TimelinePhysicsOperations
         {
             if (ropeSweep) excluded.Add(config["end_actor"].AsString());
             segmentContacts = ProjectChainSegments(owner, id, config, points, previous, fixedPoints, excluded, guideGroups, time);
+            if (guideSweep && guideGroups != null)
+                _growth.ProjectSourceContacts(owner, id, time, points, previous, fixedPoints, guideGroups, config["radius"].AsSingle());
         }
         Span<Vector3> fixedNormals = stackalloc Vector3[4];
         Span<float> fixedNormalSpeeds = stackalloc float[4];

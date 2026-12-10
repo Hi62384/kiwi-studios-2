@@ -43,6 +43,13 @@ public partial class GrowthPerformanceTest : Node
         }
         GD.Print($"DENSE_GROOM roots={data.roots.Count} touched={string.Join(", ", touched)} total_ms={string.Join(", ", elapsed)} rebuilt_chunks={string.Join(", ", rebuilt)} cached_chunks={data.chunks.Count}");
         bool passed = rebuilt.All(count => count < data.chunks.Count / 2.0);
+        var posed = KiwiSurfaceGrowth.render(data, data.source_points);
+        bool released = posed.GetSurfaceCount() > 0 && data.chunks.Count == 0 && data.render_cache == null;
+        GD.Print($"DENSE_GROOM_POSED released_intermediate_chunks={released} surfaces={posed.GetSurfaceCount()}");
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        process.Refresh();
+        GD.Print($"DENSE_GROOM_MEMORY working_set_mib={process.WorkingSet64 / 1048576.0:F1} peak_mib={process.PeakWorkingSet64 / 1048576.0:F1}");
+        passed &= released;
         if (!passed) GD.PushError("Local grooming rebuilt at least half of the groom");
         return passed ? 0 : 1;
     }

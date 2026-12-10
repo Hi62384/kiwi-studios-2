@@ -112,6 +112,22 @@ public partial class GroomRenderingTest
                     Math.Max(after.R, Math.Max(after.G, after.B)) < .035) openings++;
             }
             Check(openings > 15, $"Barb separation opens visible gaps in the actual vane edge ({openings} pixels)");
+            featherData.settings["barb_geometry"] = 12;
+            featherData.settings["barb_gap"] = .2;
+            featherData.settings["barb_sweep"] = .25;
+            local.feather_barb_separation = 0;
+            using var detailed = KiwiSurfaceGrowth.render_roots(featherData, featherData.source_points, 0, 1, -1);
+            using var detailedArrays = detailed.SurfaceGetArrays(0);
+            var detailedVertices = detailedArrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            var detailedFlags = detailedArrays[(int)Mesh.ArrayType.Custom0].AsFloat32Array();
+            int barbVertices = Enumerable.Range(0, detailedVertices.Length).Count(i => detailedFlags[i*4+3] > 0);
+            var detailedIndices = detailedArrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+            Check(barbVertices == 12 * 12 && detailedVertices.All(v => v.IsFinite()) &&
+                detailedIndices.All(i => i >= 0 && i < detailedVertices.Length),
+                "Detailed feather builds actual independent paired barb ribbons with valid indices");
+            renderer.update_growth();
+            using var realBarbs = await Read();
+            Check(!realBarbs.GetData().SequenceEqual(shaped.GetData()), "Geometric feather barbs change actual rendered pixels");
             marked.SavePng("user://feather_markings.png");
             GD.Print($"Feather pixels red={red} blue={blue}");
         }
@@ -162,8 +178,13 @@ public partial class GroomRenderingTest
             ["id"] = "test", ["enabled"] = true, ["changes"] = new Settings { [id] = new Settings { ["length"] = 2.0 } }
         });
         data.revision++;
-        Check(Mathf.IsEqualApprox(KiwiSurfaceGrowth.style(data, root)["length"].AsDouble(), .25),
-            "Individual strand overrides take precedence over groom layers");
+        Check(Mathf.IsEqualApprox(KiwiSurfaceGrowth.style(data, root)["length"].AsDouble(), .25) &&
+            Math.Abs((KiwiSurfaceGrowth.point_frame(data, root, data.source_points) * KiwiSurfaceGrowth.curve(data, root)[^1]).Y - .25) < .0001,
+            "Individual plane-cut length and actual tip take precedence over groom layers");
+        data.individual[id].AsGodotDictionary()["length"] = .5;
+        data.revision++;
+        Check(Math.Abs((KiwiSurfaceGrowth.point_frame(data, root, data.source_points) * KiwiSurfaceGrowth.curve(data, root)[^1]).Y - .5) < .0001,
+            "Editing a cut strand length changes its real tip without freezing the curve");
         using var brush = new KiwiGroomTool { tool = "Color paint", paint_color = Colors.Red, through = true, radius = 3, strength = 1, falloff = 0 };
         brush.apply_at(data, root["position"].AsVector3(), Vector3.Zero, Vector3.Up);
         var painted = KiwiSurfaceGrowth.style(data, root)["color"].AsColor();
@@ -233,12 +254,18 @@ public partial class GroomRenderingTest
                 original["points"].AsVector3Array()[1] * original["length_scale"].AsSingle();
             expected.X = -expected.X;
             Vector3 result = targetFrame.Basis * mirrored["points"].AsVector3Array()[1];
-            Check(mirrored["root"].AsInt32() == 2 && result.IsEqualApprox(expected) && data.groom.ContainsKey("2") &&
-                !data.groom.ContainsKey("1"), "A mirrored guide preserves its reflected pose and assigns only the other side");
+            string mirroredId = tool.selected_guide;
+            bool Assigned(Settings candidate) => KiwiSurfaceGrowth.style(data, candidate)
+                .GetValueOrDefault("guide", "").AsString() == mirroredId;
+            Check(mirrored["root"].AsInt32() == 2 && result.IsEqualApprox(expected) && Assigned(right) && !Assigned(left) &&
+                data.groom_layers.Count == 1 && data.groom.Count == 0,
+                "A mirrored guide preserves its reflected pose and assigns only the other side in an editable layer");
             session.undo();
-            Check(data.guides.Count == 1 && data.groom.Count == 0, "Undo removes the mirrored guide and its assignments together");
+            Check(data.guides.Count == 1 && data.groom_layers.Count == 0 && !Assigned(right),
+                "Undo removes the mirrored guide and its assignments together");
             session.redo();
-            Check(data.guides.Count == 2 && data.groom.ContainsKey("2"), "Redo restores the mirrored guide and its assignment");
+            Check(data.guides.Count == 2 && data.groom_layers.Count == 1 && Assigned(right) && !Assigned(left),
+                "Redo restores the mirrored guide and its assignment");
         }
         finally { viewport.Free(); }
     }

@@ -45,14 +45,27 @@ public partial class SurfaceGrowthGeometry
             var frame = point_frame(data, root, positions); var points = Curve(data, root, -1, settings, edit, source);
             float width = feather ? E("width", S("width", .14)) : E("thickness", S("thickness", .012)); width *= Mathf.Lerp(.8f, 1.2f, random.W);
             if (feather) { width *= 1 + S("overlap", .3); if ((int)S("feather_type", 1) == 0) width *= 1.3f; }
+            if (!feather && Get(settings, "type", 0).AsInt32() == 1 && random.W < S("guard_hairs", .12))
+                width *= 1.45f; // longer guard hairs also have a coarser silhouette
             if (!float.IsFinite(width) || width <= 0) continue;
             float cup = feather ? Mathf.Clamp(S("vane_cup", 0), -1, 1) : 0;
             float shaftWidth = feather ? Mathf.Clamp(S("shaft_width", .05), 0, .3f) : 0;
             int offset = vertices.Count, section = (int)S("cross_section", 0);
             int sides = feather ? (Mathf.Abs(cup) > .0001f ? 5 : 2) : section == 0 ? 2 : section == 1 ? 4 : section == 2 ? 6 : 8;
-            var shaftSides = shaftWidth > 0 ? new Vector3[points.Length] : Array.Empty<Vector3>();
+            int requestedBarbs = feather ? Math.Clamp(Get(settings, "barb_geometry", 0).AsInt32(), 0, 24) : 0;
+            int barbCount = requestedBarbs > 0 && (data.render_final || data.lod_detail < 2)
+                ? Math.Max(4, requestedBarbs / (data.render_final ? 1 : (int)data.lod_detail + 1)) : 0;
+            // Twelve vertices per paired three-sample barb. Budget against
+            // reserved roots (not just visible ones) for stable LOD decisions.
+            int perRootBudget = MaxVertices / Math.Max(1, data.roots.Count);
+            barbCount = Math.Min(barbCount, Math.Max(0, (perRootBudget - (shaftWidth > 0 ? points.Length * 4 : 0)) / 12));
+            if (barbCount < 4) barbCount = 0;
+            var shaftSides = shaftWidth > 0 || barbCount > 0 ? new Vector3[points.Length] : Array.Empty<Vector3>();
             var shaftNormals = shaftWidth > 0 ? new Vector3[points.Length] : Array.Empty<Vector3>();
             float asymmetry = S("feather_asymmetry", 0);
+            asymmetry = float.IsFinite(asymmetry) ? Math.Clamp(asymmetry, -.95f, .95f) : 0;
+            float flatten = S("flatten", .6);
+            flatten = float.IsFinite(flatten) ? Math.Clamp(flatten, .05f, 4f) : .6f;
             Vector3 sideDirection = Vector3.Right; Color color = Get(edit, "color", Colors.White).AsColor(); Vector3 rootPosition = root["position"].AsVector3(), bary = root["bary"].AsVector3();
             for (int i = 0; i < points.Length; i++)
             {
@@ -65,11 +78,17 @@ public partial class SurfaceGrowthGeometry
                 Vector3 tangent = GrowthUnit((double)next.X-previous.X,(double)next.Y-previous.Y,(double)next.Z-previous.Z);
                 if (tangent.IsZeroApprox()) tangent = Vector3.Up;
                 sideDirection -= tangent * sideDirection.Dot(tangent);
-                if (sideDirection.LengthSquared() < .00001f) sideDirection = Vector3.Forward - tangent * tangent.Z;
+                if (sideDirection.LengthSquared() < .00001f)
+                {
+                    Vector3 axis = Math.Abs(tangent.Y) < .9f ? Vector3.Up : Vector3.Right;
+                    sideDirection = axis - tangent * axis.Dot(tangent);
+                }
                 sideDirection = sideDirection.Normalized();
                 Vector3 rotatedSide = sideDirection.Rotated(tangent, S("twist", 0) * t + Mathf.DegToRad(E("roll", 0))), binormal = rotatedSide.Cross(tangent).Normalized();
-                Vector3 side = rotatedSide * width * Math.Max(.01f, profile), worldTangent = (frame.Basis * tangent).Normalized(), normal = (frame.Basis * sideDirection.Cross(tangent)).Normalized(), center = frame * points[i];
-                if (shaftWidth > 0) { shaftSides[i] = rotatedSide; shaftNormals[i] = binormal; }
+                Vector3 side = rotatedSide * width * Math.Max(.01f, profile), worldTangent = (frame.Basis * tangent).Normalized(), normal = (frame.Basis * binormal).Normalized(), center = frame * points[i];
+                if (shaftSides.Length > 0) shaftSides[i] = rotatedSide;
+                if (shaftNormals.Length > 0) shaftNormals[i] = binormal;
+                if (barbCount > 0) continue;
                 for (int edge = 0; edge < sides; edge++)
                 {
                     float u = (float)edge / (sides - 1), across = 2 * u - 1;
@@ -83,20 +102,90 @@ public partial class SurfaceGrowthGeometry
                     }
                     else
                     {
-                        Vector3 radial = rotatedSide * Mathf.Cos((float)edge / sides * Mathf.Tau) +
-                            binormal * Mathf.Sin((float)edge / sides * Mathf.Tau) * S("flatten", .6);
+                        float angle = (float)edge / sides * Mathf.Tau;
+                        float cosine = Mathf.Cos(angle), sine = Mathf.Sin(angle);
+                        Vector3 radial = rotatedSide * cosine + binormal * sine * flatten;
                         displacement = sides == 2 ? side * across * (1 + across * asymmetry) : radial * width * Math.Max(.01f, profile);
-                        surfaceNormal = sides == 2 ? normal : (frame.Basis * radial).Normalized();
+                        // An elliptical tube's normal is inverse-scaled;
+                        // ribbons must follow their authored twist as well.
+                        surfaceNormal = sides == 2 ? normal :
+                            (frame.Basis * (rotatedSide * cosine + binormal * (sine / flatten))).Normalized();
                     }
                     vertices.Add(frame * (points[i] + displacement)); normals.Add(surfaceNormal); uv.Add(new Vector2(u, t)); colors.Add(color);
                     Four(tangents, worldTangent, 1); Four(attributes, rootPosition, random.Z + (feather ? 1 : 0)); Four(centers, center, 1); Four(attachments, bary, index);
                 }
             }
-            for (int i = 0; i < points.Length - 1; i++)
-                for (int edge = 0; edge < (feather || sides == 2 ? sides - 1 : sides); edge++)
+            if (barbCount == 0)
+            {
+                for (int i = 0; i < points.Length - 1; i++)
+                    for (int edge = 0; edge < (feather || sides == 2 ? sides - 1 : sides); edge++)
+                    {
+                        int at = offset + i * sides + edge, next = offset + i * sides + (edge + 1) % sides;
+                        Quad(at, at + sides, next, next + sides);
+                    }
+            }
+            else
+            {
+                // Real separate swept barb ribbons, not texture lines on a
+                // solid vane. The same root, center and longitudinal UV data
+                // make them follow GPU skinning and guide motion.
+                float gap = S("barb_gap", .12), sweep = S("barb_sweep", .22);
+                gap = float.IsFinite(gap) ? Math.Clamp(gap, 0, .8f) : .12f;
+                sweep = float.IsFinite(sweep) ? Math.Clamp(sweep, 0, .45f) : .22f;
+                float exponent = S("feather_tip", 1);
+                exponent = float.IsFinite(exponent) ? Math.Clamp(exponent, .05f, 6) : 1;
+                for (int barb = 0; barb < barbCount; barb++)
                 {
-                    int at = offset + i * sides + edge, next = offset + i * sides + (edge + 1) % sides; Quad(at, at + sides, next, next + sides);
+                    float along = (barb + .5f) / barbCount;
+                    float half = (1 - gap) * .5f / barbCount;
+                    for (int wing = -1; wing <= 1; wing += 2)
+                    {
+                        int strip = vertices.Count;
+                        for (int cross = 0; cross <= 2; cross++)
+                        {
+                            float across = cross * .5f * wing;
+                            float tCenter = along + sweep * Math.Abs(across) * Mathf.Sin(along * Mathf.Pi) * (1 - along);
+                            for (int edge = -1; edge <= 1; edge += 2)
+                            {
+                                float v = Math.Clamp(tCenter + edge * half, 0, 1);
+                                float sample = v * (points.Length - 1);
+                                int segment = Math.Min((int)sample, points.Length - 2);
+                                float blend = sample - segment;
+                                Vector3 centerLocal = points[segment].Lerp(points[segment + 1], blend);
+                                Vector3 tangent = (points[segment + 1] - points[segment]).Normalized();
+                                if (tangent.IsZeroApprox()) tangent = Vector3.Up;
+                                Vector3 axis = shaftSides[segment].Lerp(shaftSides[segment + 1], blend);
+                                axis -= tangent * axis.Dot(tangent);
+                                if (axis.IsZeroApprox())
+                                {
+                                    Vector3 helper = Math.Abs(tangent.Y) < .9f ? Vector3.Up : Vector3.Right;
+                                    axis = helper - tangent * helper.Dot(tangent);
+                                }
+                                axis = axis.Normalized();
+                                Vector3 binormal = axis.Cross(tangent).Normalized();
+                                float profile = .5f * Mathf.Pow(Math.Max(0, Mathf.Sin(Mathf.Pow(v, .65f) * Mathf.Pi)), exponent);
+                                float span = width * Math.Max(.01f, profile);
+                                float fraction = 1 + wing * asymmetry;
+                                Vector3 displacement = axis * (span * across * fraction) +
+                                    binormal * (cup * span * across * across);
+                                Vector3 normal = (axis * fraction + binormal * (2 * cup * across)).Cross(tangent).Normalized();
+                                vertices.Add(frame * (centerLocal + displacement));
+                                normals.Add((frame.Basis * normal).Normalized());
+                                uv.Add(new Vector2((1 + across) * .5f, v)); colors.Add(color);
+                                Four(tangents, (frame.Basis * tangent).Normalized(), 1);
+                                Four(attributes, rootPosition, random.Z + 1);
+                                Four(centers, frame * centerLocal, 1); Four(attachments, bary, index);
+                            }
+                        }
+                        for (int cross = 0; cross < 2; cross++)
+                        {
+                            int at = strip + cross * 2;
+                            if (wing > 0) Quad(at, at + 1, at + 2, at + 3);
+                            else Quad(at + 2, at + 3, at, at + 1);
+                        }
+                    }
                 }
+            }
             if (shaftWidth > 0)
             {
                 int shaft = vertices.Count;
@@ -172,12 +261,14 @@ public partial class SurfaceGrowthGeometry
         var geometrySettings = _settings.base_settings(data).Duplicate(); geometrySettings.Remove("color");
         var motion = data.gpu_motion ? new Settings() : data.motion_guides;
         using var keyInputs = new GArray { data.generation_key, geometrySettings, data.region_signature, data.revision,
-            data.groom_enabled, data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final };
+            data.groom_enabled, data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final,
+            data.gpu_motion ? 0 : data.motion_binding, data.gpu_motion ? 0 : data.motion_influence };
         long key = unchecked((uint)GD.Hash(keyInputs));
         if (positions.Length == 0 && cached != null && data.render_key == key) return cached;
         bool deformed = positions.Length != 0; Vector3[] source = data.source_points; if (!deformed) positions = source;
         using var baseInputs = new GArray { data.generation_key, geometrySettings, data.region_signature, data.groom_enabled,
-            data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final, positions };
+            data.guides, motion, data.gpu_motion, data.lod_upper, data.lod_detail, data.render_final, positions,
+            data.gpu_motion ? 0 : data.motion_binding, data.gpu_motion ? 0 : data.motion_influence };
         long signature = unchecked((uint)GD.Hash(baseInputs));
         var dirty = data.dirty_chunks; var chunks = data.chunks; var surfaceChunks = data.surface_chunks;
         bool rebuild = deformed || cached == null || data.chunk_signature != signature || (data.chunk_revision != data.revision && dirty.Count == 0);
@@ -217,6 +308,15 @@ public partial class SurfaceGrowthGeometry
                 }
             }
         }
-        dirty.Clear(); data.chunk_revision = data.revision; if (!deformed) { data.render_cache = result; data.render_key = key; } return result;
+        dirty.Clear(); data.chunk_revision = data.revision;
+        if (!deformed) { data.render_cache = result; data.render_key = key; }
+        else
+        {
+            // A CPU-posed frame is rebuilt when its pose changes. Keeping
+            // all intermediate chunk meshes and the old rest mesh doubles
+            // native geometry memory without a reusable cache.
+            chunks.Clear(); surfaceChunks.Clear(); data.render_cache = null;
+        }
+        return result;
     }
 }

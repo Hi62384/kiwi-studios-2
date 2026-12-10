@@ -54,7 +54,7 @@ public partial class SurfaceGrowthGeometry
         if (kind == "Select strands" && tool.Get("selected_root").AsInt64() >= 0)
         {
             var component = item(tool)!; var data = component.Get("growth").As<Resource>(); var visual = Visual(canvas, component); var skeleton = visual?.Get("growth_skeleton").As<Skeleton3D>();
-            Transform3D world = skeleton != null ? skeleton.GlobalTransform : ComponentWorld(canvas, component);
+            Transform3D world = GrowthWorld(canvas, component, data, skeleton);
             var positions = posed_points(data, skeleton);
             foreach (var row in data.Get("roots").AsGodotArray())
             {

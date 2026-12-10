@@ -52,11 +52,14 @@ public partial class GrowthGpuRuntime : RefCounted
         {
             CopyUniforms(basis, material); owner.Set("base_key", appearance.Get("runtime_key")); foreach (var pair in Dict(owner, "textures")) material.SetShaderParameter(pair.Key.AsStringName(), pair.Value);
         }
-        var roots = data.Get("roots").AsGodotArray(); var style = data.Get("growth_style").As<Resource>();
-        long nextRoots = Hash(new GArray { data.Get("generation_key"), data.Get("source_points"), data.Get("revision"), style != null ? style.Get("values") : new Settings() });
+        var roots = data.Get("roots").AsGodotArray();
+        _settings.prepare_regions(data);
+        using var rootInputs = new GArray { data.Get("generation_key"), data.Get("source_points"), data.Get("revision"),
+            data.Get("base_signature"), data.Get("region_signature") };
+        long nextRoots = Hash(rootInputs);
         if (owner.Get("roots_key").AsInt64() != nextRoots)
         {
-            owner.Set("roots_key", nextRoots); var triangles = new float[roots.Count * 4]; double extent = .01; _settings.prepare_regions(data);
+            owner.Set("roots_key", nextRoots); var triangles = new float[roots.Count * 4]; double extent = .01;
             for (int i = 0; i < roots.Count; i++)
             {
                 var root = roots[i].AsGodotDictionary(); var edit = _geometry.PreparedStyle(data, root); var settings = _geometry.PreparedSettings(data, root); Vector3I ids = root["triangle"].AsVector3I();

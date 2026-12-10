@@ -12,6 +12,9 @@ public partial class KiwiSurfaceGrowthData : Resource
     [Export] public long topology { get; set; } = 0;
     [Export] public Vector3[] source_points { get; set; } = Array.Empty<Vector3>();
     [Export] public Godot.Collections.Array<Settings> surface_triangles { get; set; } = new();
+    // Compact full-surface topology for collision and occlusion, including
+    // faces outside the growth mask. Older resources may rebuild on prepare.
+    [Export] public int[] collision_indices { get; set; } = Array.Empty<int>();
     [Export] public Godot.Collections.Array<Settings> source_weights { get; set; } = new();
     [Export] public Skin? source_skin { get; set; } = null;
     [Export] public long rigid_bone { get; set; } = -1;

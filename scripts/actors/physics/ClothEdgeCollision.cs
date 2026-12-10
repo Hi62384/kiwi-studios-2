@@ -14,16 +14,26 @@ internal sealed class ClothEdgeCollision
     private readonly record struct Closest(float A, float B, Vector3 Delta);
 
     internal ClothEdgeCollision(int count, int[] faces, float thickness)
+        : this(count, TriangleEdges(faces), thickness) { }
+
+    private static IEnumerable<(int A, int B)> TriangleEdges(int[] faces)
     {
-        _thickness = float.IsFinite(thickness) ? Math.Clamp(thickness, .002f, 10) : .04f;
-        var edges = new List<(int, int)>();
         for (int index = 0; index + 2 < faces.Length; index += 3)
         {
             int a = faces[index], b = faces[index + 1], c = faces[index + 2];
-            Add(a, b);
-            Add(b, c);
-            Add(c, a);
+            yield return (a, b);
+            yield return (b, c);
+            yield return (c, a);
         }
+    }
+
+    // Guide chains use the same swept segment contact solver as cloth,
+    // without manufacturing degenerate triangle faces.
+    internal ClothEdgeCollision(int count, IEnumerable<(int A, int B)> links, float thickness)
+    {
+        _thickness = float.IsFinite(thickness) ? Math.Clamp(thickness, .002f, 10) : .04f;
+        var edges = new List<(int, int)>();
+        foreach (var (a, b) in links) Add(a, b);
         _edges = edges.ToArray();
         _sweep = new SweptEdge[_edges.Length];
         return;
@@ -126,7 +136,14 @@ internal sealed class ClothEdgeCollision
         var normal = hit.Delta.Normalized();
         if (normal.IsZeroApprox()) normal = before.Delta.Normalized();
         if (normal.IsZeroApprox()) normal = (points[b] - points[a]).Cross(points[d] - points[c]).Normalized();
-        if (normal.IsZeroApprox() || !normal.IsFinite()) return;
+        if (normal.IsZeroApprox())
+        {
+            var direction = (points[b] - points[a]).Normalized();
+            var axis = Math.Abs(direction.Dot(Vector3.Up)) < .9f ? Vector3.Up : Vector3.Right;
+            normal = direction.Cross(axis).Normalized();
+            if (normal.IsZeroApprox()) normal = Vector3.Right;
+        }
+        if (!normal.IsFinite()) return;
         var separation = points[a].Lerp(points[b], hit.A) - points[c].Lerp(points[d], hit.B);
         float correction = _thickness - separation.Dot(normal);
         if (!float.IsFinite(correction) || correction <= 0) return;

@@ -193,6 +193,12 @@ void fragment() {
 }
 void light() {
 	float nl=abs(dot(NORMAL,LIGHT));
+	float fibers=(1.-feather)*(1.-shaft);
+	// Approximate cylindrical fiber scattering. A thin ribbon should not
+	// turn black merely because its polygon normal faces away from light.
+	float tl=clamp(dot(strand_direction,LIGHT),-1.,1.);
+	float fiber_diffuse=sqrt(max(0.,1.-tl*tl));
+	if(!stylized) nl=mix(nl,fiber_diffuse,.62*fibers);
 	if(stylized) {
 		float levels=float(max(1,bands));
 		nl=(floor(nl*levels)+smoothstep(.5-edge_softness,.5+edge_softness,fract(nl*levels)))/levels;
@@ -207,5 +213,14 @@ void light() {
 	th=dot(t,h);
 	float secondary=pow(sqrt(max(0.,1.-th*th)),power*.45)*secondary_highlight;
 	vec3 tint=mix(highlight_color.rgb,vec3(.5+.5*sin(dot(NORMAL,VIEW)*10.),.6,.9),iridescence*feather);
-	SPECULAR_LIGHT+=tint*(primary+secondary)*specular*LIGHT_COLOR*ATTENUATION*nl;
+	// A broad secondary lobe is tinted by the fiber instead of producing
+	// two equally white plastic-like highlights. Transmission remains a
+	// bounded visual approximation, not a full multiple-scattering solver.
+	vec3 secondary_tint=mix(tint,tint*sqrt(max(ALBEDO,vec3(0.))),.7*fibers);
+	float reflection_budget=clamp(specular,0.,1.)/(1.+max(0.,secondary_highlight));
+	SPECULAR_LIGHT+=(tint*primary+secondary_tint*secondary)*reflection_budget*LIGHT_COLOR*ATTENUATION*nl;
+	if(!stylized) {
+		float transmission=max(0.,dot(-LIGHT,VIEW))*fiber_diffuse;
+		DIFFUSE_LIGHT+=ALBEDO*LIGHT_COLOR*ATTENUATION*clamp(backlight,0.,1.)*transmission*.35*fibers;
+	}
 }

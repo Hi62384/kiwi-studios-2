@@ -6,8 +6,98 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class GrowthIntegrationTest
 {
+    private async Task ImportedSkinSeam()
+    {
+        // Imported meshes have separate vertex identities at UV/material
+        // seams, even where their positions happen to coincide.
+        using var imported = new ArrayMesh();
+        for (int bone = 0; bone < 2; bone++)
+        {
+            using var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Right, Vector3.Back };
+            arrays[(int)Mesh.ArrayType.TexUV] = new[] { Vector2.Zero, Vector2.Right, Vector2.Down };
+            arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+            arrays[(int)Mesh.ArrayType.Bones] = Enumerable.Repeat(bone, 12).ToArray();
+            arrays[(int)Mesh.ArrayType.Weights] = new float[] { 1,0,0,0, 1,0,0,0, 1,0,0,0 };
+            imported.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        }
+        var (mesh, weights) = SurfaceGrowthGeometry.GrowthSkinMesh(imported);
+        using var skin = new Skin();
+        skin.AddBind(0, Transform3D.Identity); skin.AddBind(1, Transform3D.Identity);
+        var skeleton = new Skeleton3D();
+        skeleton.AddBone("Left"); skeleton.AddBone("Right");
+        AddChild(skeleton);
+        try
+        {
+            skeleton.SetBonePosePosition(1, Vector3.Right * 4);
+            await Frames();
+            using var defaults = new SurfaceGrowthSettings();
+            using var geometry = new SurfaceGrowthGeometry();
+            using var data = new KiwiSurfaceGrowthData { source_points = mesh.vertices, source_weights = weights,
+                source_skin = skin, settings = defaults.defaults(0) };
+            for (int i = 0; i < 2; i++)
+                data.roots.Add(new Settings { ["id"] = i, ["face"] = i, ["triangle"] = new Vector3I(i*3,i*3+1,i*3+2),
+                    ["bary"] = Vector3.One/3, ["normal"] = Vector3.Up, ["position"] = new Vector3(1f/3,0,1f/3),
+                    ["random"] = new Vector4(.5f,.5f,.5f,.5f), ["density_rank"] = 0f });
+            var posed = geometry.posed_points(data, skeleton);
+            var anchors = data.roots.Select(root => geometry.point_frame(data, root, posed).Origin).ToArray();
+            Check(mesh.vertices.Length == 6 && weights.Count == 6 && weights[0].ContainsKey(0) &&
+                weights[3].ContainsKey(1) && anchors[1].DistanceTo(anchors[0]) > 3.9f,
+                "Coincident imported skin seams retain distinct bind weights and posed roots");
+            using var brush = new KiwiGroomTool { tool = "Grow", radius = .15, strength = .8, through = true };
+            int affected = geometry.ApplyBrush(brush, data, anchors[1], Vector3.Zero, Vector3.Up, false,
+                brushPoints: posed, posedAnchors: anchors);
+            Check(affected == 1 && data.pending.ContainsKey("1") && !data.pending.ContainsKey("0"),
+                "A posed brush edits only the visible seam root, not the coincident rest-pose root");
+            data.pending.Clear(); data.revision++;
+            brush.through = false;
+            brush.tool = "Comb";
+            affected = geometry.ApplyBrush(brush, data, anchors[1], Vector3.Right * .1f, Vector3.Up, false,
+                brushPoints: posed, posedAnchors: anchors);
+            Check(affected == 1 && data.pending["1"].AsGodotDictionary().ContainsKey("direction"),
+                "Posed brush direction is stored in the attached root frame");
+        }
+        finally { skeleton.QueueFree(); mesh.Dispose(); await Frames(); }
+    }
+
+    private void SweptGuideSegments()
+    {
+        // All four endpoints stay well outside the contact distance while the
+        // center of the second strand crosses the fixed first strand.
+        var previous = new[] { Vector3.Left, Vector3.Right, new Vector3(0,-1,-.3f), new Vector3(0,1,-.3f) };
+        var points = new[] { Vector3.Left, Vector3.Right, new Vector3(0,-1,.3f), new Vector3(0,1,.3f) };
+        var pins = new[] { true, true, false, false };
+        var contacts = new ClothEdgeCollision(4, new[] { (0, 1), (2, 3) }, .05f);
+        contacts.Project(points, previous, pins);
+        Check(points[0] == previous[0] && points[1] == previous[1] &&
+            (points[2].Z + points[3].Z) * .5f <= -.049f && points.All(point => point.IsFinite()),
+            "Swept guide interior contacts prevent fast crossings without moving pinned roots");
+    }
+
+    private void SourceSurfaceContacts()
+    {
+        // A source that is not a Scene collider must still stop guide
+        // segments from passing through its animated surface.
+        var vertices = new[] { new Vector3(-2,0,-2), new Vector3(2,0,-2),
+            new Vector3(-2,0,2), new Vector3(2,0,2) };
+        using var mesh = GrowthSourceCollision.Build(vertices, new[] { 0,1,2, 1,3,2 });
+        Check(mesh != null, "Complete growth source creates a bounded triangle acceleration structure");
+        if (mesh == null) return;
+        var pose = new Transform3D(Basis.Identity, Vector3.Up * 2);
+        var previous = new[] { Vector3.Up, new Vector3(0,1.5f,0), new Vector3(.5f,1.6f,0) };
+        var points = new[] { Vector3.Up * 2, new Vector3(0,1.2f,0), new Vector3(.5f,1.1f,0) };
+        GrowthSourceCollision.Project(mesh, pose, points, previous, new[] { true,false,false }, new[] { 0,0,0 },
+            new[] { Vector3.Up }, .03f);
+        Check(points[0] == Vector3.Up * 2 && points.Skip(1).All(point => point.IsFinite() && point.Y >= 2.025f),
+            "Moving source surface prevents inward guide motion while preserving pinned roots");
+    }
+
     private async Task SurfaceGrowth()
     {
+        await ImportedSkinSeam();
+        SweptGuideSegments();
+        SourceSurfaceContacts();
         using var session = new KiwiModelSession();
         var source = session.add("Sphere", new Settings { ["radius"] = 1.0, ["segments"] = 12, ["rings"] = 6 })!;
         session.mode = "Face";
@@ -15,6 +105,8 @@ public partial class GrowthIntegrationTest
         Check(KiwiSurfaceGrowth.add(session, 0).Length == 0, "Hair generates on a selected face region");
         var item = session.primary()!;
         var data = item.growth!;
+        Check(data.collision_indices.Length > data.surface_triangles.Count * 3,
+            "Masked generation retains the entire source topology for collision and occlusion");
         Check(data.roots.Count > 0 && data.roots.All(root =>
         {
             var bary = root["bary"].AsVector3();
