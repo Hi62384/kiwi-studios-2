@@ -164,7 +164,15 @@ public partial class ParticleVfxRegressionTest : Node
     private void VerifyLinkedSurface()
     {
         var source = new ActorRuntime { active = true, Position = new Vector3(3, 2, 1) };
-        var material = new StandardMaterial3D { AlbedoColor = Colors.Coral, Roughness = .4f };
+        using var pbrPixels = Image.CreateFromData(1, 1, false, Image.Format.Rgba8, new byte[] { 128, 192, 255, 255 });
+        var pbrMap = ImageTexture.CreateFromImage(pbrPixels);
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = Colors.Coral, Roughness = .4f, RoughnessTexture = pbrMap,
+            Metallic = .6f, MetallicTexture = pbrMap, NormalEnabled = true, NormalTexture = pbrMap,
+            AoEnabled = true, AoTexture = pbrMap, EmissionEnabled = true, EmissionTexture = pbrMap,
+            Emission = Colors.Blue, EmissionEnergyMultiplier = 1.7f
+        };
         var mesh = new MeshInstance3D { Mesh = new BoxMesh { Size = Vector3.One * 2 }, MaterialOverride = material };
         AddChild(source);
         source.AddChild(mesh);
@@ -179,6 +187,14 @@ public partial class ParticleVfxRegressionTest : Node
             visual.Apply(source, sample, .5f, .03f, Colors.Orange);
             Check(mesh.MaterialOverride is ShaderMaterial && material.AlbedoColor == Colors.Coral,
                 "Dissolve applies a temporary per-instance material without altering the original");
+            Check(mesh.MaterialOverride is ShaderMaterial pbr &&
+                pbr.GetShaderParameter("roughness_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("metallic_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("normal_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("ao_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("emissive_map").AsGodotObject() == pbrMap &&
+                Mathf.IsEqualApprox(pbr.GetShaderParameter("emission_energy").AsSingle(), 1.7f),
+                "Dissolve retains common PBR texture maps and material strength");
             visual.Apply(source, sample, 0, .03f, Colors.Orange);
             Check(mesh.MaterialOverride == material, "Rewinding the dissolve restores the original material");
         }
@@ -204,6 +220,38 @@ public partial class ParticleVfxRegressionTest : Node
             Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.75f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 64f/255),
             "Image mask uses the same quantized source-local sample grid for births and shader texture");
         visual.Restore(); linked.Clear(); source.QueueFree();
+
+        // Real indexed triangle with a relative morph target and a skin.
+        var rig = new Skeleton3D { Name = "VfxSkin" };
+        AddChild(rig);
+        rig.AddBone("root");
+        rig.SetBoneRest(0, Transform3D.Identity);
+        rig.SetBonePosePosition(0, Vector3.Up * 2);
+        using var arrays = new Godot.Collections.Array(); arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+        arrays[(int)Mesh.ArrayType.Bones] = new int[12];
+        arrays[(int)Mesh.ArrayType.Weights] = new[] { 1f,0,0,0, 1f,0,0,0, 1f,0,0,0 };
+        arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+        using var target = new Godot.Collections.Array(); target.Resize((int)Mesh.ArrayType.Max);
+        target[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Right, Vector3.Right, Vector3.Right };
+        var shapeMesh = new ArrayMesh { BlendShapeMode = (Mesh.BlendShapeMode)1 };
+        shapeMesh.AddBlendShape("morph");
+        shapeMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+            new Godot.Collections.Array<Godot.Collections.Array> { target });
+        var skin = new Skin();
+        skin.AddBind(0, Transform3D.Identity);
+        var posed = new MeshInstance3D { Mesh = shapeMesh, Skin = skin, Skeleton = new NodePath("..") };
+        rig.AddChild(posed);
+        posed.SetBlendShapeValue(0, .5f);
+        var posedFaces = ParticleLinkedSurface.Faces(posed);
+        Check(posedFaces.Length == 3 && posedFaces[0].IsEqualApprox(new Vector3(.5f, 2, 0)) &&
+            posedFaces[1].IsEqualApprox(new Vector3(1.5f, 2, 0)),
+            "Linked mesh emission combines relative blend shapes with the evaluated skeleton pose");
+        posed.SetBlendShapeValue(0, 0);
+        var restFaces = ParticleLinkedSurface.Faces(posed);
+        Check(restFaces.Length == 3 && restFaces[0].IsEqualApprox(Vector3.Up * 2),
+            "Rewinding a blend shape retains the skin pose and restores unmorphed positions");
+        rig.QueueFree();
     }
 
     private async Task VerifySpriteBake()

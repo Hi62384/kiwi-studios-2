@@ -85,7 +85,7 @@ internal sealed class ParticleDissolveVisual
                 return progress > 0.0 ? 1.0-smoothstep(0.0,max(edge_width,0.00001),f-progress) : 0.0;
             }
             """;
-        if (mode == 8)
+        if (mode == 256)
         {
             shader = new Shader { Code = "shader_type canvas_item;\n" + common + """
                 void vertex() { dissolve_local = vec3(VERTEX,0.0); }
@@ -97,9 +97,18 @@ internal sealed class ParticleDissolveVisual
         }
         else
         {
-            string flags = (mode & 1) != 0 ? "cull_disabled" : "cull_back";
-            if ((mode & 2) != 0) flags += ",unshaded";
-            string alpha = (mode & 4) != 0 ? "ALPHA = base.a;" : "";
+            int cull = mode & 3, shading = (mode >> 2) & 3, transparency = (mode >> 4) & 7;
+            string flags = cull == 2 ? "cull_disabled" : cull == 1 ? "cull_front" : "cull_back";
+            if (shading == 0) flags += ",unshaded";
+            else if (shading == 2) flags += ",vertex_lighting";
+            if (transparency == 4) flags += ",depth_prepass_alpha";
+            string alpha = transparency switch
+            {
+                1 or 4 => "ALPHA = base.a;",
+                2 => "ALPHA = base.a; ALPHA_SCISSOR_THRESHOLD = alpha_cutoff;",
+                3 => "ALPHA = base.a; ALPHA_HASH_SCALE = alpha_hash;",
+                _ => ""
+            };
             shader = new Shader { Code = "shader_type spatial;\nrender_mode " + flags + ";\n" + common + """
                 uniform mat4 source_inverse;
                 uniform vec4 base_color : source_color = vec4(1.0);
@@ -108,19 +117,59 @@ internal sealed class ParticleDissolveVisual
                 uniform vec2 texture_offset = vec2(0.0);
                 uniform float roughness_value = 1.0;
                 uniform float metallic_value = 0.0;
+                uniform float specular_value = 0.5;
+                uniform float alpha_cutoff = 0.5;
+                uniform float alpha_hash = 1.0;
+                uniform vec2 texture_scale2 = vec2(1.0);
+                uniform vec2 texture_offset2 = vec2(0.0);
+                uniform sampler2D roughness_map : hint_default_white;
+                uniform sampler2D metallic_map : hint_default_white;
+                uniform sampler2D normal_map : hint_normal;
+                uniform sampler2D ao_map : hint_default_white;
+                uniform sampler2D emissive_map : source_color, hint_default_black;
+                uniform bool has_roughness = false;
+                uniform bool has_metallic = false;
+                uniform bool has_normal = false;
+                uniform bool has_ao = false;
+                uniform bool has_emissive = false;
+                uniform bool ao_uv2 = false;
+                uniform bool emission_uv2 = false;
+                uniform int roughness_channel = 0;
+                uniform int metallic_channel = 0;
+                uniform int ao_channel = 0;
+                uniform float normal_strength = 1.0;
+                uniform float ao_light = 0.0;
                 uniform vec3 emission_value : source_color = vec3(0.0);
+                uniform float emission_energy = 0.0;
+                uniform bool emission_multiply = false;
                 uniform bool use_vertex_color = false;
+                float map_channel(vec4 value, int channel) {
+                    if (channel == 1) { return value.g; }
+                    if (channel == 2) { return value.b; }
+                    if (channel == 3) { return value.a; }
+                    if (channel == 4) { return (value.r+value.g+value.b)/3.0; }
+                    return value.r;
+                }
                 void vertex() {
                     dissolve_local = (source_inverse * MODEL_MATRIX * vec4(VERTEX,1.0)).xyz;
                 }
                 void fragment() {
                     float rim = dissolve_edge();
-                    vec4 base = texture(base_texture, UV*texture_scale+texture_offset)*base_color;
+                    vec2 uv = UV*texture_scale+texture_offset;
+                    vec2 uv2 = UV2*texture_scale2+texture_offset2;
+                    vec4 base = texture(base_texture,uv)*base_color;
                     if (use_vertex_color) base *= COLOR;
                     ALBEDO = base.rgb;
-                    ROUGHNESS = roughness_value;
-                    METALLIC = metallic_value;
-                    EMISSION = emission_value + edge_color.rgb*edge_color.a*rim*2.0;
+                    ROUGHNESS = roughness_value*(has_roughness ? map_channel(texture(roughness_map,uv),roughness_channel) : 1.0);
+                    METALLIC = metallic_value*(has_metallic ? map_channel(texture(metallic_map,uv),metallic_channel) : 1.0);
+                    SPECULAR = specular_value;
+                    if (has_normal) { NORMAL_MAP = texture(normal_map,uv).rgb; NORMAL_MAP_DEPTH = normal_strength; }
+                    AO = has_ao ? map_channel(texture(ao_map,ao_uv2 ? uv2 : uv),ao_channel) : 1.0;
+                    AO_LIGHT_AFFECT = ao_light;
+                    vec3 emissive = has_emissive ? texture(emissive_map,emission_uv2 ? uv2 : uv).rgb :
+                        (emission_multiply ? vec3(1.0) : vec3(0.0));
+                    vec3 original_emission = emission_multiply ? emission_value*emissive : emission_value+emissive;
+                    EMISSION = original_emission*emission_energy + edge_color.rgb*edge_color.a*rim*2.0;
                 """ + alpha + "\n}" };
         }
         Shaders.Add(mode, shader);
@@ -129,10 +178,9 @@ internal sealed class ParticleDissolveVisual
 
     private static int Mode(StandardMaterial3D? material)
     {
-        if (material == null) return 0;
-        return (material.CullMode == BaseMaterial3D.CullModeEnum.Disabled ? 1 : 0) |
-            (material.ShadingMode == BaseMaterial3D.ShadingModeEnum.Unshaded ? 2 : 0) |
-            (material.Transparency != BaseMaterial3D.TransparencyEnum.Disabled ? 4 : 0);
+        if (material == null) return 4; // Default: back cull, per-pixel, opaque.
+        return ((int)material.CullMode & 3) | (((int)material.ShadingMode & 3) << 2) |
+            (((int)material.Transparency & 7) << 4);
     }
 
     private static void SetCommon(ShaderMaterial material, ParticleLinkedSurface.Snapshot snapshot, float progress, float edge, Color color)
@@ -163,8 +211,34 @@ internal sealed class ParticleDissolveVisual
         shader.SetShaderParameter("texture_offset", new Vector2(offset.X, offset.Y));
         shader.SetShaderParameter("roughness_value", material?.Roughness ?? 1);
         shader.SetShaderParameter("metallic_value", material?.Metallic ?? 0);
-        Color emission = material is { EmissionEnabled: true } ? material.Emission * material.EmissionEnergyMultiplier : Colors.Black;
+        shader.SetShaderParameter("specular_value", material?.MetallicSpecular ?? .5f);
+        shader.SetShaderParameter("alpha_cutoff", material?.AlphaScissorThreshold ?? .5f);
+        shader.SetShaderParameter("alpha_hash", material?.AlphaHashScale ?? 1);
+        var scale2 = material?.Uv2Scale ?? Vector3.One;
+        var offset2 = material?.Uv2Offset ?? Vector3.Zero;
+        shader.SetShaderParameter("texture_scale2", new Vector2(scale2.X, scale2.Y));
+        shader.SetShaderParameter("texture_offset2", new Vector2(offset2.X, offset2.Y));
+        void Map(string name, string present, Texture2D? map)
+        {
+            shader.SetShaderParameter(name, map == null ? default : Variant.From(map));
+            shader.SetShaderParameter(present, map != null);
+        }
+        Map("roughness_map", "has_roughness", material?.RoughnessTexture);
+        Map("metallic_map", "has_metallic", material?.MetallicTexture);
+        Map("normal_map", "has_normal", material is { NormalEnabled: true } ? material.NormalTexture : null);
+        Map("ao_map", "has_ao", material is { AoEnabled: true } ? material.AoTexture : null);
+        Map("emissive_map", "has_emissive", material is { EmissionEnabled: true } ? material.EmissionTexture : null);
+        shader.SetShaderParameter("roughness_channel", material == null ? 0 : (int)material.RoughnessTextureChannel);
+        shader.SetShaderParameter("metallic_channel", material == null ? 0 : (int)material.MetallicTextureChannel);
+        shader.SetShaderParameter("ao_channel", material == null ? 0 : (int)material.AoTextureChannel);
+        shader.SetShaderParameter("normal_strength", material?.NormalScale ?? 1);
+        shader.SetShaderParameter("ao_light", material?.AoLightAffect ?? 0);
+        shader.SetShaderParameter("ao_uv2", material?.AoOnUv2 ?? false);
+        shader.SetShaderParameter("emission_uv2", material?.EmissionOnUv2 ?? false);
+        Color emission = material is { EmissionEnabled: true } ? material.Emission : Colors.Black;
         shader.SetShaderParameter("emission_value", new Vector3(emission.R, emission.G, emission.B));
+        shader.SetShaderParameter("emission_energy", material is { EmissionEnabled: true } ? material.EmissionEnergyMultiplier : 0);
+        shader.SetShaderParameter("emission_multiply", material != null && (int)material.EmissionOperator == 1);
         shader.SetShaderParameter("use_vertex_color", material?.VertexColorUseAsAlbedo ?? false);
     }
 
@@ -185,7 +259,7 @@ internal sealed class ParticleDissolveVisual
             }
             if (canvas.Material != _canvasReplacement) _canvasOriginal = canvas.Material;
             if (_canvasOriginal != null && _canvasOriginal is not CanvasItemMaterial) { RestoreCanvas(); return; }
-            _canvasReplacement ??= new ShaderMaterial { Shader = ShaderFor(8) };
+            _canvasReplacement ??= new ShaderMaterial { Shader = ShaderFor(256) };
             SetCommon(_canvasReplacement, snapshot, progress, edge, color);
             canvas.Material = _canvasReplacement;
             return;

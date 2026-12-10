@@ -54,29 +54,62 @@ internal sealed class ParticleLinkedSurface
         return true;
     }
 
+    // Mix relative or normalized shape targets in mesh-local space before
+    // skinning, using the same position semantics as Godot's native mixer.
+    // Avoid a GPU bake/readback (which would also ignore one deformation).
+    private static bool MixShapes(MeshInstance3D instance, ArrayMesh mesh, int surface,
+        Vector3[] positions, float[] weights)
+    {
+        if (weights.Length == 0) return true;
+        if ((long)positions.Length * weights.Length > 1_500_000) return false;
+        var shapes = mesh.SurfaceGetBlendShapeArrays(surface);
+        if (shapes.Count != weights.Length) return false;
+        bool normalized = (int)mesh.BlendShapeMode == 0;
+        Vector3[]? rest = normalized ? (Vector3[])positions.Clone() : null;
+        for (int shape = 0; shape < weights.Length; shape++)
+        {
+            float weight = weights[shape];
+            if (!float.IsFinite(weight)) return false;
+            if (Math.Abs(weight) < 1e-8f) continue;
+            var arrays = shapes[shape];
+            if (arrays.Count != (int)Mesh.ArrayType.Max ||
+                arrays[(int)Mesh.ArrayType.Vertex].VariantType != Variant.Type.PackedVector3Array) return false;
+            var values = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            if (values.Length != positions.Length) return false;
+            for (int n = 0; n < positions.Length; n++)
+            {
+                Vector3 delta = normalized ? values[n] - rest![n] : values[n];
+                positions[n] += delta * weight;
+                if (!positions[n].IsFinite()) return false;
+            }
+        }
+        return true;
+    }
+
     // Current evaluated skin pose, not a bind-pose mesh. Work is bounded before
     // reading expanded triangle arrays; unsupported malformed skin data fails closed.
     internal static Vector3[] Faces(MeshInstance3D instance)
     {
         if (instance.Mesh is not { } mesh || !CanRead(mesh)) return Array.Empty<Vector3>();
-        if (instance.Skin is not { } skin)
+        int blendCount = instance.GetBlendShapeCount();
+        if (blendCount > 64 || blendCount > 0 && mesh is not ArrayMesh) return Array.Empty<Vector3>();
+        var blends = new float[blendCount];
+        for (int index = 0; index < blendCount; index++) blends[index] = instance.GetBlendShapeValue(index);
+        var skin = instance.Skin;
+        if (skin == null && blendCount == 0) return mesh.GetFaces();
+        Transform3D[] matrices = Array.Empty<Transform3D>();
+        if (skin != null)
         {
-            if (instance.GetBlendShapeCount() > 0 && instance.HasMethod("bake_mesh_from_current_blend_shape_mix"))
+            var skeleton = instance.GetNodeOrNull<Skeleton3D>(instance.Skeleton);
+            if (skeleton == null || skin.GetBindCount() > 512 || skin.GetBindCount() <= 0) return Array.Empty<Vector3>();
+            matrices = new Transform3D[skin.GetBindCount()];
+            for (int bind = 0; bind < matrices.Length; bind++)
             {
-                using var mixed = instance.Call("bake_mesh_from_current_blend_shape_mix").AsGodotObject() as Mesh;
-                if (mixed != null && CanRead(mixed)) return mixed.GetFaces();
+                string name = skin.GetBindName(bind).ToString();
+                int bone = name.Length > 0 ? skeleton.FindBone(name) : skin.GetBindBone(bind);
+                if (bone < 0 || bone >= skeleton.GetBoneCount()) return Array.Empty<Vector3>();
+                matrices[bind] = skeleton.GetBoneGlobalPose(bone) * skin.GetBindPose(bind);
             }
-            return mesh.GetFaces();
-        }
-        var skeleton = instance.GetNodeOrNull<Skeleton3D>(instance.Skeleton);
-        if (skeleton == null || skin.GetBindCount() > 512 || skin.GetBindCount() <= 0) return Array.Empty<Vector3>();
-        var matrices = new Transform3D[skin.GetBindCount()];
-        for (int bind = 0; bind < matrices.Length; bind++)
-        {
-            string name = skin.GetBindName(bind).ToString();
-            int bone = name.Length > 0 ? skeleton.FindBone(name) : skin.GetBindBone(bind);
-            if (bone < 0 || bone >= skeleton.GetBoneCount()) return Array.Empty<Vector3>();
-            matrices[bind] = skeleton.GetBoneGlobalPose(bone) * skin.GetBindPose(bind);
         }
         var faces = new List<Vector3>();
         for (int surface = 0; surface < mesh.GetSurfaceCount(); surface++)
@@ -86,7 +119,9 @@ internal sealed class ParticleLinkedSurface
             if (data.Count != (int)Mesh.ArrayType.Max) continue;
             var points = data[(int)Mesh.ArrayType.Vertex].AsVector3Array();
             if (points.Length == 0) continue;
-            if (data[(int)Mesh.ArrayType.Bones].VariantType != Variant.Type.Nil &&
+            if (blendCount > 0 && !MixShapes(instance, (ArrayMesh)mesh, surface, points, blends))
+                return Array.Empty<Vector3>();
+            if (skin != null && data[(int)Mesh.ArrayType.Bones].VariantType != Variant.Type.Nil &&
                 data[(int)Mesh.ArrayType.Weights].VariantType != Variant.Type.Nil)
             {
                 var bones = data[(int)Mesh.ArrayType.Bones].AsInt32Array();
@@ -181,7 +216,13 @@ internal sealed class ParticleLinkedSurface
                 hash.Add(instance.GetInstanceId()); hash.Add(resource.GetInstanceId());
                 hash.Add(inverse * instance.GlobalTransform);
                 if (instance.Skin != null || instance.GetBlendShapeCount() > 0)
+                {
                     hash.Add(double.IsFinite(time) ? time : 0);
+                    int blends = Math.Min(64, instance.GetBlendShapeCount());
+                    for (int n = 0; n < blends; n++) hash.Add(instance.GetBlendShapeValue(n));
+                    if (instance.Skin != null && instance.GetNodeOrNull<Skeleton3D>(instance.Skeleton) is { } skeleton)
+                        for (int n = 0; n < Math.Min(512, skeleton.GetBoneCount()); n++) hash.Add(skeleton.GetBoneGlobalPose(n));
+                }
             }
             foreach (var resource in new List<Mesh>(_subscriptions.Keys))
             {
