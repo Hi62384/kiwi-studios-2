@@ -194,6 +194,52 @@ public partial class DestructionGeometryOperations:RefCounted
         catch(InvalidOperationException){result.Clear();}
         return result;
     }
+    internal static int NearestSurface(Resource mesh,Vector3 point,int exclude=-1)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);double best=double.PositiveInfinity;int result=-1;
+        for(int face=0;face<data.Faces.Length;face++)
+        {
+            if(data.Materials[face]==exclude)continue;
+            var corners=data.Faces[face];var triangles=data.Triangles(face);
+            for(int i=0;i<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[corners[triangles[i]]];var b=data.Vertices[corners[triangles[i+1]]];var c=data.Vertices[corners[triangles[i+2]]];
+                var u=b-a;var v=c-a;var n=u.Cross(v);double nn=n.LengthSquared();double distance=double.PositiveInfinity;
+                if(nn>1e-20)
+                {
+                    double d=(point-a).Dot(n);var q=point-a-n*(float)(d/nn);
+                    double uu=u.Dot(u),vv=v.Dot(v),uv=u.Dot(v),qu=q.Dot(u),qv=q.Dot(v),den=uu*vv-uv*uv;
+                    if(den>1e-20)
+                    {
+                        double x=(vv*qu-uv*qv)/den,y=(uu*qv-uv*qu)/den;
+                        if(x>=0&&y>=0&&x+y<=1)distance=d*d/nn;
+                    }
+                }
+                double Edge(Vector3 x,Vector3 y){var edge=y-x;float length=edge.LengthSquared();return point.DistanceSquaredTo(x+edge*(length>0?Math.Clamp((point-x).Dot(edge)/length,0,1):0));}
+                distance=Math.Min(distance,Math.Min(Edge(a,b),Math.Min(Edge(b,c),Edge(c,a))));
+                if(distance<best){best=distance;result=data.Materials[face];}
+            }
+        }
+        return result;
+    }
+
+    internal static int DominantSurface(Resource mesh,int interior)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);var areas=new Dictionary<int,double>();
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            int surface=data.Materials[f];if(surface==interior)continue;
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            double area=0;for(int i=0;i<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[face[triangles[i]]];var b=data.Vertices[face[triangles[i+1]]];var c=data.Vertices[face[triangles[i+2]]];
+                area+=(b-a).Cross(c-a).Length()*.5;
+            }
+            areas[surface]=areas.GetValueOrDefault(surface)+area;
+        }
+        return areas.Count==0?-1:areas.OrderByDescending(pair=>pair.Value).ThenBy(pair=>pair.Key).First().Key;
+    }
+
     private bool StrictlyInsideConvex(Resource mesh,Vector3[] points)
     {
         if(!_geometry.convex(mesh)||points.Length==0)return false;

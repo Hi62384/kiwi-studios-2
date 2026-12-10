@@ -226,6 +226,14 @@ public partial class PhysicsDataTest : Node
         using var missedCarve=KiwiDestructionGeometry.evaluate(cube,new Settings{["miss"]=missCarve},1);
         Check(Success(missedCarve)&&Parts(missedCarve).Length==1&&Parts(missedCarve)[0].vertices.SequenceEqual(original),
             "A missed carving leaves source geometry intact");
+        var assembly=KiwiModelPrimitives.box(Vector3.One);
+        new ModelMeshOperations().append_mesh(assembly,cube,new Transform3D(Basis.Identity,Vector3.Right*2),1);
+        using var localized=KiwiDestructionDefinition.operation(1);
+        localized["pieces"]=6;localized["region_surface"]=0;
+        using var localResult=KiwiDestructionGeometry.evaluate(assembly,new Settings{["local"]=localized},2);
+        Check(Success(localResult)&&Parts(localResult).Count(piece=>piece.materials.Contains(1))==1&&
+            Math.Abs(Parts(localResult).Single(piece=>piece.materials.Contains(1)).vertices.Min(v=>v.X)-1.5f)<.0001,
+            "Surface-targeted fracture preserves the neighboring material component");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
     }
 
