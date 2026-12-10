@@ -101,6 +101,12 @@ public partial class SurfaceGrowthGeometry : RefCounted
                 result.Merge(overrides, true);
             }
             else result.Merge(individual.AsGodotDictionary(), true);
+            if (data.pending.TryGetValue(id, out var pendingDirect))
+            {
+                using var dab = pendingDirect.AsGodotDictionary();
+                foreach (string field in Get(dab, "_direct_fields", Array.Empty<string>()).AsStringArray())
+                    if (dab.TryGetValue(field, out var value)) result[field] = value;
+            }
         }
         result["length"] = Math.Max(0, Get(result, "length", Get(basis, "length", .5)).AsDouble());
         result["density"] = Math.Clamp(Get(result, "density", 1.0 / Get(basis, "candidate_multiplier", 2).AsDouble()).AsDouble(), 0, 1);
@@ -136,7 +142,7 @@ public partial class SurfaceGrowthGeometry : RefCounted
                     if (!effective.ContainsKey(pair.Key)) effective[pair.Key] = new Settings();
                     using var entry = effective[pair.Key].AsGodotDictionary();
                     foreach (var field in adjustment)
-                        if (field.Key.AsString() != "reset_channel") entry[field.Key] = field.Value;
+                        if (field.Key.AsString() is not ("reset_channel" or "_direct_fields")) entry[field.Key] = field.Value;
                 }
             }
             foreach (var layer in data.groom_layers)

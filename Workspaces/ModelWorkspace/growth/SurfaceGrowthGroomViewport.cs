@@ -186,20 +186,42 @@ public partial class SurfaceGrowthGeometry
         {
             var layers = data.Get("groom_layers").AsGodotArray(); int entries = changes.Count; foreach (var row in layers) entries += row.AsGodotDictionary()["changes"].AsGodotDictionary().Count;
             if (entries > 65536 || layers.Count >= 128) { canvas.EmitSignal("notice", "Groom history budget reached. Apply groom layers before adding more strokes."); session.EmitSignal("changed"); canvas.EmitSignal("gesture_finished"); return; }
-            var layer = new Settings { ["id"] = tool.Get("stroke_id"), ["tool"] = tool.Get("tool"), ["enabled"] = true, ["changes"] = changes }; var reference = GodotObject.WeakRef(session) ?? throw new InvalidOperationException("Cannot retain groom history owner.");
+            var layerChanges = new Settings();
+            var layer = new Settings { ["id"] = tool.Get("stroke_id"), ["tool"] = tool.Get("tool"), ["enabled"] = true, ["changes"] = layerChanges }; var reference = GodotObject.WeakRef(session) ?? throw new InvalidOperationException("Cannot retain groom history owner.");
             var individualBefore = new Settings(); var individualAfter = new Settings();
             var individual = Dict(data, "individual");
             foreach (var pair in changes)
             {
                 using var change = pair.Value.AsGodotDictionary();
-                if (!change.TryGetValue("reset_channel", out var reset) || !individual.TryGetValue(pair.Key, out var existing)) continue;
-                using var own = existing.AsGodotDictionary();
-                var updated = own.Duplicate(true);
-                int channel = Math.Clamp(reset.AsInt32(), 0, ResetChannels.Length - 1);
-                int first = channel == 0 ? 1 : channel, last = channel == 0 ? ResetChannels.Length - 1 : channel;
-                for (int index = first; index <= last; index++) foreach (string field in ResetChannels[index].Fields) updated.Remove(field);
-                if (updated.RecursiveEqual(own)) continue;
-                individualBefore[pair.Key] = own.Duplicate(true); individualAfter[pair.Key] = updated;
+                var layered = change.Duplicate(true);
+                layered.Remove("_direct_fields");
+                if (individual.TryGetValue(pair.Key, out var existing))
+                {
+                    using var own = existing.AsGodotDictionary();
+                    var updated = own.Duplicate(true);
+                    if (change.TryGetValue("reset_channel", out var reset))
+                    {
+                        int channel = Math.Clamp(reset.AsInt32(), 0, ResetChannels.Length - 1);
+                        int first = channel == 0 ? 1 : channel, last = channel == 0 ? ResetChannels.Length - 1 : channel;
+                        for (int index = first; index <= last; index++)
+                            foreach (string field in ResetChannels[index].Fields) updated.Remove(field);
+                    }
+                    foreach (string field in Get(change, "_direct_fields", Array.Empty<string>()).AsStringArray())
+                    {
+                        if (!change.TryGetValue(field, out var value)) continue;
+                        updated[field] = value;
+                        // Direct edits must not unexpectedly reappear as a
+                        // lower-priority layer if the override is cleared.
+                        layered.Remove(field);
+                    }
+                    if (!updated.RecursiveEqual(own))
+                    {
+                        individualBefore[pair.Key] = own.Duplicate(true); individualAfter[pair.Key] = updated;
+                    }
+                    else updated.Dispose();
+                }
+                if (layered.Count > 0) layerChanges[pair.Key] = layered;
+                else layered.Dispose();
             }
             void Apply(bool add)
             {
@@ -207,7 +229,7 @@ public partial class SurfaceGrowthGeometry
                 var target = current.Get("document").As<Resource>().Call("component", componentId).As<Resource>(); if (target?.Get("growth").As<Resource>() is not Resource growth) return;
                 var history = growth.Get("groom_layers").AsGodotArray();
                 for (int i = history.Count - 1; i >= 0; i--) if (history[i].AsGodotDictionary()["id"].AsString() == layer["id"].AsString()) history.RemoveAt(i);
-                if (add) history.Add(layer.Duplicate(true));
+                if (add && layerChanges.Count > 0) history.Add(layer.Duplicate(true));
                 var overrides = Dict(growth, "individual");
                 foreach (var pair in add ? individualAfter : individualBefore) overrides[pair.Key] = pair.Value.AsGodotDictionary().Duplicate(true);
                 growth.Set("revision", growth.Get("revision").AsInt64() + 1); growth.Set("render_cache", default(Variant));

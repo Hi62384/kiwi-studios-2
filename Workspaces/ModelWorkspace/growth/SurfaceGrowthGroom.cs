@@ -228,6 +228,21 @@ public partial class SurfaceGrowthGeometry
                 for (int channel = first; channel <= last; channel++)
                     foreach (string field in ResetChannels[channel].Fields) pendingEdit.Remove(field);
             }
+            // A later brush gesture may deliberately edit an individually
+            // trimmed/locked/painted strand. Track only the conflicting
+            // fields so the preview and commit respect the user's last edit.
+            if (!resetting && Dict(data, "individual").TryGetValue(id, out var direct))
+            {
+                using var own = direct.AsGodotDictionary();
+                var fields = new HashSet<string>(Get(pendingEdit, "_direct_fields", Array.Empty<string>()).AsStringArray(), StringComparer.Ordinal);
+                foreach (var field in change.Keys)
+                    if (own.ContainsKey(field)) fields.Add(field.AsString());
+                if (fields.Count > 0)
+                {
+                    var sorted = new string[fields.Count]; fields.CopyTo(sorted); Array.Sort(sorted, StringComparer.Ordinal);
+                    pendingEdit["_direct_fields"] = sorted;
+                }
+            }
             pendingEdit.Merge(change, true); dirty[index / 128] = true; count++;
         }
         if (count > 0) data.Set("revision", data.Get("revision").AsInt64() + 1);
