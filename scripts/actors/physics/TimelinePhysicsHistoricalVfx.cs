@@ -184,7 +184,7 @@ public partial class TimelinePhysicsOperations
     private readonly Dictionary<(string Actor, string Emitter), ParticleHistoricalSimulation.Layer> _historicalVfx = new();
     private readonly Dictionary<string, List<ParticleFogInjection.Sample>> _historicalFog = new(StringComparer.Ordinal);
     private readonly record struct HistoricalLayerStep(string Actor, string Emitter, ParticleCpuMotion Motion,
-        float Mass, float PlaybackSpeed, bool Contacts, string FogTarget, float FogMassRate, float FogVelocity, double LocalDelta);
+        float Mass, float PlaybackSpeed, bool Contacts, string FogTarget, float FogMassRate, float FogVelocity, float FogTemperature, double LocalDelta);
 
     private void InitializeHistoricalVfx(KiwiTimelinePhysics owner, double at)
     {
@@ -552,7 +552,7 @@ public partial class TimelinePhysicsOperations
                 completed.Add(new HistoricalLayerStep(actor.id, emitter, motion, mass, (float)clip.playback_speed, self,
                     row.GetValueOrDefault("cpu_fog_actor", "").AsString(),
                     ParticleEmitterStack.Number(row, "cpu_fog_mass_rate", 0, 0, 10),
-                    ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4), Math.Max(0, to - from)));
+                    ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4), ParticleEmitterStack.Number(row, "cpu_fog_temperature", 0, 0, 1), Math.Max(0, to - from)));
                 using var frame = new Settings { ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
                 if (routes.HasIncoming(emitter))
                 {
@@ -594,7 +594,7 @@ public partial class TimelinePhysicsOperations
                 double alive = Math.Min(step.LocalDelta, p.Age);
                 if (alive <= 0) continue;
                 samples.Add(new ParticleFogInjection.Sample(p.Position,
-                    p.Velocity * (step.FogVelocity * step.PlaybackSpeed), step.FogMassRate * alive));
+                    p.Velocity * (step.FogVelocity * step.PlaybackSpeed), step.FogMassRate * alive, step.FogTemperature));
             }
         }
         if (pointTargets != null)

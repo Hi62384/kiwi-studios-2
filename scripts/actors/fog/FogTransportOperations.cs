@@ -70,12 +70,16 @@ public partial class FogTransportOperations:RefCounted
         }
         var neighbors = Topology(n).Neighbors;
         using var trapped = state["fog_trapped"].AsGodotDictionary();
+        var heat = state.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+        bool thermal = heat.Length == rho.Length;
+        using var trappedHeat = state.GetValueOrDefault("fog_trapped_heat", new Settings()).AsGodotDictionary();
         foreach (var key in trapped.Keys.ToArray())
         {
             int i = key.AsInt32();
-            if ((uint)i >= rho.Length) { trapped.Remove(key); continue; }
+            if ((uint)i >= rho.Length) { trapped.Remove(key); trappedHeat.Remove(key); continue; }
             rho[i] += trapped[key].AsSingle();
-            trapped.Remove(key);
+            if (thermal && trappedHeat.TryGetValue(key, out var storedHeat)) heat[i] += storedHeat.AsSingle();
+            trapped.Remove(key); trappedHeat.Remove(key);
         }
 
         // A thick moving obstacle can cover cells that have no immediately
@@ -117,20 +121,23 @@ public partial class FogTransportOperations:RefCounted
             if (free > 0)
             {
                 float share = rho[i] / free;
+                float heatShare = thermal ? heat[i] / free : 0;
                 for (int slot = 0; slot < 6; slot++)
                 {
                     int j = neighbors[i * 6 + slot];
-                    if (j >= 0 && solid[j] == 0) rho[j] += share;
+                    if (j >= 0 && solid[j] == 0) { rho[j] += share; if (thermal) heat[j] += heatShare; }
                 }
             }
-            else if (nearest != null && nearest[i] >= 0) rho[nearest[i]] += rho[i];
-            else trapped[i] = rho[i];
+            else if (nearest != null && nearest[i] >= 0) { rho[nearest[i]] += rho[i]; if (thermal) heat[nearest[i]] += heat[i]; }
+            else { trapped[i] = rho[i]; if (thermal) trappedHeat[i] = heat[i]; }
             rho[i] = 0;
+            if (thermal) heat[i] = 0;
         }
         state["fog_density"] = rho;
         state["fog_solid"] = (byte[])solid.Clone();
         state["fog_boundary_velocity"] = (Vector3[])boundary.Clone();
         state["fog_trapped"] = trapped;
+        if (thermal) { state["fog_heat"] = heat; state["fog_trapped_heat"] = trappedHeat; }
     }
     public void inject(Settings state,int[] cells,float[] weights,double mass,Vector3 velocity)
     {

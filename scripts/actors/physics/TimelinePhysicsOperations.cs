@@ -45,7 +45,7 @@ public partial class TimelinePhysicsOperations:RefCounted
             state["powder_settle"] = values;
         }
     }
-    public Settings snapshot(Settings value){var result=value.Duplicate(true);var powder=KiwiPowderSource.Arrays;foreach(var item in result.Values){var state=item.AsGodotDictionary();if(state.ContainsKey("powder_ids")){foreach(string key in new[]{"powder_deposits","powder_cells","powder_supports"})if(!state.ContainsKey(key))state[key]=new Settings();if(!state.ContainsKey("powder_releases"))state["powder_releases"]=0;NormalizePowderOptional(state);}foreach(string key in new[]{"points","velocities","fluid_ids","fluid_masses","fluid_foam","fluid_density","fog_density","fog_velocity","fog_solid","fog_boundary_velocity","fog_pressure"})if(state.TryGetValue(key,out var data))state[key]=PackedCopy(data);foreach(var key in powder)if(state.TryGetValue(key,out var data))state[key]=PackedCopy(data);}return result;}
+    public Settings snapshot(Settings value){var result=value.Duplicate(true);var powder=KiwiPowderSource.Arrays;foreach(var item in result.Values){var state=item.AsGodotDictionary();if(state.ContainsKey("powder_ids")){foreach(string key in new[]{"powder_deposits","powder_cells","powder_supports"})if(!state.ContainsKey(key))state[key]=new Settings();if(!state.ContainsKey("powder_releases"))state["powder_releases"]=0;NormalizePowderOptional(state);}foreach(string key in new[]{"points","velocities","fluid_ids","fluid_masses","fluid_foam","fluid_density","fog_density","fog_heat","fog_velocity","fog_solid","fog_boundary_velocity","fog_pressure"})if(state.TryGetValue(key,out var data))state[key]=PackedCopy(data);foreach(var key in powder)if(state.TryGetValue(key,out var data))state[key]=PackedCopy(data);}return result;}
     public int depth(KiwiTimelinePhysics owner,string id){int depth=0;var seen=new HashSet<string>();var actor=FindActor(owner,id);while(actor!=null&&actor.Get("parent_id").AsString().Length>0&&seen.Add(actor.Get("id").AsString())){depth++;actor=FindActor(owner,actor.Get("parent_id").AsString());}return depth;}
     private long ParticleWaveHitBytes(Settings state)
     {
@@ -76,7 +76,7 @@ public partial class TimelinePhysicsOperations:RefCounted
             points += Count(state["points"]) + Count(state["bones"]);
             bonds += Count(Get(state, "powder_bonds", new Settings())) + Count(Get(Get(state, "structural", new Settings()).AsGodotDictionary(), "links", new Settings()));
             extraBytes += Count(Get(state, "destruction_events", new GArray())) * 2048L + Count(Get(state, "destruction_fragments", new GArray())) * 2048L +
-                Count(Get(state, "debris_recent", new Settings())) * 128L + Count(Get(state, "fog_density", Array.Empty<float>())) * 40L + ParticleWaveHitBytes(state) + ParticleHistoricalSimulation.StateBytes(state);
+                Count(Get(state, "debris_recent", new Settings())) * 128L + Count(Get(state, "fog_density", Array.Empty<float>())) * 40L + Count(Get(state, "fog_heat", Array.Empty<float>())) * 4L + ParticleWaveHitBytes(state) + ParticleHistoricalSimulation.StateBytes(state);
         }
         long estimate = Math.Max(1, owner.prototypes.Count * 512L + points * 128 + bonds * 512 + extraBytes);
         int limit = (int)Math.Min(96, Math.Max(1, 67108864 / estimate));

@@ -162,7 +162,7 @@ internal sealed partial class ParticleEmitterStack
         ["turbulence_scale"] = 1.0, ["collision"] = 0, ["bounce"] = .35, ["friction"] = .15,
         ["collision_size"] = 1.0, ["cpu_collision_mask"] = 1,
         ["cpu_self_collision"] = false, ["cpu_rigid_feedback"] = false,
-        ["cpu_fog_actor"] = "", ["cpu_fog_mass_rate"] = 0.0, ["cpu_fog_velocity"] = 1.0,
+        ["cpu_fog_actor"] = "", ["cpu_fog_mass_rate"] = 0.0, ["cpu_fog_velocity"] = 1.0, ["cpu_fog_temperature"] = 0.0,
         ["cpu_fluid_actor"] = "", ["cpu_fluid_drag"] = 0.0, ["cpu_fluid_buoyancy"] = 0.0, ["cpu_fluid_feedback"] = false,
         ["cpu_powder_actor"] = "", ["cpu_powder_feedback"] = false,
         ["cpu_deformable_actor"] = "", ["cpu_deformable_feedback"] = false,

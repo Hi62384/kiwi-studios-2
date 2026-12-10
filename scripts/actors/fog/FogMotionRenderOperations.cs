@@ -30,7 +30,7 @@ public partial class FogMotionRenderOperations:RefCounted
     }
     public void clear(Node? runtime)
     {
-        if(runtime==null||Content(runtime) is not FogVolume fog)return;if(fog.Material is ShaderMaterial material)material.SetShaderParameter(material.Shader==BuiltIn?"has_simulation":"kiwi_simulation_enabled",false);foreach(string key in new[]{"kiwi_fog_simulation_texture","kiwi_fog_simulation_key","kiwi_fog_shadow_grid"})if(fog.HasMeta(key))fog.RemoveMeta(key);
+        if(runtime==null||Content(runtime) is not FogVolume fog)return;if(fog.Material is ShaderMaterial material){material.SetShaderParameter(material.Shader==BuiltIn?"has_simulation":"kiwi_simulation_enabled",false);if(material.Shader==BuiltIn){material.SetShaderParameter("has_thermal_simulation",false);material.SetShaderParameter("simulation_heat",default(Variant));}}foreach(string key in new[]{"kiwi_fog_simulation_texture","kiwi_fog_simulation_key","kiwi_fog_shadow_grid","kiwi_fog_heat_texture","kiwi_fog_heat_key"})if(fog.HasMeta(key))fog.RemoveMeta(key);
     }
     public Settings apply(Node runtime,Settings state,Settings values)
     {
@@ -59,6 +59,59 @@ public partial class FogMotionRenderOperations:RefCounted
         for(int i=0;i<density.Length;i++) if(!float.IsFinite(density[i]) || density[i]<0) density[i]=0;
         long key=GD.Hash(new Godot.Collections.Array{n,density});var texture=fog.HasMeta("kiwi_fog_simulation_texture")?fog.GetMeta("kiwi_fog_simulation_texture").As<ImageTexture3D>():null;
         if(texture==null||!GodotObject.IsInstanceValid(texture)||texture.GetWidth()!=n||!fog.HasMeta("kiwi_fog_simulation_key")||fog.GetMeta("kiwi_fog_simulation_key").AsInt64()!=key){ulong started=Time.GetTicksUsec();var bytes=new byte[density.Length*4];Buffer.BlockCopy(density,0,bytes,0,bytes.Length);var slices=new Godot.Collections.Array<Image>();for(int z=0;z<n;z++){var slice=new byte[n*n*4];Buffer.BlockCopy(bytes,z*slice.Length,slice,0,slice.Length);slices.Add(Image.CreateFromData(n,n,false,Image.Format.Rf,slice));}if(texture==null||!GodotObject.IsInstanceValid(texture)||texture.GetWidth()!=n){texture=new ImageTexture3D();texture.Create(Image.Format.Rf,n,n,n,false,slices);fog.SetMeta("kiwi_fog_simulation_texture",texture);}else texture.Update(slices);fog.SetMeta("kiwi_fog_simulation_key",key);result["upload_ms"]=(Time.GetTicksUsec()-started)/1000.0;}
+        if (builtIn)
+        {
+            var heat = state.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+            bool active = heat.Length == density.Length;
+            if (active)
+            {
+                bool nonzero = false;
+                for (int i = 0; i < heat.Length; i++)
+                {
+                    heat[i] = float.IsFinite(heat[i]) ? Math.Clamp(heat[i], 0, density[i]) : 0;
+                    nonzero |= heat[i] > 1e-7f;
+                }
+                active = nonzero;
+            }
+            material.SetShaderParameter("has_thermal_simulation", active);
+            if (active)
+            {
+                ulong started = Time.GetTicksUsec();
+                long heatKey = GD.Hash(new Godot.Collections.Array { n, heat });
+                var heatTexture = fog.HasMeta("kiwi_fog_heat_texture") ? fog.GetMeta("kiwi_fog_heat_texture").As<ImageTexture3D>() : null;
+                if (heatTexture == null || !GodotObject.IsInstanceValid(heatTexture) || heatTexture.GetWidth() != n ||
+                    !fog.HasMeta("kiwi_fog_heat_key") || fog.GetMeta("kiwi_fog_heat_key").AsInt64() != heatKey)
+                {
+                    var bytes = new byte[heat.Length * 4];
+                    Buffer.BlockCopy(heat, 0, bytes, 0, bytes.Length);
+                    var slices = new Godot.Collections.Array<Image>();
+                    for (int z = 0; z < n; z++)
+                    {
+                        var slice = new byte[n * n * 4];
+                        Buffer.BlockCopy(bytes, z * slice.Length, slice, 0, slice.Length);
+                        slices.Add(Image.CreateFromData(n, n, false, Image.Format.Rf, slice));
+                    }
+                    if (heatTexture == null || !GodotObject.IsInstanceValid(heatTexture) || heatTexture.GetWidth() != n)
+                    {
+                        heatTexture = new ImageTexture3D();
+                        heatTexture.Create(Image.Format.Rf, n, n, n, false, slices);
+                        fog.SetMeta("kiwi_fog_heat_texture", heatTexture);
+                    }
+                    else heatTexture.Update(slices);
+                    fog.SetMeta("kiwi_fog_heat_key", heatKey);
+                }
+                material.SetShaderParameter("simulation_heat", heatTexture!);
+                double intensity = values.GetValueOrDefault("fog_thermal_emission", 4.0).AsDouble();
+                material.SetShaderParameter("thermal_emission", double.IsFinite(intensity) ? Math.Clamp(intensity, 0, 16) : 0);
+                result["upload_ms"] = result["upload_ms"].AsDouble() + (Time.GetTicksUsec() - started) / 1000.0;
+            }
+            else
+            {
+                material.SetShaderParameter("simulation_heat", default(Variant));
+                if (fog.HasMeta("kiwi_fog_heat_texture")) fog.RemoveMeta("kiwi_fog_heat_texture");
+                if (fog.HasMeta("kiwi_fog_heat_key")) fog.RemoveMeta("kiwi_fog_heat_key");
+            }
+        }
         fog.GlobalTransform=pose;fog.Size=dimensions;fog.Shape=RenderingServer.FogVolumeShape.Box;fog.SetMeta("kiwi_fog_shadow_grid",new Settings{["n"]=n,["density"]=density,["key"]=key});var toUnit=new Transform3D(Basis.FromScale(Vector3.One/dimensions),Vector3.One*.5f)*pose.AffineInverse();material.SetShaderParameter(builtIn?"simulation_density":"kiwi_density",texture!);material.SetShaderParameter(builtIn?"simulation_to_unit":"kiwi_density_world_to_unit",toUnit);material.SetShaderParameter(builtIn?"has_simulation":"kiwi_simulation_enabled",true);if(builtIn){material.SetShaderParameter("world_to_local",pose.AffineInverse());material.SetShaderParameter("volume_dimensions",dimensions);material.SetShaderParameter("shape_kind",3);material.SetShaderParameter("global_volume",false);procedural(runtime,values,state["fog_time"].AsDouble());}return result;
     }
 }

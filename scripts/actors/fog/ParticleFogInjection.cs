@@ -7,7 +7,7 @@ using Settings = Godot.Collections.Dictionary;
 // Particle sources supply only bounded, transient mass packets.
 internal static class ParticleFogInjection
 {
-    internal readonly record struct Sample(Vector3 Position, Vector3 Velocity, double Mass);
+    internal readonly record struct Sample(Vector3 Position, Vector3 Velocity, double Mass, float Temperature = 0);
     internal static void Inject(Settings state, IReadOnlyList<Sample> particles, float velocityScale)
     {
         if (particles.Count == 0 || !float.IsFinite(velocityScale) || velocityScale < 0) return;
@@ -40,7 +40,7 @@ internal static class ParticleFogInjection
                 weights.Add((x == 0 ? 1 - fraction.X : fraction.X) *
                     (y == 0 ? 1 - fraction.Y : fraction.Y) * (z == 0 ? 1 - fraction.Z : fraction.Z));
             }
-            injection.Add(cells, weights, sample.Mass, basis * sample.Velocity * velocityScale);
+            injection.Add(cells, weights, sample.Mass, basis * sample.Velocity * velocityScale, temperature: sample.Temperature);
         }
         injection.Commit();
     }

@@ -93,6 +93,32 @@ public partial class SceneDataWorkflowTest
         Check(Math.Abs(densities.Sum() - 1) < .0001f &&
             fog["fog_velocity"].AsVector3Array().Where((v, index) => densities[index] > 0).All(v => v.IsEqualApprox(Vector3.Up)),
             "VFX smoke injects conserved mass and retimed momentum only inside the selected moving fog domain");
+        using var hotFog = new FogTransportOperations().initialize(4, Vector3.One * 4, new float[64]);
+        hotFog["fog_pose"] = Transform3D.Identity;
+        ParticleFogInjection.Inject(hotFog, new[] {
+            new ParticleFogInjection.Sample(Vector3.Zero, Vector3.Zero, 2, 1),
+            new ParticleFogInjection.Sample(Vector3.Zero, Vector3.Zero, 2, 0) }, 1);
+        Check(Math.Abs(hotFog["fog_heat"].AsFloat32Array().Sum() - 2) < 1e-5 &&
+            Math.Abs(hotFog["fog_density"].AsFloat32Array().Sum() - 4) < 1e-5,
+            "Hot and cold particle sources mix temperature by conserved smoke mass");
+        var fogSolver = new FogTransportOperations();
+        using var thermalConfig = new Settings { ["closed"] = true, ["pressure_iterations"] = 0,
+            ["thermal_cooling"] = 2.0, ["thermal_buoyancy"] = 3.0, ["diffusion"] = .2, ["max_density"] = 32.0 };
+        fogSolver.step(hotFog, thermalConfig, .1);
+        var cooled = hotFog["fog_heat"].AsFloat32Array();
+        Check(Math.Abs(cooled.Sum() - 2 * Math.Exp(-.2)) < .001 &&
+            Math.Abs(fogSolver.total_mass(hotFog) - 4) < .001 &&
+            hotFog["fog_velocity"].AsVector3Array().Any(v => v.Y > .001f),
+            "Closed thermal smoke cools, advects and rises without losing smoke mass");
+        var obstacles = hotFog["fog_heat"].AsFloat32Array().Select(h => h > 0 ? (byte)1 : (byte)0).ToArray();
+        fogSolver.set_obstacles(hotFog, obstacles, new Vector3[64]);
+        var displacedHeat = hotFog["fog_heat"].AsFloat32Array();
+        Check(displacedHeat.Where((h, i) => obstacles[i] != 0).All(h => h == 0) &&
+            Math.Abs(displacedHeat.Sum() - cooled.Sum()) < .001,
+            "Moving solid cells displace hot smoke without deleting its heat");
+        Check(fogSolver.Resize(hotFog, 8, Vector3.One * 4) &&
+            Math.Abs(hotFog["fog_heat"].AsFloat32Array().Sum() / 8 - cooled.Sum()) < .001,
+            "Thermal smoke resizes conservatively with the density domain");
         var pair = new ParticleCpuMotion(new ParticleCpuMotion.Options
         { Capacity = 2, Lifetime = 2, Size = .2f, Speed = 0, Gravity = Vector3.Zero, Bounce = 1, Spread = 0 });
         pair.BirthHistorical(1, 0, Vector3.Zero, Vector3.Right, Transform3D.Identity, null, 1, 0, null);
