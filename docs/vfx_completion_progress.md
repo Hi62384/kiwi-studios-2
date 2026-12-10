@@ -23,3 +23,8 @@ The five related specifications in docs/queued_requirements.json were reviewed. 
 - Cross-layer particle contacts, historical linked/deforming collider geometry, full fluid/powder exchange and arbitrary two-way graph events, historically sampled deformation, complete blend-shape/skin combination support and graph-wide arbitrary per-particle data payloads remain open.
 - Arbitrary masked/noise-driven disintegration preserving all source shader features, persistent lightning damage, production-quality volumetric fire/smoke, full GPU simulation state baking, historical CPU coupling and complete renderer/preset performance matrix remain open.
 - Build and runtime results must be checked against the branch's Actions run. Existing requirements are not marked complete by this checkpoint.
+
+### Additional integration checkpoint
+- Timeline particle layers can inject density and velocity into a selected simulated fog domain, using its existing obstacle-aware conservative injection and transport (bounded to 512 live packets per step). This is density smoke/steam transport, not a combustion or temperature solver.
+- 3D lightning bolts can deposit authored impact energy on the first matching physics collider per strike, reusing the persistent destruction solver. Repeats use local clip time; continuous arcs strike at onset only. Visual-only is the default. Positive playback only for physical strikes.
+- Dedicated physics inspector controls for timeline CPU particles, and eviction of inactive historical layer working buffers.

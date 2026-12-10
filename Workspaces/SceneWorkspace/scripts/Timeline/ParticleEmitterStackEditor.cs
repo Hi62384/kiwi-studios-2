@@ -493,7 +493,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
+            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask";
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
@@ -583,7 +583,13 @@ internal sealed class ParticleEmitterStackEditor
             Number("bolt_seed", "Variation seed", int.MinValue, int.MaxValue, 1);
             ColorField("color", "Bolt color");
             Number("bolt_brightness", "Bolt brightness", 0, 8, .05);
-            if (!_is2D) Number("bolt_light_energy", "Flash energy", 0, 32, .05);
+            if (!_is2D)
+            {
+                Number("bolt_light_energy", "Flash energy", 0, 32, .05);
+                Number("bolt_damage_energy", "Destruction energy / strike (0 = visual only)", 0, 100000, .1);
+                Number("bolt_damage_mask", "Strike collision layer mask", 0, int.MaxValue, 1);
+                _fields.AddChild(new Label { Text = "Damage is deposited on the first physics collider along the strike. Enable impact-driven destruction on that actor. Continuous arcs strike once at onset; repeated bolts strike once per pulse.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            }
             return;
         }
         bool IsEndpoint(ActorData candidate) => candidate.id != _actor.id &&
@@ -626,17 +632,17 @@ internal sealed class ParticleEmitterStackEditor
                 Number("bolt_target_radius", "Target radius (local units)", .01, 10000, .01);
         }
 
-        void ActorEndpoint(string key, string label)
+        void ActorEndpoint(string key, string label, string? onlyType = null)
         {
             var input = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(130, 0), TooltipText = "Use the local point when the linked actor is outside its clip." };
-            input.AddItem("Local point");
+            input.AddItem(onlyType == null ? "Local point" : "None");
             input.SetItemMetadata(0, "");
             input.Select(0);
             string linked = Get(key).AsString();
             foreach (var candidate in _model.actors)
             {
-                if (!IsEndpoint(candidate)) continue;
+                if (!IsEndpoint(candidate) || onlyType != null && candidate.type_id.ToString() != onlyType) continue;
                 input.AddItem(candidate.display_name);
                 int index = input.ItemCount - 1;
                 input.SetItemMetadata(index, candidate.id);
@@ -840,6 +846,9 @@ internal sealed class ParticleEmitterStackEditor
         {
             Toggle("cpu_self_collision", "Particle-to-particle contacts");
             if (Get("collision").AsInt32() == 1) Toggle("cpu_rigid_feedback", "Transfer contact impulse to rigid bodies");
+            ActorEndpoint("cpu_fog_actor", "Smoke / fog simulation target", "fog_volume");
+            Number("cpu_fog_mass_rate", "Fog mass / live particle / second", 0, 10, .01);
+            Number("cpu_fog_velocity", "Fog inherits particle velocity", 0, 4, .05);
         }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";

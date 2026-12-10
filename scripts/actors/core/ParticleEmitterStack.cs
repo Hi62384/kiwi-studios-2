@@ -160,6 +160,7 @@ internal sealed partial class ParticleEmitterStack
         ["turbulence_scale"] = 1.0, ["collision"] = 0, ["bounce"] = .35, ["friction"] = .15,
         ["collision_size"] = 1.0, ["cpu_collision_mask"] = 1,
         ["cpu_self_collision"] = false, ["cpu_rigid_feedback"] = false,
+        ["cpu_fog_actor"] = "", ["cpu_fog_mass_rate"] = 0.0, ["cpu_fog_velocity"] = 1.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
@@ -177,7 +178,8 @@ internal sealed partial class ParticleEmitterStack
         ["bolt_segments"] = 16, ["bolt_branch_length"] = 1.0, ["bolt_bend"] = 0.0, ["bolt_brightness"] = 1.0,
         ["bolt_continuous"] = false, ["bolt_repeat"] = 0.0, ["bolt_fade_in"] = 0.0, ["bolt_fade_out"] = -1.0,
         ["bolt_pulse_rate"] = 0.0, ["bolt_pulse_depth"] = 0.0, ["bolt_pulse_phase"] = 0.0,
-        ["bolt_seed"] = 1, ["bolt_light_energy"] = 0.0
+        ["bolt_seed"] = 1, ["bolt_light_energy"] = 0.0,
+        ["bolt_damage_energy"] = 0.0, ["bolt_damage_mask"] = 1
     };
 
     private static Variant Value(Settings row, string key, Variant fallback = default) =>

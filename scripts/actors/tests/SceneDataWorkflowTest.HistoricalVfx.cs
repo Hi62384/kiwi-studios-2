@@ -79,6 +79,14 @@ public partial class SceneDataWorkflowTest
             "Disabling feedback invalidates the coupled physics history");
         Model.undo(); await Seek(.4);
         Check(Velocity().IsEqualApprox(impact), "Undo restores historical particle feedback");
+        using var fog = new FogTransportOperations().initialize(4, Vector3.One * 4, new float[64]);
+        fog["fog_pose"] = new Transform3D(Basis.Identity, new Vector3(30, 0, 0));
+        ParticleFogInjection.Inject(fog, new[] { new ParticleFogInjection.Sample(new Vector3(30, 0, 0), Vector3.Up * 2, 1),
+            new ParticleFogInjection.Sample(Vector3.Zero, Vector3.Right, 5) }, .5f);
+        var densities = fog["fog_density"].AsFloat32Array();
+        Check(Math.Abs(densities.Sum() - 1) < .0001f &&
+            fog["fog_velocity"].AsVector3Array().Where((v, index) => densities[index] > 0).All(v => v.IsEqualApprox(Vector3.Up)),
+            "VFX smoke injects conserved mass and retimed momentum only inside the selected moving fog domain");
         var pair = new ParticleCpuMotion(new ParticleCpuMotion.Options
         { Capacity = 2, Lifetime = 2, Size = .2f, Speed = 0, Gravity = Vector3.Zero, Bounce = 1, Spread = 0 });
         pair.BirthHistorical(1, 0, Vector3.Zero, Vector3.Right, Transform3D.Identity, null, 1, 0, null);

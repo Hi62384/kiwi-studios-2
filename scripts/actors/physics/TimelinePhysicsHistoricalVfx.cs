@@ -34,7 +34,17 @@ internal static class ParticleHistoricalSimulation
         if (!HasHistorical(actor)) return Array.Empty<string>();
         using var stack = actor.get_value(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
         using var graph = stack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
-        return graph.Count == 0 ? Array.Empty<string>() : ParticleCueGraph.Compile(graph).SceneSourceActors();
+        var linked = new HashSet<string>(graph.Count == 0 ? Array.Empty<string>() : ParticleCueGraph.Compile(graph).SceneSourceActors(), StringComparer.Ordinal);
+        using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+        foreach (var raw in rows.Values)
+        {
+            if (raw.VariantType != Variant.Type.Dictionary) continue;
+            using var row = raw.AsGodotDictionary();
+            if (row.GetValueOrDefault("backend", 0).AsInt32() != 2) continue;
+            string fog = row.GetValueOrDefault("cpu_fog_actor", "").AsString();
+            if (fog.Length > 0) linked.Add(fog);
+        }
+        return linked.ToArray();
     }
 
     internal static long StateBytes(Settings state)
@@ -84,6 +94,7 @@ internal static class ParticleHistoricalSimulation
 public partial class TimelinePhysicsOperations
 {
     private readonly Dictionary<(string Actor, string Emitter), ParticleHistoricalSimulation.Layer> _historicalVfx = new();
+    private readonly Dictionary<string, List<ParticleFogInjection.Sample>> _historicalFog = new(StringComparer.Ordinal);
 
     private void InitializeHistoricalVfx(KiwiTimelinePhysics owner, double at)
     {
@@ -108,6 +119,8 @@ public partial class TimelinePhysicsOperations
 
     private void StepHistoricalVfx(KiwiTimelinePhysics owner, Settings configs, Settings targets, double time, double dt)
     {
+        _historicalFog.Clear();
+        var activeLayers = new HashSet<(string Actor, string Emitter)>();
         int sceneBudget = ParticleHistoricalSimulation.SceneCapacity;
         foreach (var id in configs.Keys)
         {
@@ -117,7 +130,7 @@ public partial class TimelinePhysicsOperations
             if (!state["active"].AsBool() || !state["initialized"].AsBool())
             { state.Remove(ParticleHistoricalSimulation.StateKey); continue; }
             int mode = physical["mode"].AsInt32();
-            if (mode == 3) continue;
+            if (mode is 0 or 3) continue;
             if (mode == 4 && !is_baking(owner, id.AsString()))
             {
                 using var bake = physical["bake"].AsGodotDictionary();
@@ -161,6 +174,7 @@ public partial class TimelinePhysicsOperations
                 capacity = Math.Min(capacity, sceneBudget);
                 sceneBudget -= capacity;
                 var key = (actor.id, emitter);
+                activeLayers.Add(key);
                 if (!_historicalVfx.TryGetValue(key, out var layer))
                     _historicalVfx[key] = layer = new ParticleHistoricalSimulation.Layer();
                 layer.Configure(row, capacity, unchecked((uint)GD.Hash(emitter)));
@@ -289,10 +303,33 @@ public partial class TimelinePhysicsOperations
                     else { carry = 0; emitting = false; }
                 }
                 else { carry = 0; emitting = false; }
+                string fogTarget = row.GetValueOrDefault("cpu_fog_actor", "").AsString();
+                float massRate = ParticleEmitterStack.Number(row, "cpu_fog_mass_rate", 0, 0, 10);
+                float inherit = ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4);
+                if (massRate > 0 && dt > 0 && fogTarget.Length > 0 && configs.TryGetValue(fogTarget, out var rawFog))
+                {
+                    using var fogConfig = rawFog.AsGodotDictionary();
+                    if (fogConfig["type"].AsInt32() == 9 && fogConfig["enabled"].AsBool() &&
+                        fogConfig["mode"].AsInt32() is 1 or 2)
+                    {
+                        if (!_historicalFog.TryGetValue(fogTarget, out var samples))
+                            _historicalFog[fogTarget] = samples = new List<ParticleFogInjection.Sample>();
+                        foreach (var p in motion.Particles)
+                        {
+                            if (!p.Visible || !p.Position.IsFinite() || !p.Velocity.IsFinite() || samples.Count >= ParticleHistoricalSimulation.SceneCapacity) continue;
+                            // Use scene-time velocity; the receiver converts it to its own clip time.
+                            double alive = Math.Min(Math.Max(0, to - from), p.Age);
+                            if (alive <= 0) continue;
+                            samples.Add(new ParticleFogInjection.Sample(p.Position,
+                                p.Velocity * (float)(inherit * clip.playback_speed), massRate * alive));
+                        }
+                    }
+                }
                 using var frame = new Settings { ["frame"] = motion.SaveMotion(), ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
                 next[emitter] = frame;
             }
             state[ParticleHistoricalSimulation.StateKey] = next;
         }
+        foreach (var key in _historicalVfx.Keys.Where(key => !activeLayers.Contains(key)).ToArray()) _historicalVfx.Remove(key);
     }
 }
