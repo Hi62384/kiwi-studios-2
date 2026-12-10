@@ -182,6 +182,27 @@ public partial class ParticleVfxRegressionTest : Node
             visual.Apply(source, sample, 0, .03f, Colors.Orange);
             Check(mesh.MaterialOverride == material, "Rewinding the dissolve restores the original material");
         }
+        var noisy = linked.Read(source, false, 29, 16, 1, false, 0, 0, mode: 1, noiseScale: 6);
+        var replay = linked.Read(source, false, 29, 16, 1, false, 0, 0, mode: 1, noiseScale: 6);
+        Check(sample != null && noisy != null && replay != null && noisy.Points.SequenceEqual(sample.Points) &&
+            noisy.Fractions.SequenceEqual(replay.Fractions) && !noisy.Fractions.SequenceEqual(sample.Fractions),
+            "Seeded spatial dissolve changes thresholds without moving mesh samples and replays deterministically");
+        if (noisy != null)
+        {
+            visual.Apply(source, noisy, .5f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride is ShaderMaterial noiseMaterial &&
+                noiseMaterial.GetShaderParameter("dissolve_mode").AsInt32() == 1 &&
+                noiseMaterial.GetShaderParameter("dissolve_seed").AsInt32() == 29,
+                "Source shader uses the identical seeded noise pattern settings as particle births");
+        }
+        using var maskImage = Image.CreateFromData(2, 2, false, Image.Format.Rgba8,
+            new byte[] { 0,0,0,255, 255,0,0,255, 64,0,0,255, 128,0,0,255 });
+        var maskField = ParticleDissolveField.FromImage(3, 0, 8, .5f, true, false, maskImage, 1, false);
+        Check(maskField.MaskTexture != null &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.25f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 0) &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.75f,.25f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 1) &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.75f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 64f/255),
+            "Image mask uses the same quantized source-local sample grid for births and shader texture");
         visual.Restore(); linked.Clear(); source.QueueFree();
     }
 

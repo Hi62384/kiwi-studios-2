@@ -146,6 +146,8 @@ internal sealed partial class ParticleEmitterStack
         ["shape"] = 0, ["radius"] = is2D ? 18.0 : .2,
         ["emission_actor"] = "", ["dissolve_source"] = false, ["dissolve_duration"] = 1.0,
         ["dissolve_axis"] = 1, ["dissolve_reverse"] = false, ["dissolve_edge_width"] = .03,
+        ["dissolve_mode"] = 0, ["dissolve_noise_scale"] = 8.0, ["dissolve_noise_mix"] = .45,
+        ["dissolve_mask"] = "", ["dissolve_mask_channel"] = 0, ["dissolve_mask_invert"] = false,
         ["dissolve_edge_color"] = new Color(1, .35f, .05f, 1),
         ["box_extents"] = Vector3.Zero, ["ring_axis"] = Vector3.Back, ["ring_height"] = is2D ? 1.0 : .5,
         ["ring_inner_ratio"] = .995, ["line_length"] = is2D ? 100.0 : 1.0,

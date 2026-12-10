@@ -534,7 +534,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend");
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend" or "dissolve_mode");
             return input;
         }
         var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -814,9 +814,19 @@ internal sealed class ParticleEmitterStackEditor
                     Number("dissolve_duration", "Dissolve duration (s)", .05, 30, .01);
                     Choice("dissolve_axis", "Dissolve axis", _is2D ? new[] { "X", "Y" } : new[] { "X", "Y", "Z" });
                     Toggle("dissolve_reverse", "Reverse dissolve direction");
+                    Choice("dissolve_mode", "Dissolve pattern", new[] { "Plane", "Noise", "Plane + noise", "Image mask", "Plane + image mask" });
+                    int pattern = Get("dissolve_mode").AsInt32();
+                    if (pattern is 1 or 2) Number("dissolve_noise_scale", "Noise frequency across source", 1, 64, .1);
+                    if (pattern is 2 or 4) Number("dissolve_noise_mix", "Pattern blend", 0, 1, .01);
+                    if (pattern is 3 or 4)
+                    {
+                        TrailAsset("dissolve_mask", "Projected mask texture", true);
+                        Choice("dissolve_mask_channel", "Mask channel", new[] { "Luminance", "Red", "Green", "Blue", "Alpha" });
+                        Toggle("dissolve_mask_invert", "Invert mask");
+                    }
                     Number("dissolve_edge_width", "Glowing edge fraction", 0, .5, .005);
                     ColorField("dissolve_edge_color", "Dissolve edge color");
-                    _fields.AddChild(new Label { Text = "Disintegration uses an editable plane sweep and area-sampled fragment births. Custom source shaders are preserved (not dissolved); skin samples use the evaluated pose, and material replacement is temporary.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+                    _fields.AddChild(new Label { Text = "Disintegration uses the same plane, seeded noise or projected mask threshold for source visibility and fragment births. Imported masks are bounded to 256×256 samples; missing masks use a plane. Custom source shaders are preserved (not dissolved). Skin samples use the evaluated pose.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
                 }
             }
         }

@@ -21,7 +21,7 @@ The five related specifications in docs/queued_requirements.json were reviewed. 
 
 ## Outstanding acceptance
 - Historical linked/deforming collider geometry, full fluid/powder exchange and arbitrary two-way graph events, historically sampled deformation, complete blend-shape/skin combination support and graph-wide arbitrary per-particle data payloads remain open.
-- Arbitrary masked/noise-driven disintegration preserving all source shader features, persistent lightning damage, production-quality volumetric fire/smoke, full GPU simulation state baking, historical CPU coupling and complete renderer/preset performance matrix remain open.
+- Preserving arbitrary source shaders and advanced PBR maps during disintegration, production-quality volumetric fire/smoke, full GPU simulation state baking, historical CPU coupling and complete renderer/preset performance matrix remain open.
 - Build and runtime results must be checked against the branch's Actions run. Existing requirements are not marked complete by this checkpoint.
 
 ### Additional integration checkpoint
@@ -37,3 +37,6 @@ Verification at f297dfa: C# compiled; 127 VFX regression checks passed in both r
 
 ### Liquid flow coupling
 - Historical CPU particles can select a simulated liquid actor and use its existing world-space positions, velocities, masses and rest density for bounded SPH-density sampling, drag and buoyancy. A per-step 4096-point spatial grid is shared among emitters linked to the same fluid. Liquid motion and gravity are retimed through the source and receiver clip speeds; the adjustable buoyancy ratio approximates displaced fluid mass relative to particle mass. Outside the sampled region there is no force. The existing liquid solver remains authoritative. This is one-way flow coupling using the fixed-step liquid snapshot, not exact free-surface intersection, splash-event routing or fluid momentum feedback. Added direct density, flow, dry-region and historical integration tests. Fog and fluid actor links remap on scene copying. Runtime verification pending.
+
+### Pattern-driven disintegration
+- Linked CPU source disintegration now supports plane, seeded 3D source-local value noise, blended plane/noise, projected image mask, and blended plane/mask. CPU birth fractions and the source shader share the same integer noise hash or quantized mask samples, bounds and projection. Image masks use imported textures up to 4 Mi pixels, reduced to at most 256×256 scalar samples; luminance/R/G/B/alpha and inversion are editable. Missing or unsupported masks fall back to the plane. External mask file changes contribute to CPU bake dependency fingerprints. Added deterministic field, mask and shader-parameter checks; render-level verification pending. The projection is planar, not arbitrary mesh UV painting, and custom source shaders remain intact.

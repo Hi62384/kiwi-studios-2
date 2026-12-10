@@ -7,7 +7,12 @@ internal sealed class ParticleLinkedSurface
     internal const int MaximumTriangles = 30000;
     private const int MaximumMeshes = 64;
     internal sealed record Snapshot(Vector3[] Points, Vector3[] Normals, float[] Fractions, Vector3 Axis,
-        float Low, float High, Transform3D Pose, MeshInstance3D[] Meshes, ActorUIVisual? Canvas, int Revision);
+        float Low, float High, Transform3D Pose, MeshInstance3D[] Meshes, ActorUIVisual? Canvas, int Revision,
+        Vector3 BoundsMin, Vector3 BoundsSize, ParticleDissolveField Field);
+    private readonly record struct FieldKey(int Mode, uint Seed, float Scale, float Mix, bool Canvas,
+        bool Reverse, string MaskPath, int Channel, bool Invert, ulong Stamp);
+    private FieldKey? _fieldKey;
+    private ParticleDissolveField? _field;
     private int _key, _revision;
     private Snapshot? _cached;
     private ActorRuntime? _actor;
@@ -19,7 +24,7 @@ internal sealed class ParticleLinkedSurface
         foreach (var (mesh, callback) in _subscriptions)
             if (GodotObject.IsInstanceValid(mesh)) mesh.Changed -= callback;
         _subscriptions.Clear();
-        _cached = null; _actor = null; _dirty = true;
+        _cached = null; _actor = null; _dirty = true; _field = null; _fieldKey = null;
     }
 
     internal static Transform3D CanvasPose(Node2D node)
@@ -118,7 +123,8 @@ internal sealed class ParticleLinkedSurface
         return faces.ToArray();
     }
 
-    internal Snapshot? Read(ActorRuntime? actor, bool canvas, uint seed, int count, int axisIndex, bool reverse, double time, long modelRevision)
+    internal Snapshot? Read(ActorRuntime? actor, bool canvas, uint seed, int count, int axisIndex, bool reverse, double time, long modelRevision,
+        int mode = 0, float noiseScale = 8, float noiseMix = .45f, string maskPath = "", int maskChannel = 0, bool maskInvert = false)
     {
         if (actor == null || !GodotObject.IsInstanceValid(actor) || !actor.active || !actor.IsInsideTree())
         { Clear(); return null; }
@@ -132,6 +138,15 @@ internal sealed class ParticleLinkedSurface
         var meshes = new List<MeshInstance3D>();
         var hash = new HashCode();
         hash.Add(seed); hash.Add(count); hash.Add(axis); hash.Add(modelRevision);
+        var fieldKey = new FieldKey(mode, seed, noiseScale, noiseMix, canvas, reverse, maskPath, maskChannel, maskInvert,
+            mode is 3 or 4 ? ParticleDissolveField.MaskStamp(maskPath) : 0);
+        if (_field == null || _fieldKey != fieldKey)
+        {
+            _field = ParticleDissolveField.Create(mode, seed, noiseScale, noiseMix, canvas, reverse, maskPath, maskChannel, maskInvert);
+            _fieldKey = fieldKey;
+            _dirty = true;
+        }
+        hash.Add(fieldKey);
         Vector2[] polygon = Array.Empty<Vector2>();
         ActorUIVisual? visual = null;
         if (actor is ActorUIRuntime ui)
@@ -197,19 +212,26 @@ internal sealed class ParticleLinkedSurface
         }
         if (faces.Count < 3) { _cached = null; return null; }
         float low = float.PositiveInfinity, high = float.NegativeInfinity;
+        Vector3 minimum = Vector3.One * float.PositiveInfinity, maximum = Vector3.One * float.NegativeInfinity;
         foreach (var point in faces)
         {
             if (!point.IsFinite()) continue;
             float projection = point.Dot(axis);
             low = Math.Min(low, projection); high = Math.Max(high, projection);
+            minimum = minimum.Min(point); maximum = maximum.Max(point);
         }
         if (!float.IsFinite(low) || !float.IsFinite(high)) { _cached = null; return null; }
         if (high - low < .0001f) { low -= .00005f; high += .00005f; }
         var sampled = ParticleMeshEmission.SurfaceSamples(faces.ToArray(), seed, sampleCount: count);
         if (sampled.Points.Length == 0) { _cached = null; return null; }
         var fractions = new float[sampled.Points.Length];
-        for (int i = 0; i < fractions.Length; i++) fractions[i] = Math.Clamp((sampled.Points[i].Dot(axis) - low) / (high - low), 0, 1);
-        _cached = new Snapshot(sampled.Points, sampled.Normals, fractions, axis, low, high, pose, meshes.ToArray(), visual, ++_revision);
+        Vector3 size = (maximum - minimum).Max(Vector3.One * .00001f);
+        if (!minimum.IsFinite() || !size.IsFinite()) { _cached = null; return null; }
+        var field = _field!;
+        for (int i = 0; i < fractions.Length; i++)
+            fractions[i] = field.Threshold(sampled.Points[i], axis, low, high, minimum, size);
+        _cached = new Snapshot(sampled.Points, sampled.Normals, fractions, axis, low, high, pose, meshes.ToArray(), visual, ++_revision,
+            minimum, size, field);
         return _cached;
     }
 }

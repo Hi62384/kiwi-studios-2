@@ -25,7 +25,10 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private ActorRuntime? _linkedSource;
     private string _linkedActor = "";
     private bool _dissolveSource, _dissolveReverse;
-    private int _dissolveAxis = 1, _linkedRevision = -1;
+    private int _dissolveAxis = 1, _linkedRevision = -1, _dissolveMode, _dissolveMaskChannel;
+    private float _dissolveNoiseScale = 8, _dissolveNoiseMix = .45f;
+    private string _dissolveMaskPath = "";
+    private bool _dissolveMaskInvert;
     private float _dissolveDuration = 1, _dissolveEdge = .03f;
     private Color _dissolveColor = Colors.Orange;
     private Transform3D _linkedTransform = Transform3D.Identity;
@@ -142,6 +145,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _dissolveReverse = row.GetValueOrDefault("dissolve_reverse", false).AsBool();
         _dissolveAxis = Math.Clamp(row.GetValueOrDefault("dissolve_axis", 1).AsInt32(), 0, _canvas ? 1 : 2);
         _dissolveDuration = N(row, "dissolve_duration", 1, .05f, 30);
+        _dissolveMode = Math.Clamp(row.GetValueOrDefault("dissolve_mode", 0).AsInt32(), 0, 4);
+        _dissolveNoiseScale = N(row, "dissolve_noise_scale", 8, 1, 64);
+        _dissolveNoiseMix = N(row, "dissolve_noise_mix", .45f, 0, 1);
+        _dissolveMaskPath = row.GetValueOrDefault("dissolve_mask", "").AsString();
+        _dissolveMaskChannel = Math.Clamp(row.GetValueOrDefault("dissolve_mask_channel", 0).AsInt32(), 0, 4);
+        _dissolveMaskInvert = row.GetValueOrDefault("dissolve_mask_invert", false).AsBool();
         _dissolveEdge = N(row, "dissolve_edge_width", .03f, 0, .5f);
         _dissolveColor = C(row, "dissolve_edge_color", Colors.Orange);
         if (!_dissolveSource) _dissolve.Restore();
@@ -333,7 +342,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_linkedActor.Length > 0)
         {
             linked = _linked.Read(_linkedSource, _canvas, config.Seed, _motion.Particles.Length,
-                _dissolveAxis, _dissolveReverse, sceneTime, poseRevision);
+                _dissolveAxis, _dissolveReverse, sceneTime, poseRevision,
+                _dissolveSource ? _dissolveMode : 0, _dissolveNoiseScale, _dissolveNoiseMix,
+                _dissolveMaskPath, _dissolveMaskChannel, _dissolveMaskInvert);
             if (linked == null) { Hide(); return; }
             if (_dissolveSource && _linkedSource != null)
                 _dissolve.Apply(_linkedSource, linked, (float)Math.Clamp((_time - _start) / _dissolveDuration, 0, 1),

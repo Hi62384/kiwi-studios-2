@@ -38,9 +38,49 @@ internal sealed class ParticleDissolveVisual
             uniform vec3 slice_axis = vec3(0,1,0);
             uniform vec4 edge_color : source_color = vec4(1.0,0.35,0.05,1.0);
             uniform float edge_width = 0.03;
-            varying float slice;
+            uniform int dissolve_mode = 0;
+            uniform int dissolve_seed = 0;
+            uniform float noise_scale = 8.0;
+            uniform float noise_mix = 0.45;
+            uniform bool reverse_pattern = false;
+            uniform bool canvas_source = false;
+            uniform vec3 bounds_min = vec3(0.0);
+            uniform vec3 bounds_size = vec3(1.0);
+            uniform sampler2D dissolve_mask : hint_default_white, filter_nearest, repeat_disable;
+            varying vec3 dissolve_local;
+            float field_hash(ivec3 cell) {
+                uint h = uint(cell.x)*374761393u ^ uint(cell.y)*668265263u ^ uint(cell.z)*2246822519u ^ uint(dissolve_seed)*3266489917u;
+                h ^= h >> 16u; h *= 2146121005u; h ^= h >> 15u; h *= 2221713035u; h ^= h >> 16u;
+                return float(h >> 8u)*(1.0/16777216.0);
+            }
+            float field_noise(vec3 p) {
+                vec3 grid = p*noise_scale;
+                ivec3 cell = ivec3(floor(grid));
+                vec3 t = fract(grid);
+                t = t*t*(3.0-2.0*t);
+                float a = mix(mix(field_hash(cell),field_hash(cell+ivec3(1,0,0)),t.x),
+                    mix(field_hash(cell+ivec3(0,1,0)),field_hash(cell+ivec3(1,1,0)),t.x),t.y);
+                float b = mix(mix(field_hash(cell+ivec3(0,0,1)),field_hash(cell+ivec3(1,0,1)),t.x),
+                    mix(field_hash(cell+ivec3(0,1,1)),field_hash(cell+ivec3(1,1,1)),t.x),t.y);
+                return mix(a,b,t.z);
+            }
+            float field_threshold() {
+                float plane = clamp((dot(dissolve_local,slice_axis)-slice_low)/max(0.00001,slice_high-slice_low),0.0,1.0);
+                if (dissolve_mode == 0) { return plane; }
+                vec3 p = clamp((dissolve_local-bounds_min)/max(bounds_size,vec3(0.00001)),vec3(0.0),vec3(1.0));
+                float pattern = 0.0;
+                if (dissolve_mode == 1 || dissolve_mode == 2) { pattern = field_noise(p); }
+                else {
+                    vec2 uv = canvas_source || abs(slice_axis.z)>0.5 ? p.xy : abs(slice_axis.x)>0.5 ? p.yz : p.xz;
+                    ivec2 extent = textureSize(dissolve_mask,0);
+                    ivec2 pixel = clamp(ivec2(uv*vec2(extent)),ivec2(0),extent-ivec2(1));
+                    pattern = texelFetch(dissolve_mask,pixel,0).r;
+                }
+                if (reverse_pattern) { pattern = 1.0-pattern; }
+                return dissolve_mode == 2 || dissolve_mode == 4 ? mix(plane,pattern,noise_mix) : pattern;
+            }
             float dissolve_edge() {
-                float f = clamp((slice-slice_low)/max(0.00001,slice_high-slice_low),0.0,1.0);
+                float f = field_threshold();
                 if (progress >= 1.0 || (progress > 0.0 && f < progress)) { discard; }
                 return progress > 0.0 ? 1.0-smoothstep(0.0,max(edge_width,0.00001),f-progress) : 0.0;
             }
@@ -48,7 +88,7 @@ internal sealed class ParticleDissolveVisual
         if (mode == 8)
         {
             shader = new Shader { Code = "shader_type canvas_item;\n" + common + """
-                void vertex() { slice = dot(vec3(VERTEX,0.0),slice_axis); }
+                void vertex() { dissolve_local = vec3(VERTEX,0.0); }
                 void fragment() {
                     float rim = dissolve_edge();
                     COLOR.rgb = mix(COLOR.rgb,edge_color.rgb,rim*edge_color.a);
@@ -71,8 +111,7 @@ internal sealed class ParticleDissolveVisual
                 uniform vec3 emission_value : source_color = vec3(0.0);
                 uniform bool use_vertex_color = false;
                 void vertex() {
-                    vec3 local = (source_inverse * MODEL_MATRIX * vec4(VERTEX,1.0)).xyz;
-                    slice = dot(local,slice_axis);
+                    dissolve_local = (source_inverse * MODEL_MATRIX * vec4(VERTEX,1.0)).xyz;
                 }
                 void fragment() {
                     float rim = dissolve_edge();
@@ -101,6 +140,16 @@ internal sealed class ParticleDissolveVisual
         material.SetShaderParameter("progress", progress);
         material.SetShaderParameter("slice_low", snapshot.Low); material.SetShaderParameter("slice_high", snapshot.High);
         material.SetShaderParameter("slice_axis", snapshot.Axis);
+        var field = snapshot.Field;
+        material.SetShaderParameter("dissolve_mode", field.Mode);
+        material.SetShaderParameter("dissolve_seed", field.Seed);
+        material.SetShaderParameter("noise_scale", field.NoiseScale);
+        material.SetShaderParameter("noise_mix", field.NoiseMix);
+        material.SetShaderParameter("reverse_pattern", field.Reverse);
+        material.SetShaderParameter("canvas_source", field.Canvas);
+        material.SetShaderParameter("bounds_min", snapshot.BoundsMin);
+        material.SetShaderParameter("bounds_size", snapshot.BoundsSize);
+        material.SetShaderParameter("dissolve_mask", field.MaskTexture != null ? Variant.From(field.MaskTexture) : default);
         material.SetShaderParameter("edge_width", edge); material.SetShaderParameter("edge_color", color);
     }
 

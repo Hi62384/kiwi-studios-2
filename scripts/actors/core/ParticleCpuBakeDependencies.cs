@@ -97,6 +97,16 @@ internal static class ParticleCpuBakeDependencies
                 {
                     using var filtered = WithoutBakes(value.AsGodotDictionary(), true);
                     values[key] = filtered;
+                    using var rows = filtered.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+                    foreach (var (id, raw) in rows)
+                    {
+                        if (raw.VariantType != Variant.Type.Dictionary) continue;
+                        using var row = raw.AsGodotDictionary();
+                        string mask = row.GetValueOrDefault("dissolve_mask", "").AsString();
+                        if (mask.Length == 0) continue;
+                        using var stamp = new GArray { id, mask, ParticleDissolveField.MaskStamp(mask) };
+                        Add(stamp);
+                    }
                 }
                 else if (field == "physics" && value.VariantType == Variant.Type.Dictionary)
                 {
@@ -147,6 +157,11 @@ internal static class ParticleCpuBakeDependencies
                         key.attenuation, key.value_curve == null ? default(Variant) : Variant.From(key.value_curve),
                         key.curve_template, key.curve_adjustment };
                     Add(keyData);
+                    if (track.path is ["emitter_stack", "rows", _, "dissolve_mask"])
+                    {
+                        string mask = key.value.AsString();
+                        if (mask.Length > 0) Add(ParticleDissolveField.MaskStamp(mask));
+                    }
                 }
             }
         }

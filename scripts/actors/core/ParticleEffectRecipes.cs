@@ -419,6 +419,9 @@ internal static class ParticleEffectRecipes
                 fragments["shape"] = 3;
                 fragments["dissolve_source"] = true;
                 fragments["dissolve_duration"] = 1.2;
+                fragments["dissolve_mode"] = burning ? 2 : 1;
+                fragments["dissolve_noise_scale"] = digital ? 18.0 : burning ? 7.0 : 12.0;
+                fragments["dissolve_noise_mix"] = .55;
                 fragments["dissolve_edge_color"] = new Color(digital ? "6beeff" : burning ? "ffb351" : "b9a995");
                 fragments["radius"] = Length(.5, 45);
                 fragments["surface_normals"] = !is2D;
