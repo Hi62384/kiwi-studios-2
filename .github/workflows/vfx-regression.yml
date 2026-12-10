@@ -67,7 +67,11 @@ jobs:
           for f in .godot/verification/vfx_*test.log; do
             [ -f "$f" ] || continue
             echo "=== $f ==="
-            grep -E 'FAIL|ERROR:|checks=.*failures=' "$f" | head -40 || true
+            # Match the runner's intentional negative shader-test exclusion.
+            # Print the source context of any real shader error for diagnosis.
+            awk '/EXPECTED_SHADER_COMPILER_ERROR_BEGIN/{skip=1;next}
+                 /EXPECTED_SHADER_COMPILER_ERROR_END/{skip=0;next}
+                 !skip' "$f" | grep -E -B 6 'FAIL|ERROR:|checks=.*failures=' | head -80 || true
           done
       - name: Retain regression reports only
         if: always()

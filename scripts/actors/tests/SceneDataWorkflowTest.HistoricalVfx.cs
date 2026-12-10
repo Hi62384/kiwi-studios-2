@@ -186,6 +186,11 @@ public partial class SceneDataWorkflowTest
         struck.set_value("destruction_enabled", true);
         struck.set_value("destruction_mode", 1);
         struck.set_value("destruction_resistance", .1);
+        // Explicit severe permanent dent: the first impact can push the
+        // centerline surface past the actor pivot. Repeating a linked bolt
+        // must still hit the actual remaining target geometry.
+        struck.set_value("destruction_impact_type", 9);
+        struck.set_value("destruction_strength", .2);
         struck.set_value("destruction_permanent", true);
         struck.values["physics"] = new Settings { ["enabled"] = true, ["body_mode"] = 1, ["gravity"] = 0.0 };
         using var bolt = ParticleEmitterStack.NewEmitter(false, "Physical lightning");
@@ -204,6 +209,8 @@ public partial class SceneDataWorkflowTest
         await Seek(.8);
         long firstDamage = DamageSerial();
         Check(firstDamage == 1, $"Lightning applies persistent destruction damage once per strike ({firstDamage})");
+        await Seek(.99);
+        Check(DamageSerial() == 1, "Repeated lightning does not deposit another impact between authored pulses");
         await Seek(1.2);
         long secondDamage = DamageSerial();
         Check(secondDamage == 2, $"A repeated bolt deposits a second impact, not damage every frame ({secondDamage})");
