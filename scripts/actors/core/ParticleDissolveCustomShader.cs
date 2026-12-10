@@ -28,8 +28,8 @@ internal sealed class ParticleDissolveCustomShader : IDisposable
     internal bool Matches(ShaderMaterial source) => source.Shader == _source &&
         source.NextPass == null && _source.Code == _sourceCode;
 
-    // Keep authored function bodies verbatim except for the two inserted
-    // snippets. A conditional early return must not bypass the snippets.
+    // Keep valid authored processor bodies verbatim. Godot disallows returns
+    // inside processor entry points (helper functions may still return).
     private static bool InsertEntry(ref string source, string entry, string first, string last)
     {
         string masked = ShaderIncludes.MaskComments(source);
@@ -52,13 +52,7 @@ internal sealed class ParticleDissolveCustomShader : IDisposable
         if (depth != 0 || close >= masked.Length) return false;
         string body = source.Substring(open + 1, close - open - 1);
         string parsed = masked.Substring(open + 1, close - open - 1);
-        var returns = Regex.Matches(parsed, @"\breturn\s*;");
-        for (int n = returns.Count - 1; n >= 0; n--)
-        {
-            var match = returns[n];
-            body = body.Remove(match.Index, match.Length)
-                .Insert(match.Index, "{\n" + last + "\nreturn;\n}");
-        }
+        if (Regex.IsMatch(parsed, @"\breturn\b")) return false;
         source = source[..(open + 1)] + "\n" + first + "\n" + body + "\n" + last + "\n" + source[close..];
         return true;
     }

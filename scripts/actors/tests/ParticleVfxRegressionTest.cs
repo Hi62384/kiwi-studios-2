@@ -224,7 +224,7 @@ public partial class ParticleVfxRegressionTest : Node
         visual.Restore();
         if (sample != null)
         {
-            const string authoredCode = "shader_type spatial; render_mode unshaded; uniform vec4 ink : source_color = vec4(1.0); uniform float gain = 1.0; void vertex(){ if (gain<0.0) return; } void fragment(){ ALBEDO=ink.rgb*gain; if (gain<0.0) return; }";
+            const string authoredCode = "shader_type spatial; render_mode unshaded; uniform vec4 ink : source_color = vec4(1.0); uniform float gain = 1.0; float adjusted_gain(float v){ if (v<0.0) return 0.0; return v; } void vertex(){ if (gain<0.0) { VERTEX.x+=1.0; } } void fragment(){ ALBEDO=ink.rgb*adjusted_gain(gain); }";
             var authoredShader = new Shader { Code = authoredCode };
             var authoredMaterial = new ShaderMaterial { Shader = authoredShader, RenderPriority = 3 };
             authoredMaterial.SetShaderParameter("ink", Colors.Green);
