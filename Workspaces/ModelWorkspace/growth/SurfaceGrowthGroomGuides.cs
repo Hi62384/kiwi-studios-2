@@ -338,7 +338,7 @@ public partial class SurfaceGrowthGeometry
         var posed = posed_points(data, skeleton); var roots = data.Get("roots").AsGodotArray(); var camera = canvas.Get("camera").As<Camera3D>();
         bool through = tool.Get("through").AsBool();
         if (!through) { using var surfaceHit = hit(tool, pointer); }
-        var triangles = tool.Get("triangle_mesh").As<TriangleMesh>();
+        var triangles = tool.Get("occlusion_mesh").As<TriangleMesh>() ?? tool.Get("triangle_mesh").As<TriangleMesh>();
         var inverseWorld = world.AffineInverse();
         var allowed = respectMask && tool is KiwiGroomTool activeTool && data is KiwiSurfaceGrowthData growth ? activeTool.MaskFor(growth) : null;
         float closest = 12; int chosen = -1;

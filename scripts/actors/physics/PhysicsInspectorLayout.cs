@@ -28,7 +28,7 @@ public partial class PhysicsInspectorOperations
             C("cloth_edge_contacts", "Cloth edge crossing contacts", collision);
         }}if((kind is 0 or 2)&&settings["body_mode"].AsInt32()==0){var water=F("Water response");C("water_interaction","Environment water",water);N("water_buoyancy","Buoyancy strength",water,0,10);N("water_drag","Water drag",water,0,10);}if(kind==8)
         {
-            C("growth_segment_collision", "Check collisions between guide points", collision, false);
+            C("growth_segment_collision", "Swept guide and source-surface collisions", collision, false);
             N("friction", "Guide contact friction", collision, 0, 2);
             C("growth_self_collision","Guide self-collision (points and strands)",collision,true);if(settings["growth_self_collision"].AsBool())N("growth_contact_distance","Minimum guide separation (m)",collision,.002,10,.001);}C("collision","Collision enabled",collision);
         if (kind == 4)

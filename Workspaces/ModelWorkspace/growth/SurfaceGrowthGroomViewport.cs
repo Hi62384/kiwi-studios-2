@@ -47,7 +47,16 @@ public partial class SurfaceGrowthGeometry
                     faces[i * 3 + axis] = points[index];
                 }
             }
-            triangleMesh.CreateFromFaces(faces); tool.Set("triangle_mesh", triangleMesh); tool.Set("hit_key", key);
+            triangleMesh.CreateFromFaces(faces);
+            tool.Set("triangle_mesh", triangleMesh);
+            int[] complete = data.Get("collision_indices").AsInt32Array();
+            // Reuse the selected BVH when it already represents the entire
+            // surface. A masked groom needs the rest of the source for
+            // occlusion, but not a second editable triangle dictionary.
+            TriangleMesh? occlusion = data.Get("faces").AsInt32Array().Length > 0
+                ? GrowthSourceCollision.Build(points, complete) : null;
+            tool.Set("occlusion_mesh", occlusion ?? triangleMesh);
+            tool.Set("hit_key", key);
         }
         var ray = canvas.Call("ray", position).AsGodotDictionary(); var inverse = world.AffineInverse();
         var origin = inverse * ray["origin"].AsVector3();
@@ -55,6 +64,15 @@ public partial class SurfaceGrowthGeometry
         if (!origin.IsFinite() || !direction.IsFinite() || direction.IsZeroApprox()) return new Settings();
         var result = triangleMesh.IntersectRay(origin, direction);
         if (result.Count == 0) return result;
+        if (!tool.Get("through").AsBool() && tool.Get("occlusion_mesh").As<TriangleMesh>() is { } completeMesh &&
+            completeMesh != triangleMesh)
+        {
+            using var blocker = completeMesh.IntersectRay(origin, direction);
+            float distance = origin.DistanceTo(result["position"].AsVector3());
+            if (blocker.Count > 0 && origin.DistanceTo(blocker["position"].AsVector3()) +
+                Math.Max(1e-6f, distance * 1e-5f) < distance)
+            { result.Dispose(); return new Settings(); }
+        }
         result["world"] = world * result["position"].AsVector3(); result["transform"] = world; result["points"] = points;
         result["posed_brush"] = GodotObject.IsInstanceValid(skeleton) && data is KiwiSurfaceGrowthData
             { source_skin: not null, rigid_bone: < 0 } growth && growth.source_weights.Count > 0;

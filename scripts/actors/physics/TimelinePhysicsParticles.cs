@@ -144,6 +144,8 @@ public partial class TimelinePhysicsOperations
         {
             if (ropeSweep) excluded.Add(config["end_actor"].AsString());
             segmentContacts = ProjectChainSegments(owner, id, config, points, previous, fixedPoints, excluded, guideGroups, time);
+            if (guideSweep && guideGroups != null)
+                _growth.ProjectSourceContacts(owner, id, time, points, previous, fixedPoints, guideGroups, config["radius"].AsSingle());
         }
         Span<Vector3> fixedNormals = stackalloc Vector3[4];
         Span<float> fixedNormalSpeeds = stackalloc float[4];

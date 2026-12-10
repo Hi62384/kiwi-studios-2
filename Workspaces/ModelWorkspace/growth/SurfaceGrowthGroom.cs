@@ -98,7 +98,7 @@ public partial class SurfaceGrowthGeometry
         var metric = tool.Get("distance_metric").AsBasis();
         var normalMetric = metric.IsFinite() && metric.Determinant() != 0 ? metric.Inverse().Transposed() : Basis.Identity;
         var brushNormal = (normalMetric * normal).Normalized();
-        var canvas = tool.Get("canvas").As<Control>(); var triangles = tool.Get("triangle_mesh").As<TriangleMesh>(); var hit = Dict(tool, "last_hit");
+        var canvas = tool.Get("canvas").As<Control>(); var triangles = tool.Get("occlusion_mesh").As<TriangleMesh>() ?? tool.Get("triangle_mesh").As<TriangleMesh>(); var hit = Dict(tool, "last_hit");
         Vector3[]? posed = null; Transform3D surfaceWorld = Transform3D.Identity, surfaceInverse = Transform3D.Identity;
         if (checkVisibility && !through && canvas != null && triangles != null && hit.Count > 0)
         { posed = hit["points"].AsVector3Array(); surfaceWorld = hit["transform"].AsTransform3D(); surfaceInverse = surfaceWorld.AffineInverse(); }

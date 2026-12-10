@@ -199,9 +199,36 @@ public partial class SurfaceGrowthGeometry
         long signature = Hash(new GArray { meshResource.Get("faces"), mesh.Vertices.Length });
         long key = Hash(new GArray { signature, selectedFaces, Get(settings, "density"), Get(settings, "seed"), Get(settings, "spacing"), Get(settings, "arrangement"), Get(settings, "rows"), Get(settings, "candidate_multiplier"), source.Get("skin_mesh"), binding != null ? binding.Get("revision") : 0 });
         var existing = data.Get("roots").AsGodotArray();
+        int[] CollisionIndices()
+        {
+            // A packed index array is substantially smaller than a
+            // dictionary per triangle. Keep a firm native BVH input budget.
+            const int limit = 300000;
+            var indices = new List<int>(Math.Min(limit, mesh.Faces.Length * 3));
+            for (int f = 0; f < mesh.Faces.Length; f++)
+            {
+                var face = mesh.Faces[f]; var corners = mesh.Triangles(f);
+                for (int i = 0; i + 2 < corners.Length; i += 3)
+                {
+                    int a = face[corners[i]], b = face[corners[i+1]], c = face[corners[i+2]];
+                    if ((uint)a >= (uint)mesh.Vertices.Length || (uint)b >= (uint)mesh.Vertices.Length ||
+                        (uint)c >= (uint)mesh.Vertices.Length || a == b || b == c || a == c ||
+                        !mesh.Vertices[a].IsFinite() || !mesh.Vertices[b].IsFinite() || !mesh.Vertices[c].IsFinite()) continue;
+                    if (indices.Count >= limit) return Array.Empty<int>();
+                    indices.Add(a); indices.Add(b); indices.Add(c);
+                }
+            }
+            return indices.ToArray();
+        }
         if (key == data.Get("generation_key").AsInt64() && existing.Count > 0)
         {
             data.Set("source_valid", true); data.Set("error", "");
+            if (data.Get("collision_indices").AsInt32Array().Length == 0 &&
+                !data.GetMeta("growth_collision_prepared", false).AsBool())
+            {
+                data.Set("collision_indices", CollisionIndices());
+                data.SetMeta("growth_collision_prepared", true);
+            }
             // Skin weights can change without changing the mesh topology or
             // the identity of the source mesh resource. Keep existing groom
             // roots and edits, but refresh their skin attachment when that
@@ -341,6 +368,8 @@ public partial class SurfaceGrowthGeometry
             if (allowed) { RootCell(point, gridSize, out var rootCell); roots.Add(new GeneratedRoot(new Settings { ["id"] = i, ["triangle"] = ids, ["face"] = triangle["face"], ["bary"] = bary, ["normal"] = triangle["normal"], ["random"] = random, ["position"] = point, ["density_rank"] = rng.Randf() }, rootCell, i)); }
         }
         roots.Sort((a, b) => { int result = a.Cell.X.CompareTo(b.Cell.X); if (result == 0) result = a.Cell.Y.CompareTo(b.Cell.Y); if (result == 0) result = a.Cell.Z.CompareTo(b.Cell.Z); return result == 0 ? a.Id.CompareTo(b.Id) : result; });
+        data.Set("collision_indices", CollisionIndices());
+        data.SetMeta("growth_collision_prepared", true);
         data.Set("surface_triangles", triangles); data.Set("roots", new Godot.Collections.Array<Settings>(roots.Select(root => root.Data))); data.Set("topology", signature); data.Set("source_points", mesh.Vertices); data.Set("generation_key", key);
         var sourceWeights = importedWeights ?? new Godot.Collections.Array<Settings>();
         if (skinMesh != null && importedWeights == null)

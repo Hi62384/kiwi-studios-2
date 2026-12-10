@@ -35,6 +35,7 @@ public partial class KiwiGroomTool : RefCounted
     public Vector3 last_world { get; set; } = Vector3.Inf;
     public string component_id { get; set; } = "";
     public TriangleMesh? triangle_mesh { get; set; }
+    public TriangleMesh? occlusion_mesh { get; set; }
     public long hit_key { get; set; } = 0;
     public Settings last_hit { get; set; } = new();
     public string stroke_id { get; set; } = "";

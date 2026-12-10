@@ -8,6 +8,50 @@ using GArray = Godot.Collections.Array;
 public partial class GrowthPhysicsOperations : RefCounted
 {
     private readonly SurfaceGrowthGeometry _geometry = new();
+    // A single cached acceleration structure avoids retaining a full mesh
+    // per groom. Moving rigid sources reuse it; a changed skin pose rebuilds it.
+    private KiwiSurfaceGrowthData? _contactData;
+    private TriangleMesh? _contactMesh;
+    private long _contactKey;
+
+    internal void ProjectSourceContacts(GodotObject controller, string id, double time, Vector3[] simulated,
+        Vector3[] previous, bool[] pinned, int[] groups, float radius)
+    {
+        if (data(Actor(controller, id)) is not KiwiSurfaceGrowthData growth || !growth.source_valid) return;
+        var source = points(controller, id, time);
+        using var key = new GArray { growth.topology, growth.generation_key, source, growth.collision_indices };
+        long hash = unchecked((uint)GD.Hash(key));
+        if (_contactData != growth || _contactKey != hash)
+        {
+            _contactMesh?.Dispose(); _contactMesh = null;
+            _contactData = growth; _contactKey = hash;
+            int[] indices = growth.collision_indices;
+            if (indices.Length == 0)
+            {
+                var fallback = new List<int>();
+                foreach (var triangle in growth.surface_triangles)
+                {
+                    if (fallback.Count >= 300000) break;
+                    Vector3I ids = triangle["indices"].AsVector3I();
+                    fallback.Add(ids.X); fallback.Add(ids.Y); fallback.Add(ids.Z);
+                }
+                indices = fallback.ToArray();
+            }
+            _contactMesh = GrowthSourceCollision.Build(source, indices);
+        }
+        if (_contactMesh == null) return;
+        var transform = world(controller, id, time);
+        using var binding = Prototype(controller, id)["growth"].AsGodotDictionary();
+        var controls = binding["controls"].AsGodotArray();
+        var normals = new Vector3[controls.Count];
+        for (int i = 0; i < controls.Count; i++)
+        {
+            using var control = controls[i].AsGodotDictionary();
+            using var root = control["root"].AsGodotDictionary();
+            normals[i] = _geometry.point_frame(growth, root, source).Basis.Y;
+        }
+        GrowthSourceCollision.Project(_contactMesh, transform, simulated, previous, pinned, groups, normals, radius);
+    }
     private readonly SurfaceGrowthSettings _settings = new();
     private static Settings Dict(GodotObject value, string key) => value.Get(key).AsGodotDictionary();
     private static Variant Get(Settings values, Variant key, Variant fallback = default) => values.TryGetValue(key, out var value) ? value : fallback;

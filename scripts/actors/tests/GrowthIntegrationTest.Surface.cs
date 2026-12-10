@@ -75,10 +75,29 @@ public partial class GrowthIntegrationTest
             "Swept guide interior contacts prevent fast crossings without moving pinned roots");
     }
 
+    private void SourceSurfaceContacts()
+    {
+        // A source that is not a Scene collider must still stop guide
+        // segments from passing through its animated surface.
+        var vertices = new[] { new Vector3(-2,0,-2), new Vector3(2,0,-2),
+            new Vector3(-2,0,2), new Vector3(2,0,2) };
+        using var mesh = GrowthSourceCollision.Build(vertices, new[] { 0,1,2, 1,3,2 });
+        Check(mesh != null, "Complete growth source creates a bounded triangle acceleration structure");
+        if (mesh == null) return;
+        var pose = new Transform3D(Basis.Identity, Vector3.Up * 2);
+        var previous = new[] { Vector3.Up, new Vector3(0,1.5f,0), new Vector3(.5f,1.6f,0) };
+        var points = new[] { Vector3.Up * 2, new Vector3(0,1.2f,0), new Vector3(.5f,1.1f,0) };
+        GrowthSourceCollision.Project(mesh, pose, points, previous, new[] { true,false,false }, new[] { 0,0,0 },
+            new[] { Vector3.Up }, .03f);
+        Check(points[0] == Vector3.Up * 2 && points.Skip(1).All(point => point.IsFinite() && point.Y >= 2.025f),
+            "Moving source surface prevents inward guide motion while preserving pinned roots");
+    }
+
     private async Task SurfaceGrowth()
     {
         await ImportedSkinSeam();
         SweptGuideSegments();
+        SourceSurfaceContacts();
         using var session = new KiwiModelSession();
         var source = session.add("Sphere", new Settings { ["radius"] = 1.0, ["segments"] = 12, ["rings"] = 6 })!;
         session.mode = "Face";
@@ -86,6 +105,8 @@ public partial class GrowthIntegrationTest
         Check(KiwiSurfaceGrowth.add(session, 0).Length == 0, "Hair generates on a selected face region");
         var item = session.primary()!;
         var data = item.growth!;
+        Check(data.collision_indices.Length > data.surface_triangles.Count * 3,
+            "Masked generation retains the entire source topology for collision and occlusion");
         Check(data.roots.Count > 0 && data.roots.All(root =>
         {
             var bary = root["bary"].AsVector3();
