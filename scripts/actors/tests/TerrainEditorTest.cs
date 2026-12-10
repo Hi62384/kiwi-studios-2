@@ -90,6 +90,22 @@ public partial class TerrainEditorTest : Node
         Check(square.sample(point)["height"].AsDouble() > 0 && circle.sample(point)["height"].AsDouble() == 0,
             "Square brush uses its square footprint");
         MaterialBrushes();
+        TriangleSampling();
+    }
+
+    private void TriangleSampling()
+    {
+        using var terrain=new KiwiEnvironmentTerrain {resolution=3,dimensions=new Vector2(2,2)};
+        terrain.prepare();terrain.apply_samples(new Settings { [4]=8.0 });
+        var point=new Vector2(-.5f,-.5f);var sample=terrain.sample(point);
+        using var mesh=terrain.chunk_mesh(Vector2I.Zero);using var triangles=mesh.GenerateTriangleMesh();
+        using var hit=triangles.IntersectRay(new Vector3(point.X,20,point.Y),Vector3.Down);
+        Check(hit.TryGetValue("position",out var value)&&Math.Abs(value.AsVector3().Y-sample["height"].AsDouble())<.00001,
+            "Height queries match native triangle geometry rather than bilinear saddle heights");
+        using var sampler=new EnvironmentTerrainSampler(terrain);
+        Check(Math.Abs(sampler.Height(point)-sample["height"].AsDouble())<.00001&&sampler.Normal(point).DistanceTo(sample["normal"].AsVector3())<.00001,
+            "Scatter and terrain queries share the same geometry and interpolated normals");
+        Check(terrain.sample(new Vector2(float.NaN,0)).Count==0,"Terrain sampling safely rejects nonfinite coordinates");
     }
 
     private void MaterialBrushes()

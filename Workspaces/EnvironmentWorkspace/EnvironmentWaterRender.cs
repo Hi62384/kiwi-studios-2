@@ -12,11 +12,12 @@ public partial class EnvironmentWaterRender : RefCounted
         var visual=node.GetNodeOrNull<MeshInstance3D>("Water");var source=terrain.Get("hydrology").As<Resource>();
         if(source==null||!terrain.Call("water_valid").AsBool()||!source.Get("enabled").AsBool()){visual?.Hide();return;}
         var data=Get(terrain.Get("water_data").AsGodotDictionary(),"mesh",new Settings()).AsGodotDictionary();
-        if(Get(data,"vertices",Array.Empty<Vector3>()).AsVector3Array().Length==0){visual?.Hide();return;}
+        if(!data.ContainsKey("vertices")){visual?.Hide();return;}
         if(visual==null){visual=new MeshInstance3D {Name="Water",CastShadow=GeometryInstance3D.ShadowCastingSetting.Off};visual.SetMeta("kiwi_physics_excluded",true);visual.SetMeta("terrain_water",true);node.AddChild(visual);}visual.Show();
         long key=terrain.Get("water_key").AsInt64();
         if(visual.GetMeta("water_key",-1).AsInt64()!=key)
         {
+            if(data["vertices"].AsVector3Array().Length==0){visual.Hide();return;}
             using var arrays=new GArray();arrays.Resize((int)Mesh.ArrayType.Max);
             arrays[(int)Mesh.ArrayType.Vertex]=data["vertices"];arrays[(int)Mesh.ArrayType.Normal]=data["normals"];arrays[(int)Mesh.ArrayType.TexUV]=data["uv"];arrays[(int)Mesh.ArrayType.TexUV2]=data["uv2"];arrays[(int)Mesh.ArrayType.Color]=data["colors"];arrays[(int)Mesh.ArrayType.Index]=data["indices"];
             using var mesh=new ArrayMesh();mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays);visual.Mesh=mesh;visual.SetMeta("water_key",key);

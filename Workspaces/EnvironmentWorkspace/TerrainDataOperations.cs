@@ -15,7 +15,8 @@ public partial class TerrainDataOperations : RefCounted
         internal double WaterAt(int index)=>Water.Length==N*N?Water[index]:0;
         internal double Height(int x,int z){int index=Math.Clamp(x,0,N-1)+Math.Clamp(z,0,N-1)*N;return(double)Base[index]+Edits[index]+WaterAt(index);}
         internal Vector3 Position(int x,int z)=>new((float)((x/(double)(N-1)-.5)*Dimensions.X),(float)Height(x,z),(float)((z/(double)(N-1)-.5)*Dimensions.Y));
-        internal Vector3 Normal(int x,int z)=>new Vector3((float)(-(Height(x+1,z)-Height(x-1,z))/(Dimensions.X/(double)(N-1)*2)),1,(float)(-(Height(x,z+1)-Height(x,z-1))/(Dimensions.Y/(double)(N-1)*2))).Normalized();
+        internal Vector3 Normal(int x,int z)=>TerrainSurfaceSampling.Normal(Height(x-1,z),Height(x+1,z),Height(x,z-1),Height(x,z+1),x,z,N,Dimensions);
+        internal double Sample(Vector2I cell,Vector2 f)=>TerrainSurfaceSampling.Height(Height(cell.X,cell.Y),Height(cell.X+1,cell.Y),Height(cell.X,cell.Y+1),Height(cell.X+1,cell.Y+1),f);
         internal (Vector2 Center,Vector2 Spacing,Vector2I Low,Vector2I High) Bounds(Vector2 center,double radius)
         {var spacing=Dimensions/(N-1);var p=(center/Dimensions+Vector2.One*.5f)*(N-1);var extent=Vector2.One*(float)radius/spacing;return(p,spacing,((Vector2I)(p-extent).Floor()).Max(Vector2I.Zero),((Vector2I)(p+extent).Ceil()).Min(Vector2I.One*(N-1)));}
     }

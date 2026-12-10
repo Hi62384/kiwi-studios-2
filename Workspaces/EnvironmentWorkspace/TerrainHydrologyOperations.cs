@@ -12,7 +12,7 @@ public partial class TerrainHydrologyOperations : RefCounted
     private const double Dry=-1e20;
     private static readonly Vector2I[] Directions={new(-1,0),new(1,0),new(0,-1),new(0,1),new(1,-1),new(-1,1)};
     public long geometry_signature(Resource owner)
-    {using var values=new GArray {3};foreach(string field in new[]{"enabled","automatic_rivers","catchment_threshold","river_width","river_depth","flow_speed","rainfall","rainfall_variation","minimum_river_slope","maximum_rivers","mesh_vertex_budget","waterfall_drop","automatic_lakes","lake_minimum_depth","ocean_enabled","sea_level","moisture_radius","wave_direction","manual_rivers","manual_lakes"})values.Add(owner.Get(field));return _hash.value(values);}
+    {using var values=new GArray {4};foreach(string field in new[]{"enabled","automatic_rivers","catchment_threshold","river_width","river_depth","flow_speed","rainfall","rainfall_variation","minimum_river_slope","maximum_rivers","mesh_vertex_budget","waterfall_drop","automatic_lakes","lake_minimum_depth","ocean_enabled","sea_level","moisture_radius","wave_direction","manual_rivers","manual_lakes"})values.Add(owner.Get(field));return _hash.value(values);}
     public long signature(Resource owner)
     {using var values=new GArray {geometry_signature(owner)};foreach(string field in new[]{"flow_speed","water_color","roughness","wave_strength","wave_scale","wave_direction","material_asset","water_physics","water_density","water_drag","foam_color","foam_amount","waterfall_spray","spray_per_fall","spray_size","spray_lifetime"})values.Add(owner.Get(field));return unchecked((uint)GD.Hash(values));}
     public string[] validate(Resource owner)
@@ -65,7 +65,7 @@ public partial class TerrainHydrologyOperations : RefCounted
         internal Vector3 Point(int index)=>new((float)((index%N/(double)Math.Max(1,N-1)-.5)*Dimensions.X),Ground[index],(float)((index/N/(double)Math.Max(1,N-1)-.5)*Dimensions.Y));
         internal int Cell(Vector2 point){var p=(point/Dimensions+Vector2.One*.5f)*(N-1);var cell=(Vector2I)p.Round();return Math.Clamp(cell.X,0,N-1)+Math.Clamp(cell.Y,0,N-1)*N;}
         internal double Sample(float[] values,Vector2 point)
-        {var p=((point/Dimensions+Vector2.One*.5f)*(N-1)).Clamp(Vector2.Zero,Vector2.One*(N-1));var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;int right=Math.Min(cell.X+1,N-1),down=Math.Min(cell.Y+1,N-1);return Mathf.Lerp(Mathf.Lerp((double)values[cell.X+cell.Y*N],values[right+cell.Y*N],f.X),Mathf.Lerp((double)values[cell.X+down*N],values[right+down*N],f.X),f.Y);}
+        {var p=((point/Dimensions+Vector2.One*.5f)*(N-1)).Clamp(Vector2.Zero,Vector2.One*(N-1));var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;int right=Math.Min(cell.X+1,N-1),down=Math.Min(cell.Y+1,N-1);return TerrainSurfaceSampling.Height(values[cell.X+cell.Y*N],values[right+cell.Y*N],values[cell.X+down*N],values[right+down*N],f);}
         internal Settings MeshData()=>new() {["vertices"]=Vertices.ToArray(),["normals"]=Normals.ToArray(),["uv"]=Uv.ToArray(),["uv2"]=Uv2.ToArray(),["colors"]=Colors.ToArray(),["indices"]=Indices.ToArray()};
         internal void Publish(Settings? mesh=null)
         {mesh??=MeshData();Owner.Set("_n",N);Owner.Set("_dimensions",Dimensions);Owner.Set("_spacing",Spacing);Owner.Set("_ground",Ground);foreach(string name in new[]{"vertices","normals","uv","uv2","colors","indices"})Owner.Set("_"+name,mesh[name]);Owner.Set("_mesh_error",MeshError);}

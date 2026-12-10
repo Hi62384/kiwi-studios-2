@@ -29,7 +29,7 @@ public partial class TerrainBiomeOperations
         }
         internal double Height(int x,int z)=>Heights[Math.Clamp(x,0,N-1)+Math.Clamp(z,0,N-1)*N];
         internal Vector3 Position(int x,int z)=>new((float)((x/(double)(N-1)-.5)*Dimensions.X),(float)Height(x,z),(float)((z/(double)(N-1)-.5)*Dimensions.Y));
-        internal Vector3 Normal(int x,int z)=>new Vector3((float)((Height(x-1,z)-Height(x+1,z))/(Dimensions.X/(double)(N-1)*2)),1,(float)((Height(x,z-1)-Height(x,z+1))/(Dimensions.Y/(double)(N-1)*2))).Normalized();
+        internal Vector3 Normal(int x,int z)=>TerrainSurfaceSampling.Normal(Height(x-1,z),Height(x+1,z),Height(x,z-1),Height(x,z+1),x,z,N,Dimensions);
     }
     public double base_height(Resource source,int x,int z)=>new Grid(source).Height(x,z);
     public Vector3 base_position(Resource source,int x,int z)=>new Grid(source).Position(x,z);

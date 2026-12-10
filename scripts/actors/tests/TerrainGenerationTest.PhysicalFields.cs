@@ -173,7 +173,29 @@ public partial class TerrainGenerationTest
         using var invalidLake=water.generate(coast,size,dimensions,1);
         Check(invalidLake.ContainsKey("error"),"Nonfinite lake controls are rejected");
         water.manual_lakes.Clear();
-        water.enabled=false;
+        // Large ocean interiors must not exceed the default vertex budget.
+        const int large=513;var oceanFloor=Enumerable.Repeat(-2f,large*large).ToArray();
+        water.wave_direction=Vector2.Right;water.mesh_vertex_budget=200000;
+        using(var broad=water.generate(oceanFloor,large,new Vector2(512,512),1))
+        {
+            bool valid=broad.TryGetValue("mesh",out var meshValue);
+            Check(valid,"Large ocean stays within a bounded mesh budget");
+            if(valid)
+            {
+                var mesh=meshValue.AsGodotDictionary();var verts=mesh["vertices"].AsVector3Array();var tris=mesh["indices"].AsInt32Array();
+                double area=0;for(int i=0;i<tris.Length;i+=3)area+=(verts[tris[i+1]]-verts[tris[i]]).Cross(verts[tris[i+2]]-verts[tris[i]]).Length()*.5;
+                Check(verts.Length<large*large*.4&&Math.Abs(area-512.0*512)<.01,"Indexed deep-water tiles cover the complete ocean without holes");
+                GD.Print($"TERRAIN_WATER large_grid={large} vertices={verts.Length} triangles={tris.Length/3} ms={broad["milliseconds"].AsDouble():F2}");
+            }
+        }
+        water.automatic_lakes=false;water.ocean_enabled=false;
+        water.manual_rivers.Add(new Settings {["id"]="bend",["points"]=new[]{new Vector3(-8,-.5f,-8),new Vector3(0,-.6f,-8),new Vector3(0,-.7f,0)},["follow_terrain"]=false,["width"]=2.0,["depth"]=1.0});
+        using(var bent=water.generate(new float[size*size],size,dimensions,1))
+        {
+            var mesh=bent["mesh"].AsGodotDictionary();var points=mesh["vertices"].AsVector3Array();var flows=mesh["uv2"].AsVector2Array();
+            Check(points.Length>=12&&points.Skip(3).Take(3).SequenceEqual(points.Skip(6).Take(3))&&flows.Skip(3).Take(3).SequenceEqual(flows.Skip(6).Take(3)),"River bends share identical cross-sections and animated flow vectors");
+        }
+        water.manual_rivers.Clear();water.enabled=false;
         using var disabled=water.generate(coast,size,dimensions,1);
         Check(water._vertices.Length==0 && water._indices.Length==0 && FloatField(disabled,"depth").All(depth=>depth==0),
             "Disabling water clears previously published geometry and depth");

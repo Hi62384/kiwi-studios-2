@@ -111,22 +111,16 @@ public partial class KiwiEnvironmentTerrain : Resource
 
     public Vector3 normal(int x, int z)
     {
-        double dx = (height(x + 1, z) - height(x - 1, z)) / (dimensions.X / (resolution - 1) * 2);
-        double dz = (height(x, z + 1) - height(x, z - 1)) / (dimensions.Y / (resolution - 1) * 2);
-        return new Vector3(-(float)dx, 1, -(float)dz).Normalized();
+        return TerrainSurfaceSampling.Normal(height(x-1,z),height(x+1,z),height(x,z-1),height(x,z+1),x,z,resolution,dimensions);
     }
 
     public Settings sample(Vector2 point)
     {
         prepare();
-        Vector2 uv = point / dimensions + Vector2.One * .5f;
-        if (uv.X < 0 || uv.Y < 0 || uv.X > 1 || uv.Y > 1) return new Settings();
-        Vector2 p = uv * (resolution - 1);
-        Vector2I cell = (Vector2I)p.Floor();
-        Vector2 fraction = p - (Vector2)cell;
-        double top = Mathf.Lerp(height(cell.X, cell.Y), height(cell.X + 1, cell.Y), fraction.X);
-        double bottom = Mathf.Lerp(height(cell.X, cell.Y + 1), height(cell.X + 1, cell.Y + 1), fraction.X);
-        return new Settings { ["height"] = Mathf.Lerp(top, bottom, fraction.Y), ["normal"] = normal(cell.X, cell.Y) };
+        if(!TerrainSurfaceSampling.Cell(point,dimensions,resolution,out var cell,out var fraction))return new Settings();
+        int x=cell.X,z=cell.Y;
+        return new Settings {["height"]=TerrainSurfaceSampling.Height(height(x,z),height(x+1,z),height(x,z+1),height(x+1,z+1),fraction),
+            ["normal"]=TerrainSurfaceSampling.BlendNormal(normal(x,z),normal(x+1,z),normal(x,z+1),normal(x+1,z+1),fraction)};
     }
 
     internal static void ReportProgress(Settings state, double value)

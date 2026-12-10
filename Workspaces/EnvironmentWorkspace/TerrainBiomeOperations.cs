@@ -19,8 +19,21 @@ public partial class TerrainBiomeOperations : RefCounted
         using var rules=new GArray();foreach(var entry in Definitions(owner)){var rule=entry.AsGodotDictionary().Duplicate();rule.Remove("materials");rule.Remove("name");rules.Add(rule);}
         using var values=new GArray {4,rules};foreach(string field in new[]{"fallback_id","cave_fallback_id","sea_temperature","latitude_range","altitude_lapse","base_humidity","climate_region_size","paint_masks"})values.Add(owner.Get(field));return _hash.value(values);
     }
+    internal long domain_signature(Resource owner,string domain)
+    {
+        using var rules=new GArray();foreach(var entry in Definitions(owner))
+        {
+            var original=entry.AsGodotDictionary();if(Get(original,"domain","surface").AsString()!=domain)continue;
+            var rule=original.Duplicate();rule.Remove("materials");rule.Remove("name");
+            if(domain=="surface"){rule.Remove("cave_regions");rule.Remove("cave_strokes");}
+            rules.Add(rule);
+        }
+        using var values=new GArray {5,domain,rules};
+        foreach(string field in new[]{"sea_temperature","latitude_range","altitude_lapse","base_humidity","climate_region_size","paint_masks"})values.Add(owner.Get(field));
+        values.Add(owner.Get(domain=="cave"?"cave_fallback_id":"fallback_id"));return _hash.value(values);
+    }
     public long landform_signature(Resource owner)
-    {foreach(var entry in Definitions(owner)){var value=entry.AsGodotDictionary();if(Get(value,"enabled",true).AsBool()&&Get(value,"landforms",new GArray()).AsGodotArray().Count>0)return climate_signature(owner);}return 0;}
+    {foreach(var entry in Definitions(owner)){var value=entry.AsGodotDictionary();if(Get(value,"domain","surface").AsString()=="surface"&&Get(value,"enabled",true).AsBool()&&Get(value,"landforms",new GArray()).AsGodotArray().Count>0)return domain_signature(owner,"surface");}return 0;}
     public bool has_cave_rules(Resource owner)=>Definitions(owner).Any(entry=>Get(entry.AsGodotDictionary(),"enabled",true).AsBool()&&Get(entry.AsGodotDictionary(),"domain","surface").AsString()=="cave");
     public Settings noise_fields(Resource owner,long seed,string domain)
     {

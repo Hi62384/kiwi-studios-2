@@ -40,7 +40,7 @@ public partial class EnvironmentBiomeTool : RefCounted
         {
             var local=picked["local"].AsVector3();
             var radius=Math.Clamp(canvas.Get("brush_radius").AsDouble(),TerrainCavePaintStroke.MinRadius,TerrainCavePaintStroke.MaxRadius);
-            tool.Set("_stroke",new Settings {["id"]=info["id"],["terrain"]=terrain,["source"]=source,["biome"]=biome,["cave"]=true,["mode"]=mode,["points"]=Array.Empty<Vector3>(),["last3"]=local,["radius"]=radius,["strength"]=Math.Clamp(canvas.Get("brush_strength").AsDouble(),.001,1),["falloff"]=Math.Clamp(canvas.Get("brush_falloff").AsDouble(),.01,8),["erase"]=(mode=="Erase cave biome")!=button.CtrlPressed,["changed"]=false});
+            tool.Set("_stroke",new Settings {["id"]=info["id"],["terrain"]=terrain,["source"]=source,["biome"]=biome,["signature"]=terrain.Call("signature"),["cave"]=true,["mode"]=mode,["points"]=Array.Empty<Vector3>(),["last3"]=local,["radius"]=radius,["strength"]=Math.Clamp(canvas.Get("brush_strength").AsDouble(),.001,1),["falloff"]=Math.Clamp(canvas.Get("brush_falloff").AsDouble(),.01,8),["erase"]=(mode=="Erase cave biome")!=button.CtrlPressed,["changed"]=false});
             canvas.Set("_painting",true);dab(tool,local,button.CtrlPressed,true);return true;
         }
         var masks=source.Get("paint_masks").AsGodotDictionary();var mask=Get(masks,biome,Array.Empty<float>()).AsFloat32Array();int n=terrain.Get("resolution").AsInt32();
@@ -99,6 +99,8 @@ public partial class EnvironmentBiomeTool : RefCounted
     private static void FinishCaveStroke(Control canvas,Settings stroke)
     {
         var points=stroke["points"].AsVector3Array();if(points.Length==0)return;
+        var session=canvas.Call("environment_session").As<RefCounted>();var document=session?.Call("environment").As<Resource>();var terrain=document?.Call("terrain",stroke["id"]).As<Resource>();
+        if(terrain!=stroke["terrain"].As<Resource>()||terrain==null||terrain.Call("signature").AsInt64()!=stroke["signature"].AsInt64()){canvas.EmitSignal("notice","Cave paint discarded because the terrain changed.");return;}
         var source=stroke["source"].As<Resource>();string id=stroke["biome"].AsString();
         foreach(var entry in source.Get("definitions").AsGodotArray())
         {

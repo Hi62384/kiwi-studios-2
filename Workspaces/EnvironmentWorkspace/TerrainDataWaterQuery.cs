@@ -7,13 +7,44 @@ public partial class TerrainDataOperations
 {
     private sealed class WaterSamples
     {
-        internal long Key=long.MinValue;
+        internal (long Key,long Revision,long Base,int N,ulong Hydro,long Geometry) Version;
+        internal bool Valid;
         internal float[] Depth=Array.Empty<float>(),Levels=Array.Empty<float>();
         internal Vector2[] Flow=Array.Empty<Vector2>();
+        internal byte[] Kinds=Array.Empty<byte>();
+        internal TerrainCaveWater.Sampler? Cave;
     }
     private static readonly ConditionalWeakTable<Resource,WaterSamples> WaterCache=new();
     public Settings water_at(Resource source,Vector3 point)
     {
-        var hydrology=source.Get("hydrology").As<Resource>();var water=source.Get("water_data").AsGodotDictionary();if(!point.IsFinite()||hydrology==null||!hydrology.Get("enabled").AsBool()||water.Count==0||!water.ContainsKey("levels")||!water.ContainsKey("depth")||!water.ContainsKey("flow"))return new Settings();var dimensions=source.Get("dimensions").AsVector2();var horizontal=new Vector2(point.X,point.Z);var uv=horizontal/dimensions+Vector2.One*.5f;if(uv.X<0||uv.Y<0||uv.X>1||uv.Y>1)return new Settings();int n=source.Get("resolution").AsInt32();long key=source.Get("water_key").AsInt64();var samples=WaterCache.GetValue(source,_=>new WaterSamples());if(samples.Key!=key||samples.Depth.Length!=n*n){samples.Key=key;samples.Depth=water["depth"].AsFloat32Array();samples.Levels=water["levels"].AsFloat32Array();samples.Flow=water["flow"].AsVector2Array();}if(samples.Depth.Length!=n*n||samples.Levels.Length!=n*n||samples.Flow.Length!=n*n)return new Settings();var p=uv*(n-1);var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;double level=0,sum=0;var flow=Vector2.Zero;for(int z=0;z<2;z++)for(int x=0;x<2;x++){int index=Math.Min(cell.X+x,n-1)+Math.Min(cell.Y+z,n-1)*n;double weight=(x==1?f.X:1.0-f.X)*(z==1?f.Y:1.0-f.Y);if(samples.Depth[index]<=0)continue;level+=samples.Levels[index]*weight;flow+=samples.Flow[index]*(float)weight;sum+=weight;}if(sum<=.000001)return _caveWater.query(source,point);level/=sum;flow/=(float)sum;double ground=source.Call("sample",horizontal).AsGodotDictionary()["height"].AsDouble();if(point.Y<ground||ground>=level)return _caveWater.query(source,point);return new Settings {["surface"]=new Vector3(point.X,(float)level,point.Z),["depth"]=level-ground,["flow"]=new Vector3(flow.X,0,flow.Y),["inside"]=point.Y<=level&&point.Y>=ground,["bottom"]=ground};
+        if(!point.IsFinite())return new Settings();
+        var hydrology=source.Get("hydrology").As<Resource>();if(hydrology==null||!hydrology.Get("enabled").AsBool())return new Settings();
+        int n=source.Get("resolution").AsInt32();var horizontal=new Vector2(point.X,point.Z);
+        if(!TerrainSurfaceSampling.Cell(horizontal,source.Get("dimensions").AsVector2(),n,out var cell,out var f))return new Settings();
+        // Authored edits change revision. Revalidate once, not once per body
+        // or water sample; cave occupancy buffers are also reused by queries.
+        var version=(source.Get("water_key").AsInt64(),source.Get("revision").AsInt64(),source.Get("_base_key").AsInt64(),n,hydrology.GetInstanceId(),_hydrology.geometry_signature(hydrology));
+        var samples=WaterCache.GetValue(source,_=>new WaterSamples());
+        if(samples.Version!=version)
+        {
+            samples.Valid=source.Call("water_valid").AsBool();
+            samples.Version=version;
+            samples.Depth=Array.Empty<float>();samples.Levels=Array.Empty<float>();samples.Flow=Array.Empty<Vector2>();samples.Kinds=Array.Empty<byte>();samples.Cave=null;
+            if(samples.Valid)
+            {
+                var water=source.Get("water_data").AsGodotDictionary();
+                samples.Depth=Get(water,"depth",Array.Empty<float>()).AsFloat32Array();
+                samples.Levels=Get(water,"levels",Array.Empty<float>()).AsFloat32Array();
+                samples.Flow=Get(water,"flow",Array.Empty<Vector2>()).AsVector2Array();
+                samples.Kinds=Get(water,"body_kind",Array.Empty<byte>()).AsByteArray();
+                samples.Cave=new TerrainCaveWater.Sampler(source);
+            }
+        }
+        if(!samples.Valid)return new Settings();
+        if(!TerrainSurfaceSampling.Water(cell,f,n,samples.Depth,samples.Levels,samples.Kinds,samples.Flow,out double level,out var flow))
+            return samples.Cave?.Query(point)??new Settings();
+        double ground=ReadSamples(source).Sample(cell,f);
+        if(point.Y<ground||ground>=level)return samples.Cave?.Query(point)??new Settings();
+        return new Settings {["surface"]=new Vector3(point.X,(float)level,point.Z),["depth"]=level-ground,["flow"]=new Vector3(flow.X,0,flow.Y),["inside"]=point.Y<=level&&point.Y>=ground,["bottom"]=ground};
     }
 }

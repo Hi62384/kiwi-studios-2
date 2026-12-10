@@ -11,6 +11,7 @@ internal sealed class EnvironmentTerrainSampler : IDisposable
     internal readonly Vector2 Dimensions;
     internal readonly float[] Temperature,Humidity,Shore,Depths;
     private readonly float[] _levels;
+    private readonly byte[] _kinds;
     private readonly Dictionary<string,float[]> _biomes=new(StringComparer.Ordinal);
     private readonly TerrainCaveBiomeSampler _caveBiomes;
     private readonly TerrainCaveWater.Sampler _caveWater;
@@ -19,9 +20,9 @@ internal sealed class EnvironmentTerrainSampler : IDisposable
     internal EnvironmentTerrainSampler(Resource terrain)
     {
         N=terrain.Get("resolution").AsInt32();Dimensions=terrain.Get("dimensions").AsVector2();_heights.configure(terrain,new GArray(),new GArray());var biome=terrain.Get("biome_data").AsGodotDictionary();var water=terrain.Get("water_data").AsGodotDictionary();
-        Temperature=Get(biome,"temperature",Array.Empty<float>()).AsFloat32Array();Humidity=Get(biome,"humidity",Array.Empty<float>()).AsFloat32Array();Shore=Get(water,"shore_distance",Array.Empty<float>()).AsFloat32Array();Depths=Get(water,"depth",Array.Empty<float>()).AsFloat32Array();_levels=Get(water,"levels",Array.Empty<float>()).AsFloat32Array();
-        if(terrain.Get("biomes").As<Resource>()!=null)foreach(var pair in Get(biome,"weights",new Settings()).AsGodotDictionary())_biomes[pair.Key.AsString()]=pair.Value.AsFloat32Array();
-        var hydrology=terrain.Get("hydrology").As<Resource>();_waterEnabled=hydrology!=null&&hydrology.Get("enabled").AsBool()&&_levels.Length>0;_caveBiomes=new TerrainCaveBiomeSampler(terrain);_caveWater=new TerrainCaveWater.Sampler(terrain);
+        Temperature=Get(biome,"temperature",Array.Empty<float>()).AsFloat32Array();Humidity=Get(biome,"humidity",Array.Empty<float>()).AsFloat32Array();Shore=Get(water,"shore_distance",Array.Empty<float>()).AsFloat32Array();Depths=Get(water,"depth",Array.Empty<float>()).AsFloat32Array();_levels=Get(water,"levels",Array.Empty<float>()).AsFloat32Array();_kinds=Get(water,"body_kind",Array.Empty<byte>()).AsByteArray();
+        if(terrain.Get("biomes").As<Resource>()!=null)foreach(var pair in Get(biome,"weights",new Settings()).AsGodotDictionary()){var values=pair.Value.AsFloat32Array();if(values.Length==N*N)_biomes[pair.Key.AsString()]=values;}
+        var hydrology=terrain.Get("hydrology").As<Resource>();_waterEnabled=hydrology!=null&&hydrology.Get("enabled").AsBool()&&_levels.Length==N*N&&Depths.Length==N*N;_caveBiomes=new TerrainCaveBiomeSampler(terrain);_caveWater=new TerrainCaveWater.Sampler(terrain);
     }
     internal bool Inside(Vector2 point)
     {
@@ -68,7 +69,9 @@ internal sealed class EnvironmentTerrainSampler : IDisposable
     internal int Index(Vector2 point)=>Math.Clamp((int)Math.Round((point.X/(double)Dimensions.X+.5)*(N-1),MidpointRounding.AwayFromZero),0,N-1)+Math.Clamp((int)Math.Round((point.Y/(double)Dimensions.Y+.5)*(N-1),MidpointRounding.AwayFromZero),0,N-1)*N;
     internal Vector3 Normal(Vector2 point)
     {
-        var p=((point/Dimensions+Vector2.One*.5f)*(N-1)).Floor();int x=(int)p.X,z=(int)p.Y;double dx=(_heights.grid_height(x+1,z)-_heights.grid_height(x-1,z))/(Dimensions.X/(double)(N-1)*2),dz=(_heights.grid_height(x,z+1)-_heights.grid_height(x,z-1))/(Dimensions.Y/(double)(N-1)*2);return new Vector3((float)-dx,1,(float)-dz).Normalized();
+        if(!TerrainSurfaceSampling.Cell(point,Dimensions,N,out var cell,out var f))return Vector3.Up;
+        Vector3 At(int x,int z)=>TerrainSurfaceSampling.Normal(_heights.grid_height(x-1,z),_heights.grid_height(x+1,z),_heights.grid_height(x,z-1),_heights.grid_height(x,z+1),x,z,N,Dimensions);
+        int x=cell.X,z=cell.Y;return TerrainSurfaceSampling.BlendNormal(At(x,z),At(x+1,z),At(x,z+1),At(x+1,z+1),f);
     }
     internal Dictionary<string,double> Biome(Vector2 point)
     {
@@ -78,9 +81,12 @@ internal sealed class EnvironmentTerrainSampler : IDisposable
     internal Dictionary<string,double> CaveBiome(Vector3 point)=>_caveBiomes.Sample(point);
     internal double WaterDepth(Vector3 point)
     {
-        var horizontal=new Vector2(point.X,point.Z);if(!_waterEnabled||!Inside(horizontal))return 0;var p=(horizontal/Dimensions+Vector2.One*.5f)*(N-1);var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;double level=0,sum=0;
-        for(int z=0;z<2;z++)for(int x=0;x<2;x++){int index=Math.Min(cell.X+x,N-1)+Math.Min(cell.Y+z,N-1)*N;double weight=(x==1?f.X:1.0-f.X)*(z==1?f.Y:1.0-f.Y);if(Depths[index]<=0)continue;level+=_levels[index]*weight;sum+=weight;}
-        double ground=Height(horizontal);if(sum<=.000001||point.Y<ground||ground>=level/sum){var cave=_caveWater.Query(point);return Get(cave,"depth",0.0).AsDouble();}return level/sum-ground;
+        var horizontal=new Vector2(point.X,point.Z);
+        if(!_waterEnabled||!TerrainSurfaceSampling.Cell(horizontal,Dimensions,N,out var cell,out var f))return 0;
+        double ground=Height(horizontal);
+        if(!TerrainSurfaceSampling.Water(cell,f,N,Depths,_levels,_kinds,null,out double level,out _)||point.Y<ground||ground>=level)
+        {using var cave=_caveWater.Query(point);return Get(cave,"depth",0.0).AsDouble();}
+        return level-ground;
     }
     public void Dispose()=>_heights.Dispose();
 }

@@ -28,7 +28,7 @@ public partial class TerrainVolumeMesher : RefCounted
     public double height(Vector2 point)
     {
         var p=((point/_dimensions+Vector2.One*.5f)*(_resolution-1)).Clamp(Vector2.Zero,Vector2.One*(_resolution-1));var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;
-        return Mathf.Lerp(Mathf.Lerp(Height(cell.X,cell.Y),Height(cell.X+1,cell.Y),f.X),Mathf.Lerp(Height(cell.X,cell.Y+1),Height(cell.X+1,cell.Y+1),f.X),f.Y);
+        return TerrainSurfaceSampling.Height(Height(cell.X,cell.Y),Height(cell.X+1,cell.Y),Height(cell.X,cell.Y+1),Height(cell.X+1,cell.Y+1),f);
     }
     public double void_subtracted(Vector3 point,double surface)
     {double distance=double.PositiveInfinity;for(int index=0;index<_caves.Count;index++)if(_bounds[index].HasPoint(point))distance=Math.Min(distance,_caves[index].Distance(point));return Math.Max(surface,-distance);}
