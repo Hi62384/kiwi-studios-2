@@ -27,11 +27,26 @@ public partial class WorldTerrainOperations : RefCounted
         // Scalar calls preserve live edits on the legacy Resource without copying its packed buffers per query.
         double Height(int x,int z)=>terrain.Call("height",x,z).AsDouble();double height=Mathf.Lerp(Mathf.Lerp(Height(cell.X,cell.Y),Height(cell.X+1,cell.Y),f.X),Mathf.Lerp(Height(cell.X,cell.Y+1),Height(cell.X+1,cell.Y+1),f.X),f.Y);var toWorld=info["to_world"].AsTransform3D();var position=toWorld*new Vector3(local.X,(float)height,local.Z);var water=_terrain.water_at(terrain,new Vector3(local.X,(float)(height+.001),local.Z));bool wet=water.Count>0&&Get(water,"depth",0.0).AsDouble()>.03;var surface=Get(water,"surface",new Vector3(local.X,(float)height,local.Z)).AsVector3();return new Settings {["height"]=(double)position.Y+.03,["water"]=wet,["water_level"]=(toWorld*surface).Y,["water_depth"]=Get(water,"depth",0.0)};
     }
+    // Keep straight terrain-fitted segments straight; bound sampling before allocation.
+    internal static Vector3[] ResampleLinear(Vector3[] controls)
+    {
+        if(controls.Length<2)return Array.Empty<Vector3>();
+        var points=new List<Vector3>{controls[0]};
+        for(int i=1;i<controls.Length;i++)
+        {
+            var a=controls[i-1];var b=controls[i];float distance=new Vector2(b.X-a.X,b.Z-a.Z).Length();
+            if(!float.IsFinite(distance)||distance>1024)return Array.Empty<Vector3>();
+            int steps=Math.Max(1,Mathf.CeilToInt(distance/2));
+            if(points.Count+steps>512)return Array.Empty<Vector3>();
+            for(int step=1;step<=steps;step++)points.Add(a.Lerp(b,step/(float)steps));
+        }
+        return points.ToArray();
+    }
     public Settings fit(RefCounted session,string id,Resource source,int index,bool automatic)
     {
-        var info=context(session,id,source);if(info["error"].AsString().Length>0)return new Settings {["source"]=default,["error"]=info["error"]};var next=_sources.copy(source);var roads=next.Get("roads").AsGodotArray();var road=roads[index].AsGodotDictionary();var controls=road["points"].AsVector3Array();var points=_geometry.sample(controls,2);
+        var info=context(session,id,source);if(info["error"].AsString().Length>0)return new Settings {["source"]=default,["error"]=info["error"]};var next=_sources.copy(source);var roads=next.Get("roads").AsGodotArray();var road=roads[index].AsGodotDictionary();var controls=road["points"].AsVector3Array();var points=Get(road,"linear_profile",false).AsBool()?ResampleLinear(controls):_geometry.sample(controls,2);
         if(automatic){var from=sample(info,new Vector2(controls[0].X,controls[0].Z));var to=sample(info,new Vector2(controls[^1].X,controls[^1].Z));if(from.Count==0||to.Count==0)return new Settings {["source"]=default,["error"]="Both road endpoints must lie on the referenced terrain."};var exclusions=new List<Vector2[]>();foreach(var value in next.Get("exclusions").AsGodotArray()){var area=value.AsGodotDictionary();if(Get(area,"protected",true).AsBool())exclusions.Add(Get(area,"polygon",Array.Empty<Vector2>()).AsVector2Array());}var dimensions=next.Get("dimensions").AsVector2();var route=_routing.Route(new Vector3(controls[0].X,from["height"].AsSingle(),controls[0].Z),new Vector3(controls[^1].X,to["height"].AsSingle(),controls[^1].Z),new Rect2(-dimensions*.5f,dimensions),point=>sample(info,point),exclusions.ToArray(),49,()=>false,false,RoadRouteCosts.From(next),roads,index);if(route["error"].AsString().Length>0)return new Settings {["source"]=default,["error"]=route["error"]};points=_geometry.sample(route["points"].AsVector3Array(),2);}
-        if(points.Length>512)return new Settings {["source"]=default,["error"]="Split this road into segments under about one kilometer before detailed terrain fitting."};for(int point=0;point<points.Length;point++){var surface=sample(info,new Vector2(points[point].X,points[point].Z));if(surface.Count==0)return new Settings {["source"]=default,["error"]="Road "+Get(road,"name","").AsString()+" leaves the referenced terrain."};points[point].Y=surface["height"].AsSingle();}road["points"]=points;road["linear_profile"]=true;var nodes=next.Get("nodes").AsGodotDictionary();nodes[road["from"]]=points[0];nodes[road["to"]]=points[^1];foreach(var value in roads){var other=value.AsGodotDictionary();var values=other["points"].AsVector3Array();if(nodes.TryGetValue(other["from"],out var from))values[0]=from.AsVector3();if(nodes.TryGetValue(other["to"],out var to))values[^1]=to.AsVector3();other["points"]=values;}return new Settings {["source"]=next,["error"]=""};
+        if(points.Length<2||points.Length>512)return new Settings {["source"]=default,["error"]="Split this road into segments under about one kilometer before detailed terrain fitting."};for(int point=0;point<points.Length;point++){var surface=sample(info,new Vector2(points[point].X,points[point].Z));if(surface.Count==0)return new Settings {["source"]=default,["error"]="Road "+Get(road,"name","").AsString()+" leaves the referenced terrain."};points[point].Y=surface["height"].AsSingle();}road["points"]=points;road["linear_profile"]=true;var nodes=next.Get("nodes").AsGodotDictionary();nodes[road["from"]]=points[0];nodes[road["to"]]=points[^1];foreach(var value in roads){var other=value.AsGodotDictionary();var values=other["points"].AsVector3Array();if(nodes.TryGetValue(other["from"],out var from))values[0]=from.AsVector3();if(nodes.TryGetValue(other["to"],out var to))values[^1]=to.AsVector3();other["points"]=values;}return new Settings {["source"]=next,["error"]=""};
     }
     public Settings bridge_water(RefCounted session, string id, Resource source, int index)
         => BridgeCrossings(session, id, source, index, false);

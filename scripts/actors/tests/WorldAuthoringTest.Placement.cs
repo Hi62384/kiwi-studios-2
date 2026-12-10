@@ -113,6 +113,16 @@ public partial class WorldAuthoringTest
         var world = KiwiWorldSession.add(session, new Vector3(10, 2, 7), true)!;
         string id = world.id;
         string houseId = BuildingSession.add(session, new Vector3(15, 2, 7))!.id;
+        using(var stepped=BuildingSource.rectangular(6,8,2))
+        {
+            stepped.floors[1]["footprint"]=new Vector2[]{new(-3,-4),new(8,-4),new(8,4),new(-3,4)};
+            var projected=WorldPlacementOperations.ProjectBuildingFootprint(stepped,Transform3D.Identity);
+            Check(Geometry2D.IsPointInPolygon(new Vector2(7,0),projected),
+                "An upper-storey extension reserves its projected area rather than only the ground-floor outline");
+        }
+        var bend=WorldTerrainOperations.ResampleLinear(new[]{Vector3.Zero,new Vector3(10,0,0),new Vector3(10,0,10)});
+        Check(bend.Length==11&&bend.All(point=>Math.Abs(point.Z)<.001f||Math.Abs(point.X-10)<.001f),
+            "Terrain fitting preserves an already-authored sharp polyline corner");
         WorldSource Current() => Source(session.document.component(id)!);
         async Task<bool> Apply(Resource authored) =>
             (await WorldEdit.Request(session, id, authored, "Update placement")).AsGodotDictionary()["errors"].AsStringArray().Length == 0;

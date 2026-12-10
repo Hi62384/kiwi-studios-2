@@ -1,0 +1,21 @@
+# Architecture and world checkpoint (2026-12-10)
+
+Scope: architecture and world entries in docs/queued_requirements.json, plus the existing architecture/world progress documents and C# regression scenes. The queued requirements refer to original attachments rather than embedding their entire text.
+
+## Implementation
+
+- Constrained automatic polygon room layouts for consistent simple footprints, preserving authored perimeter walls/openings and validating shared doors and area coverage. Reject unsupported geometry instead of silently changing the footprint.
+- Editable four-ramp, bidirectional diamond-style interchange for two straight authored grade-separated roads, with explicit shared junctions, source families, bounded grades, terrain/water/protected-footprint checks, and support clearances. The planner is intentionally not an arbitrary curved or multilevel freeway solver.
+- Preserve linear terrain-fitted roads in generation, placement and grading; bounded linear resampling.
+- Existing structure placement masks now cover projected upper-storey extensions (conservative convex hull for extensions); road diagnostics report conflicts with moved/independent structures.
+- Preserve additional architectural template finish settings for city buildings.
+- Bound building worker count including cancelled jobs; add distance hysteresis and stable selection; invalidate stale cached collision settings.
+- Cull only irrelevant scatter mask index entries at generation time, using the actual region and margin. Keep all editable masks in the source.
+
+## Verification
+
+Native tests added to architecture layout, building streaming, world crossings and occupancy fixtures. The branch workflow compiles with one MSBuild worker, imports the project and runs targeted then broader sequential Godot regression scenes. No application export. Passing status is not asserted until GitHub Actions completes.
+
+## Remaining acceptance limitations
+
+General curved/complex interchanges and lane-level merges, arbitrary room partitioning, precise nonconvex upper-floor occupancy volumes, full collision checks across all 3D assets, and actual production-scale performance/visual acceptance still need validation. The cache budget does not cap all live full-physics geometry. Original requirement attachments should be reviewed for additional acceptance criteria.

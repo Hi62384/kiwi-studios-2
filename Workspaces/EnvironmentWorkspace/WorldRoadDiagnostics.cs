@@ -7,12 +7,12 @@ using GArray = Godot.Collections.Array;
 
 internal static class WorldRoadDiagnostics
 {
-    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap }
+    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap }
     internal readonly record struct Finding(Kind Type, string Message, Vector3 Position);
     private sealed record Road(string Id, string Name, string Start, string End, Vector3[] Points,
         float Grade, float HalfWidth, string Mode);
 
-    internal static Finding[] Inspect(Settings graph, WorldTerrainField? terrain, GArray? plots = null, GArray? protectedAreas = null)
+    internal static Finding[] Inspect(Settings graph, WorldTerrainField? terrain, GArray? plots = null, GArray? protectedAreas = null, GArray? occupied = null)
     {
         using var nodes = graph.GetValueOrDefault("nodes", new Settings()).AsGodotDictionary();
         using var edges = graph.GetValueOrDefault("edges", new GArray()).AsGodotArray();
@@ -102,8 +102,8 @@ internal static class WorldRoadDiagnostics
                 findings.Add(new(Kind.Water, $"{road.Name} enters water at ground level.", wet));
         }
         InspectClearance(roads, findings);
-        if (plots is { Count: > 0 } || protectedAreas is { Count: > 0 })
-            InspectFootprints(plots, protectedAreas, roads, component,
+        if (plots is { Count: > 0 } || protectedAreas is { Count: > 0 } || occupied is { Count: > 0 })
+            InspectFootprints(plots, protectedAreas, occupied, roads, component,
                 networks.OrderByDescending(network => network.Size).FirstOrDefault().Start, findings);
         return findings.OrderBy(finding => finding.Type).ThenBy(finding => finding.Message, StringComparer.Ordinal).ToArray();
     }
@@ -153,7 +153,7 @@ internal static class WorldRoadDiagnostics
         }
     }
 
-    private static void InspectFootprints(GArray? plots, GArray? areas, List<Road> roads,
+    private static void InspectFootprints(GArray? plots, GArray? areas, GArray? occupied, List<Road> roads,
         Dictionary<string, string> components, string? main, List<Finding> findings)
     {
         var accessible = roads.Where(road => components[road.Start] == main).Select(road => road.Id).ToHashSet();
@@ -186,6 +186,17 @@ internal static class WorldRoadDiagnostics
             var polygon = plot.GetValueOrDefault("polygon", Array.Empty<Vector2>()).AsVector2Array();
             if (Overlapping(polygon, true).FirstOrDefault() is { } obstruction)
                 findings.Add(new(Kind.PlotOverlap, $"A building plot crosses the road edge of {obstruction.Name}.", position));
+        }
+        foreach (var value in occupied ?? Enumerable.Empty<Variant>())
+        {
+            using var entry=value.AsGodotDictionary();
+            var polygon=entry.GetValueOrDefault("polygon",Array.Empty<Vector2>()).AsVector2Array();
+            if(Overlapping(polygon,true).FirstOrDefault() is { } obstruction)
+            {
+                var center=index.polygon_bounds(polygon).GetCenter();
+                findings.Add(new(Kind.OccupiedOverlap,$"An existing or moved structure overlaps {obstruction.Name}.",
+                    new Vector3(center.X,obstruction.Points[0].Y,center.Y)));
+            }
         }
         foreach (var value in areas ?? Enumerable.Empty<Variant>())
         {

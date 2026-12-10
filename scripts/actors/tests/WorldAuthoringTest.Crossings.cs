@@ -213,10 +213,12 @@ public partial class WorldAuthoringTest
             Points(ramp).Zip(Points(ramp).Skip(1)).All(pair=>Math.Abs(pair.First.Y-pair.Second.Y)<=.121f*
                 new Vector2(pair.First.X-pair.Second.X,pair.First.Z-pair.Second.Z).Length())),
             "Every ramp shares authored junction nodes and obeys its maximum grade");
-        var initial=await WorldEdit.Request(session,world.id,source,"Install crossing");
+        var initial=(await WorldEdit.Request(session,world.id,source,"Install crossing")).AsGodotDictionary();
         var report=(await WorldEdit.Request(session,world.id,next,"Build diamond interchange")).AsGodotDictionary();
-        Check(ErrorsEmpty(initial.AsGodotDictionary())&&ErrorsEmpty(report)&&session.document.components.Any(part=>part.title=="Supports"),
+        Check(ErrorsEmpty(initial)&&ErrorsEmpty(report)&&session.document.components.Any(part=>part.title=="Supports"),
             "Interchange builds native road meshes and supports");
+        if(ErrorsEmpty(report))Check(Connected(session.document.component(world.id)!.parameters["world_graph"].AsGodotDictionary(),source.roads[0]["from"].AsString(),source.roads[1]["to"].AsString()),
+            "The two grade-separated main roads become one connected graph through the ramps");
         session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"One undo restores the original crossing");
         session.redo();Check(Source(session.document.component(world.id)!).roads.Count==10,"Redo restores the editable interchange");
         using var protectedSource=source.copy();protectedSource.exclusions.Add(new Settings {["id"]="protected-ramp",["protected"]=true,

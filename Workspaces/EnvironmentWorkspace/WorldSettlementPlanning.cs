@@ -18,7 +18,7 @@ public partial class WorldSettlementOperations
         {
             var current=roadValue.AsGodotDictionary();var points=_geometry.sample(current["points"].AsVector3Array(),2);bool usable=true;
             for(int index=0;index<points.Length;index++){var surface=Surface(field,new Vector2(points[index].X,points[index].Z));if(surface.Count==0||Get(surface,"water",false).AsBool()){usable=false;break;}points[index].Y=(float)(surface["height"].AsDouble()+.03);if(index>0){double horizontal=new Vector2(points[index].X,points[index].Z).DistanceTo(new Vector2(points[index-1].X,points[index-1].Z));if(Math.Abs(points[index].Y-points[index-1].Y)/Math.Max(.01,horizontal)>.2){usable=false;break;}}}
-            current["enabled"]=usable;if(usable){current["points"]=points;nodes[current["from"]]=points[0];nodes[current["to"]]=points[^1];}else warnings.Add("Street "+current["id"].AsString()+" leaves the terrain, crosses water or exceeds its grade limit.");
+            current["enabled"]=usable;if(usable){current["points"]=points;current["linear_profile"]=true;nodes[current["from"]]=points[0];nodes[current["to"]]=points[^1];}else warnings.Add("Street "+current["id"].AsString()+" leaves the terrain, crosses water or exceeds its grade limit.");
         }
         var claimed=new HashSet<string>();var spatial=new WorldSpatialIndex();var blockSource=new WorldBlockOperations();
         foreach(var settlementValue in settlements)

@@ -141,7 +141,16 @@ public partial class WorldUiOperations
         using var plots = Get(root.parameters, "world_plots", new Godot.Collections.Array()).AsGodotArray();
         using var protectedAreas = source == null ? new Godot.Collections.Array() :
             new Godot.Collections.Array(source.exclusions.Select(area => Variant.From(area)));
-        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas);
+        using var occupied=new Godot.Collections.Array();
+        if(source!=null)
+        {
+            using var snapshot=source.copy();snapshot.respect_existing_objects=true;
+            using var placement=new WorldPlacementOperations();
+            string captureError=placement.capture(workspace.session,id,snapshot);
+            if(captureError.Length>0){workspace.status.Text=captureError;return;}
+            foreach(var entry in snapshot.occupied)occupied.Add(entry);
+        }
+        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, occupied);
         var dialog = new AcceptDialog { Title = "Road network", OkButtonText = "Done" };
         workspace.AddChild(dialog);
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(480, 260) };
@@ -165,6 +174,7 @@ public partial class WorldUiOperations
                 WorldRoadDiagnostics.Kind.RoadOverlap => "Road overlap",
                 WorldRoadDiagnostics.Kind.PlotAccess => "Plot access",
                 WorldRoadDiagnostics.Kind.PlotOverlap => "Plot overlap",
+                WorldRoadDiagnostics.Kind.OccupiedOverlap => "Structure overlap",
                 WorldRoadDiagnostics.Kind.Protected => "Protected land",
                 _ => "Scan limit"
             };
