@@ -20,7 +20,7 @@ public partial class FogSceneTest
         };
         var camera = new Camera3D { Current = true, Position = new Vector3(0, 2, 3) };
         view.AddChild(camera);
-        camera.LookAt(new Vector3(0, 2, -9));
+        camera.LookAt(new Vector3(0, 3, -9));
         var sun = new DirectionalLight3D { RotationDegrees = new Vector3(-55, -20, 0),
             LightEnergy = 2, LightVolumetricFogEnergy = 1, ShadowEnabled = true };
         view.AddChild(sun);
@@ -56,7 +56,8 @@ public partial class FogSceneTest
             preset["fog_motion_mode"] = simulated ? 2 : 0;
             if (simulated)
             {
-                preset["fog_initial"] = 0; preset["fog_wind"] = Vector3.Right;
+                preset["fog_initial"] = 0; preset["fog_wind"] = Vector3.Right * 4;
+                preset["fog_velocity_damping"] = 0.0;
                 preset["fog_quality"] = 1; preset["fog_obstacles"] = false;
                 preset["fog_pressure_iterations"] = 0; preset["fog_boundaries"] = 1;
             }
@@ -64,7 +65,7 @@ public partial class FogSceneTest
         }
         Place("global_fog", new Settings { ["haze_enabled"] = true, ["haze_visibility_distance"] = 40.0,
             ["density"] = .015 });
-        var moving = Cloud(1, new Vector3(-2, 4, -9), new Vector3(7, 4, 5), true);
+        var moving = Cloud(1, new Vector3(-1.5f, 3.5f, -7), new Vector3(7, 4, 5), true);
         Cloud(2, new Vector3(3, 5, -12), new Vector3(8, 2, 6));
         Cloud(13, new Vector3(0, .8f, -7), new Vector3(10, 2, 10));
         editor.model.EmitSignal(ActorTimeline.SignalName.changed);
@@ -81,10 +82,12 @@ public partial class FogSceneTest
         var decal = volume.GetNodeOrNull<Decal>("KiwiCloudShadow");
         Check(decal?.TextureAlbedo != null && decal.Visible && initial.Any(v => v > 0),
             "Transported cloud has populated concentration and a real projected shadow");
-        await Seek(editor, .4);
+        await Seek(editor, .8);
         using var later = await CaptureFog(view);
         var after = Density();
-        Check(!after.SequenceEqual(initial) && PixelDifference(start, later) > 1, "Cloud transport changes both the physical grid and mixed-scene pixels");
+        double change = PixelDifference(start, later);
+        Check(!after.SequenceEqual(initial) && change > 1,
+            $"Cloud transport changes both the physical grid and mixed-scene pixels (changed cells={after.Zip(initial, (a,b) => a != b).Count(v => v)}, pixel difference={change:F3})");
         await Seek(editor, 0);
         using var replay = await CaptureFog(view);
         Check(Density().SequenceEqual(initial) && PixelDifference(start, replay) < 10,
@@ -94,7 +97,7 @@ public partial class FogSceneTest
         using var higher = await CaptureFog(view);
         GD.Print($"FOG_MIXED quality=128x64 six_frame_ms={stopwatch.Elapsed.TotalMilliseconds:F1} managed_mib={GC.GetTotalMemory(false)/1048576.0:F1}");
         Check(Density().SequenceEqual(initial), "Changing mixed-scene froxel quality preserves transported density");
-        camera.Position = new Vector3(-2, 4, -9);
+        camera.Position = new Vector3(-1.5f, 3.5f, -7);
         camera.Rotation = Vector3.Zero;
         using var inside = await CaptureFog(view);
         Check(PixelDifference(higher, inside) > 10, "Camera can move from a mixed scene into its dense transported cloud");
