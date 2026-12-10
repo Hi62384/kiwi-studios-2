@@ -7,7 +7,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class FogSceneTest : Node
 {
-    [Export(PropertyHint.Enum, "Ground Sampling,Project Settings,Scene Video,Motion,Lighting Video,Transport Timeline,Transport Obstacles,Appearance,Solver,Cloud Fields,Transport Video,Render Clouds,Rendered Appearance")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Ground Sampling,Project Settings,Scene Video,Motion,Lighting Video,Transport Timeline,Transport Obstacles,Appearance,Solver,Cloud Fields,Transport Video,Render Clouds,Rendered Appearance,Mixed Atmosphere,Baked Cloud Video")] public int Suite { get; set; }
     private int _checks;
     private int _failures;
 
@@ -38,7 +38,7 @@ public partial class FogSceneTest : Node
             else if (Suite == 9) CloudFields();
             else if (Suite == 11) await RenderClouds();
             else if (Suite == 12) await RenderFogAppearance();
-            else if (Suite is 0 or 3 or 5 or 6)
+            else if (Suite is 0 or 3 or 5 or 6 or 13)
             {
                 editor = new ActorTimelineEditor();
                 AddChild(editor);
@@ -49,6 +49,7 @@ public partial class FogSceneTest : Node
                 if (Suite == 0) await Ground(editor);
                 else if (Suite == 3) await Motion(editor, viewport);
                 else if (Suite == 5) await TransportTimeline(editor);
+                else if (Suite == 13) await MixedAtmosphere(editor, viewport);
                 else await TransportObstacles(editor);
             }
             else
@@ -71,7 +72,7 @@ public partial class FogSceneTest : Node
                 if (Suite == 1) await SettingsPanel(main, tabs, editor, project, folder);
                 else if (Suite == 2) await SceneVideo(editor, folder);
                 else if (Suite == 4) await LightingVideo(editor, folder);
-                else if (Suite == 10) await TransportVideo(editor, folder);
+                else if (Suite == 10 || Suite == 14) await TransportVideo(editor, folder, Suite == 14);
                 else throw new InvalidOperationException("Unknown fog scene fixture.");
             }
         }

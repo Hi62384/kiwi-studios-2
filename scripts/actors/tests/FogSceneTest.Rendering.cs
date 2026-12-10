@@ -7,7 +7,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class FogSceneTest
 {
-    private async Task TransportVideo(ActorTimelineEditor editor, string directory)
+    private async Task TransportVideo(ActorTimelineEditor editor, string directory, bool bakedCloud = false)
     {
         var viewport = editor.runtime_holder!.GetViewport();
         viewport.GetCamera3D().GlobalTransform = Transform3D.Identity;
@@ -35,6 +35,46 @@ public partial class FogSceneTest
         });
         clip.start_time = 0;
         clip.layer = 0;
+        if (bakedCloud)
+        {
+            using var preset = FogCloudPresets.configuration(1);
+            var actor = Data(editor, clip);
+            var field = ActorAnimation.resolve_reference(preset["field"].As<ActorObjectReference>())!;
+            field.set_value("resolution", 0);
+            actor.set_value("field", preset["field"]);
+            actor.set_value("fog_initial", 0);
+            actor.set_value("fog_source_0", default(Variant));
+            actor.set_value("fog_boundaries", 1);
+            actor.set_value("fog_pressure_iterations", 0);
+            actor.set_value("fog_quality", 2);
+            clip.duration = 2;
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            var physics = (KiwiTimelinePhysics)editor.physics;
+            physics.mark_dirty();
+            await Seek(editor, 1.0 / 6);
+            var live = physics.display_states[clip.actor_id].AsGodotDictionary()["fog_density"].AsFloat32Array();
+            var bake = physics.bake_group(editor, 0, .2, 30);
+            if (bake.VariantType == Variant.Type.Signal)
+            {
+                var signal = bake.AsSignal();
+                bake = (await ToSignal(signal.Owner, signal.Name))[0];
+            }
+            await Seek(editor, 1.0 / 6);
+            Check(bake.AsString().Length == 0 && live.Any(v => v > 0) &&
+                live.SequenceEqual(physics.display_states[clip.actor_id].AsGodotDictionary()["fog_density"].AsFloat32Array()),
+                "Transported cloud source bakes to the same concentration as the live solver");
+            var signature = KiwiPhysicsSettings.fingerprint(editor.model);
+            var cache = KiwiPhysicsSettings.authored(actor)["bake"].AsGodotDictionary()["cache"].AsGodotObject();
+            appearance.set_value("render_style", 1);
+            appearance.set_value("color", new Color(.15f, .35f, .75f));
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            await Seek(editor, 1.0 / 6);
+            Check(KiwiPhysicsSettings.fingerprint(editor.model) == signature &&
+                cache is KiwiPhysicsBakeCache &&
+                KiwiPhysicsSettings.authored(actor)["bake"].AsGodotDictionary()["cache"].AsGodotObject() == cache &&
+                live.SequenceEqual(physics.display_states[clip.actor_id].AsGodotDictionary()["fog_density"].AsFloat32Array()),
+                "Cloud appearance changes keep the same baked physical concentration and cache");
+        }
         editor.model.EmitSignal(ActorTimeline.SignalName.changed);
         editor.set_video_duration(0.2);
         var samples = new List<List<(byte[] Pixels, float[] Density)>>();

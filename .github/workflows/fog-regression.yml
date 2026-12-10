@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 libasound2t64 libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 libasound2t64 libvulkan1 mesa-vulkan-drivers ffmpeg
           archive="$RUNNER_TEMP/godot.zip"
           curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
           unzip -q "$archive" -d "$RUNNER_TEMP/godot"
@@ -55,7 +55,11 @@ jobs:
       - name: Forward+ rendering, shadows, painting and integrated motion
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
-          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report fog_native fog_fields_test fog_ground_sampler_test fog_motion_timeline_test fog_render_test fog_appearance_test fog_cloud_render_test fog_cloud_shadow_test fog_exclusion_render_test fog_lighting_render_test fog_window_shafts_test fog_paint_gizmo_test fog_motion_render_test fog_lighting_performance_test
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report fog_native fog_fields_test fog_ground_sampler_test fog_motion_timeline_test fog_render_test fog_appearance_test fog_cloud_render_test fog_cloud_shadow_test fog_exclusion_render_test fog_lighting_render_test fog_window_shafts_test fog_paint_gizmo_test fog_motion_render_test fog_lighting_performance_test fog_mixed_atmosphere_test
+      - name: Scene-only video regression (temporary MP4 files, no application export)
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report fog_video fog_export_test fog_lighting_export_test fog_motion_export_test fog_baked_cloud_video_test
       - name: Print failed assertions
         if: always() && !cancelled()
         run: |
