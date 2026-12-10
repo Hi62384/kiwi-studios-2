@@ -24,6 +24,7 @@ internal sealed class RigWeightTransfer
     private readonly HashSet<int> _lockedBoneIndices;
     internal string LastError { get; private set; } = "";
     internal HashSet<Corner> LastUnmappedLocks { get; } = new();
+    internal HashSet<Vector2I> LastUnmappedExactLocks { get; } = new();
 
     private RigWeightTransfer(KiwiRigBinding donor, Triangle[] triangles)
     {
@@ -386,7 +387,7 @@ internal sealed class RigWeightTransfer
         IReadOnlyList<Vector2[]>? sourceCornerUvs = null, IReadOnlyList<int[]>? sourceCornerIndices = null)
     {
         LastError = "";
-        LastUnmappedLocks.Clear();
+        LastUnmappedLocks.Clear();LastUnmappedExactLocks.Clear();
         // Callers that know the material/surface correspondence must supply a
         // complete, valid map. Falling back to a nearest triangle on another
         // surface can silently transfer unrelated skin weights (and can lose
@@ -397,7 +398,7 @@ internal sealed class RigWeightTransfer
              sourceSurfaces.Any(surface => surface < 0 || surface >= _indices.Length)))
             return null;
         if(sourceCornerUvs!=null&&sourceCornerUvs.Count!=target.GetSurfaceCount()||
-           sourceCornerIndices!=null&&(!preserveCorners||sourceCornerIndices.Count!=target.GetSurfaceCount()||allowUnmappedLocks))return null;
+           sourceCornerIndices!=null&&(!preserveCorners||sourceCornerIndices.Count!=target.GetSurfaceCount()))return null;
         var binding = new KiwiRigBinding
         {
             source_mesh = target, mesh_to_rig = transform,
@@ -612,7 +613,12 @@ internal sealed class RigWeightTransfer
             binding.weights.Add(amounts);
         }
         if(sourceCornerIndices!=null&&exactUnmappedLocks.Count>0)
-        {LastError="Some locked source vertices could not be mapped.";binding.Dispose();return null;}
+        {
+            // A split is a transaction over two meshes. The caller must
+            // prove their combined exact corner maps cover every lock.
+            if(allowUnmappedLocks){LastUnmappedExactLocks.UnionWith(exactUnmappedLocks);return binding;}
+            LastError="Some locked source vertices could not be mapped.";binding.Dispose();return null;
+        }
         if (sourceCornerIndices!=null||unmappedLocks.Count == 0)
         {
             binding.transfer_preserves_locked_channels = true;

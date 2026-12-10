@@ -49,7 +49,7 @@ internal sealed class RigidContactFeedback(KiwiTimelinePhysics physics, double t
                 if (!physics.prototypes.TryGetValue(owner, out var raw)) return false;
                 using var authored = raw.AsGodotDictionary();
                 using var geometry = authored["geometry"].AsGodotDictionary();
-                dimensions = geometry.GetValueOrDefault("collision_bounds", geometry["bounds"]).AsAabb().Size;
+                dimensions = geometry.GetValueOrDefault("collision_bounds", geometry.GetValueOrDefault("bounds",new Aabb(-Vector3.One*.5f,Vector3.One))).AsAabb().Size;
             }
             if (!physics.prototypes.TryGetValue(owner, out var data)) return false;
             using var prototype = data.AsGodotDictionary();

@@ -65,13 +65,13 @@ public partial class PhysicsDataTest
         bool Damage(Settings state) => state.TryGetValue("destruction_damage_cells", out Variant value) && value.AsGodotDictionary().Count > 0;
         Changed();
         await PhysicsSeek(editor, 0.8);
-        Check(Detached(Glass()) && Fragments(Glass()).Length > 2, "Real rigid-body impact shatters the glass fixture");
+        Check(Detached(Glass()) && Fragments(Glass()).Length > 2, $"Real rigid-body impact shatters the glass fixture ({Glass().GetValueOrDefault("destruction_error","")})");
         Check(!Detached(Metal()) && Metal().ContainsKey("destruction_geometry"), "The same drop dents steel");
         Check(Damage(Glass()) && Damage(Metal()), "Collision energy and location drive local material damage");
         var saved = physics._snapshot(new Settings { [glass.id] = Glass() })[glass.id].AsGodotDictionary();
         await PhysicsSeek(editor, 0.1);
         await PhysicsSeek(editor, 0.8);
-        Check(Pose(Fragments(Glass())[0]) == Pose(Fragments(saved)[0]) &&
+        Check(Fragments(Glass()).Length>0&&Fragments(saved).Length>0&&Pose(Fragments(Glass())[0]) == Pose(Fragments(saved)[0]) &&
             Glass()["destruction_damage_cells"].AsGodotDictionary().RecursiveEqual(saved["destruction_damage_cells"].AsGodotDictionary()),
             "Damage and fragment samples replay deterministically");
         int generation = physics.generation;
