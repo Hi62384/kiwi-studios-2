@@ -76,6 +76,20 @@ public partial class PhysicsDataTest
             await PhysicsSeek(editor,.8);
             Check(Fragments(CubeState()).Select(f=>f["id"].AsString()).SequenceEqual(laterIds),
                 "Progressive fracture IDs replay deterministically");
+            // A warm geometry cache must still enforce a smaller physical capacity.
+            using var twoCuts = new Settings { ["cut"] = cut, ["later"] = later };
+            using var highBudget = new Settings { ["debris_budget"] = 96 };
+            using var lowBudget = new Settings { ["debris_budget"] = 2 };
+            using var preparedFour = destruction.prepare(physics, cube.id, CubeState(), highBudget, twoCuts);
+            long cachedBuilds = destruction.builds;
+            using var rejected = destruction.prepare(physics, cube.id, CubeState(), lowBudget, twoCuts);
+            Check(preparedFour["error"].AsString().Length == 0 &&
+                preparedFour["rows"].AsGodotArray().Count == 4 &&
+                rejected["error"].AsString().Contains("physical debris budget") && destruction.builds == cachedBuilds,
+                "Cached fracture still enforces a reduced physical debris budget");
+            using var acceptedAgain = destruction.prepare(physics, cube.id, CubeState(), highBudget, twoCuts);
+            Check(acceptedAgain["error"].AsString().Length == 0 && destruction.builds == cachedBuilds,
+                "Budget rejection leaves the prepared geometry reusable");
             Edit();
             await PhysicsSeek(editor,.4);
             string key = KiwiDestructionAuthoring.fragment_key(cube.id, firstId);
@@ -97,6 +111,9 @@ public partial class PhysicsDataTest
             Check(Pose(Fragment()) == pinned, "Temporary pin holds the selected fragment through the authored interval");
 
             cube.set_value("debris_budget",32);
+            await PhysicsSeek(editor, 0.4);
+            Check(Fragments(CubeState()).Any(f => f["id"].AsString() == firstId),
+                "Changing an unused debris capacity preserves the authored fragment ID");
             cube.set_value("destruction_use_density",false);
             cube.set_value("debris_deformables",false);
             using var setup = KiwiDestructionAuthoring.capture_setup(physics, cube);
@@ -129,14 +146,21 @@ public partial class PhysicsDataTest
             Check(Cache(second) == cache && BakeSettings(second)["mode"].AsInt32() == 4, "Interacting actors share a single atomic group bake");
             await PhysicsSeek(editor, 0.8);
             var raw = Pose(Fragment());
+            Check(Fragment()["id"].AsString() == firstId, "Baking preserves the selected fragment identity");
+            var rawCached = Pose(Fragments(cache.frame(24)[cube.id].AsGodotDictionary())[0]);
             int generation = physics.generation;
             Override("offset", Vector3.Up * 2);
             await PhysicsSeek(editor, 0.8);
             Vector3 corrected = raw.Origin + Vector3.Up * 2;
-            Check(Pose(Fragment()).Origin.IsEqualApprox(corrected) && physics.generation == generation,
+            Check(Pose(Fragment()).Origin.IsEqualApprox(corrected) && physics.generation == generation && Cache(cube) == cache,
                 "Post-bake offsets preserve the simulation cache");
             await PhysicsSeek(editor, 0.8);
             Check(Pose(Fragment()).Origin.IsEqualApprox(corrected), "Pausing never accumulates the offset");
+            await PhysicsSeek(editor, 0.4);
+            await PhysicsSeek(editor, 0.8);
+            Check(Pose(Fragment()).Origin.IsEqualApprox(corrected) &&
+                Pose(Fragments(cache.frame(24)[cube.id].AsGodotDictionary())[0]) == rawCached &&
+                physics.generation == generation, "Scrubbing re-applies the correction without mutating baked frames");
             KiwiDestructionAuthoring.key_fragments(editor.model, cube, "destruction_overrides", ids, "offset", Vector3.Zero);
             Check(cube.animation_track(new[] { "destruction_overrides", key, "offset" }) != null, "Fragment corrections use the editable keyframe timeline");
             using var scene = editor.capture_scene_data();
