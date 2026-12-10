@@ -831,7 +831,7 @@ internal sealed class ParticleEmitterStackEditor
                     }
                     Number("dissolve_edge_width", "Glowing edge fraction", 0, .5, .005);
                     ColorField("dissolve_edge_color", "Dissolve edge color");
-                    _fields.AddChild(new Label { Text = "Disintegration uses the same plane, seeded noise or projected mask threshold for source visibility and fragment births. Imported masks are bounded to 256×256 samples; missing masks use a plane. Custom source shaders are preserved (not dissolved). Skin samples use the evaluated pose.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+                    _fields.AddChild(new Label { Text = "Disintegration uses the same plane, seeded noise or projected mask threshold for source visibility and fragment births. Imported masks are bounded to 256×256 samples; missing masks use a plane. Compatible custom shaders are copied non-destructively; unsupported multi-pass or clip-space shaders stay unchanged. Skin samples use the evaluated pose.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
                 }
             }
         }

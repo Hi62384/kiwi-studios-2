@@ -3,7 +3,7 @@ using System;
 using System.Collections.Generic;
 
 // Runtime-only material overrides. Never edit or replace the authored source
-// resource. Custom shader materials are intentionally left intact.
+// resource. Compatible custom shader programs receive a temporary copy.
 internal sealed class ParticleDissolveVisual
 {
     private sealed class SpatialEntry
@@ -13,6 +13,7 @@ internal sealed class ParticleDissolveVisual
         public Material? Original;
         public ShaderMaterial Replacement = null!;
         public int Mode;
+        public ParticleDissolveCustomShader? Custom;
         public Material? Current() => Surface < 0 ? Mesh.MaterialOverride : Mesh.GetSurfaceOverrideMaterial(Surface);
         public void Set(Material? material)
         {
@@ -26,12 +27,10 @@ internal sealed class ParticleDissolveVisual
     private ActorUIVisual? _canvas;
     private Material? _canvasOriginal;
     private ShaderMaterial? _canvasReplacement;
+    private ParticleDissolveCustomShader? _canvasCustom;
     private ulong _ownerId;
 
-    private static Shader ShaderFor(int mode)
-    {
-        if (Shaders.TryGetValue(mode, out var shader)) return shader;
-        const string common = """
+    private const string Common = """
             uniform float progress : hint_range(0.0,1.0) = 0.0;
             uniform float slice_low = 0.0;
             uniform float slice_high = 1.0;
@@ -85,9 +84,13 @@ internal sealed class ParticleDissolveVisual
                 return progress > 0.0 ? 1.0-smoothstep(0.0,max(edge_width,0.00001),f-progress) : 0.0;
             }
             """;
+
+    private static Shader ShaderFor(int mode)
+    {
+        if (Shaders.TryGetValue(mode, out var shader)) return shader;
         if (mode == 256)
         {
-            shader = new Shader { Code = "shader_type canvas_item;\n" + common + """
+            shader = new Shader { Code = "shader_type canvas_item;\n" + Common + """
                 void vertex() { dissolve_local = vec3(VERTEX,0.0); }
                 void fragment() {
                     float rim = dissolve_edge();
@@ -109,7 +112,7 @@ internal sealed class ParticleDissolveVisual
                 3 => "ALPHA = base.a; ALPHA_HASH_SCALE = alpha_hash;",
                 _ => ""
             };
-            shader = new Shader { Code = "shader_type spatial;\nrender_mode " + flags + ";\n" + common + """
+            shader = new Shader { Code = "shader_type spatial;\nrender_mode " + flags + ";\n" + Common + """
                 uniform mat4 source_inverse;
                 uniform vec4 base_color : source_color = vec4(1.0);
                 uniform sampler2D base_texture : source_color, hint_default_white;
@@ -183,22 +186,23 @@ internal sealed class ParticleDissolveVisual
             (((int)material.Transparency & 7) << 4);
     }
 
-    private static void SetCommon(ShaderMaterial material, ParticleLinkedSurface.Snapshot snapshot, float progress, float edge, Color color)
+    private static void SetCommon(ShaderMaterial material, ParticleLinkedSurface.Snapshot snapshot, float progress, float edge, Color color,
+        string prefix = "")
     {
-        material.SetShaderParameter("progress", progress);
-        material.SetShaderParameter("slice_low", snapshot.Low); material.SetShaderParameter("slice_high", snapshot.High);
-        material.SetShaderParameter("slice_axis", snapshot.Axis);
+        material.SetShaderParameter(prefix + "progress", progress);
+        material.SetShaderParameter(prefix + "slice_low", snapshot.Low); material.SetShaderParameter(prefix + "slice_high", snapshot.High);
+        material.SetShaderParameter(prefix + "slice_axis", snapshot.Axis);
         var field = snapshot.Field;
-        material.SetShaderParameter("dissolve_mode", field.Mode);
-        material.SetShaderParameter("dissolve_seed", field.Seed);
-        material.SetShaderParameter("noise_scale", field.NoiseScale);
-        material.SetShaderParameter("noise_mix", field.NoiseMix);
-        material.SetShaderParameter("reverse_pattern", field.Reverse);
-        material.SetShaderParameter("canvas_source", field.Canvas);
-        material.SetShaderParameter("bounds_min", snapshot.BoundsMin);
-        material.SetShaderParameter("bounds_size", snapshot.BoundsSize);
-        material.SetShaderParameter("dissolve_mask", field.MaskTexture != null ? Variant.From(field.MaskTexture) : default);
-        material.SetShaderParameter("edge_width", edge); material.SetShaderParameter("edge_color", color);
+        material.SetShaderParameter(prefix + "dissolve_mode", field.Mode);
+        material.SetShaderParameter(prefix + "dissolve_seed", field.Seed);
+        material.SetShaderParameter(prefix + "noise_scale", field.NoiseScale);
+        material.SetShaderParameter(prefix + "noise_mix", field.NoiseMix);
+        material.SetShaderParameter(prefix + "reverse_pattern", field.Reverse);
+        material.SetShaderParameter(prefix + "canvas_source", field.Canvas);
+        material.SetShaderParameter(prefix + "bounds_min", snapshot.BoundsMin);
+        material.SetShaderParameter(prefix + "bounds_size", snapshot.BoundsSize);
+        material.SetShaderParameter(prefix + "dissolve_mask", field.MaskTexture != null ? Variant.From(field.MaskTexture) : default);
+        material.SetShaderParameter(prefix + "edge_width", edge); material.SetShaderParameter(prefix + "edge_color", color);
     }
 
     private static void SetAppearance(ShaderMaterial shader, StandardMaterial3D? material)
@@ -258,9 +262,27 @@ internal sealed class ParticleDissolveVisual
                 _canvas = canvas;
             }
             if (canvas.Material != _canvasReplacement) _canvasOriginal = canvas.Material;
-            if (_canvasOriginal != null && _canvasOriginal is not CanvasItemMaterial) { RestoreCanvas(); return; }
-            _canvasReplacement ??= new ShaderMaterial { Shader = ShaderFor(256) };
-            SetCommon(_canvasReplacement, snapshot, progress, edge, color);
+            if (_canvasOriginal is ShaderMaterial authored)
+            {
+                if (_canvasCustom == null || !_canvasCustom.Matches(authored))
+                {
+                    var prepared = ParticleDissolveCustomShader.Create(authored, true, Common);
+                    if (prepared == null) { RestoreCanvas(); return; }
+                    _canvasReplacement ??= new ShaderMaterial();
+                    _canvasReplacement.Shader = prepared.Program;
+                    _canvasCustom?.Dispose(); _canvasCustom = prepared;
+                }
+                _canvasCustom.CopyParameters(authored, _canvasReplacement!);
+                SetCommon(_canvasReplacement!, snapshot, progress, edge, color, ParticleDissolveCustomShader.Prefix);
+            }
+            else
+            {
+                if (_canvasOriginal != null && _canvasOriginal is not CanvasItemMaterial) { RestoreCanvas(); return; }
+                _canvasReplacement ??= new ShaderMaterial();
+                _canvasReplacement.Shader = ShaderFor(256);
+                _canvasCustom?.Dispose(); _canvasCustom = null;
+                SetCommon(_canvasReplacement, snapshot, progress, edge, color);
+            }
             canvas.Material = _canvasReplacement;
             return;
         }
@@ -277,6 +299,31 @@ internal sealed class ParticleDissolveVisual
                 Material? current = surface < 0 ? mesh.MaterialOverride : mesh.GetSurfaceOverrideMaterial(surface);
                 Material? original = existing != null && current == existing.Replacement ? existing.Original : current;
                 Material? effective = original ?? (surface >= 0 ? mesh.Mesh.SurfaceGetMaterial(surface) : null);
+                if (effective is ShaderMaterial authoredShader)
+                {
+                    var custom = existing?.Custom;
+                    if (custom == null || !custom.Matches(authoredShader))
+                    {
+                        var prepared = ParticleDissolveCustomShader.Create(authoredShader, false, Common);
+                        if (prepared == null) continue;
+                        if (existing == null)
+                        {
+                            existing = new SpatialEntry { Mesh = mesh, Surface = surface, Original = original,
+                                Mode = -1, Replacement = new ShaderMaterial() };
+                            _entries.Add(existing);
+                        }
+                        existing.Replacement.Shader = prepared.Program;
+                        custom?.Dispose(); custom = prepared; existing.Custom = prepared;
+                    }
+                    existing!.Mode = -1;
+                    existing.Original = original;
+                    custom.CopyParameters(authoredShader, existing.Replacement);
+                    SetCommon(existing.Replacement, snapshot, progress, edge, color, ParticleDissolveCustomShader.Prefix);
+                    existing.Replacement.SetShaderParameter(ParticleDissolveCustomShader.Prefix + "source_inverse", snapshot.Pose.AffineInverse());
+                    existing.Set(existing.Replacement);
+                    live.Add(existing);
+                    continue;
+                }
                 if (effective != null && effective is not StandardMaterial3D) continue;
                 var standard = effective as StandardMaterial3D;
                 int mode = Mode(standard);
@@ -290,6 +337,7 @@ internal sealed class ParticleDissolveVisual
                 {
                     existing.Original = original;
                     if (existing.Mode != mode) { existing.Mode = mode; existing.Replacement.Shader = ShaderFor(mode); }
+                    existing.Custom?.Dispose(); existing.Custom = null;
                 }
                 SetAppearance(existing.Replacement, standard);
                 SetCommon(existing.Replacement, snapshot, progress, edge, color);
@@ -311,13 +359,15 @@ internal sealed class ParticleDissolveVisual
             entry.Mesh.Mesh != null && entry.Surface < entry.Mesh.Mesh.GetSurfaceCount()) &&
             entry.Current() == entry.Replacement) entry.Set(entry.Original);
         entry.Replacement.Dispose();
+        entry.Custom?.Dispose(); entry.Custom = null;
     }
 
     private void RestoreCanvas()
     {
         if (_canvas != null && GodotObject.IsInstanceValid(_canvas) && _canvas.Material == _canvasReplacement)
             _canvas.Material = _canvasOriginal;
-        _canvasReplacement?.Dispose(); _canvas = null; _canvasOriginal = null; _canvasReplacement = null;
+        _canvasReplacement?.Dispose(); _canvasCustom?.Dispose();
+        _canvas = null; _canvasOriginal = null; _canvasReplacement = null; _canvasCustom = null;
     }
 
     internal void Restore()

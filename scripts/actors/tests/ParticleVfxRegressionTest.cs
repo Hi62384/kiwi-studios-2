@@ -219,7 +219,33 @@ public partial class ParticleVfxRegressionTest : Node
             Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.75f,.25f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 1) &&
             Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.75f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 64f/255),
             "Image mask uses the same quantized source-local sample grid for births and shader texture");
-        visual.Restore(); linked.Clear(); source.QueueFree();
+        visual.Restore();
+        if (sample != null)
+        {
+            const string authoredCode = "shader_type spatial; render_mode unshaded; uniform vec4 ink : source_color = vec4(1.0); uniform float gain = 1.0; void vertex(){ if (gain<0.0) return; } void fragment(){ ALBEDO=ink.rgb*gain; if (gain<0.0) return; }";
+            var authoredShader = new Shader { Code = authoredCode };
+            var authoredMaterial = new ShaderMaterial { Shader = authoredShader, RenderPriority = 3 };
+            authoredMaterial.SetShaderParameter("ink", Colors.Green);
+            authoredMaterial.SetShaderParameter("gain", .75f);
+            mesh.MaterialOverride = authoredMaterial;
+            visual.Apply(source, sample, .4f, .03f, Colors.Orange);
+            var wrapped = mesh.MaterialOverride as ShaderMaterial;
+            string prefix = ParticleDissolveCustomShader.Prefix;
+            Check(wrapped != null && wrapped != authoredMaterial && wrapped.Shader != authoredShader &&
+                authoredShader.Code == authoredCode && wrapped.GetShaderParameter("ink").AsColor() == Colors.Green &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter("gain").AsSingle(), .75f) &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter(prefix + "progress").AsSingle(), .4f) && wrapped.RenderPriority == 3,
+                "Custom spatial dissolve preserves authored shader, uniform values and draw priority");
+            authoredMaterial.SetShaderParameter("gain", .25f);
+            visual.Apply(source, sample, .6f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride == wrapped && wrapped != null &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter("gain").AsSingle(), .25f),
+                "Custom dissolve updates animated source uniforms without recompiling its wrapper");
+            visual.Restore();
+            Check(mesh.MaterialOverride == authoredMaterial && authoredShader.Code == authoredCode,
+                "Restoring a custom dissolve returns the unmodified source shader material");
+        }
+        linked.Clear(); source.QueueFree();
 
         // Real indexed triangle with a relative morph target and a skin.
         var rig = new Skeleton3D { Name = "VfxSkin" };
