@@ -53,6 +53,16 @@ public partial class EnvironmentViewportRuntime
         }
         _overlay.draw_handles_and_navigation(canvas, "RMB fly · MMB orbit · Shift+MMB pan · F frame · W/E/R transform"); foreach (string name in new[] { "cave_tool", "water_tool", "road_tool" }) Tool(canvas, name).Call("draw");
         string mode = Mode(canvas); var hit = Dict(canvas, "_brush_hit");
+        if (mode is "Paint cave biome" or "Erase cave biome")
+        {
+            if(hit.Count==0)return;var item=_documents.component(document,hit["id"].AsString());if(item==null)return;
+            var pose=_documents.world_transform(document,item);var local=hit["local"].AsVector3();var normal=(pose.Basis.Transposed()*hit["normal"].AsVector3()).Normalized();
+            var tangent=normal.Cross(Math.Abs(normal.Y)<.9?Vector3.Up:Vector3.Right).Normalized();var bitangent=tangent.Cross(normal).Normalized();float radius=canvas.Get("brush_radius").AsSingle();
+            var ring=new Vector2[49];for(int i=0;i<ring.Length;i++){double angle=i*Math.Tau/48;ring[i]=_picking.project(canvas,pose*(local+(tangent*(float)Math.Cos(angle)+bitangent*(float)Math.Sin(angle))*radius));}
+            var color=new Color(mode=="Erase cave biome"?"ffb77c":"7de3c5");overlay.DrawPolyline(ring,color,2,true);
+            var stroke=Dict(Tool(canvas,"biome_tool"),"_stroke");if(Get(stroke,"cave",false).AsBool())foreach(var dab in stroke["points"].AsVector3Array()){var world=pose*dab;if(!camera.IsPositionBehind(world))overlay.DrawCircle(_picking.project(canvas,world),3,color);}
+            return;
+        }
         if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint biome" or "Erase biome" or "Paint scatter" or "Erase scatter") && hit.Count > 0)
         {
             string id = hit["id"].AsString(); var item = _documents.component(document, id); var terrain = document.Call("terrain", id).As<Resource>(); if (item == null || terrain == null) return;

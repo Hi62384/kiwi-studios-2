@@ -48,6 +48,10 @@ public partial class EnvironmentWorkspaceOperations
             Button(parent,"Use as fallback",()=>EditBiomes(owner,terrainId,next=>next.Set(cave?"cave_fallback_id":"fallback_id",id)));if(!cave)Button(parent,"Paint biome mask",()=>{canvas.Get("biome_tool").As<RefCounted>().Set("biome_id",id);canvas.Set("environment_tool","Paint biome");refresh_context(owner);canvas.GrabFocus();});else{string[] faces={"any","floor","wall","ceiling"};var face=MenuChoice(parent,faces.Select(value=>value.Capitalize()).ToArray(),Math.Max(0,Array.IndexOf(faces,Get(definition,"surface_type","any").AsString())),which=>EditBiomes(owner,terrainId,next=>Definition(next)["surface_type"]=faces[which]));face.FitToLongestItem=false;for(int which=0;which<faces.Length;which++)face.SetItemMetadata(which,faces[which]);}
             if(cave)
             {
+                Heading(parent,"3D cave painting");
+                foreach(string mode in new[]{"Paint cave biome","Erase cave biome"})Button(parent,mode,()=>{canvas.Get("biome_tool").As<RefCounted>().Set("biome_id",id);canvas.Set("environment_tool",mode);refresh_context(owner);canvas.GrabFocus();});
+                var strokes=Get(definition,"cave_strokes",new GArray()).AsGodotArray();
+                if(strokes.Count>0){parent.AddChild(new Label {Text=$"{strokes.Count} saved brush strokes"});Button(parent,"Clear cave brush strokes",()=>EditBiomes(owner,terrainId,next=>Definition(next).Remove("cave_strokes")));}
                 Heading(parent,"3D cave region masks");
                 var regions=Get(definition,"cave_regions",new GArray()).AsGodotArray();
                 if(regions.Count<TerrainBiomeSampler.MaxCaveRegions)

@@ -18,7 +18,7 @@ internal sealed class TerrainBiomeSampler
             return Weight*(fade<=0?1:1-Mathf.SmoothStep(Radius-fade,Radius,distance));
         }
     }
-    private sealed record Rule(string Id,Settings Values,FastNoiseLite Noise,float[] Mask,CaveRegion[] Regions);
+    private sealed record Rule(string Id,Settings Values,FastNoiseLite Noise,float[] Mask,CaveRegion[] Regions,TerrainCavePaintStroke[] Strokes);
     private readonly bool _hasCaveRegions;
     private static CaveRegion[] ReadRegions(Settings definition)
     {
@@ -40,6 +40,7 @@ internal sealed class TerrainBiomeSampler
     {
         double coverage=0;
         foreach(var region in rule.Regions)coverage=Math.Max(coverage,region.Coverage(point));
+        foreach(var stroke in rule.Strokes)coverage=stroke.Apply(point,coverage);
         return coverage;
     }
     private readonly Rule[] _rules;
@@ -49,7 +50,7 @@ internal sealed class TerrainBiomeSampler
     internal TerrainBiomeSampler(Resource owner,Settings noises)
     {
         var masks=owner.Get("paint_masks").AsGodotDictionary();_fallback=owner.Get("fallback_id").AsString();_caveFallback=owner.Get("cave_fallback_id").AsString();var rules=new List<Rule>();
-        foreach(var entry in owner.Get("definitions").AsGodotArray()){var values=entry.AsGodotDictionary();string id=values["id"].AsString();if(noises.TryGetValue(id,out var noise))rules.Add(new Rule(id,values,noise.As<FastNoiseLite>(),Get(masks,id,Array.Empty<float>()).AsFloat32Array(),ReadRegions(values)));}_rules=rules.ToArray();_hasCaveRegions=_rules.Any(rule=>rule.Regions.Length>0);_ruleIds=_rules.Select(rule=>rule.Id).Distinct(StringComparer.Ordinal).ToArray();
+        foreach(var entry in owner.Get("definitions").AsGodotArray()){var values=entry.AsGodotDictionary();string id=values["id"].AsString();if(noises.TryGetValue(id,out var noise))rules.Add(new Rule(id,values,noise.As<FastNoiseLite>(),Get(masks,id,Array.Empty<float>()).AsFloat32Array(),ReadRegions(values),TerrainCavePaintStroke.Read(values)));}_rules=rules.ToArray();_hasCaveRegions=_rules.Any(rule=>rule.Regions.Length>0||rule.Strokes.Length>0);_ruleIds=_rules.Select(rule=>rule.Id).Distinct(StringComparer.Ordinal).ToArray();
     }
     internal static double Range(double value,Vector2 limits,double transition)
     {double fade=Math.Max(.0001,((double)limits.Y-limits.X)*transition);return Mathf.SmoothStep(limits.X-fade,limits.X,value)*(1-Mathf.SmoothStep(limits.Y,limits.Y+fade,value));}

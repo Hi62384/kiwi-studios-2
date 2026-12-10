@@ -66,7 +66,7 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report terrain_ci_targeted \
-            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test
+            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test terrain_cave_biome_paint_test
       - name: Comprehensive terrain and environment scenes
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |

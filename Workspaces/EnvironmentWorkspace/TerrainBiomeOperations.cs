@@ -41,6 +41,7 @@ public partial class TerrainBiomeOperations : RefCounted
             foreach(string key in new[]{"frequency","region_size","transition","weight"})if(!double.IsFinite(Get(definition,key,1.0).AsDouble()))errors.Add("Biome suitability values must be finite.");
             var generator=new KiwiTerrainGenerator();var layers=generator.Get("layers").AsGodotArray();foreach(var layer in Get(definition,"landforms",new GArray()).AsGodotArray())layers.Add(layer);errors.AddRange(_generation.validate(generator));
             foreach(string key in new[]{"temperature","humidity","altitude","slope","shore_distance","roughness","cave_depth","submersion"}){var limits=Get(definition,key,new Vector2(-100000,100000)).AsVector2();if(!limits.IsFinite()||limits.X>limits.Y)errors.Add("Biome ranges must be finite and ordered.");}
+            if(TerrainCavePaintStroke.Validate(definition) is string strokeError)errors.Add(strokeError);
             if(definition.TryGetValue("cave_regions",out var regions))
             {
                 if(regions.VariantType!=Variant.Type.Array){errors.Add("Cave biome regions must be an array.");continue;}

@@ -76,12 +76,27 @@ public partial class TerrainCaveTest : Node
         Check(terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Changing region masks invalidates the cached volume");
         var overlap=terrain.cave_biome_at(new Vector3(0,-9,0));
         Check(overlap.Count==2&&overlap.Values.All(value=>Math.Abs(value.AsDouble()-.5)<.00001),"Overlapping full-strength regions blend without exceeding normalized coverage");
+        // Freehand overrides are independent of procedural and spherical masks.
+        dry.Remove("cave_regions");damp.Remove("cave_regions");
+        var points=new[]{new Vector3(0,-9,0),new Vector3(1,-9,0)};
+        var paint=new Settings {["points"]=points,["radius"]=2.0,["strength"]=1.0,["falloff"]=1.0,["erase"]=false};
+        Check(TerrainCavePaintStroke.Append(damp,paint)&&terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"A freehand cave brush regenerates its 3D field");
+        var painted=terrain.cave_biome_at(points[0]);
+        Check(painted["cave_damp"].AsDouble()>.99&&terrain.cave_biome_at(new Vector3(0,-3,0))["cave_dry"].AsDouble()>.99,
+            "Freehand strokes do not leak into vertically stacked caves");
+        var erase=new Settings {["points"]=new[]{points[0]},["radius"]=1.0,["strength"]=1.0,["falloff"]=1.0,["erase"]=true};
+        Check(TerrainCavePaintStroke.Append(damp,erase)&&terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Cave eraser regenerates its authored field");
+        Check(terrain.cave_biome_at(points[0])["cave_dry"].AsDouble()>.99&&terrain.cave_biome_at(points[1])["cave_damp"].AsDouble()>.99,
+            "3D erasing restores procedural coverage locally without removing nearby strokes");
+        var invalid=new Settings {["points"]=new[]{new Vector3(float.NaN,0,0)},["radius"]=1.0,["strength"]=1.0,["falloff"]=1.0};
+        Check(!TerrainCavePaintStroke.Append(damp,invalid),"Malformed cave paint is rejected without modifying the authored strokes");
+        overlap=terrain.cave_biome_at(points[1]);
         const string path="user://terrain-cave-regions.res";
         try
         {
             var saved=ResourceSaver.Save(terrain,path,ResourceSaver.SaverFlags.Compress);
             using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
-            Check(saved==Error.Ok&&loaded!=null&&loaded.prepare_biomes()&&loaded.prepare_cave_biomes()&&loaded.cave_biome_at(new Vector3(0,-9,0)).RecursiveEqual(overlap),
+            Check(saved==Error.Ok&&loaded!=null&&loaded.prepare_biomes()&&loaded.prepare_cave_biomes()&&loaded.cave_biome_at(points[1]).RecursiveEqual(overlap),
                 "Cave region weights and authored volumes survive compressed save and reload");
         }
         finally {DirAccess.RemoveAbsolute(path);}

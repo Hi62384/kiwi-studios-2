@@ -161,6 +161,39 @@ public partial class TerrainGenerationTest
         }
     }
 
+    private async Task CaveBiomePainting()
+    {
+        using var cave=new KiwiTerrainCave {radius=2,radius_variation=0,roughness=0,chambers=new[]{new Vector4(0,-4,0,3)}};
+        var dry=KiwiTerrainBiomes.cave_starter(0);var damp=KiwiTerrainBiomes.cave_starter(1);damp["weight"]=0.0;
+        using var biomes=new KiwiTerrainBiomes {definitions=new GArray {KiwiTerrainBiomes.starter(0),dry,damp}};
+        using var source=new KiwiEnvironmentTerrain {resolution=33,dimensions=new Vector2(16,16),caves=new GArray {cave},biomes=biomes};
+        source.prepare();source.prepare_water();source.prepare_biomes();source.prepare_volumes();source.prepare_cave_biomes();
+        using var document=new KiwiEnvironmentDocument();string id=document.add_terrain(source).id;
+        var workspace=EditTerrain(document,id);
+        try
+        {
+            await Frames(8);
+            var canvas=workspace.canvas;canvas.camera.Position=new Vector3(0,-4,0);canvas.camera.LookAt(new Vector3(0,-7,0),Vector3.Forward);
+            canvas.environment_tool="Paint cave biome";canvas.brush_strength=1;canvas.brush_radius=1.5;
+            var brush=(KiwiEnvironmentBiomeTool)canvas.biome_tool;brush.biome_id="cave_damp";
+            var terrain=CurrentTerrain(workspace,id);long signature=terrain.signature();int history=workspace.session._undo.Count;
+            var position=canvas.project(new Vector3(0,-7,0));
+            using var down=new InputEventMouseButton {ButtonIndex=MouseButton.Left,Pressed=true,Position=position};
+            canvas._GuiInput(down);
+            Check(brush._stroke.Count>0&&terrain.signature()==signature,"Cave brush picks real geometry and retains the authored resource until release");
+            using var escape=new InputEventKey {Keycode=Key.Escape,Pressed=true};canvas._GuiInput(escape);
+            Check(brush._stroke.Count==0&&terrain.signature()==signature&&workspace._generation_jobs.Count==0,"Escape cancels the cave paint stroke exactly");
+            canvas._GuiInput(down);
+            using var up=new InputEventMouseButton {ButtonIndex=MouseButton.Left,Pressed=false,Position=position};canvas._GuiInput(up);
+            await Drain(workspace);
+            terrain=CurrentTerrain(workspace,id);
+            Check(workspace.session._undo.Count==history+1&&terrain.signature()!=signature&&terrain.cave_biome_at(new Vector3(0,-7,0)).TryGetValue("cave_damp",out var value)&&value.AsDouble()>.5,"Cave brush commits one undoable source with visible volumetric coverage");
+            workspace.session.undo();Check(CurrentTerrain(workspace,id).signature()==signature,"Undo restores exact cave source");
+            workspace.session.redo();Check(CurrentTerrain(workspace,id).signature()!=signature,"Redo restores the cave paint stroke");
+        }
+        finally{await Close(workspace);}
+    }
+
     private static KiwiTerrainHydrology River(string id, Vector3[] points, bool follow = true)
     {
         var settings = new KiwiTerrainHydrology { automatic_rivers = false, automatic_lakes = false };

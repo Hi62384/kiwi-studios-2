@@ -7,7 +7,7 @@ using GArray = Godot.Collections.Array;
 
 public partial class TerrainGenerationTest : Node
 {
-    [Export(PropertyHint.Enum, "Workspace,Large Source,Geology,Waterfalls,Biome Inspector,Biome Painting,River Handles,Water Editing,Profiles,Biome Fields,Cave Workspace,Erosion Workspace,Erosion Fields,Drainage,Cave Brushes")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Workspace,Large Source,Geology,Waterfalls,Biome Inspector,Biome Painting,River Handles,Water Editing,Profiles,Biome Fields,Cave Workspace,Erosion Workspace,Erosion Fields,Drainage,Cave Brushes,Cave Biome Painting")] public int Suite { get; set; }
     private int _checks;
     private int _failures;
 
@@ -41,6 +41,7 @@ public partial class TerrainGenerationTest : Node
                 case 12: ErosionFields(); break;
                 case 13: DrainageFields(); break;
                 case 14: await CaveBrushes(); break;
+                case 15: await CaveBiomePainting(); break;
                 default: throw new InvalidOperationException("Unknown terrain generation fixture.");
             }
         }

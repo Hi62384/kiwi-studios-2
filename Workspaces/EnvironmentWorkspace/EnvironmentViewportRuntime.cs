@@ -20,7 +20,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
     private static Node3D Renderer(Control canvas) => canvas.Get("renderer").As<Node3D>();
     private static Resource Document(Control canvas) => canvas.Get("session").As<RefCounted>().Get("document").As<Resource>();
     private static string Mode(Control canvas) => canvas.Get("environment_tool").AsString();
-    private static bool BiomeMode(string mode) => mode is "Paint biome" or "Erase biome";
+    private static bool BiomeMode(string mode) => mode is "Paint biome" or "Erase biome" or "Paint cave biome" or "Erase cave biome";
     private static bool ScatterMode(string mode) => mode is "Paint scatter" or "Erase scatter";
     public KiwiEnvironmentSession? environment_session(Control canvas) => canvas.Get("session").As<KiwiEnvironmentSession>();
     public void setup(Control canvas)
@@ -92,8 +92,8 @@ public partial class EnvironmentViewportRuntime : RefCounted
     public Settings geometry(Control canvas) => Mode(canvas) == "Select" ? _picking.geometry(canvas) : new Settings();
     public void process(Control canvas, double delta)
     {
-        var biome = Tool(canvas, "biome_tool"); string mode = Mode(canvas); if (!BiomeMode(mode) && Dict(biome, "_stroke").Count > 0) biome.Call("cancel"); _sync.process(canvas, delta); sync_lighting(canvas);
-        var info = BiomeMode(mode) ? biome.Call("target").AsGodotDictionary() : new Settings(); string selected = Get(info, "id", "").AsString(), id = info.Count > 0 ? biome.Get("biome_id").AsString() : ""; var renderer = Renderer(canvas);
+        var biome = Tool(canvas, "biome_tool"); string mode = Mode(canvas); if (Dict(biome, "_stroke").Count > 0 && (!BiomeMode(mode) || (Get(Dict(biome,"_stroke"),"cave",false).AsBool() && Get(Dict(biome,"_stroke"),"mode","").AsString()!=mode))) biome.Call("cancel"); _sync.process(canvas, delta); sync_lighting(canvas);
+        var info = mode is "Paint biome" or "Erase biome" ? biome.Call("target").AsGodotDictionary() : new Settings(); string selected = Get(info, "id", "").AsString(), id = info.Count > 0 ? biome.Get("biome_id").AsString() : ""; var renderer = Renderer(canvas);
         if (selected != renderer.Get("biome_preview_terrain").AsString() || id != renderer.Get("biome_preview_id").AsString()) { renderer.Set("biome_preview_terrain", selected); renderer.Set("biome_preview_id", id); canvas.Call("request_sync"); }
         var preview = canvas.Get("_drop_preview").As<Node3D>(); if (preview != null && GodotObject.IsInstanceValid(preview) && !new Rect2(Vector2.Zero, canvas.Size).HasPoint(canvas.GetLocalMousePosition())) preview.Hide();
     }
