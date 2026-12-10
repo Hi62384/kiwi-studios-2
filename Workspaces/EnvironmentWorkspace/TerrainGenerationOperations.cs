@@ -26,7 +26,7 @@ public partial class TerrainGenerationOperations : RefCounted
                 if(polygon.Length<3 || Geometry2D.TriangulatePolygon(polygon).Length==0 || !plane.Normal.IsFinite() || !float.IsFinite(plane.D) || Math.Abs(plane.Normal.Y)<.2) errors.Add("Foundation modifiers need a valid footprint and a near-horizontal finite plane.");
                 if(!double.IsFinite(feather)||feather<0)errors.Add("Foundation blending distance must be finite and nonnegative.");
             }
-            foreach(string field in new[]{"width","length","height","direction","sharpness"})if(!double.IsFinite(Number(layer,field,1))) {errors.Add("Landform values must be finite.");break;}
+            foreach(string field in new[]{"width","length","height","direction","sharpness","ridge_complexity","branching","slope_steepness","foothill_strength","dune_spacing","dune_irregularity"})if(!double.IsFinite(Number(layer,field,1))) {errors.Add("Landform values must be finite.");break;}
             if(!Get(layer,"center",Vector2.Zero).AsVector2().IsFinite())errors.Add("Landform positions must be finite.");
         }
         return errors.ToArray();
@@ -139,12 +139,33 @@ public partial class TerrainGenerationOperations : RefCounted
     public double landform(Vector2 point, Settings settings) => TerrainLandform.Read(settings).Sample(point);
 
     private readonly record struct TerrainLandform(string Type, Vector2 Center, float Rotation,
-        double Width, double Length, double Height, double Sharpness)
+        double Width, double Length, double Height, double Sharpness, double Complexity, double Branching,
+        double Steepness, double Foothills, double Phase, string ValleyProfile, double DuneSpacing, double DuneIrregularity, bool BoundedDunes)
     {
         internal static TerrainLandform Read(Settings settings) => new(
             Get(settings, "type", "Hill").AsString(), Get(settings, "center", Vector2.Zero).AsVector2(),
             (float)-Mathf.DegToRad(Number(settings, "direction", 0)), Math.Max(.01, Number(settings, "width", 5)),
-            Math.Max(.01, Number(settings, "length", 20)), Number(settings, "height", 5), Math.Max(.1, Number(settings, "sharpness", 2)));
+            Math.Max(.01, Number(settings, "length", 20)), Number(settings, "height", 5), Math.Max(.1, Number(settings, "sharpness", 2)),
+            Math.Clamp(Number(settings, "ridge_complexity", 0), 0, 1), Math.Clamp(Number(settings, "branching", .6), 0, 1),
+            Math.Clamp(Number(settings, "slope_steepness", 1), .25, 4), Math.Clamp(Number(settings, "foothill_strength", 0), 0, 1),
+            SeedPhase(Get(settings, "variation_seed", 0).AsInt64()), Get(settings, "valley_profile", "Smooth").AsString(),
+            Math.Max(.01, Number(settings, "dune_spacing", Number(settings, "width", 5))), Math.Clamp(Number(settings, "dune_irregularity", 0), 0, 1),
+            settings.ContainsKey("dune_spacing"));
+
+        // A small deterministic integer mixer; no mutable random stream, per-sample
+        // resource creation, or dependence on the order chunks are generated.
+        private static double SeedPhase(long seed)
+        {
+            if(seed == 0) return 0;
+            unchecked
+            {
+                ulong value=(ulong)seed;
+                value=(value^(value>>30))*0xbf58476d1ce4e5b9UL;
+                value=(value^(value>>27))*0x94d049bb133111ebUL;
+                value^=value>>31;
+                return (value>>11)*(Math.Tau/9007199254740992.0);
+            }
+        }
 
         internal double Sample(Vector2 point)
         {
@@ -154,18 +175,40 @@ public partial class TerrainGenerationOperations : RefCounted
             switch (Type)
             {
                 case "Mountain range":
-                    double ridge = Math.Pow(Math.Max(0, 1 - Math.Abs((p.X - winding) / Width)), Sharpness);
-                    double fork = Math.Pow(Math.Max(0, 1 - Math.Abs((p.X + p.Y * .4 + winding * .5) / (Width * .7))), Sharpness) * .6;
-                    return Height * Math.Max(ridge, fork) * (1 - Smooth(.65, 1, Math.Abs(p.Y) / Length));
+                    double along = p.Y / Length;
+                    if (Math.Abs(along) >= 1) return 0;
+                    // A connected main ridge with seeded changes in its centerline
+                    // and elevation. The modulation has a positive floor, so it
+                    // cannot break the range into disconnected cone-shaped peaks.
+                    double center = winding + Width * Complexity * .18 * Math.Sin(along * Math.Tau * 1.5 + Phase);
+                    double distance = Math.Abs((p.X - center) / Width);
+                    double profile = Sharpness * Steepness;
+                    double peaks = 1 - .25 * Complexity * (1 - .65 * Math.Cos(along * Math.Tau * 2.3 + Phase)
+                        - .35 * Math.Cos(along * Math.Tau * 4.7 + Phase * .5));
+                    double ridge = Math.Pow(Math.Max(0, 1 - distance), profile) * peaks;
+                    double fork = Math.Pow(Math.Max(0, 1 - Math.Abs((p.X + p.Y * .4 + center * .5) / (Width * .7))), profile) * Branching;
+                    double hills = Foothills * Math.Pow(Math.Max(0, 1 - distance / 1.8), 1.6);
+                    return Height * Math.Max(hills, Math.Max(ridge, fork)) * (1 - Smooth(.65, 1, Math.Abs(along)));
                 case "Mountain": return Height * Math.Pow(Math.Max(0, 1 - radial), Sharpness);
                 case "Ridge": return Height * Math.Pow(Math.Max(0, 1 - Math.Abs(axial)), Sharpness) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
-                case "Valley": return -Height * Math.Exp(-Math.Pow((p.X - winding) / Width, 2)) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                case "Valley":
+                    double cross = Math.Abs((p.X - winding) / Width);
+                    double cut = ValleyProfile switch
+                    {
+                        "U-shaped" => 1 - Smooth(.35, 1, cross),
+                        "V-shaped" => Math.Max(0, 1 - cross),
+                        _ => Math.Exp(-cross * cross)
+                    };
+                    return -Height * cut * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
                 case "Canyon": return -Height * (1 - Smooth(.55, 1, Math.Abs((p.X - winding) / Width))) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
                 case "Cliff": return Height * Smooth(-.05, .05, axial) * (1 - Smooth(.7, 1, radial));
                 case "Plateau": case "Mesa": return Height * (1 - Smooth(.65, 1, radial));
                 case "Basin": return -Height * Math.Pow(Math.Max(0, 1 - radial * radial), 2);
                 case "Crater": return Height * (Math.Exp(-Math.Pow((radial - .7) * 8, 2)) * .6 - Math.Exp(-Math.Pow(radial * 2, 2)));
-                case "Dunes": return Height * Math.Pow((Math.Sin(axial * Math.Tau) + 1) * .5, Sharpness) * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
+                case "Dunes":
+                    double wave = p.X / DuneSpacing * Math.Tau + DuneIrregularity * Math.Sin(p.Y / DuneSpacing * .8 + Phase);
+                    double extent = BoundedDunes ? 1 - Smooth(.7, 1, Math.Abs(axial)) : 1;
+                    return Height * Math.Pow((Math.Sin(wave) + 1) * .5, Sharpness) * extent * (1 - Smooth(.7, 1, Math.Abs(p.Y) / Length));
                 default: return Height * Math.Exp(-radial * radial * 3);
             }
         }

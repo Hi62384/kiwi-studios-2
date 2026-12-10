@@ -55,6 +55,7 @@ public partial class TerrainGenerationTest
             terrain.prepare();
             Check(terrain._base.Any(height => Math.Abs(height) > 0.001), $"{kind} changes the physical elevations");
         }
+        MountainRangeAndDunes();
         flat.layers = new GArray { new Settings {
             ["type"] = "Valley", ["width"] = 4, ["length"] = 15, ["height"] = 6,
             ["mask"] = new Settings { ["center"] = Vector2.Zero, ["radius"] = 5, ["falloff"] = 0.3 }
@@ -106,6 +107,55 @@ public partial class TerrainGenerationTest
             session._undo.Clear();
             session._redo.Clear();
         }
+    }
+
+    private void MountainRangeAndDunes()
+    {
+        using var terrain=new KiwiEnvironmentTerrain { dimensions=new Vector2(64,64),resolution=129,amplitude=0,seed=11 };
+        using var generator=KiwiTerrainGenerator.preset(0);
+        terrain.generation=generator;
+        var ridge=new Settings {["type"]="Mountain range",["width"]=7.0,["length"]=25.0,["height"]=18.0,
+            ["sharpness"]=1.4,["ridge_complexity"]=.8,["branching"]=.6,["foothill_strength"]=.4,["slope_steepness"]=1.0,["variation_seed"]=37L};
+        generator.layers=new GArray {ridge};
+        terrain.prepare();
+        var first=(float[])terrain._base.Clone();
+        // Find the peak of each cross-section along the central 60% of the
+        // range. A real connected ridge must remain high in every section.
+        var sections=Enumerable.Range(34,61).Select(z=>Enumerable.Range(40,49).Select(x=>first[x+z*129]).Max()).ToArray();
+        Check(sections.Min()>8&&sections.Max()-sections.Min()>1,"A mountain range has connected elevated ridges and distinct peaks");
+        Check(Math.Abs(Height(terrain,new Vector2(24,0)))<.001&&Math.Abs(Height(terrain,new Vector2(0,30)))<.001,
+            "The range transitions back to the base terrain outside its footprint");
+        ridge["variation_seed"]=38L;terrain.prepare();
+        Check(!first.SequenceEqual(terrain._base),"Changing only the mountain variation seed alters the ridge geometry");
+        ridge["variation_seed"]=37L;terrain.prepare();
+        Check(first.SequenceEqual(terrain._base),"Restoring the mountain seed reproduces exact geometry");
+        ridge["branching"]=0.0;ridge["foothill_strength"]=0.0;terrain.prepare();
+        Check(!first.SequenceEqual(terrain._base)&&terrain._base.Sum(v=>(double)v)<first.Sum(v=>(double)v),
+            "Branching and foothills affect actual mountain volume");
+        ridge["slope_steepness"]=2.0;terrain.prepare();
+        Check(terrain._base.Sum(v=>(double)v)<first.Sum(v=>(double)v),"Slope controls change the generated slopes");
+        var valley=new Settings {["type"]="Valley",["width"]=4.0,["length"]=12.0,["height"]=6.0,["valley_profile"]="U-shaped"};
+        double broad=KiwiTerrainGenerator._landform(new Vector2(1.5f,0),valley);
+        valley["valley_profile"]="V-shaped";
+        Check(broad<KiwiTerrainGenerator._landform(new Vector2(1.5f,0),valley)-1,"U-shaped valleys have a wider floor than V-shaped valleys");
+        var dune=new Settings {["type"]="Dunes",["width"]=12.0,["length"]=15.0,["height"]=5.0,["dune_spacing"]=3.0,["dune_irregularity"]=.5,["variation_seed"]=19L};
+        generator.layers=new GArray {dune};terrain.prepare();
+        var dunes=(float[])terrain._base.Clone();
+        Check(dunes.Max()>4&&Math.Abs(Height(terrain,new Vector2(20,0)))<.001&&Math.Abs(Height(terrain,new Vector2(0,20)))<.001,
+            "A new dune layer has a bounded footprint, independent of its wavelength");
+        dune["dune_spacing"]=6.0;terrain.prepare();
+        Check(!dunes.SequenceEqual(terrain._base),"Dune spacing changes physical geometry without enlarging its footprint");
+        generator.layers=new GArray {ridge,dune,valley};terrain.prepare();
+        const string path="user://terrain-geology-controls.tres";
+        try
+        {
+            var saved=ResourceSaver.Save(terrain,path);
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            loaded?.prepare();
+            Check(saved==Error.Ok&&loaded!=null&&loaded._base.SequenceEqual(terrain._base)&&loaded.generation!.signature()==generator.signature(),
+                "Mountain, valley and dune controls survive saving and reopening");
+        }
+        finally {DirAccess.RemoveAbsolute(path);}
     }
 
     private static double Height(KiwiEnvironmentTerrain terrain, Vector2 point) => terrain.sample(point)["height"].AsDouble();

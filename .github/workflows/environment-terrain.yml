@@ -82,7 +82,9 @@ jobs:
             terrain_large_world_test terrain_lod_test terrain_paint_render_test terrain_scene_scale_test terrain_water_handles_test \
             terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test \
             world_terrain_field_test world_terrain_test environment_upload_test environment_inline_scatter_test \
-            model_workspace_operations_test super_clipboard_resources_test timeline_physics_test physics_integration_test fluid_physics_test
+            model_workspace_operations_test super_clipboard_resources_test timeline_physics_test physics_integration_test fluid_physics_test \
+            model_scene_integration_test model_workspace_test scene_data_test actor_smoke_test actor_keyframes_test remote_transform_tabs_test video_link_test \
+            world_settlement_terrain_test environment_climate_inspector_test environment_preview_render_check
       - name: Forward+ Vulkan software renderer regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         env:
