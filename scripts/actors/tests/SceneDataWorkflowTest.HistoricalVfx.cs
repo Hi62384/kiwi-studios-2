@@ -103,6 +103,61 @@ public partial class SceneDataWorkflowTest
             pair.Particles[0].Velocity.X < 0 && pair.Particles[1].Velocity.X > 0,
             "Particle pair contacts separate overlap and exchange equal-and-opposite momentum");
 
+        ParticleCpuMotion SingleParticle(Vector3 position, Vector3 velocity)
+        {
+            var m = new ParticleCpuMotion(new ParticleCpuMotion.Options
+            { Capacity = 1, Lifetime = 2, Size = .2f, Speed = 0, Gravity = Vector3.Zero, Bounce = 1, Spread = 0 });
+            m.BirthHistorical(1, 0, position, Vector3.Right, Transform3D.Identity, null, 1, 0, null);
+            m.Particles[0].Velocity = velocity;
+            return m;
+        }
+        var light = SingleParticle(Vector3.Zero, Vector3.Right);
+        var heavy = SingleParticle(Vector3.Right * .3f, Vector3.Left * 2);
+        var contactLayers = new[] { new ParticleHistoricalSimulation.ContactLayer(light, 1, 2),
+            new ParticleHistoricalSimulation.ContactLayer(heavy, 3, .5f) };
+        ParticleHistoricalSimulation.ResolveLayerContacts(contactLayers);
+        var lightParticle = light.Particles[0]; var heavyParticle = heavy.Particles[0];
+        Vector3 sceneMomentum = lightParticle.Velocity * 2 + heavyParticle.Velocity * 1.5f;
+        Check(lightParticle.Position.DistanceTo(heavyParticle.Position) >= .399f &&
+            sceneMomentum.IsEqualApprox(Vector3.Left) && Mathf.IsEqualApprox(lightParticle.Velocity.X, -1.25f) &&
+            Mathf.IsEqualApprox(heavyParticle.Velocity.X, 1),
+            "Cross-emitter particle contacts conserve scene-time momentum across different masses and clip speeds");
+
+        ActorData ContactActor(Vector3 position, Vector3 direction)
+        {
+            var contactActor = Create("particles_3d", position);
+            using var contactRow = row.Duplicate(true);
+            contactRow["direction"] = direction; contactRow["velocity"] = 1.0;
+            contactRow["size"] = .2; contactRow["collision"] = 0;
+            contactRow["cpu_self_collision"] = true; contactRow["cpu_rigid_feedback"] = false;
+            contactRow["trail"] = 0; contactRow["bounce"] = 1.0;
+            using var contactRows = new Settings { ["cross"] = contactRow };
+            using var contactStack = new Settings { ["order"] = new[] { "cross" }, ["rows"] = contactRows, ["base_enabled"] = false };
+            Model.edit_property(contactActor, definition, ParticleEmitterStack.Property, contactStack);
+            return contactActor;
+        }
+        var firstContact = ContactActor(new Vector3(150, 100, 100), Vector3.Right);
+        var secondContact = ContactActor(new Vector3(150.3f, 100, 100), Vector3.Left);
+        byte[] ContactFrame(ActorData a)
+        {
+            using var state = _editor.physics.display_states[a.id].AsGodotDictionary();
+            using var frames = state[ParticleHistoricalSimulation.StateKey].AsGodotDictionary();
+            using var saved = frames["cross"].AsGodotDictionary();
+            return saved["frame"].AsByteArray();
+        }
+        Vector3 ContactVelocity(byte[] data)
+        {
+            var m = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 1 });
+            return m.LoadMotion(data) && m.Particles[0].Visible ? m.Particles[0].Velocity : Vector3.Zero;
+        }
+        await Seek(.1);
+        byte[] contactA = ContactFrame(firstContact), contactB = ContactFrame(secondContact);
+        Check(ContactVelocity(contactA).X < -.5f && ContactVelocity(contactB).X > .5f,
+            "Independent historical VFX actors exchange impulses through their saved timeline frames");
+        await Seek(.01); await Seek(.1);
+        Check(ContactFrame(firstContact).SequenceEqual(contactA) && ContactFrame(secondContact).SequenceEqual(contactB),
+            "Cross-emitter contacts survive deterministic checkpoint rewind");
+
         var lightning = Create("particles_3d", new Vector3(200, 100, 100));
         var struck = Create("basic_shape", new Vector3(204, 100, 100));
         struck.set_value("box_size", Vector3.One * 2);

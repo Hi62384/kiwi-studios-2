@@ -844,7 +844,7 @@ internal sealed class ParticleEmitterStackEditor
         if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", historical ? "Physics collision layer mask" : "CPU collision layer mask (authored shapes use layer 1)", 0, int.MaxValue, 1);
         if (historical)
         {
-            Toggle("cpu_self_collision", "Particle-to-particle contacts");
+            Toggle("cpu_self_collision", "Particle contacts (within and between enabled CPU timeline emitters)");
             if (Get("collision").AsInt32() == 1) Toggle("cpu_rigid_feedback", "Transfer contact impulse to rigid bodies");
             ActorEndpoint("cpu_fog_actor", "Smoke / fog simulation target", "fog_volume");
             Number("cpu_fog_mass_rate", "Fog mass / live particle / second", 0, 10, .01);

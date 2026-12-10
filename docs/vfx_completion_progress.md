@@ -20,7 +20,7 @@ The five related specifications in docs/queued_requirements.json were reviewed. 
 - Regression scene tests both dimensions and CPU collision, replay, expiry, recipe availability. Dedicated GitHub Actions workflow compiles serially, runs compatibility and Forward+ regressions sequentially, and retains logs without application export.
 
 ## Outstanding acceptance
-- Cross-layer particle contacts, historical linked/deforming collider geometry, full fluid/powder exchange and arbitrary two-way graph events, historically sampled deformation, complete blend-shape/skin combination support and graph-wide arbitrary per-particle data payloads remain open.
+- Historical linked/deforming collider geometry, full fluid/powder exchange and arbitrary two-way graph events, historically sampled deformation, complete blend-shape/skin combination support and graph-wide arbitrary per-particle data payloads remain open.
 - Arbitrary masked/noise-driven disintegration preserving all source shader features, persistent lightning damage, production-quality volumetric fire/smoke, full GPU simulation state baking, historical CPU coupling and complete renderer/preset performance matrix remain open.
 - Build and runtime results must be checked against the branch's Actions run. Existing requirements are not marked complete by this checkpoint.
 
@@ -30,3 +30,7 @@ The five related specifications in docs/queued_requirements.json were reviewed. 
 - Dedicated physics inspector controls for timeline CPU particles, and eviction of inactive historical layer working buffers.
 
 Verification at f297dfa: C# compiled; 127 VFX regression checks passed in both renderers, including overlapping GPU bursts and sprite-sheet bake. All four broad integration scripts passed. The historical solver contact, self-contact and rewind tests passed; the historical renderer assertion failed in both renderers. The follow-up routes historical frames directly through physics display, uses clip identity for emitter synchronization and compares exact decoded world-space motion against the displayed MultiMesh, with diagnostics. New fog/lightning integrations still require CI verification.
+
+### Cross-emitter contacts
+- Opt-in timeline particle contacts now include pairs across independently enabled emitters and actors, with mass-weighted overlap correction and scene-time momentum exchange across differing positive clip speeds. A stable X-axis broad phase is bounded by the existing 512-particle scene budget. Same-layer contacts remain in their fixed-step solver. Cross-layer contacts resolve at the solver step endpoint (not continuous particle-particle CCD). Corrected positions and velocities are saved before checkpoint/bake capture and fog injection. Added direct momentum and real timeline/rewind fixtures. Runtime verification pending.
+- Fixed C# compilation error CS1674 in the lightning ray query (typed RID arrays are not disposable).

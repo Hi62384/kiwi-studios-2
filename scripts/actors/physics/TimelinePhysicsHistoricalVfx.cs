@@ -60,6 +60,81 @@ internal static class ParticleHistoricalSimulation
         return bytes;
     }
 
+    internal readonly record struct ContactLayer(ParticleCpuMotion Motion, float Mass, float PlaybackSpeed);
+    private readonly record struct ContactParticle(int Layer, int Slot, ParticleCpuMotion.Particle Particle,
+        float Radius, float Minimum, float Maximum);
+
+    // Cross-emitter contact broad phase: one bounded sweep along X over at most
+    // SceneCapacity particles. Layers opt in independently; stable order and
+    // scene-time velocities keep the exchange deterministic across clip speeds.
+    internal static void ResolveLayerContacts(IReadOnlyList<ContactLayer> layers)
+    {
+        if (layers.Count < 2) return;
+        var particles = new List<ContactParticle>(SceneCapacity);
+        for (int layer = 0; layer < layers.Count && particles.Count < SceneCapacity; layer++)
+        {
+            var source = layers[layer];
+            if (!float.IsFinite(source.Mass) || source.Mass <= 0 ||
+                !float.IsFinite(source.PlaybackSpeed) || source.PlaybackSpeed <= 0) continue;
+            for (int slot = 0; slot < source.Motion.Particles.Length && particles.Count < SceneCapacity; slot++)
+            {
+                var p = source.Motion.Particles[slot];
+                float radius = Math.Max(.00005f, p.Size * source.Motion.Config.CollisionSize);
+                if (!p.Visible || !p.Position.IsFinite() || !p.Velocity.IsFinite() || !float.IsFinite(radius)) continue;
+                float minimum = p.Position.X - radius, maximum = p.Position.X + radius;
+                if (!float.IsFinite(minimum) || !float.IsFinite(maximum)) continue;
+                particles.Add(new(layer, slot, p, radius, minimum, maximum));
+            }
+        }
+        particles.Sort((a, b) =>
+        {
+            int compare = a.Minimum.CompareTo(b.Minimum);
+            if (compare != 0) return compare;
+            compare = a.Layer.CompareTo(b.Layer);
+            return compare != 0 ? compare : a.Slot.CompareTo(b.Slot);
+        });
+        for (int a = 0; a < particles.Count; a++)
+        {
+            var left = particles[a];
+            var p = left.Particle;
+            var lp = layers[left.Layer];
+            for (int b = a + 1; b < particles.Count; b++)
+            {
+                var right = particles[b];
+                if (right.Minimum > left.Maximum) break;
+                if (left.Layer == right.Layer) continue; // Same-emitter contacts are stepped by its own solver.
+                var q = right.Particle;
+                if (p.Stuck && q.Stuck) continue;
+                float radius = left.Radius + right.Radius;
+                Vector3 difference = q.Position - p.Position;
+                float squared = difference.LengthSquared();
+                if (!float.IsFinite(squared) || squared >= radius * radius) continue;
+                var lq = layers[right.Layer];
+                float wp = p.Stuck ? 0 : 1 / lp.Mass, wq = q.Stuck ? 0 : 1 / lq.Mass, total = wp + wq;
+                if (!float.IsFinite(total) || total <= 0) continue;
+                float length = Mathf.Sqrt(squared);
+                Vector3 n = length > 1e-6f ? difference / length :
+                    ((left.Slot + right.Slot + left.Layer + right.Layer) % 3 == 0 ? Vector3.Right :
+                    (left.Slot + right.Slot + left.Layer + right.Layer) % 3 == 1 ? Vector3.Up : Vector3.Back);
+                Vector3 separation = n * ((radius - length) / total);
+                Vector3 pp = p.Position - separation * wp, qp = q.Position + separation * wq;
+                if (!pp.IsFinite() || !qp.IsFinite()) continue;
+                p.Position = pp; q.Position = qp;
+                Vector3 relative = q.Velocity * lq.PlaybackSpeed - p.Velocity * lp.PlaybackSpeed;
+                float normalSpeed = relative.Dot(n);
+                if (!float.IsFinite(normalSpeed) || normalSpeed >= 0) continue;
+                float magnitude = -(1 + Math.Min(lp.Motion.Config.Bounce, lq.Motion.Config.Bounce)) * normalSpeed / total;
+                Vector3 impulse = n * magnitude;
+                Vector3 tangent = relative - n * normalSpeed;
+                if (!tangent.IsZeroApprox()) impulse -= tangent.Normalized() *
+                    Math.Min(tangent.Length() / total, magnitude * Math.Min(lp.Motion.Config.Friction, lq.Motion.Config.Friction));
+                Vector3 pv = p.Velocity - impulse * (wp / lp.PlaybackSpeed);
+                Vector3 qv = q.Velocity + impulse * (wq / lq.PlaybackSpeed);
+                if (pv.IsFinite() && qv.IsFinite()) { p.Velocity = pv; q.Velocity = qv; }
+            }
+        }
+    }
+
     internal sealed class Layer
     {
         internal ParticleCpuMotion? Motion;
@@ -95,6 +170,8 @@ public partial class TimelinePhysicsOperations
 {
     private readonly Dictionary<(string Actor, string Emitter), ParticleHistoricalSimulation.Layer> _historicalVfx = new();
     private readonly Dictionary<string, List<ParticleFogInjection.Sample>> _historicalFog = new(StringComparer.Ordinal);
+    private readonly record struct HistoricalLayerStep(string Actor, string Emitter, ParticleCpuMotion Motion,
+        float Mass, float PlaybackSpeed, bool Contacts, string FogTarget, float FogMassRate, float FogVelocity, double LocalDelta);
 
     private void InitializeHistoricalVfx(KiwiTimelinePhysics owner, double at)
     {
@@ -122,6 +199,7 @@ public partial class TimelinePhysicsOperations
         _historicalFog.Clear();
         var activeLayers = new HashSet<(string Actor, string Emitter)>();
         int sceneBudget = ParticleHistoricalSimulation.SceneCapacity;
+        var completed = new List<HistoricalLayerStep>();
         foreach (var id in configs.Keys)
         {
             using var physical = configs[id].AsGodotDictionary();
@@ -303,32 +381,45 @@ public partial class TimelinePhysicsOperations
                     else { carry = 0; emitting = false; }
                 }
                 else { carry = 0; emitting = false; }
-                string fogTarget = row.GetValueOrDefault("cpu_fog_actor", "").AsString();
-                float massRate = ParticleEmitterStack.Number(row, "cpu_fog_mass_rate", 0, 0, 10);
-                float inherit = ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4);
-                if (massRate > 0 && dt > 0 && fogTarget.Length > 0 && configs.TryGetValue(fogTarget, out var rawFog))
-                {
-                    using var fogConfig = rawFog.AsGodotDictionary();
-                    if (fogConfig["type"].AsInt32() == 9 && fogConfig["enabled"].AsBool() &&
-                        fogConfig["mode"].AsInt32() is 1 or 2)
-                    {
-                        if (!_historicalFog.TryGetValue(fogTarget, out var samples))
-                            _historicalFog[fogTarget] = samples = new List<ParticleFogInjection.Sample>();
-                        foreach (var p in motion.Particles)
-                        {
-                            if (!p.Visible || !p.Position.IsFinite() || !p.Velocity.IsFinite() || samples.Count >= ParticleHistoricalSimulation.SceneCapacity) continue;
-                            // Use scene-time velocity; the receiver converts it to its own clip time.
-                            double alive = Math.Min(Math.Max(0, to - from), p.Age);
-                            if (alive <= 0) continue;
-                            samples.Add(new ParticleFogInjection.Sample(p.Position,
-                                p.Velocity * (float)(inherit * clip.playback_speed), massRate * alive));
-                        }
-                    }
-                }
-                using var frame = new Settings { ["frame"] = motion.SaveMotion(), ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
+                completed.Add(new HistoricalLayerStep(actor.id, emitter, motion, mass, (float)clip.playback_speed, self,
+                    row.GetValueOrDefault("cpu_fog_actor", "").AsString(),
+                    ParticleEmitterStack.Number(row, "cpu_fog_mass_rate", 0, 0, 10),
+                    ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4), Math.Max(0, to - from)));
+                using var frame = new Settings { ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
                 next[emitter] = frame;
             }
             state[ParticleHistoricalSimulation.StateKey] = next;
+        }
+        if (dt > 0)
+            ParticleHistoricalSimulation.ResolveLayerContacts(completed.Where(step => step.Contacts)
+                .OrderBy(step => step.Actor, StringComparer.Ordinal).ThenBy(step => step.Emitter, StringComparer.Ordinal)
+                .Select(step => new ParticleHistoricalSimulation.ContactLayer(step.Motion, step.Mass, step.PlaybackSpeed)).ToArray());
+
+        // Commit the post-contact state once, including the corrected positions
+        // and velocities in physics checkpoints, bakes and downstream fog packets.
+        foreach (var step in completed)
+        {
+            using var state = owner.states[step.Actor].AsGodotDictionary();
+            using var frames = state[ParticleHistoricalSimulation.StateKey].AsGodotDictionary();
+            using var frame = frames[step.Emitter].AsGodotDictionary();
+            frame["frame"] = step.Motion.SaveMotion();
+            frames[step.Emitter] = frame;
+            state[ParticleHistoricalSimulation.StateKey] = frames;
+            if (step.FogMassRate <= 0 || dt <= 0 || step.FogTarget.Length == 0 ||
+                !configs.TryGetValue(step.FogTarget, out var rawFog)) continue;
+            using var fogConfig = rawFog.AsGodotDictionary();
+            if (fogConfig["type"].AsInt32() != 9 || !fogConfig["enabled"].AsBool() ||
+                fogConfig["mode"].AsInt32() is not (1 or 2)) continue;
+            if (!_historicalFog.TryGetValue(step.FogTarget, out var samples))
+                _historicalFog[step.FogTarget] = samples = new List<ParticleFogInjection.Sample>();
+            foreach (var p in step.Motion.Particles)
+            {
+                if (!p.Visible || !p.Position.IsFinite() || !p.Velocity.IsFinite() || samples.Count >= ParticleHistoricalSimulation.SceneCapacity) continue;
+                double alive = Math.Min(step.LocalDelta, p.Age);
+                if (alive <= 0) continue;
+                samples.Add(new ParticleFogInjection.Sample(p.Position,
+                    p.Velocity * (step.FogVelocity * step.PlaybackSpeed), step.FogMassRate * alive));
+            }
         }
         foreach (var key in _historicalVfx.Keys.Where(key => !activeLayers.Contains(key)).ToArray()) _historicalVfx.Remove(key);
     }
