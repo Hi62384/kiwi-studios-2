@@ -194,6 +194,11 @@ public partial class ArchitectureAuthoringTest
             int nearbySnow = SnowSurfaces();
             Check(nearbySnow > 0, "Streamed roof meshes inherit roof snow from the parent environment");
             int initial = runtime.building_stream.builds;
+            camera.Position = new Vector3(0, 0, 82);
+            runtime.geometry_ready(false);
+            await Frames();
+            Check(node.GetNodeOrNull<KiwiEnvironmentRuntime>("BuildingDetail") != null && massing?.Visible == false && runtime.building_stream.builds == initial,
+                "A small movement past the LOD boundary retains detail without generating another building");
             camera.Position = new Vector3(0, 0, 500);
             runtime.geometry_ready(false);
             await Frames();

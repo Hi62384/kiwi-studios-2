@@ -155,6 +155,7 @@ public partial class WorldAuthoringTest
         Check(!ErrorsEmpty(result) && Current().caves.Count == 0, "Buried entrances are rejected atomically");
         await AutomaticWaterCrossing();
         await AutomaticRoadOverpass();
+        await DiamondInterchange();
     }
 
     private async Task AutomaticRoadOverpass()
@@ -191,6 +192,37 @@ public partial class WorldAuthoringTest
         session.redo();
         Check(removed && session.document.components.Any(item => item.title == "Supports"),
             "Undo and redo includes the entire generated overpass");
+    }
+
+    private async Task DiamondInterchange()
+    {
+        using var session=new KiwiEnvironmentSession();
+        var ground=session.add_terrain()!;var terrain=Terrain(session,ground.id);
+        terrain.resolution=65;terrain.dimensions=new Vector2(256,256);terrain.amplitude=0;terrain.prepare();
+        var world=KiwiWorldSession.add(session)!;var source=Source(world).copy();source.terrain_id=ground.id;
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(-110,6.03f,0),new Vector3(110,6.03f,0));
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(0,.03f,-110),new Vector3(0,.03f,110));
+        source.roads[0]["mode"]="Bridge";
+        using var operations=new WorldTerrainOperations();
+        using var planned=operations.diamond_interchange(session,world.id,source,0,1);
+        var next=planned.TryGetValue("source",out var value)?value.As<WorldSource>():null;
+        Check(next?.roads.Count==10&&source.roads.Count==2,"Diamond planning adds four ramps and four main-road sections without mutating its input");
+        if(next==null)return;
+        var ramps=next.roads.Where(road=>road.ContainsKey("interchange_id")).ToArray();
+        Check(ramps.Length==4&&ramps.All(ramp=>next.nodes.ContainsKey(ramp["from"])&&next.nodes.ContainsKey(ramp["to"])&&
+            Points(ramp).Zip(Points(ramp).Skip(1)).All(pair=>Math.Abs(pair.First.Y-pair.Second.Y)<=.121f*
+                new Vector2(pair.First.X-pair.Second.X,pair.First.Z-pair.Second.Z).Length())),
+            "Every ramp shares authored junction nodes and obeys its maximum grade");
+        var initial=await WorldEdit.Request(session,world.id,source,"Install crossing");
+        var report=(await WorldEdit.Request(session,world.id,next,"Build diamond interchange")).AsGodotDictionary();
+        Check(ErrorsEmpty(initial.AsGodotDictionary())&&ErrorsEmpty(report)&&session.document.components.Any(part=>part.title=="Supports"),
+            "Interchange builds native road meshes and supports");
+        session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"One undo restores the original crossing");
+        session.redo();Check(Source(session.document.component(world.id)!).roads.Count==10,"Redo restores the editable interchange");
+        using var protectedSource=source.copy();protectedSource.exclusions.Add(new Settings {["id"]="protected-ramp",["protected"]=true,
+            ["polygon"]=new Vector2[]{new(-40,-40),new(40,-40),new(40,40),new(-40,40)}});
+        Check(operations.PlanDiamond(protectedSource,0,1,point=>new Settings {["height"]=.03f})["error"].AsString().Length>0,
+            "Interchange rejects a protected ramp footprint");
     }
 
     private async Task AutomaticWaterCrossing()

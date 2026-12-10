@@ -60,6 +60,21 @@ public partial class WorldUiOperations
                 EditedResult(owner, id, result, actions[(int)action]);
             };
         }
+        if(mode=="Bridge")
+        {
+            var interchange=new MenuButton {Text="Build diamond interchange…"};fitting.AddChild(interchange);
+            for(int other=0;other<roads.Count;other++)
+                if(other!=index&&Get(roads[other].AsGodotDictionary(),"mode","Ground").AsString()=="Ground")
+                    interchange.GetPopup().AddItem(Get(roads[other].AsGodotDictionary(),"name","Road").AsString(),other);
+            interchange.Disabled=interchange.GetPopup().ItemCount==0;
+            interchange.GetPopup().IdPressed+=other=>
+            {
+                if(!Fresh(interchange,owner))return;
+                var current=Source(owner,id);if(current==null)return;
+                using var tool=new WorldTerrainOperations();
+                EditedResult(owner,id,tool.diamond_interchange(Session(owner),id,current,index,(int)other),"Build diamond interchange");
+            };
+        }
         var operations=new HFlowContainer();parent.AddChild(operations);foreach(string caption in new[]{"Reverse","Split","Delete point","Extend"})Button(owner,operations,caption,()=>
         {
             var current=Source(owner,id);if(current==null||index>=current.Get("roads").AsGodotArray().Count)return;var canvas=Canvas(owner);var tool=RoadTool(owner);if(caption=="Extend"){canvas.Set("environment_tool","Draw road");tool.Set("_world_id",id);tool.Set("_first",current.Get("roads").AsGodotArray()[index].AsGodotDictionary()["points"].AsVector3Array()[^1]);tool.Set("_hover",default);canvas.GrabFocus();canvas.Get("overlay").As<CanvasItem>().QueueRedraw();return;}int point=tool.Get("road_index").AsInt32()==index?tool.Get("point_index").AsInt32():-1;var editing=new RoadEditingOperations();var result=caption=="Reverse"?editing.reverse(current,index):caption=="Split"?editing.split(current,index,point):editing.remove_point(current,index,point);EditedResult(owner,id,result,caption+" road");
