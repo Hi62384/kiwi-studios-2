@@ -413,7 +413,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak" or "dissolve_source");
+            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak" or "dissolve_source" or "burst");
         }
         void Number(string key, string label, double minimum, double maximum, double step)
         {
@@ -621,6 +621,11 @@ internal sealed class ParticleEmitterStackEditor
             });
         }
         Toggle("burst", "Single burst");
+        if (!cpu && Get("burst").AsBool())
+        {
+            Toggle("overlap_bursts", "Keep overlapping graph bursts");
+            _fields.AddChild(new Label { Text = "Up to five concurrent bursts per emitter within the shared GPU particle budget. Native secondary chains keep their original single-emitter behavior.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        }
         if (!historical && (!cpu || !_is2D)) Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);

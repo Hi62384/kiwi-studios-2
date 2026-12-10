@@ -46,6 +46,9 @@ internal sealed partial class ParticleEmitterStack
         public readonly Node Node = node;
         public readonly ParticleProcessMaterial Material = material;
         public readonly uint Seed = seed;
+        public uint AuthoredSeed = seed;
+        public bool OverlapBursts, OverlapActive, BurstReplay;
+        public int BurstIdentity;
         public long Signature = -1;
         public long SimulationSignature = -1;
         public long AppearanceSignature = -1;
@@ -138,6 +141,7 @@ internal sealed partial class ParticleEmitterStack
     {
         ["title"] = title, ["render_mode"] = 0, ["backend"] = 0, ["enabled"] = true, ["amount"] = 64, ["lifetime"] = 1.0,
         ["start"] = 0.0, ["end"] = -1.0, ["burst"] = false, ["local"] = true,
+        ["overlap_bursts"] = false,
         ["rate"] = -1.0, ["seed"] = -1, ["lifetime_randomness"] = 0.0, ["emission_randomness"] = 0.0,
         ["shape"] = 0, ["radius"] = is2D ? 18.0 : .2,
         ["emission_actor"] = "", ["dissolve_source"] = false, ["dissolve_duration"] = 1.0,
@@ -344,6 +348,7 @@ internal sealed partial class ParticleEmitterStack
         foreach (string id in new List<string>(_emitters.Keys))
         {
             if (live.Contains(id)) continue;
+            ClearOverlap(id);
             _emitters[id].TrailTint?.Dispose();
             _emitters[id].SetPointSource(null);
             var node = _emitters[id].Node;
@@ -359,6 +364,7 @@ internal sealed partial class ParticleEmitterStack
         }
 
         ApplyNativeLinks();
+        PrepareOverlapBudget(16384 - budget);
         foreach (var (id, emitter) in _emitters)
             if (!emitter.IsSecondary && _graph?.HasSceneSource(id) != true) ApplyWindow(emitter, id, localTime, null);
     }
@@ -428,6 +434,9 @@ internal sealed partial class ParticleEmitterStack
     private void ApplyWindow(Emitter emitter, string id, double localTime,
         Func<ParticleCueGraph.SceneQuery, IReadOnlyList<ParticleCueGraph.SceneCue>>? source)
     {
+        if (ApplyOverlappingBursts(emitter, id, localTime, source)) return;
+        ClearOverlap(id);
+        RestoreBurstSeed(emitter);
         double start = emitter.Start;
         float amount = 1;
         Vector3? point = null, offset = null, worldDirection = null, projectionPoint = null;
@@ -444,6 +453,12 @@ internal sealed partial class ParticleEmitterStack
             projectionPoint = cue.Event?.Point;
             eventId = cue.Event?.Info?.Id ?? "";
         }
+        ApplyCue(emitter, localTime, start, amount, point, offset, worldDirection, projectionPoint, tint, eventId, false);
+    }
+
+    private void ApplyCue(Emitter emitter, double localTime, double start, float amount, Vector3? point,
+        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail)
+    {
         SetAmount(emitter, amount);
         var color = emitter.AuthoredColor * (tint ?? Colors.White);
         if (emitter.Material.Color != color)
@@ -518,10 +533,12 @@ internal sealed partial class ParticleEmitterStack
         }
         emitter.PositionFromGraph = point.HasValue || offset.HasValue;
         bool enabled = emitter.AuthoredEnabled && amount > 0 && double.IsFinite(start) && localTime >= start &&
-            (emitter.End < 0 || localTime < emitter.End);
-        if (enabled && emitter.Enabled && (emitter.CurrentStart != start || emitter.GraphOffset != offset ||
+            (emitter.End < 0 || (retainTail ? start : localTime) < emitter.End);
+        bool changed = emitter.CurrentStart != start || emitter.GraphOffset != offset ||
             emitter.GraphEventId != eventId || emitter.GraphPoint != point || emitter.GraphDirection != worldDirection ||
-            _is2D && emitter.GraphProjectionPoint != projectionPoint))
+            _is2D && emitter.GraphProjectionPoint != projectionPoint;
+        if (retainTail && enabled && (changed || !emitter.Enabled)) emitter.BurstReplay = true;
+        if (enabled && emitter.Enabled && changed)
         {
             emitter.Node.Call("restart", true);
             ResetSecondaryParticles(emitter);
@@ -643,6 +660,7 @@ internal sealed partial class ParticleEmitterStack
         double lifetime = Value(row, "lifetime", 1.0).AsDouble();
         lifetime = double.IsFinite(lifetime) ? Math.Clamp(lifetime, .05, 30) : 1;
         bool burst = Value(row, "burst", false).AsBool();
+        emitter.OverlapBursts = burst && Value(row, "overlap_bursts", false).AsBool();
         bool local = Value(row, "local", true).AsBool();
         emitter.AuthoredLocal = local;
         emitter.Start = Math.Max(0, Value(row, "start", 0.0).AsDouble());
@@ -699,6 +717,9 @@ internal sealed partial class ParticleEmitterStack
         int shape = Value(row, "shape", 0).AsInt32();
         long seedValue = Value(row, "seed", -1).AsInt64();
         uint seed = seedValue < 0 ? emitter.Seed : unchecked((uint)seedValue);
+        emitter.AuthoredSeed = seed;
+        emitter.BurstIdentity = 0;
+        emitter.BurstReplay = emitter.OverlapActive;
         process.EmissionShape = shape switch
         {
             1 or 2 when _is2D => ParticleProcessMaterial.EmissionShapeEnum.Ring,
@@ -1145,7 +1166,9 @@ internal sealed partial class ParticleEmitterStack
             if (acceleration.IsEqualApprox(emitter.Material.Gravity)) continue;
             emitter.Material.Gravity = acceleration;
             emitter.LastSeek = double.NaN;
+            if (emitter.OverlapActive) emitter.BurstReplay = true;
         }
+        SyncOverlapWind();
     }
 
     internal static Texture2D SoftSprite()
@@ -1199,7 +1222,8 @@ internal sealed partial class ParticleEmitterStack
 
     internal void Hide()
     {
-        foreach (var emitter in _emitters.Values) SetEnabled(emitter, false);
+        foreach (var id in new List<string>(_burstPools.Keys)) ClearOverlap(id);
+        foreach (var emitter in _emitters.Values) { RestoreBurstSeed(emitter); SetEnabled(emitter, false); }
         foreach (var visual in _visualLayers.Values) visual.Hide();
     }
 
@@ -1231,12 +1255,17 @@ internal sealed partial class ParticleEmitterStack
         Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null)
     {
         SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose, historical);
-        foreach (var emitter in _emitters.Values)
-        {
-            if (!emitter.Enabled) continue;
+        foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force);
+        foreach (var pool in _burstPools.Values)
+            foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force);
+    }
+
+    private static void SeekEmitter(Emitter emitter, double localTime, bool playing, bool force)
+    {
+            if (!emitter.Enabled) return;
             var node = emitter.Node;
             node.Set("speed_scale", playing ? 1.0 : 0.0);
-            if (emitter.IsSecondary) continue;
+            if (emitter.IsSecondary) return;
             double elapsed = Math.Max(0, localTime - emitter.CurrentStart);
             double lifetime = Math.Max(.05, node.Get("lifetime").AsDouble());
             double trail = node.Get("trail_enabled").AsBool() ? Math.Max(0, node.Get("trail_lifetime").AsDouble()) : 0;
@@ -1253,11 +1282,14 @@ internal sealed partial class ParticleEmitterStack
                 node.Set("visible", !expired);
                 for (var child = emitter.Secondary; child != null; child = child.Secondary)
                     child.Node.Set("visible", !expired && child.Enabled);
+                if (emitter.BurstReplay && !expired) ParticleTimelineReplay.Seek(node, elapsed);
+                emitter.BurstReplay = false;
                 emitter.LastSeek = double.NaN;
-                continue;
+                return;
             }
-            if (!force && Math.Abs(elapsed - emitter.LastSeek) < .000001) continue;
+            if (!force && !emitter.BurstReplay && Math.Abs(elapsed - emitter.LastSeek) < .000001) return;
             emitter.LastSeek = elapsed;
+            emitter.BurstReplay = false;
             ResetSecondaryParticles(emitter);
             // A one-shot can emit throughout its first lifetime and its last
             // particles can then live for another lifetime. Once all trails
@@ -1268,9 +1300,8 @@ internal sealed partial class ParticleEmitterStack
             if (expired)
             {
                 node.Set("emitting", false);
-                continue;
+                return;
             }
             ParticleTimelineReplay.Seek(node, elapsed);
-        }
     }
 }

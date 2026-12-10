@@ -169,8 +169,8 @@ public partial class TimelinePhysicsOperations
                 long serial = saved.GetValueOrDefault("serial", 0L).AsInt64();
                 double carry = saved.GetValueOrDefault("carry", 0.0).AsDouble();
                 bool emitting = saved.GetValueOrDefault("emitting", false).AsBool();
-                if (!motion.LoadMotion(saved.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray()))
-                { serial = 0; carry = 0; emitting = false; }
+                bool hadFrame = motion.LoadMotion(saved.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray());
+                if (!hadFrame) { serial = 0; carry = 0; emitting = false; }
                 var config = motion.Config;
                 config.Gravity += physical.GetValueOrDefault("environment_wind", Vector3.Zero).AsVector3() *
                     ParticleEmitterStack.Number(row, "wind_influence", 0, 0, 20);
@@ -257,10 +257,10 @@ public partial class TimelinePhysicsOperations
                     foreach (var window in windows)
                     {
                         // Initial zero-duration sample owns an event exactly at the origin.
-                        if (window.Start < from - 1e-8 || dt > 0 && window.Start <= from + 1e-8 ||
+                        if (window.Start < from - 1e-8 || hadFrame && dt > 0 && window.Start <= from + 1e-8 ||
                             window.Start > to + 1e-8 || stop >= 0 && window.Start >= stop) continue;
                         int count = Math.Clamp((int)Math.Round(capacity * window.Amount), 0, capacity);
-                        for (int n = 0; n < count; n++) Birth(window.Start, window.Offset, window.Position, null);
+                        for (int n = 0; n < count; n++) Birth(window.Start, window.Offset, window.Position, window.Direction);
                     }
                     emitting = false; carry = 0;
                 }

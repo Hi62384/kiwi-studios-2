@@ -275,6 +275,41 @@ public partial class ParticleVfxRegressionTest : Node
                 Check(!node.Get("visible").AsBool(), $"{canvas}: expired one-shot remains hidden on far seek");
                 stack.Seek(.1, false, true);
                 Check(node.Get("visible").AsBool(), $"{canvas}: rewinding reactivates burst");
+                // Overlapping bursts preserve prior pulses rather than restarting
+                // a single native node every time a repeat fires.
+                row["overlap_bursts"] = true;
+                row["lifetime"] = .5;
+                row["amount"] = 8;
+                using (var burstNodes = new Settings
+                {
+                    ["start"] = new Settings { ["kind"] = 0 },
+                    ["repeat"] = new Settings { ["kind"] = 2, ["seconds"] = .1, ["count"] = 8 },
+                    ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "test", ["seconds"] = .04 }
+                })
+                using (var burstEdges = new Godot.Collections.Array
+                {
+                    new ParticleCueGraph.Edge("start", 0, "repeat", 0).ToData(),
+                    new ParticleCueGraph.Edge("repeat", 0, "emit", 0).ToData()
+                })
+                using (var burstGraph = new Settings { ["nodes"] = burstNodes, ["edges"] = burstEdges })
+                {
+                    arrangement["graph"] = burstGraph;
+                    stack.Update(values, .45); stack.Seek(.45, false);
+                    Node[] Extras() => parent.GetChildren().Where(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "test").ToArray();
+                    var extra = Extras();
+                    uint[] seeds = extra.Select(n => n.Get("seed").AsUInt32()).OrderBy(seed => seed).ToArray();
+                    Check(extra.Length == 4 && extra.All(n => n.Get("visible").AsBool()) && seeds.Distinct().Count() == 4,
+                        $"{canvas}: independent overlapping native pulses retain tails and stable distinct seeds");
+                    stack.Update(values, .05); stack.Seek(.05, false);
+                    Check(Extras().Length == 0, $"{canvas}: rewind removes bursts that have not occurred");
+                    stack.Update(values, .45); stack.Seek(.45, false);
+                    Check(Extras().Select(n => n.Get("seed").AsUInt32()).OrderBy(seed => seed).SequenceEqual(seeds),
+                        $"{canvas}: overlapping burst identities reconstruct after rewind");
+                    arrangement.Remove("graph");
+                    row["overlap_bursts"] = false;
+                    stack.Update(values, .25); stack.Seek(.25, false);
+                    Check(Extras().Length == 0, $"{canvas}: removing graph routes releases all pooled nodes");
+                }
                 // All built-ins use the same editable stack; recipe indices remain stable.
                 for (int index = 0; index < ParticleEffectRecipes.Titles.Length; index++)
                 {
