@@ -185,12 +185,48 @@ public partial class ParticleVfxRegressionTest : Node
         visual.Restore(); linked.Clear(); source.QueueFree();
     }
 
+    private async Task VerifySpriteBake()
+    {
+        var options = new ParticleSpriteBakeJob.Options(.1, .5, 10, 64, .7f, KiwiSpriteSheet.Playback.Once);
+        Check(ParticleSpriteBakeJob.Validate(options).Length == 0 &&
+            ParticleSpriteBakeJob.Validate(options with { To = 60 }).Length > 0 &&
+            ParticleSpriteBakeJob.Validate(options with { To = 4.9, Rate = 24, Size = 512 }).Length > 0,
+            "Sprite baking validates time and atlas memory before allocating");
+        if (DisplayServer.GetName() == "headless") return;
+        using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
+        using var row = ParticleEmitterStack.NewEmitter(true, "Moving sprite");
+        row["amount"] = 1; row["burst"] = true; row["lifetime"] = 2.0; row["velocity"] = 50.0;
+        row["speed_randomness"] = 0.0; row["spread"] = 0.0; row["direction"] = Vector3.Right;
+        row["gravity"] = Vector3.Zero; row["size"] = 8.0; row["fade"] = false;
+        using var rows = new Settings { ["sprite"] = row };
+        using var stack = new Settings { ["order"] = new[] { "sprite" }, ["rows"] = rows, ["base_enabled"] = false };
+        data.set_value(ParticleEmitterStack.Property, stack);
+        string path = "user://vfx_sprite_bake_regression.res";
+        string error = await ParticleSpriteBakeJob.Run(this, data, options, path, () => true, _ => { });
+        Check(error.Length == 0, $"Particle sprite sheet bake saves without exporting the application ({error})");
+        using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 64);
+        Check(valid, "Baked GPU sprites reload as a reusable native sprite-sheet resource");
+        if (valid)
+        {
+            using var image = sheet!.Atlas!.GetImage();
+            using var first = image.GetRegion(sheet.Region(0));
+            using var last = image.GetRegion(sheet.Region(3));
+            byte[] pixels = first.GetData();
+            bool alpha = Enumerable.Range(0, pixels.Length / 4).Any(i => pixels[i * 4 + 3] > 0);
+            Check(alpha && !pixels.SequenceEqual(last.GetData()),
+                "Particle sprite bake captures transparent, changing rendered frames");
+        }
+        DirAccess.RemoveAbsolute(path);
+    }
+
     private async void Run()
     {
         try
         {
             VerifyCpuMotion();
             VerifyLinkedSurface();
+            await VerifySpriteBake();
             foreach (bool canvas in new[] { false, true })
             {
                 var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };

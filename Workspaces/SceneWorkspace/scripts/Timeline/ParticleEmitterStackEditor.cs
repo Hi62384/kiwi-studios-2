@@ -72,6 +72,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", LoadStackPreset);
+        Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -301,6 +302,77 @@ internal sealed class ParticleEmitterStackEditor
         foreach (var node in _dialog.GetTree().GetNodesInGroup("actor_timeline_editors"))
             if (node is ActorTimelineEditor candidate && candidate.model == _model) return candidate;
         return null;
+    }
+
+    private void OpenSpriteBake()
+    {
+        if (DisplayServer.GetName() == "headless")
+        { _presetStatus.Text = "A rendering viewport is required to bake a sprite sheet."; return; }
+        var clip = _model.clip_for_actor_id(_actor.id);
+        double duration = clip == null ? 4 : Math.Max(.1, Math.Abs(clip.duration * clip.playback_speed));
+        if (!double.IsFinite(duration)) duration = 4;
+        var dialog = new AcceptDialog { Title = "Bake particle sprite sheet", OkButtonText = "Choose save location…" };
+        _dialog.AddChild(dialog);
+        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(420, 0) };
+        dialog.AddChild(grid);
+        SpinBox Field(string label, double initial, double min, double max, double step)
+        {
+            grid.AddChild(new Label { Text = label });
+            var field = new SpinBox { MinValue = min, MaxValue = max, Step = step, Value = initial,
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            grid.AddChild(field);
+            return field;
+        }
+        var from = Field("Effect time from (s)", 0, 0, 60, .01);
+        var to = Field("Effect time to (s)", Math.Min(3, duration), .01, 60, .01);
+        var rate = Field("Frames per second", 24, 1, 30, 1);
+        var size = Field("Square frame size (px)", 256, 64, 512, 32);
+        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view width", _is2D ? 1 : 6, .1, 100, .1);
+        grid.AddChild(new Label { Text = "Playback" });
+        var playback = new OptionButton();
+        foreach (string item in new[] { "Once", "Loop", "Ping-pong" }) playback.AddItem(item);
+        playback.Select(0);
+        grid.AddChild(playback);
+        var explanation = new Label
+        {
+            Text = "Isolated preview: transparent frames, up to 120 samples and 32 MiB atlas. No scene-dependent colliders, linked actors or historical physics. Native GPU replay is bounded; this is a visual bake, not a physical state cache.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            CustomMinimumSize = new Vector2(0, 76)
+        };
+        grid.AddChild(explanation);
+        grid.AddChild(new Control());
+        dialog.Canceled += dialog.QueueFree;
+        dialog.Confirmed += () =>
+        {
+            var options = new ParticleSpriteBakeJob.Options(from.Value, to.Value, (int)rate.Value,
+                (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected);
+            dialog.QueueFree();
+            string problem = ParticleSpriteBakeJob.Validate(options);
+            if (problem.Length > 0) { _presetStatus.Text = problem; return; }
+            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save particle sprite sheet", _actor.display_name + " sprites",
+                "res", false, Array.Empty<string>(), default);
+            save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
+            {
+                if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
+                var progress = new AcceptDialog { Title = "Baking particle sprites", OkButtonText = "Cancel" };
+                var message = new Label { Text = "Preparing preview…", CustomMinimumSize = new Vector2(340, 0) };
+                progress.AddChild(message); _dialog.AddChild(progress);
+                bool cancelled = false;
+                progress.Confirmed += () => cancelled = true;
+                progress.Canceled += () => cancelled = true;
+                progress.PopupCentered();
+                ulong version = _model.history.GetVersion();
+                string error = await ParticleSpriteBakeJob.Run(_dialog, _actor, options, result["path"].AsString(),
+                    () => !cancelled && ProjectFileThumbnailRequest.Current(_dialog) && _model.actor_for_id(_actor.id) == _actor &&
+                        version == _model.history.GetVersion(),
+                    text => { if (GodotObject.IsInstanceValid(message)) message.Text = text; });
+                if (GodotObject.IsInstanceValid(progress)) progress.QueueFree();
+                if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                _presetStatus.Text = error.Length == 0 ? "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook." : error;
+                if (error.Length == 0) LocalProjectFilesystem.update_root_folder();
+            }), (uint)GodotObject.ConnectFlags.OneShot);
+        };
+        dialog.PopupCentered();
     }
 
     private void OpenCpuBake(string emitterId)
