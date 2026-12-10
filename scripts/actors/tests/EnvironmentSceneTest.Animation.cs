@@ -21,7 +21,7 @@ public partial class EnvironmentSceneTest
         root.set_value("position",new Vector3(-3,2,0));
         using var addresses=new ActorSkeletonPoseOperations();
         string[] path=addresses.path(rig,1,"position");
-        var rest=ActorSkeletonPose.value(rig,1,"position").AsVector3();
+        var rest=ActorSkeletonPose.value(rig,1,"position");
         var track=new ActorAnimationTrack {path=path};
         track.keys.Add(new ActorKeyframe {time=0,value=rest});
         track.keys.Add(new ActorKeyframe {time=2,value=rest+Vector3.Right*2});
