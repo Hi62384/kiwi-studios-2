@@ -12,7 +12,7 @@ public partial class EnvironmentAccumulationTest : Node
         if (!passed) _failures++;
     }
 
-    public override void _Ready()
+    public override async void _Ready()
     {
         try
         {
@@ -71,9 +71,104 @@ public partial class EnvironmentAccumulationTest : Node
             history.Prepare(cold, 100000, overrides);
             Check(history.IntervalCount <= EnvironmentAccumulationHistory.MaximumIntervals, "Long procedural history retains a bounded interval budget");
             history.Reset();
+            await AtmosphereAndSurfaces();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private async System.Threading.Tasks.Task AtmosphereAndSurfaces()
+    {
+        using var climate = new EnvironmentClimate
+        {
+            manual_sun_enabled = true, sun_azimuth = 90, sun_elevation = 30,
+            weather_intensity = 1, cloud_coverage = 0, time_mode = 1, day_length_seconds = 10,
+            date_day = 170, calendar_advances_with_time = true, seasons_follow_calendar = true,
+            wind_direction = Vector3.Right, wind_speed = 8, gust_strength = 0
+        };
+        using var overrides = new Settings();
+        using var clear = climate.evaluate(Vector3.Zero, 20);
+        Check(Math.Abs(clear["date_day"].AsDouble() - 172) < .001 &&
+            clear["sun_direction"].AsVector3().DistanceTo(new Vector3(.8660254f, .5f, 0)) < .001,
+            "Calendar advances with scene time and manual sun directions are independent");
+        using var directed = climate.evaluate(Vector3.Zero, 20, double.NaN, new Settings { ["climate_date"] = 200.0 });
+        Check(Math.Abs(directed["date_day"].AsDouble() - 200) < .001, "Explicit date animation takes precedence over automatic calendar");
+        climate.schedule.Add(new Settings { ["time"] = 0.0, ["duration"] = 4.0, ["weather"] = "Rain", ["intensity"] = 1.0 });
+        using var keys = new Settings { ["climate_intensity"] = .5, ["climate_clouds"] = .3 };
+        using var early = climate.evaluate(Vector3.Zero, 1, double.NaN, keys);
+        using var late = climate.evaluate(Vector3.Zero, 3, double.NaN, keys);
+        Check(Math.Abs(early["rain"].AsDouble() - .078125) < .001 &&
+            Math.Abs(late["rain"].AsDouble() - .421875) < .001 &&
+            Math.Abs(late["cloud_coverage"].AsDouble() - .3) < .001, "Intensity and cloud keys preserve the weather transition");
+        climate.schedule.Clear();
+        climate.weather = 6; climate.visibility = 100;
+        using var dust = climate.evaluate(Vector3.Zero, 20);
+        Check(dust["sunlight_energy"].AsDouble() < clear["sunlight_energy"].AsDouble() &&
+            dust["weather_fog_density"].AsDouble() > .04, "Dust and reduced visibility attenuate light and increase haze");
+        climate.weather = 0; climate.visibility = 10000;
+        climate.regions.Add(new Settings
+        {
+            ["id"] = "crosswind", ["enabled"] = true, ["shape"] = "Box",
+            ["center"] = new Vector3(24, 0, 0), ["size"] = new Vector3(14, 100, 100),
+            ["overrides"] = new Settings { ["wind_velocity"] = Vector3.Left * 6 }
+        });
+        var runtime = new KiwiEnvironmentRuntime();
+        AddChild(runtime);
+        runtime.SetProcess(false);
+        using var document = new KiwiEnvironmentDocument { climate = climate };
+        runtime.document = document;
+        try
+        {
+            var wind = runtime.PrecipitationWind;
+            Check(wind.Prepare(runtime, climate, Vector3.Zero, Vector3.Right * 8, Transform3D.Identity) &&
+                wind.Sample(Vector3.Left * 24).X > 7.9f && wind.Sample(Vector3.Right * 24).X < -5.9f,
+                "A bounded spatial precipitation field carries opposite local winds");
+            Check(Math.Abs(wind.Sample(Vector3.Right * 12).X - 1) < .01, "Wind cells interpolate smoothly without per-particle climate evaluation");
+
+            var body = new StaticBody3D { Position = new Vector3(.2f, 5, .2f), CollisionLayer = 1 };
+            var shape = new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(.6f, .4f, .6f) } };
+            body.AddChild(shape);
+            runtime.AddChild(body);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            var surfaces = runtime.PrecipitationSurfaces;
+            surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero);
+            var space = runtime.GetWorld3D().DirectSpaceState;
+            using var query = new PhysicsRayQueryParameters3D { CollisionMask = 1, CollideWithAreas = false };
+            var under = new Vector3(.2f, 0, .2f);
+            Check(surfaces.IsCovered(under, space, query) && !surfaces.IsCovered(new Vector3(1.4f, 0, 1.4f), space, query),
+                "Exact exposure rays distinguish narrow roofs within one coarse precipitation cell");
+            int revision = surfaces.Revision;
+            shape.SetDeferred("disabled", true);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero);
+            Check(surfaces.Revision != revision && !surfaces.IsCovered(under, space, query), "Shape edits invalidate exposure at unchanged scene time");
+
+            climate.regions.Clear();
+            climate.weather = 2; climate.ground_wetness_enabled = true; climate.asset_wetness_enabled = true;
+            climate.ground_wetting_rate = .5;
+            var asset = new Node3D();
+            asset.SetMeta("environment_kind", "asset");
+            using var authored = new StandardMaterial3D { AlbedoColor = Colors.White, Roughness = .8f };
+            var mesh = new MeshInstance3D { Mesh = new BoxMesh(), MaterialOverride = authored };
+            asset.AddChild(mesh); runtime.AddChild(asset); runtime.nodes["test-asset"] = asset;
+            runtime.AccumulationHistory.Prepare(climate, 10, overrides);
+            using var state = climate.evaluate(Vector3.Zero, 10);
+            runtime.GroundWetness.Update(runtime, state, Transform3D.Identity,
+                Array.Empty<EnvironmentPrecipitationShelters.Shelter>(), null, null, null);
+            Check(mesh.MaterialOverride is BaseMaterial3D wet && wet != authored && wet.Roughness < authored.Roughness,
+                "Opt-in object wetness updates a private material override");
+            runtime.GroundWetness.Reset();
+            Check(mesh.MaterialOverride == authored && Math.Abs(authored.Roughness - .8f) < .001,
+                "Reset restores the original authored material without mutating it");
+        }
+        finally
+        {
+            runtime.GroundWetness.Reset();
+            runtime.AccumulationHistory.Reset();
+            runtime.Free();
+        }
     }
 }

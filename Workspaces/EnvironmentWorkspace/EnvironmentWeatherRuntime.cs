@@ -64,6 +64,21 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             if (candidate.Spatial) field = candidate;
         }
         var weatherBasis = localToWorld.Basis.Orthonormalized();
+        EnvironmentPrecipitationWind? windField = null;
+        bool precipitation = false;
+        foreach (var (key, kind) in PrecipitationKinds)
+            precipitation |= (field?.Maximum(kind) ?? state.GetValueOrDefault(key, 0.0).AsDouble()) > .015;
+        if (precipitation && environment.document?.climate is { } windClimate &&
+            state.TryGetValue("precipitation_global_wind", out var globalWind) && globalWind.AsVector3().IsFinite() &&
+            state.TryGetValue("precipitation_global_travel", out var globalTravel) && globalTravel.AsVector3().IsFinite() &&
+            environment.PrecipitationWind.Prepare(environment, windClimate, camera.GlobalPosition, globalWind.AsVector3(), worldToLocal))
+        {
+            windField = environment.PrecipitationWind;
+            // Anchor the analytic particle trajectories to the global field;
+            // local wakes then bend the falling paths over their flight age.
+            wind = globalWind.AsVector3();
+            travel = globalTravel.AsVector3();
+        }
         bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
         var surfaces = occlude || splashStrength > .001f
@@ -119,7 +134,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             bool traceSurface = occlude || splashes != null;
             batch.Update(time, camera.GlobalPosition, weatherBasis * wind, weatherBasis * travel, amount, seed,
                 worldToLocal, shelters, environment.PrecipitationShelters.Revision, field,
-                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength);
+                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength, windField);
         }
     }
 
@@ -166,7 +181,8 @@ public partial class EnvironmentWeatherRuntime : RefCounted
     private static void UpdateMoonlight(KiwiEnvironmentRuntime environment, Settings state)
     {
         float energy = state.GetValueOrDefault("moon_energy", 0f).AsSingle();
-        if (!(energy > .0001f) || !float.IsFinite(energy))
+        if (environment.GetParent() is EnvironmentActorRuntime && !environment.Get("include_lighting").AsBool() ||
+            !(energy > .0001f) || !float.IsFinite(energy))
         {
             environment.MoonLight?.Hide();
             return;
@@ -226,7 +242,7 @@ internal sealed class EnvironmentWeatherBatch
     private readonly MultiMesh _mesh;
     private readonly float[] _buffer;
     private readonly Vector4[] _seeds;
-    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash)? _previous;
+    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash, int WindField)? _previous;
     private int? _previousSeed;
 
     public MultiMeshInstance3D Node { get; }
@@ -270,12 +286,12 @@ internal sealed class EnvironmentWeatherBatch
     public void Update(double time, Vector3 camera, Vector3 wind, Vector3 travel, double amount, int seed,
         Transform3D worldToLocal, IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, int shelterRevision,
         EnvironmentPrecipitationField? field, EnvironmentPrecipitationSurfaces? surfaces,
-        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength)
+        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength, EnvironmentPrecipitationWind? windField = null)
     {
         Node.Show();
         int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount), 1, _seeds.Length);
         var input = (time, camera, wind, travel, count, seed, worldToLocal, shelterRevision,
-            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0);
+            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0, windField?.Revision ?? -1);
         if (_previous == input)
         {
             splashes?.Finish();
@@ -309,6 +325,18 @@ internal sealed class EnvironmentWeatherBatch
                 Wrap((sample.X - .5) * Extent.X + displacement.X + flutter - camera.X, Extent.X),
                 Wrap((sample.Y - .5) * Extent.Y + displacement.Y - speed * time - camera.Y, Extent.Y),
                 Wrap((sample.Z - .5) * Extent.Z + displacement.Z - flutter - camera.Z, Extent.Z));
+            var localDrift = drift;
+            if (windField != null)
+            {
+                localDrift = windField.Sample(camera + position) * windFactor;
+                float age = Math.Clamp((Extent.Y * .5f - position.Y) / speed, 0, 4);
+                var offset = (localDrift - drift) * age;
+                // This is a bounded visual deflection, not a fluid solver.
+                if (offset.LengthSquared() > 64) offset = offset.Normalized() * 8;
+                position = new Vector3(Wrap(position.X + offset.X, Extent.X),
+                    Wrap(position.Y + offset.Y, Extent.Y), Wrap(position.Z + offset.Z, Extent.Z));
+                localDrift = windField.Sample(camera + position) * windFactor;
+            }
             var world = camera + position;
             var local = worldToLocal * world;
             float weatherThreshold = ((sample.W * 3.1731f + sample.Z * 1.319f) % 1) * (float)amount;
@@ -330,7 +358,7 @@ internal sealed class EnvironmentWeatherBatch
                 float height = surfaces!.HeightAt(world, space, query);
                 if (world.Y < height)
                 {
-                    float age = (height - world.Y) / Math.Max(1, speed - drift.Y);
+                    float age = (height - world.Y) / Math.Max(1, speed - localDrift.Y);
                     splashes?.Add(new Vector3(world.X, height, world.Z), age, sample.W, splashStrength);
                     continue;
                 }
@@ -338,7 +366,7 @@ internal sealed class EnvironmentWeatherBatch
             var basis = Basis.Identity;
             if (rain)
             {
-                var velocity = drift - Vector3.Up * speed;
+                var velocity = localDrift - Vector3.Up * speed;
                 if (velocity.LengthSquared() > .000001f)
                     basis = new Basis(new Quaternion(Vector3.Down, velocity.Normalized()));
             }

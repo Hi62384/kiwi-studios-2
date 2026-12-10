@@ -111,6 +111,7 @@ public partial class EnvironmentClimateOperations
         var result = WeatherValue(climate, index);
         intensity = Math.Clamp(intensity, 0, 1);
         result["weather_intensity"] = intensity;
+        result["cloud_coverage"] = Math.Max(climate.cloud_coverage, Mathf.Lerp(climate.cloud_coverage, result["cloud_coverage"].AsDouble(), intensity));
         foreach (string key in WeatherAmounts) result[key] = result[key].AsDouble() * intensity;
         return result;
     }

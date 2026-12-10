@@ -190,6 +190,8 @@ public partial class EnvironmentClimateOperations : RefCounted
         state["wind_velocity"] = wind * (float)(speed * (1 + gust * .5 * (Math.Sin(phase) + 1))) + windAdd;
         double travel = speed * ((1 + gust * .5) * sceneTime + gust * .5 * (Math.Cos(offset) - Math.Cos(phase)) / frequency);
         state["precipitation_wind_travel"] = wind * (float)travel + windAdd * (float)sceneTime;
+        state["precipitation_global_wind"] = state["wind_velocity"];
+        state["precipitation_global_travel"] = state["precipitation_wind_travel"];
         if (intensityOverride >= 0 && weatherOverride < 0)
         {
             // Scale the blended state, not the dominant discrete weather label.
