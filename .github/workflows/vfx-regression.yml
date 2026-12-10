@@ -1,0 +1,91 @@
+name: Particle and VFX regression
+on:
+  push:
+    branches: [dev/vfx-completion-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vfx-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  vfx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      LP_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Godot 4.6.1 .NET and software rendering dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 libasound2t64 ffmpeg mesa-vulkan-drivers libvulkan1
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          godot="$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux*' | head -n 1)"
+          nupkgs="$(find "$RUNNER_TEMP/godot" -type d -path '*/GodotSharp/Tools/nupkgs' | head -n 1)"
+          test -f "$godot" && test -d "$nupkgs"
+          chmod +x "$godot"
+          # Match the repository's bundled NuGet source on this Linux runner.
+          packages=".godot/tools/godot-dotnet-4.6.1/Godot_v4.6.1-stable_mono_win64/GodotSharp/Tools"
+          mkdir -p "$packages"
+          ln -s "$nupkgs" "$packages/nupkgs"
+          echo "GODOT_BIN=$godot" >> "$GITHUB_ENV"
+          "$godot" --version
+      - name: Compile C# with one MSBuild worker
+        run: |
+          dotnet restore
+          dotnet build --no-restore -m:1 -p:UseSharedCompilation=false
+      - name: Import project resources without exporting
+        run: |
+          mkdir -p .godot/verification
+          "$GODOT_BIN" --headless --editor --import --path . --log-file .godot/verification/vfx_import.log
+      - name: Targeted editable emitters and timeline replay (Compatibility)
+        id: targeted
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report vfx_targeted particle_vfx_regression_test particle_historical_test particle_waves_test
+      - name: Native GPU particles, trails, sub-emitters and replay (Forward+)
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report vfx_gpu particle_vfx_regression_test particle_historical_test particle_gpu_test particle_waves_test
+      - name: Physics and scene integrations (Compatibility)
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report vfx_integration scene_data_test fluid_physics_test powder_physics_test debris_vfx_test
+      - name: Shared fog transport, moving-window and volumetric rendering
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report vfx_fog_transport fog_transport_solver_test fog_motion_obstacles_test
+          xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report vfx_fog_render fog_motion_timeline_test fog_motion_render_test fog_mixed_atmosphere_test
+      - name: Print regression failures
+        if: always()
+        run: |
+          for f in .godot/verification/vfx_*test.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f ==="
+            # Match the runner's intentional negative shader-test exclusion.
+            # Print the source context of any real shader error for diagnosis.
+            awk '/EXPECTED_SHADER_COMPILER_ERROR_BEGIN/{skip=1;next}
+                 /EXPECTED_SHADER_COMPILER_ERROR_END/{skip=0;next}
+                 !skip' "$f" | grep -E -B 6 'FAIL|ERROR:|checks=.*failures=' | head -80 || true
+          done
+      - name: Retain regression reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vfx-regression-logs
+          path: |
+            .godot/verification/vfx_*.log
+            .godot/verification/vfx_*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

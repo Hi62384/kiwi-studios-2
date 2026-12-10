@@ -62,6 +62,9 @@ uniform bool has_simulation_mask=false;
 uniform bool editor_paint_preview=false;
 uniform bool has_source_field=false;
 uniform sampler3D simulation_density:filter_linear,repeat_disable;
+uniform bool has_thermal_simulation=false;
+uniform sampler3D simulation_heat:filter_linear,repeat_disable;
+uniform float thermal_emission=4.0;
 uniform mat4 simulation_to_unit;
 uniform bool procedural_motion=false;
 uniform vec3 motion_unit_offset=vec3(0.0);
@@ -295,6 +298,14 @@ void fog(){
 		else{float p=clamp(gradient_positions.x,0.001,0.998);float q=clamp(gradient_positions.y,p+0.001,0.999);tint=t<p?mix(tint,secondary.rgb,t/p):(t<q?mix(secondary.rgb,third_color.rgb,(t-p)/(q-p)):mix(third_color.rgb,fourth_color.rgb,(t-q)/(1.0-q)));}
 	}
 	vec3 emitted=emission_color.rgb*emission_energy;
+	if(has_simulation&&has_thermal_simulation&&!editor_paint_preview){
+		vec3 heat_uv=clamp((simulation_to_unit*vec4(WORLD_POSITION,1.0)).xyz,vec3(0.0),vec3(1.0));
+		float hot_mass=max(0.0,textureLod(simulation_heat,heat_uv,0.0).r);
+		float temperature=clamp(hot_mass/max(textureLod(simulation_density,heat_uv,0.0).r,0.000001),0.0,1.0);
+		vec3 flame=mix(vec3(0.55,0.025,0.001),vec3(1.0,0.3,0.025),smoothstep(0.12,0.55,temperature));
+		flame=mix(flame,vec3(1.0,0.85,0.48),smoothstep(0.55,1.0,temperature));
+		emitted+=flame*hot_mass*smoothstep(0.08,0.35,temperature)*thermal_emission;
+	}
 	for(int i=0;i<5;i++){
 		if(field_mode[i].x<0.5){continue;}
 		if(has_simulation&&!editor_paint_preview&&has_source_field&&i==0&&field_mode[i].w<0.5){continue;}

@@ -37,6 +37,9 @@ public partial class SceneDataWorkflowTest
         wave["wave_impulse"] = 3.0;
         wave["wave_falloff"] = 0.0;
         wave["wave_mask"] = 1;
+        // These timing assertions use center contact. New emitters opt in to
+        // surface contact, which is tested independently below.
+        wave["wave_shape_contact"] = false;
         using var rows = new Settings { ["wave"] = wave };
         using var stack = new Settings { ["order"] = new[] { "wave" }, ["rows"] = rows, ["base_enabled"] = false };
         var physics = _editor.physics;
@@ -74,6 +77,18 @@ public partial class SceneDataWorkflowTest
         dialog.QueueFree();
         await Frames();
         Check(visualSignature != KiwiPhysicsSettings.fingerprint(Model), "Enabling wave impulses invalidates the physics cache");
+        using (var surfaceStack = physicsStack.Duplicate(true))
+        {
+            using var surfaceRows = surfaceStack["rows"].AsGodotDictionary();
+            using var surfaceWave = surfaceRows["wave"].AsGodotDictionary();
+            surfaceWave["wave_shape_contact"] = true;
+            Model.edit_property(source, definition, ParticleEmitterStack.Property, surfaceStack);
+            await Seek(.05);
+            Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface-contact wave waits until the collider surface is reached");
+            await Seek(.3);
+            Check(Mathf.IsEqualApprox(Velocity(target).X, 1.5f), "Surface-contact wave hits earlier than the center-contact wave");
+            Model.undo();
+        }
         await Seek(.3);
         Check(Mathf.IsZeroApprox(Velocity(target).X), "A rigid body stays still before the wavefront reaches it");
         await Seek(.75);

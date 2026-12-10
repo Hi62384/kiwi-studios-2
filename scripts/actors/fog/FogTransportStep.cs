@@ -42,6 +42,10 @@ public partial class FogTransportOperations
         }
         var fields = ReadFields(authoredFields);
         var buoyancy = Vector(config, "buoyancy_direction", Vector3.Up) * (float)Number(config, "buoyancy");
+        var heat = state.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+        bool thermal = heat.Length == count;
+        var heatBuoyancy = Vector(config, "buoyancy_direction", Vector3.Up) * (float)Math.Clamp(Number(config, "thermal_buoyancy"), 0, 32);
+        if (thermal) for (int i = 0; i < count; i++) heat[i] = float.IsFinite(heat[i]) ? Math.Clamp(heat[i], 0, Math.Max(0, rho[i])) : 0;
         int detail = Math.Clamp((int)Number(config, "turbulence_detail", 1), 1, 4);
         var bias = Vector(config, "turbulence_bias", Vector3.Zero);
         for (int i = 0; i < count; i++)
@@ -72,6 +76,7 @@ public partial class FogTransportOperations
                 acceleration = (curl / amplitudeSum + bias) * turbulence;
             }
             flow += (acceleration + FieldAcceleration(fields, position, time) + buoyancy * rho[i]) * dt;
+            if (thermal && rho[i] > 1e-6f) flow += heatBuoyancy * (heat[i] / rho[i]) * dt;
             v[i] = flow.IsFinite() ? flow : Vector3.Zero;
         }
         ApplyVorticity(v, solid, neighbors, h, dt, Number(config, "vorticity"));
@@ -87,12 +92,66 @@ public partial class FogTransportOperations
         // flow directly into a wall immediately after enforcing the boundary.
         v=project(v,solid,boundary,neighbors,h,duration,Math.Clamp((int)Number(config,"pressure_iterations",6),0,32),closed,state);
         float limit=Math.Min(h.X,Math.Min(h.Y,h.Z))*.8f/(6*dt);for(int i=0;i<count;i++){if(solid[i]!=0)continue;if(!v[i].IsFinite()){v[i]=Vector3.Zero;state["fog_clamped"]=true;}var bounded=v[i].Clamp(-Vector3.One*limit,Vector3.One*limit);if(bounded!=v[i])state["fog_clamped"]=true;v[i]=bounded;}
-        var delta=new float[count];double lost=0;for(int i=0;i<count;i++){if(solid[i]!=0)continue;for(int axis=0;axis<3;axis++){int j=neighbors[i*6+axis*2+1];if(j>=0&&solid[j]==0){float speed=(v[i][axis]+v[j][axis])*.5f,amount=speed*dt/h[axis]*(speed>=0?rho[i]:rho[j]);delta[i]-=amount;delta[j]+=amount;}else if(j<0&&!closed){float amount=Math.Max(0,v[i][axis])*dt/h[axis]*rho[i];delta[i]-=amount;lost+=amount;}if(neighbors[i*6+axis*2]<0&&!closed){float amount=Math.Max(0,-v[i][axis])*dt/h[axis]*rho[i];delta[i]-=amount;lost+=amount;}}}for(int i=0;i<count;i++)rho[i]=Math.Max(0,rho[i]+delta[i]);
-        float diffusion=(float)Math.Max(0,Number(config,"diffusion"));if(diffusion>0){Array.Clear(delta);for(int i=0;i<count;i++){if(solid[i]!=0)continue;for(int axis=0;axis<3;axis++){int j=neighbors[i*6+axis*2+1];if(j<0||solid[j]!=0)continue;float amount=(rho[i]-rho[j])*Math.Min(1f/6,diffusion*dt/(h[axis]*h[axis]));delta[i]-=amount;delta[j]+=amount;}}for(int i=0;i<count;i++)rho[i]=Math.Max(0,rho[i]+delta[i]);}
+        // Advect density and its temperature-weighted mass with the identical bounded face flux.
+        double Advect(float[] field, float[] delta)
+        {
+            Array.Clear(delta);
+            double escaped = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (solid[i] != 0) continue;
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    int j = neighbors[i * 6 + axis * 2 + 1];
+                    if (j >= 0 && solid[j] == 0)
+                    {
+                        float speed = (v[i][axis] + v[j][axis]) * .5f;
+                        float amount = speed * dt / h[axis] * (speed >= 0 ? field[i] : field[j]);
+                        delta[i] -= amount; delta[j] += amount;
+                    }
+                    else if (j < 0 && !closed)
+                    {
+                        float amount = Math.Max(0, v[i][axis]) * dt / h[axis] * field[i];
+                        delta[i] -= amount; escaped += amount;
+                    }
+                    if (neighbors[i * 6 + axis * 2] < 0 && !closed)
+                    {
+                        float amount = Math.Max(0, -v[i][axis]) * dt / h[axis] * field[i];
+                        delta[i] -= amount; escaped += amount;
+                    }
+                }
+            }
+            for (int i = 0; i < count; i++) field[i] = Math.Max(0, field[i] + delta[i]);
+            return escaped;
+        }
+        var delta = new float[count];
+        double lost = Advect(rho, delta);
+        if (thermal) Advect(heat, delta);
+        float diffusion = (float)Math.Max(0, Number(config, "diffusion"));
+        void Diffuse(float[] field)
+        {
+            if (diffusion <= 0) return;
+            Array.Clear(delta);
+            for (int i = 0; i < count; i++)
+            {
+                if (solid[i] != 0) continue;
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    int j = neighbors[i * 6 + axis * 2 + 1];
+                    if (j < 0 || solid[j] != 0) continue;
+                    float amount = (field[i] - field[j]) * Math.Min(1f / 6, diffusion * dt / (h[axis] * h[axis]));
+                    delta[i] -= amount; delta[j] += amount;
+                }
+            }
+            for (int i = 0; i < count; i++) field[i] = Math.Max(0, field[i] + delta[i]);
+        }
+        Diffuse(rho);
+        if (thermal) Diffuse(heat);
         double dissipation=Math.Max(0,Number(config,"dissipation")),maximum=Math.Max(.01,Number(config,"max_density",32));var sink=config.GetValueOrDefault("sink_mask",System.Array.Empty<float>()).AsFloat32Array();
         double decay = -dissipation * duration;
         double uniformDecay = Math.Exp(decay);
         bool hasSinkMask = sink.Length == count;
+        float cooling = (float)Math.Exp(-Math.Clamp(Number(config, "thermal_cooling", 1), 0, 32) * duration);
         for (int i = 0; i < count; i++)
         {
             double sinkWeight = hasSinkMask && float.IsFinite(sink[i]) ? Math.Clamp(sink[i], 0, 2) : 0;
@@ -100,7 +159,15 @@ public partial class FogTransportOperations
             lost += rho[i] - value;
             double bounded = Math.Min(value, maximum);
             lost += value - bounded;
+            if (thermal) heat[i] = rho[i] > 0 ? Math.Clamp(heat[i] * (float)(bounded / rho[i]) * cooling, 0, (float)bounded) : 0;
             rho[i] = (float)bounded;
+        }
+        if (thermal)
+        {
+            state["fog_heat"] = heat;
+            using var trappedHeat = state.GetValueOrDefault("fog_trapped_heat", new Settings()).AsGodotDictionary();
+            foreach (var key in trappedHeat.Keys) trappedHeat[key] = trappedHeat[key].AsSingle() * cooling;
+            state["fog_trapped_heat"] = trappedHeat;
         }
         state["fog_density"] = rho;
         state["fog_velocity"] = v;

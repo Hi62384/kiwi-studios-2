@@ -24,6 +24,9 @@ public partial class FogMotionBridge : RefCounted
 
     public static void step(KiwiTimelinePhysics controller, string id, Settings state, Settings config, double time, double dt) => Operations.step(controller, id, state, config, time, dt);
 
+    internal static void step_with_vfx(KiwiTimelinePhysics controller, string id, Settings state, Settings config, double time, double dt, System.Collections.Generic.IReadOnlyList<ParticleFogInjection.Sample>? particles, float velocityScale) =>
+        Operations.step_with_vfx(controller, id, state, config, time, dt, particles, velocityScale);
+
     public static void apply(KiwiTimelinePhysics controller, string id, Settings state, double time) => Operations.apply(controller, id, state, time);
 
     public static void interpolate(Settings result, Settings left, Settings right, double fraction) => Operations.interpolate(result, left, right, fraction);

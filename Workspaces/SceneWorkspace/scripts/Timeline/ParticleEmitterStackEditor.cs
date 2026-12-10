@@ -72,6 +72,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", LoadStackPreset);
+        Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -296,6 +297,140 @@ internal sealed class ParticleEmitterStackEditor
         DrawFields();
     }
 
+    private ActorTimelineEditor? FindTimelineEditor()
+    {
+        foreach (var node in _dialog.GetTree().GetNodesInGroup("actor_timeline_editors"))
+            if (node is ActorTimelineEditor candidate && candidate.model == _model) return candidate;
+        return null;
+    }
+
+    private void OpenSpriteBake()
+    {
+        if (DisplayServer.GetName() == "headless")
+        { _presetStatus.Text = "A rendering viewport is required to bake a sprite sheet."; return; }
+        var clip = _model.clip_for_actor_id(_actor.id);
+        double duration = clip == null ? 4 : Math.Max(.1, Math.Abs(clip.duration * clip.playback_speed));
+        if (!double.IsFinite(duration)) duration = 4;
+        var dialog = new AcceptDialog { Title = "Bake particle sprite sheet", OkButtonText = "Choose save location…" };
+        _dialog.AddChild(dialog);
+        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(420, 0) };
+        dialog.AddChild(grid);
+        SpinBox Field(string label, double initial, double min, double max, double step)
+        {
+            grid.AddChild(new Label { Text = label });
+            var field = new SpinBox { MinValue = min, MaxValue = max, Step = step, Value = initial,
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            grid.AddChild(field);
+            return field;
+        }
+        var from = Field("Effect time from (s)", 0, 0, 60, .01);
+        var to = Field("Effect time to (s)", Math.Min(3, duration), .01, 60, .01);
+        var rate = Field("Frames per second", 24, 1, 30, 1);
+        var size = Field("Square frame size (px)", 256, 64, 512, 32);
+        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view width", _is2D ? 1 : 6, .1, 100, .1);
+        grid.AddChild(new Label { Text = "Playback" });
+        var playback = new OptionButton();
+        foreach (string item in new[] { "Once", "Loop", "Ping-pong" }) playback.AddItem(item);
+        playback.Select(0);
+        grid.AddChild(playback);
+        var explanation = new Label
+        {
+            Text = "Isolated preview: transparent frames, up to 120 samples and 32 MiB atlas. No scene-dependent colliders, linked actors or historical physics. Native GPU replay is bounded; this is a visual bake, not a physical state cache.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            CustomMinimumSize = new Vector2(0, 76)
+        };
+        grid.AddChild(explanation);
+        grid.AddChild(new Control());
+        dialog.Canceled += dialog.QueueFree;
+        dialog.Confirmed += () =>
+        {
+            var options = new ParticleSpriteBakeJob.Options(from.Value, to.Value, (int)rate.Value,
+                (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected);
+            dialog.QueueFree();
+            string problem = ParticleSpriteBakeJob.Validate(options);
+            if (problem.Length > 0) { _presetStatus.Text = problem; return; }
+            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save particle sprite sheet", _actor.display_name + " sprites",
+                "res", false, Array.Empty<string>(), default);
+            save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
+            {
+                if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
+                var progress = new AcceptDialog { Title = "Baking particle sprites", OkButtonText = "Cancel" };
+                var message = new Label { Text = "Preparing preview…", CustomMinimumSize = new Vector2(340, 0) };
+                progress.AddChild(message); _dialog.AddChild(progress);
+                bool cancelled = false;
+                progress.Confirmed += () => cancelled = true;
+                progress.Canceled += () => cancelled = true;
+                progress.PopupCentered();
+                ulong version = _model.history.GetVersion();
+                string error = await ParticleSpriteBakeJob.Run(_dialog, _actor, options, result["path"].AsString(),
+                    () => !cancelled && ProjectFileThumbnailRequest.Current(_dialog) && _model.actor_for_id(_actor.id) == _actor &&
+                        version == _model.history.GetVersion(),
+                    text => { if (GodotObject.IsInstanceValid(message)) message.Text = text; });
+                if (GodotObject.IsInstanceValid(progress)) progress.QueueFree();
+                if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                _presetStatus.Text = error.Length == 0 ? "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook." : error;
+                if (error.Length == 0) LocalProjectFilesystem.update_root_folder();
+            }), (uint)GodotObject.ConnectFlags.OneShot);
+        };
+        dialog.PopupCentered();
+    }
+
+    private void OpenCpuBake(string emitterId)
+    {
+        var editor = FindTimelineEditor();
+        var clip = _model.clip_for_actor_id(_actor.id);
+        if (editor == null || clip == null || !double.IsFinite(clip.duration) || clip.duration <= 0 ||
+            !double.IsFinite(clip.start_time) || clip.start_time < 0)
+        { _presetStatus.Text = "Select an active scene clip before baking motion."; return; }
+        var interval = new AcceptDialog { Title = "Bake CPU motion", OkButtonText = "Choose save location…" };
+        _dialog.AddChild(interval);
+        var fields = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
+        interval.AddChild(fields);
+        fields.AddChild(new Label { Text = "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        SpinBox Bound(string label, double initial)
+        {
+            var row = new HBoxContainer();
+            fields.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var value = new SpinBox { MinValue = clip.start_time, MaxValue = clip.start_time + clip.duration, Step = .001, Value = initial };
+            row.AddChild(value);
+            return value;
+        }
+        var from = Bound("From (s)", clip.start_time);
+        var to = Bound("To (s)", Math.Min(clip.start_time + clip.duration, clip.start_time + 10));
+        interval.Canceled += interval.QueueFree;
+        interval.Confirmed += () =>
+        {
+            double start = from.Value, end = to.Value;
+            interval.QueueFree();
+            if (end <= start || end - start > ParticleCpuBake.MaximumDuration)
+            { _presetStatus.Text = "Choose a positive interval of at most 30 seconds."; return; }
+            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save CPU motion bake", _actor.display_name + " motion",
+                "res", false, Array.Empty<string>(), default);
+            save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
+            {
+                if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
+                string path = result["path"].AsString();
+                _presetStatus.Text = "Baking CPU motion…";
+                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path,
+                    text => { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; });
+                if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                _presetStatus.Text = outcome.Error;
+                if (outcome.Bake is not { } bake) return;
+                Change(stack =>
+                {
+                    using var rows = Rows(stack);
+                    if (!rows.TryGetValue(emitterId, out var raw)) return;
+                    using var row = raw.AsGodotDictionary();
+                    row[ParticleCpuBake.Field] = bake;
+                }, true);
+                _presetStatus.Text = "Motion bake saved; procedural settings retained.";
+                LocalProjectFilesystem.update_root_folder();
+            }), (uint)GodotObject.ConnectFlags.OneShot);
+        };
+        interval.PopupCentered();
+    }
+
     private void DrawFields()
     {
         _rebuilding = true;
@@ -350,7 +485,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak");
+            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak" or "dissolve_source" or "burst");
         }
         void Number(string key, string label, double minimum, double maximum, double step)
         {
@@ -358,7 +493,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
+            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask";
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
@@ -399,7 +534,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh");
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend" or "dissolve_mode");
             return input;
         }
         var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -448,7 +583,13 @@ internal sealed class ParticleEmitterStackEditor
             Number("bolt_seed", "Variation seed", int.MinValue, int.MaxValue, 1);
             ColorField("color", "Bolt color");
             Number("bolt_brightness", "Bolt brightness", 0, 8, .05);
-            if (!_is2D) Number("bolt_light_energy", "Flash energy", 0, 32, .05);
+            if (!_is2D)
+            {
+                Number("bolt_light_energy", "Flash energy", 0, 32, .05);
+                Number("bolt_damage_energy", "Destruction energy / strike (0 = visual only)", 0, 100000, .1);
+                Number("bolt_damage_mask", "Strike collision layer mask", 0, int.MaxValue, 1);
+                _fields.AddChild(new Label { Text = "Damage is deposited on the first physics collider along the strike. Enable impact-driven destruction on that actor. Continuous arcs strike once at onset; repeated bolts strike once per pulse.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            }
             return;
         }
         bool IsEndpoint(ActorData candidate) => candidate.id != _actor.id &&
@@ -488,20 +629,25 @@ internal sealed class ParticleEmitterStackEditor
                 Set("bolt_targets", selected.OrderBy(id => id, StringComparer.Ordinal).ToArray(), true);
             };
             if (selected.Count > 0)
-                Number("Target radius (local units)", "bolt_target_radius", .01, 10000, .01);
+                Number("bolt_target_radius", "Target radius (local units)", .01, 10000, .01);
         }
 
-        void ActorEndpoint(string key, string label)
+        void ActorEndpoint(string key, string label, string? onlyType = null, bool deformable = false)
         {
             var input = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(130, 0), TooltipText = "Use the local point when the linked actor is outside its clip." };
-            input.AddItem("Local point");
+            input.AddItem(onlyType == null && !deformable ? "Local point" : "None");
             input.SetItemMetadata(0, "");
             input.Select(0);
             string linked = Get(key).AsString();
             foreach (var candidate in _model.actors)
             {
-                if (!IsEndpoint(candidate)) continue;
+                if (!IsEndpoint(candidate) || onlyType != null && candidate.type_id.ToString() != onlyType) continue;
+                if (deformable)
+                {
+                    using var settings = KiwiPhysicsSettings.authored(candidate);
+                    if (settings["type"].AsInt32() is not (1 or 4 or 5)) continue;
+                }
                 input.AddItem(candidate.display_name);
                 int index = input.ItemCount - 1;
                 input.SetItemMetadata(index, candidate.id);
@@ -544,16 +690,71 @@ internal sealed class ParticleEmitterStackEditor
             }
             return;
         }
+        Choice("backend", "Simulation backend", _is2D ? new[] { "Native GPU", "CPU collision / fixed-step" } :
+            new[] { "Native GPU", "CPU collision / fixed-step", "CPU timeline physics" });
+        bool historical = !_is2D && Get("backend").AsInt32() == 2;
+        bool cpu = historical || Get("backend").AsInt32() == 1;
+        if (cpu)
+        {
+            _fields.AddChild(new Label
+            {
+                Text = historical ? "Timeline physics: world-space particles use fixed-step collider and wind history. 128 particles per layer, 512 across the scene; use the scene physics bake for coupled motion. Enable physics on target colliders. Positive-speed clips; historical CPU-to-CPU graph routes support spawn, death, collision and interval events. Linked source dissolve uses the other CPU backend." :
+                    "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native flipbooks are GPU-only.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            });
+        }
         Toggle("burst", "Single burst");
-        Toggle("local", "Follow actor");
+        if (!cpu && Get("burst").AsBool())
+        {
+            Toggle("overlap_bursts", "Keep overlapping graph bursts");
+            _fields.AddChild(new Label { Text = "Up to five concurrent bursts per emitter within the shared GPU particle budget. Native secondary chains keep their original single-emitter behavior.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        }
+        if (!historical && (!cpu || !_is2D)) Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
-        Number("amount", "Capacity", 1, 4096, 1);
-        Number("lifetime", "Lifetime (s)", .05, 30, .01);
-        if (_is2D) Choice("shape", "Emission shape", "Point", "Disc", "Ring", "Box");
-        else Choice("shape", "Emission shape", "Point", "Sphere", "Sphere surface", "Box", "Mesh surface", "Ring", "Mesh volume");
+        Number("amount", "Capacity", 1, cpu ? ParticleCpuMotion.MaximumParticles : 4096, 1);
+        Number("rate", "Particles/s (−1 = capacity / lifetime; capped by capacity)", -1, 100000, .1);
+        Number("lifetime", "Lifetime (s)", .05, cpu ? ParticleCpuMotion.MaximumLifetime : 30, .01);
+        if (cpu && !historical)
+        {
+            var saved = values.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
+            if (saved != null)
+            {
+                var timeline = FindTimelineEditor();
+                bool current = timeline != null && saved.dependency == ParticleCpuBakeDependencies.Current(timeline);
+                _fields.AddChild(new Label
+                {
+                    Text = current ? $"Motion bake: {saved.from:0.00}–{saved.to:0.00} s · {saved.FrameCount} samples" :
+                        "Motion bake is stale; live CPU evaluation is used.",
+                    AutowrapMode = TextServer.AutowrapMode.WordSmart
+                });
+                Button(_fields, "Clear motion bake", "Keep procedural settings; remove only the attached bake", () =>
+                {
+                    Change(stack =>
+                    {
+                        using var all = Rows(stack);
+                        if (!all.TryGetValue(_selected, out var raw)) return;
+                        using var row = raw.AsGodotDictionary();
+                        row.Remove(ParticleCpuBake.Field);
+                    }, true);
+                });
+            }
+            Button(_fields, "Bake CPU motion…", "Sample this emitter over a timeline interval into a reusable binary resource",
+                () => OpenCpuBake(_selected));
+        }
+        Number("lifetime_randomness", "Lifetime variation", 0, .99, .01);
+        Number("emission_randomness", "Spawn timing variation", 0, 1, .01);
+        Number("seed", "Random seed (−1 = automatic)", -1, int.MaxValue, 1);
+        if (_is2D) Choice("shape", "Emission shape", "Point", "Disc", "Ring", "Box", "Line");
+        else Choice("shape", "Emission shape", "Point", "Sphere", "Sphere surface", "Box", "Mesh surface", "Ring", "Mesh volume", "Cylinder", "Line");
+        int shape = Get("shape").AsInt32();
         Number("radius", "Shape radius", .001, 10000, .01);
-        if (!_is2D)
+        if (shape == 3) VectorField("box_extents", "Box half extents (zero = radius)");
+        if ((_is2D && shape == 4) || (!_is2D && shape == 8)) Number("line_length", "Line length", .001, 10000, .01);
+        if (!_is2D && shape is 5 or 7) VectorField("ring_axis", "Ring/cylinder axis");
+        if (!_is2D && shape == 7) Number("ring_height", "Cylinder height", .001, 10000, .01);
+        if ((_is2D && shape == 2) || (!_is2D && shape == 5)) Number("ring_inner_ratio", "Inner radius fraction", 0, .9999, .001);
+        if (!_is2D && shape is 4 or 6)
         {
             string sourceId = _selected;
             var rawMesh = values.GetValueOrDefault("emission_mesh", default(Variant));
@@ -586,22 +787,103 @@ internal sealed class ParticleEmitterStackEditor
             };
             Toggle("surface_normals", "Emit along surface normal");
         }
+        if (cpu && !historical)
+        {
+            var source = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                CustomMinimumSize = new Vector2(150, 0), TooltipText = "Sample the evaluated surface of a linked actor. Overrides the emitter's ordinary shape." };
+            source.AddItem("Use emitter shape"); source.SetItemMetadata(0, ""); source.Select(0);
+            string linked = Get("emission_actor").AsString();
+            foreach (var candidate in _model.actors)
+            {
+                if (candidate.id == _actor.id) continue;
+                string type = candidate.type_id.ToString();
+                if (_is2D ? type is not ("basic_shape_2d" or "image_2d" or "video_2d") : type is not ("basic_shape" or "basic_mesh" or "image_3d")) continue;
+                source.AddItem(candidate.display_name);
+                int index = source.ItemCount - 1;
+                source.SetItemMetadata(index, candidate.id);
+                if (candidate.id == linked) source.Select(index);
+            }
+            if (linked.Length > 0 && source.Selected == 0)
+            {
+                source.AddItem("Unavailable actor"); source.SetItemMetadata(source.ItemCount - 1, linked);
+                source.SetItemDisabled(source.ItemCount - 1, true); source.Select(source.ItemCount - 1);
+            }
+            Row("Surface source actor").AddChild(source);
+            source.ItemSelected += index => Set("emission_actor", source.GetItemMetadata((int)index), true);
+            if (linked.Length > 0)
+            {
+                Toggle("surface_normals", "Emit along sampled surface normals");
+                Toggle("dissolve_source", "Synchronized source disintegration");
+                if (Get("dissolve_source").AsBool())
+                {
+                    Number("dissolve_duration", "Dissolve duration (s)", .05, 30, .01);
+                    Choice("dissolve_axis", "Dissolve axis", _is2D ? new[] { "X", "Y" } : new[] { "X", "Y", "Z" });
+                    Toggle("dissolve_reverse", "Reverse dissolve direction");
+                    Choice("dissolve_mode", "Dissolve pattern", new[] { "Plane", "Noise", "Plane + noise", "Image mask", "Plane + image mask" });
+                    int pattern = Get("dissolve_mode").AsInt32();
+                    if (pattern is 1 or 2) Number("dissolve_noise_scale", "Noise frequency across source", 1, 64, .1);
+                    if (pattern is 2 or 4) Number("dissolve_noise_mix", "Pattern blend", 0, 1, .01);
+                    if (pattern is 3 or 4)
+                    {
+                        TrailAsset("dissolve_mask", "Projected mask texture", true);
+                        Choice("dissolve_mask_channel", "Mask channel", new[] { "Luminance", "Red", "Green", "Blue", "Alpha" });
+                        Toggle("dissolve_mask_invert", "Invert mask");
+                    }
+                    Number("dissolve_edge_width", "Glowing edge fraction", 0, .5, .005);
+                    ColorField("dissolve_edge_color", "Dissolve edge color");
+                    _fields.AddChild(new Label { Text = "Disintegration uses the same plane, seeded noise or projected mask threshold for source visibility and fragment births. Imported masks are bounded to 256×256 samples; missing masks use a plane. Compatible custom shaders are copied non-destructively; unsupported multi-pass or clip-space shaders stay unchanged. Skin samples use the evaluated pose.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+                }
+            }
+        }
         VectorField("offset", "Local position");
         VectorField("direction", "Direction");
         Number("spread", "Spread (°)", 0, 180, .1);
         Number("velocity", "Speed", 0, 5000, .01);
+        Number("speed_randomness", "Speed variation", 0, 1, .01);
         VectorField("gravity", "Gravity");
         VectorField("force", "Directional acceleration");
+        VectorField("physical_force", "Directional force (force / mass)");
+        Number("mass", "Particle mass", .001, 10000, .01);
+        Number("radial_accel", "Radial acceleration", -1000, 1000, .01);
+        Number("tangential_accel", "Tangential acceleration", -1000, 1000, .01);
+        if (_is2D) Number("orbit_velocity", "Orbit speed (revolutions/s)", -20, 20, .01);
         Number("wind_influence", "Environment wind influence", 0, 20, .01);
         Number("damping", "Damping", 0, 100, .01);
         Number("turbulence", "Turbulence", 0, 100, .01);
         Number("turbulence_scale", "Turbulence scale", .001, 100, .01);
-        if (!_is2D) Toggle("use_attractors", "Scene force volumes");
-        bool collisionAvailable = !_is2D || ParticleEmitterStack.SupportsCanvasCollision;
-        var collision = Choice("collision", _is2D ? "Shape collision" : "GPU collision", "Off",
-            "Bounce and slide", "Hide on contact");
+        if (!_is2D && !cpu) Toggle("use_attractors", "Scene force volumes");
+        bool collisionAvailable = cpu || !_is2D || ParticleEmitterStack.SupportsCanvasCollision;
+        var collision = Choice("collision", cpu ? "Swept CPU collision" : _is2D ? "Shape collision" : "GPU collision",
+            cpu ? new[] { "Off", "Bounce and slide", "Hide on contact", "Stick on contact" } :
+                new[] { "Off", "Bounce and slide", "Hide on contact" });
+        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", historical ? "Physics collision layer mask" : "CPU collision layer mask (authored shapes use layer 1)", 0, int.MaxValue, 1);
+        if (historical)
+        {
+            Toggle("cpu_self_collision", "Particle contacts (within and between enabled CPU timeline emitters)");
+            if (Get("collision").AsInt32() == 1) Toggle("cpu_rigid_feedback", "Transfer contact impulse to rigid bodies");
+            ActorEndpoint("cpu_fog_actor", "Smoke / fog simulation target", "fog_volume");
+            Number("cpu_fog_mass_rate", "Fog mass / live particle / second", 0, 10, .01);
+            Number("cpu_fog_velocity", "Fog inherits particle velocity", 0, 4, .05);
+            Number("cpu_fog_temperature", "Fire / smoke temperature", 0, 1, .01);
+            ActorEndpoint("cpu_fluid_actor", "Liquid interaction target", "fluid");
+            Number("cpu_fluid_drag", "Liquid drag (1/s)", 0, 100, .1);
+            Number("cpu_fluid_buoyancy", "Liquid buoyancy ratio", 0, 10, .05);
+            Toggle("cpu_fluid_feedback", "Transfer momentum back to live liquid");
+            if (Get("collision").AsInt32() > 0)
+            {
+                ActorEndpoint("cpu_powder_actor", "Granular collision target", "powder");
+                ActorEndpoint("cpu_deformable_actor", "Cloth / rope / soft-body target", deformable: true);
+                if (Get("collision").AsInt32() == 1)
+                {
+                    Toggle("cpu_powder_feedback", "Transfer impulse / dislodge powder");
+                    Toggle("cpu_deformable_feedback", "Transfer impulse to unpinned deformable points");
+                }
+            }
+        }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
+        if (collisionAvailable && Get("collision").AsInt32() > 0)
+            Number("collision_size", "Collision size multiplier", .01, 20, .01);
         if (collisionAvailable && Get("collision").AsInt32() == 1)
         {
             Number("bounce", "Bounce", 0, 1, .01);
@@ -617,14 +899,22 @@ internal sealed class ParticleEmitterStackEditor
             Toggle("canvas_streak", "Velocity streak (without sheet or trail)");
             if (Get("canvas_streak").AsBool()) Number("streak_length", "Streak length", .5, 100, .05);
         }
-        if (ParticleEmitterStack.SupportsTrails)
+        if (ParticleEmitterStack.SupportsTrails || cpu)
         {
             Choice("trail", "Particle trail", _is2D ? new[] { "Off", "Ribbon" } : new[] { "Off", "Ribbon", "Tube" });
             if (Get("trail").AsInt32() > 0)
             {
                 Number("trail_time", "Trail duration (s)", .01, 10, .01);
-                Number("trail_sections", "Trail sections", 2, 24, 1);
-                if (_is2D)
+                Number("trail_sections", "Trail sections", 2, cpu ? ParticleCpuMotion.MaximumTrailSections : 24, 1);
+                if (cpu)
+                {
+                    Number("trail_width", "Trail width multiplier", .01, 20, .01);
+                    Number("trail_tail_width", "Tail width multiplier", 0, 1, .01);
+                    Number("trail_taper", "Taper exponent", .1, 8, .05);
+                    ColorField("trail_head_tint", "Trail head tint and opacity");
+                    ColorField("trail_tail_tint", "Trail tail tint and opacity");
+                }
+                else if (_is2D)
                 {
                     Number("trail_subdivisions", "Section subdivisions", 1, 6, 1);
                 }
@@ -672,7 +962,12 @@ internal sealed class ParticleEmitterStackEditor
                 }), (uint)GodotObject.ConnectFlags.OneShot);
             };
         }
+        Number("angle_min", "Initial angle minimum (°)", -360, 360, .1);
+        Number("angle_max", "Initial angle maximum (°)", -360, 360, .1);
+        Number("spin_min", "Spin minimum (°/s)", -720, 720, .1);
+        Number("spin_max", "Spin maximum (°/s)", -720, 720, .1);
         Number("size", "Particle size", .001, 500, .01);
+        Number("size_randomness", "Size variation", 0, .99, .01);
         Number("end_size", "End size multiplier", .01, 4, .01);
         void ColorField(string key, string label)
         {
@@ -687,7 +982,7 @@ internal sealed class ParticleEmitterStackEditor
         ColorField("end_color", "End color");
         Number("color_transition_speed", "Color transition speed", .25, 4, .05);
         Toggle("sprite", "Soft sprite");
-        if (_is2D)
+        if (_is2D && !cpu)
         {
             string emitter = _selected;
             string sheet = Get("sprite_sheet").AsString();

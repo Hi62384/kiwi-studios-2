@@ -164,7 +164,31 @@ public partial class TimelineEditorOperations:RefCounted
             editor == null ? null : id => editor.model.clip_for_actor_id(id) is { } target
                 ? editor._runtime_for_clip(target.id) as ActorRuntime
                 : null);
-        effect.Seek(local, playing);
+        Transform3D AuthoredPose(double localAt)
+        {
+            if (editor == null || !double.IsFinite(clip.playback_speed) || Math.Abs(clip.playback_speed) < 1e-9)
+                return runtime.GlobalTransform;
+            double sceneAt = clip.start_time + (localAt - clip.source_offset) / clip.playback_speed;
+            return double.IsFinite(sceneAt) ? editor.physics.animated_world(clip.actor_id, sceneAt, false) : runtime.GlobalTransform;
+        }
+        Transform3D LinkedPose(string actorId, double localAt)
+        {
+            if (editor == null || !double.IsFinite(clip.playback_speed) || Math.Abs(clip.playback_speed) < 1e-9)
+                return runtime.GlobalTransform;
+            double sceneAt = clip.start_time + (localAt - clip.source_offset) / clip.playback_speed;
+            return double.IsFinite(sceneAt) ? editor.physics.animated_world(actorId, sceneAt, false) : runtime.GlobalTransform;
+        }
+        bool baking = editor?.HasMeta(ParticleCpuBake.BakingMarker) == true;
+        using var state = physics.GetValueOrDefault(clip.actor_id, new Settings()).AsGodotDictionary();
+        using var historical = state.GetValueOrDefault(ParticleHistoricalSimulation.StateKey, new Settings()).AsGodotDictionary();
+        effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world,
+            authoredPose: editor == null ? null : AuthoredPose,
+            poseRevision: editor == null ? 0 : unchecked((long)editor.model.history.GetVersion()),
+            sceneTime: time,
+            dependency: editor != null && effect.HasCpuBake() && !baking ? () => ParticleCpuBakeDependencies.Current(editor) : null,
+            ignoreBake: baking,
+            sceneColliders: editor != null && effect.HasCpuCollisions() ? ParticleSceneColliders.Capture(editor) : null,
+            linkedPose: editor == null ? null : LinkedPose, historical: historical);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,
@@ -395,20 +419,22 @@ public partial class TimelineEditorOperations:RefCounted
         return CueAt(boundary, source.id + ":" + query.Source.Kind, ends) is { } cue ? [cue] : [];
     }
 
+    // Reversed, frozen, retimed and offset clips cannot use unmodified engine wall-clock playback.
+    internal static bool NativeParticlePlayback(ActorClip clip) =>
+        Math.Abs(clip.playback_speed - 1.0) < .000001 && Math.Abs(clip.source_offset) < .000001;
+
     public void sync_particle_seeks(Control owner)
     {
         var editor = (ActorTimelineEditor)owner;
-        var actors = editor.model.actors;
         var clips = editor.model.clips;
         var states = editor._particle_seek_states;
         var physics = editor.physics.display_states;
         double time = Time(owner);
         bool playing = Playing(owner);
-        for (int index = 0; index < Math.Min(actors.Count, clips.Count); index++)
+        foreach (var clip in clips)
         {
-            string type = actors[index].type_id.ToString();
+            string? type = editor.model.actor_for_id(clip.actor_id)?.type_id.ToString();
             if (type is not ("particles_2d" or "particles_3d")) continue;
-            var clip = clips[index];
             if (runtime_for_clip(owner, clip.id) is not ActorRuntime runtime) continue;
             double local = Math.Max(0, clip.local_time(time));
             SyncEmitterEvents(editor, runtime, clip, time, physics, playing);
@@ -425,7 +451,7 @@ public partial class TimelineEditorOperations:RefCounted
                 states.Remove(clip.id);
                 continue;
             }
-            if (playing)
+            if (playing && NativeParticlePlayback(clip))
             {
                 particle.Set("speed_scale", 1.0);
                 states.Remove(clip.id);

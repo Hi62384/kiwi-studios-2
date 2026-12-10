@@ -79,7 +79,7 @@ internal sealed partial class ParticleCueGraph
         Vector3? Offset, Color? Tint, Vector3? Direction, CuePath? Path, Source? Trigger, SceneCue? Event);
     internal readonly record struct SceneQuery(Source Source, double Earliest, double Latest, bool LatestOnly);
     internal readonly record struct WaveWindow(int Route, double Start, double Lifetime, float Amount,
-        Vector3? Position, Vector3 Offset, string EventId, Color? Tint = null);
+        Vector3? Position, Vector3 Offset, string EventId, Color? Tint = null, Vector3? Direction = null, Vector3? ProjectionPoint = null);
 
     // Impulses need every wave intersecting the step, including one ending within it.
     internal bool TryWaveWindows(string id, double before, double after, double startOffset, double lifetime,
@@ -149,8 +149,17 @@ internal sealed partial class ParticleCueGraph
                     var offset = cue.LocalOffset ?? Vector3.Zero;
                     if (cue.OffsetVariation is { } variationOffset)
                         offset += variationOffset.Evaluate(eventTime, repeat, entry?.Info);
+                    Vector3? direction = cue.Direction switch
+                    {
+                        DirectionSource.Normal => entry?.Normal,
+                        DirectionSource.Velocity => entry?.Velocity,
+                        DirectionSource.ReflectedVelocity => ReflectImpact(entry),
+                        DirectionSource.VelocityWithSpeed => entry?.ImpactVelocity,
+                        DirectionSource.Random => cue.Cone?.Sample(eventTime, repeat, entry?.Info),
+                        _ => null
+                    };
                     Keep(new WaveWindow(route, start, duration, ratio, usePosition ? entry?.Point : null,
-                        offset, entry?.Info?.Id ?? "", tint));
+                        offset, entry?.Info?.Id ?? "", tint, direction, entry?.Point));
                 }
             }
 
@@ -1449,7 +1458,9 @@ internal sealed partial class ParticleCueGraph
         context = null;
         if (!_emitters.TryGetValue(id, out var cues)) return false;
         double best = start, window = duration;
-        float ratio = amount;
+        // Connected routes with no surviving cue must report no emission.
+        // Unconnected emitters retain the authored fallback ratio of one.
+        float ratio = 0;
         Vector3? point = null, offset = null, heading = null;
         Color? color = null;
         CuePath? route = null;

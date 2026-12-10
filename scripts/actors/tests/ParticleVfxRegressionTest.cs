@@ -1,0 +1,546 @@
+using Godot;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class ParticleVfxRegressionTest : Node
+{
+    private int _checks, _failures;
+    public override void _Ready() => Callable.From(Run).CallDeferred();
+
+    private void Check(bool ok, string message)
+    {
+        _checks++;
+        if (!ok) _failures++;
+        GD.Print(ok ? "PASS " : "FAIL ", message);
+    }
+
+    private void VerifyCpuMotion()
+    {
+        var options = new ParticleCpuMotion.Options
+        {
+            Capacity = 3, Burst = true, Seed = 11, Lifetime = 2, Speed = 12, SpeedVariation = 0,
+            Direction = Vector3.Down, Gravity = Vector3.Down * 9.8f, Spread = 0, Size = .05f,
+            Collision = 1, Bounce = .8f, Friction = .2f, TrailDuration = .4f, TrailSections = 8
+        };
+        bool Floor(Vector3 a, Vector3 b, float radius, out ParticleCpuMotion.Contact contact)
+        {
+            contact = default;
+            if (a.Y < radius || b.Y >= radius) return false;
+            float t = (a.Y - radius) / (a.Y - b.Y);
+            contact = new(a.Lerp(b, t), Vector3.Up);
+            return true;
+        }
+        var motion = new ParticleCpuMotion(options);
+        void At(double t) => motion.Sample(t, double.PositiveInfinity, 1, Vector3.Up, Vector3.Down, Floor);
+        At(.2);
+        var first = motion.Particles[0].Position;
+        Check(first.Y >= options.Size && motion.Particles[0].Velocity.Y > 0 && motion.Particles[0].TrailCount > 1,
+            "Swept CPU collision prevents tunneling, bounces and records real trajectory samples");
+        At(.7); At(.2);
+        Check(first.IsEqualApprox(motion.Particles[0].Position), "Fixed-step CPU simulation reproduces position after backward seek");
+        options.Collision = 3;
+        motion.Reset(); At(.5);
+        Check(motion.Particles[0].Stuck && motion.Particles[0].Velocity.IsZeroApprox(), "CPU stick response holds at contact");
+        options.Collision = 2;
+        motion.Reset(); At(.2);
+        Check(!motion.Particles[0].Visible && motion.Particles[0].TrailCount > 0, "Collision death preserves a fading history trail");
+        At(.8);
+        Check(motion.Particles[0].TrailCount == 0, "Expired CPU trails release their visible history");
+        options.Collision = 0; options.Burst = false; options.Rate = 1;
+        motion.Reset(); motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        var late = motion.Particles[0].Position;
+        motion.Sample(2, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(motion.Particles[0].Visible && late.Length() > .1f && late.IsEqualApprox(motion.Particles[0].Position),
+            "Long looping CPU seek reconstructs absolute seeded births without replaying all previous cycles");
+        var colliders = new ParticleSceneColliders();
+        Check(colliders.AddPolygon(new[] { new Vector2(-3, 0), new Vector2(3, 0), new Vector2(3, 1), new Vector2(-3, 1) }),
+            "Authored canvas polygon is a valid CPU collider");
+        Check(colliders.Sweep(true, new Vector3(0, -10, 0), new Vector3(0, 10, 0), .2f, 1, out var canvasHit) &&
+            Math.Abs(canvasHit.Position.Y + .2f) < .002f && canvasHit.Normal.Y < -.9f,
+            "Fast 2D particles sweep against authored shape edges at their radius");
+        Check(!colliders.Sweep(true, new Vector3(0, -10, 0), new Vector3(0, 10, 0), .2f, 2, out _),
+            "CPU authored canvas collision honors layer masks");
+        Check(colliders.AddBox(new Transform3D(Basis.Identity, new Vector3(0, -1, 0)), new Vector3(4, 1, 4)) &&
+            colliders.Sweep(false, Vector3.Up * 10, Vector3.Down * 10, .1f, 1, out var spatialHit) &&
+            Math.Abs(spatialHit.Position.Y + .4f) < .002f && spatialHit.Normal.Y > .9f,
+            "Fast 3D particles sweep against the existing authored bounds collider");
+        var orbit = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Canvas = true, Burst = true, Capacity = 1, Shape = 2, Radius = 3, RingInner = .9999f,
+            Speed = 0, Lifetime = 2, Orbit = 1
+        });
+        orbit.Sample(0, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+        Vector3 initial = orbit.Particles[0].Position;
+        orbit.Sample(1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+        Check(initial.DistanceTo(orbit.Particles[0].Position) < .0001f && orbit.Particles[0].Velocity.IsZeroApprox(),
+            $"One full planar orbit preserves radius and does not inject accumulating linear velocity ({initial} -> {orbit.Particles[0].Position})");
+        var world = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 5, Rate = 2, Lifetime = 2, Seed = 18, Speed = 0, Size = .05f, Spread = 0,
+            TrailDuration = .25f, TrailSections = 4
+        });
+        Transform3D Moving(double at) => new(Basis.Identity, Vector3.Right * (float)at * 10);
+        world.Sample(1.1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        Check(world.Particles[0].Position.IsZeroApprox() && Math.Abs(world.Particles[1].Position.X - 5) < .001f,
+            "World-space births retain historical emitter positions rather than following the current actor");
+        world.Sample(3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        world.Sample(1.1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        Check(world.Particles[0].Position.IsZeroApprox() && Math.Abs(world.Particles[1].Position.X - 5) < .001f,
+            "Historical birth transforms reconstruct after rewind");
+        using var memory = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(memory);
+        world.WriteFrame(writer);
+        int middle = (int)memory.Position;
+        world.Sample(1.1 + 1.0 / 30, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, poseAtBirth: Moving);
+        world.WriteFrame(writer);
+        using var bake = new ParticleCpuBake { from = 0, to = 1.0 / 30, dependency = "fixture", world_space = true,
+            payload = memory.ToArray(), offsets = new[] { 0, middle, (int)memory.Position } };
+        world.Reset();
+        Check(bake.TryApply(world, 0) && world.Particles[1].Visible && Math.Abs(world.Particles[1].Position.X - 5) < .001f &&
+            world.Particles[1].TrailCount > 1, "Motion bake restores identities, positions and recorded trail history");
+        string path = "user://particle_motion_bake_fixture.res";
+        Check(ResourceSaver.Save(bake, path) == Error.Ok, "CPU motion bake saves as a native resource");
+        using var reopened = ResourceLoader.Load<ParticleCpuBake>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        world.Reset();
+        Check(reopened != null && reopened.TryApply(world, 0) && world.Particles[1].Visible &&
+            Math.Abs(world.Particles[1].Position.X - 5) < .001f, "Saved CPU motion bake restores the same state after resource reload");
+        bake.offsets = new[] { 0, 3, bake.payload.Length };
+        Check(!bake.TryApply(world, 0), "Invalid motion bake frame is rejected");
+        var eventSource = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 2, Burst = true, Lifetime = .4f, Seed = 19, Speed = 4, SpeedVariation = 0,
+            Direction = Vector3.Down, Gravity = Vector3.Zero, Spread = 0, Size = .05f, Collision = 2
+        });
+        var query = new ParticleCpuMotion.Query(double.PositiveInfinity, 1, Vector3.Up, Vector3.Down, Floor, null, null, 1);
+        var births = eventSource.CollectEvents(query, 4, .1f, 0, 1);
+        var collisions = eventSource.CollectEvents(query, 3, .1f, 0, 1);
+        var deaths = eventSource.CollectEvents(query, 2, .1f, 0, 1);
+        var intervals = eventSource.CollectEvents(query, 1, .1f, 0, 1);
+        Check(births.Count == 2 && births.All(hit => hit.Time == 0 && hit.Position.IsEqualApprox(Vector3.Up)),
+            "CPU spawn events retain seeded birth identities and positions");
+        Check(collisions.Count == 2 && collisions.All(hit => hit.Normal == Vector3.Up && Math.Abs(hit.Position.Y - .05f) < .001f) &&
+            deaths.Count == 2 && deaths.All(hit => hit.Time < .4),
+            "CPU collision and death events use swept contact and early particle death");
+        Check(intervals.Count == 4 && eventSource.CollectEvents(query, 3, .1f, 0, 1).SequenceEqual(collisions),
+            "CPU interval and collision event histories reproduce identically after reconstruction");
+        var childMotion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 4, Lifetime = 2, Speed = 0, Seed = 40 });
+        var childBirths = collisions.Select(hit => new ParticleCpuMotion.Spawn(hit.Time, hit.Id, hit.Position, Vector3.Right * 3)).ToArray();
+        var childQuery = new ParticleCpuMotion.Query(double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, null, null, null, 1, childBirths);
+        childMotion.SampleExternal(.8, childQuery);
+        Vector3 childPosition = childMotion.Particles[0].Position;
+        childMotion.SampleExternal(.1, childQuery);
+        Check(childMotion.Particles.All(p => !p.Visible), "Rewinding before a CPU secondary event removes its descendants");
+        childMotion.SampleExternal(.8, childQuery);
+        Check(childMotion.Particles.Count(p => p.Visible) == 2 && childPosition.X > 1 &&
+            childMotion.Particles[0].Position.IsEqualApprox(childPosition),
+            "CPU secondary births inherit velocity and reconstruct at the same positions");
+        var breakup = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 3, Lifetime = 2, Burst = true, LinkedSurface = true, BurstSpan = 1, Speed = 0,
+            Points = new[] { Vector3.Zero, Vector3.Up, Vector3.Up * 2 },
+            BirthFractions = new[] { .1f, .5f, .9f }
+        });
+        breakup.Sample(.3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(breakup.Particles[0].Visible && !breakup.Particles[1].Visible && !breakup.Particles[2].Visible,
+            "Progressive breakup only emits fragments behind the current dissolution front");
+        breakup.Sample(.7, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(breakup.Particles[1].Visible && breakup.Particles[1].Position.IsEqualApprox(Vector3.Up) && !breakup.Particles[2].Visible,
+            "Progressive breakup releases the corresponding sampled surface point at its authored time");
+        breakup.Sample(.3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(!breakup.Particles[1].Visible, "Rewinding a progressive breakup restores unreleased fragments");
+        using var clip = new ActorClip();
+        Check(TimelineEditorOperations.NativeParticlePlayback(clip), "Ordinary 1x clips retain native playback");
+        clip.playback_speed = -1;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Reverse playback is timeline-sampled");
+        clip.playback_speed = .5;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Retimed playback is timeline-sampled");
+        clip.playback_speed = 1; clip.source_offset = 2;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Offset playback is timeline-sampled");
+    }
+
+    private void VerifyLinkedSurface()
+    {
+        var source = new ActorRuntime { active = true, Position = new Vector3(3, 2, 1) };
+        using var pbrPixels = Image.CreateFromData(1, 1, false, Image.Format.Rgba8, new byte[] { 128, 192, 255, 255 });
+        var pbrMap = ImageTexture.CreateFromImage(pbrPixels);
+        var material = new StandardMaterial3D
+        {
+            AlbedoColor = Colors.Coral, Roughness = .4f, RoughnessTexture = pbrMap,
+            Metallic = .6f, MetallicTexture = pbrMap, NormalEnabled = true, NormalTexture = pbrMap,
+            EmissionEnabled = true, EmissionTexture = pbrMap,
+            Emission = Colors.Blue, EmissionEnergyMultiplier = 1.7f
+        };
+        material.Set("ao_enabled", true);
+        material.Set("ao_texture", pbrMap);
+        var mesh = new MeshInstance3D { Mesh = new BoxMesh { Size = Vector3.One * 2 }, MaterialOverride = material };
+        AddChild(source);
+        source.AddChild(mesh);
+        var linked = new ParticleLinkedSurface();
+        var sample = linked.Read(source, false, 29, 16, 1, false, 0, 0);
+        Check(sample != null && sample.Points.Length == 16 && sample.Fractions.All(f => f >= 0 && f <= 1) &&
+            Math.Abs(sample.Low + 1) < .001f && Math.Abs(sample.High - 1) < .001f,
+            "Linked actor emission samples actual mesh faces and normalized dissolve thresholds");
+        var visual = new ParticleDissolveVisual();
+        if (sample != null)
+        {
+            visual.Apply(source, sample, .5f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride is ShaderMaterial && material.AlbedoColor == Colors.Coral,
+                "Dissolve applies a temporary per-instance material without altering the original");
+            Check(mesh.MaterialOverride is ShaderMaterial pbr &&
+                pbr.GetShaderParameter("roughness_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("metallic_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("normal_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("ao_map").AsGodotObject() == pbrMap &&
+                pbr.GetShaderParameter("emissive_map").AsGodotObject() == pbrMap &&
+                Mathf.IsEqualApprox(pbr.GetShaderParameter("emission_energy").AsSingle(), 1.7f),
+                "Dissolve retains common PBR texture maps and material strength");
+            visual.Apply(source, sample, 0, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride == material, "Rewinding the dissolve restores the original material");
+        }
+        var noisy = linked.Read(source, false, 29, 16, 1, false, 0, 0, mode: 1, noiseScale: 6);
+        var replay = linked.Read(source, false, 29, 16, 1, false, 0, 0, mode: 1, noiseScale: 6);
+        Check(sample != null && noisy != null && replay != null && noisy.Points.SequenceEqual(sample.Points) &&
+            noisy.Fractions.SequenceEqual(replay.Fractions) && !noisy.Fractions.SequenceEqual(sample.Fractions),
+            "Seeded spatial dissolve changes thresholds without moving mesh samples and replays deterministically");
+        if (noisy != null)
+        {
+            visual.Apply(source, noisy, .5f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride is ShaderMaterial noiseMaterial &&
+                noiseMaterial.GetShaderParameter("dissolve_mode").AsInt32() == 1 &&
+                noiseMaterial.GetShaderParameter("dissolve_seed").AsInt32() == 29,
+                "Source shader uses the identical seeded noise pattern settings as particle births");
+        }
+        using var maskImage = Image.CreateFromData(2, 2, false, Image.Format.Rgba8,
+            new byte[] { 0,0,0,255, 255,0,0,255, 64,0,0,255, 128,0,0,255 });
+        var maskField = ParticleDissolveField.FromImage(3, 0, 8, .5f, true, false, maskImage, 1, false);
+        Check(maskField.MaskTexture != null &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.25f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 0) &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.75f,.25f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 1) &&
+            Mathf.IsEqualApprox(maskField.Threshold(new Vector3(.25f,.75f,0), Vector3.Up, 0, 1, Vector3.Zero, Vector3.One), 64f/255),
+            "Image mask uses the same quantized source-local sample grid for births and shader texture");
+        visual.Restore();
+        if (sample != null)
+        {
+            const string authoredCode = "shader_type spatial; render_mode unshaded; uniform vec4 ink : source_color = vec4(1.0); uniform float gain = 1.0; float adjusted_gain(float v){ if (v<0.0) return 0.0; return v; } void vertex(){ if (gain<0.0) { VERTEX.x+=1.0; } } void fragment(){ ALBEDO=ink.rgb*adjusted_gain(gain); }";
+            var authoredShader = new Shader { Code = authoredCode };
+            var authoredMaterial = new ShaderMaterial { Shader = authoredShader, RenderPriority = 3 };
+            authoredMaterial.SetShaderParameter("ink", Colors.Green);
+            authoredMaterial.SetShaderParameter("gain", .75f);
+            mesh.MaterialOverride = authoredMaterial;
+            visual.Apply(source, sample, .4f, .03f, Colors.Orange);
+            var wrapped = mesh.MaterialOverride as ShaderMaterial;
+            string prefix = ParticleDissolveCustomShader.Prefix;
+            Check(wrapped != null && wrapped != authoredMaterial && wrapped.Shader != authoredShader &&
+                authoredShader.Code == authoredCode && wrapped.GetShaderParameter("ink").AsColor() == Colors.Green &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter("gain").AsSingle(), .75f) &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter(prefix + "progress").AsSingle(), .4f) && wrapped.RenderPriority == 3,
+                "Custom spatial dissolve preserves authored shader, uniform values and draw priority");
+            authoredMaterial.SetShaderParameter("gain", .25f);
+            visual.Apply(source, sample, .6f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride == wrapped && wrapped != null &&
+                Mathf.IsEqualApprox(wrapped.GetShaderParameter("gain").AsSingle(), .25f),
+                "Custom dissolve updates animated source uniforms without recompiling its wrapper");
+            visual.Restore();
+            Check(mesh.MaterialOverride == authoredMaterial && authoredShader.Code == authoredCode,
+                "Restoring a custom dissolve returns the unmodified source shader material");
+        }
+        linked.Clear(); source.QueueFree();
+
+        // Real indexed triangle with a relative morph target and a skin.
+        var rig = new Skeleton3D { Name = "VfxSkin" };
+        AddChild(rig);
+        rig.AddBone("root");
+        rig.SetBoneRest(0, Transform3D.Identity);
+        rig.SetBonePosePosition(0, Vector3.Up * 2);
+        using var arrays = new Godot.Collections.Array(); arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
+        arrays[(int)Mesh.ArrayType.Bones] = new int[12];
+        arrays[(int)Mesh.ArrayType.Weights] = new[] { 1f,0,0,0, 1f,0,0,0, 1f,0,0,0 };
+        arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+        using var target = new Godot.Collections.Array(); target.Resize((int)Mesh.ArrayType.Max);
+        target[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Right, Vector3.Right, Vector3.Right };
+        var shapeMesh = new ArrayMesh { BlendShapeMode = (Mesh.BlendShapeMode)1 };
+        shapeMesh.AddBlendShape("morph");
+        shapeMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+            new Godot.Collections.Array<Godot.Collections.Array> { target });
+        var skin = new Skin();
+        skin.AddBind(0, Transform3D.Identity);
+        var posed = new MeshInstance3D { Mesh = shapeMesh, Skin = skin, Skeleton = new NodePath("..") };
+        rig.AddChild(posed);
+        posed.SetBlendShapeValue(0, .5f);
+        var posedFaces = ParticleLinkedSurface.Faces(posed);
+        Check(posedFaces.Length == 3 && posedFaces[0].IsEqualApprox(new Vector3(.5f, 2, 0)) &&
+            posedFaces[1].IsEqualApprox(new Vector3(1.5f, 2, 0)),
+            "Linked mesh emission combines relative blend shapes with the evaluated skeleton pose");
+        posed.SetBlendShapeValue(0, 0);
+        var restFaces = ParticleLinkedSurface.Faces(posed);
+        Check(restFaces.Length == 3 && restFaces[0].IsEqualApprox(Vector3.Up * 2),
+            "Rewinding a blend shape retains the skin pose and restores unmorphed positions");
+        rig.QueueFree();
+    }
+
+    private async Task VerifySpriteBake()
+    {
+        var options = new ParticleSpriteBakeJob.Options(.1, .5, 10, 64, .7f, KiwiSpriteSheet.Playback.Once);
+        Check(ParticleSpriteBakeJob.Validate(options).Length == 0 &&
+            ParticleSpriteBakeJob.Validate(options with { To = 60 }).Length > 0 &&
+            ParticleSpriteBakeJob.Validate(options with { To = 4.9, Rate = 24, Size = 512 }).Length > 0,
+            "Sprite baking validates time and atlas memory before allocating");
+        if (DisplayServer.GetName() == "headless") return;
+        using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
+        using var row = ParticleEmitterStack.NewEmitter(true, "Moving sprite");
+        row["amount"] = 1; row["burst"] = true; row["lifetime"] = 2.0; row["velocity"] = 50.0;
+        row["speed_randomness"] = 0.0; row["spread"] = 0.0; row["direction"] = Vector3.Right;
+        row["gravity"] = Vector3.Zero; row["size"] = 8.0; row["fade"] = false;
+        using var rows = new Settings { ["sprite"] = row };
+        using var stack = new Settings { ["order"] = new[] { "sprite" }, ["rows"] = rows, ["base_enabled"] = false };
+        data.set_value(ParticleEmitterStack.Property, stack);
+        string path = "user://vfx_sprite_bake_regression.res";
+        string error = await ParticleSpriteBakeJob.Run(this, data, options, path, () => true, _ => { });
+        Check(error.Length == 0, $"Particle sprite sheet bake saves without exporting the application ({error})");
+        using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 64);
+        Check(valid, "Baked GPU sprites reload as a reusable native sprite-sheet resource");
+        if (valid)
+        {
+            using var image = sheet!.Atlas!.GetImage();
+            using var first = image.GetRegion(sheet.Region(0));
+            using var last = image.GetRegion(sheet.Region(3));
+            byte[] pixels = first.GetData();
+            bool alpha = Enumerable.Range(0, pixels.Length / 4).Any(i => pixels[i * 4 + 3] > 0);
+            Check(alpha && !pixels.SequenceEqual(last.GetData()),
+                "Particle sprite bake captures transparent, changing rendered frames");
+        }
+        DirAccess.RemoveAbsolute(path);
+    }
+
+    private async void Run()
+    {
+        try
+        {
+            VerifyCpuMotion();
+            VerifyLinkedSurface();
+            await VerifySpriteBake();
+            foreach (bool canvas in new[] { false, true })
+            {
+                var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };
+                AddChild(view);
+                using var data = new ActorData { id = "vfx_regression", type_id = canvas ? "particles_2d" : "particles_3d" };
+                ActorRuntime owner = canvas ? new ActorUIRuntime { actor = data } : new ActorRuntime { actor = data };
+                view.AddChild(owner);
+                Node parent = owner is ActorUIRuntime ui ? ui.anchor : owner;
+                var stack = new ParticleEmitterStack(owner);
+                using var row = ParticleEmitterStack.NewEmitter(canvas, "Editable emitter");
+                row["amount"] = 100;
+                row["lifetime"] = 2.0;
+                row["rate"] = 15.0;
+                row["seed"] = 42;
+                row["shape"] = 3;
+                row["box_extents"] = new Vector3(1, 2, 3);
+                row["velocity"] = 10.0;
+                row["speed_randomness"] = .5;
+                row["size_randomness"] = .25;
+                row["lifetime_randomness"] = .3;
+                row["emission_randomness"] = .4;
+                row["gravity"] = Vector3.Zero;
+                row["force"] = Vector3.Zero;
+                row["physical_force"] = Vector3.Right * 8;
+                row["mass"] = 2.0;
+                row["angle_min"] = -20.0;
+                row["angle_max"] = 40.0;
+                row["spin_min"] = -60.0;
+                row["spin_max"] = 90.0;
+                row["radial_accel"] = -2.0;
+                row["tangential_accel"] = 3.0;
+                using var rows = new Settings { ["test"] = row };
+                using var arrangement = new Settings { ["rows"] = rows, ["order"] = new[] { "test" } };
+                using var values = new Settings { [ParticleEmitterStack.Property] = arrangement };
+                stack.Update(values, .25);
+                Node node = parent.GetChildren().Single(n => n.HasMeta("kiwi_particle_emitter_id"));
+                var material = (ParticleProcessMaterial)node.Get("process_material").AsGodotObject();
+                bool Equal(double a, double b) => Math.Abs(a - b) < .001;
+                Check(Equal(node.Get("amount_ratio").AsSingle(), .3f) && node.Get("seed").AsUInt32() == 42 &&
+                    Equal(node.Get("randomness").AsSingle(), .4f), $"{canvas}: independent rate, seed, timing variation");
+                Check(material.EmissionBoxExtents.IsEqualApprox(new Vector3(1, 2, canvas ? 0 : 3)) &&
+                    Equal(material.InitialVelocityMin, 5) && Equal(material.InitialVelocityMax, 10) &&
+                    Equal(material.ScaleMin / material.ScaleMax, .75f) && Equal(material.LifetimeRandomness, .3f),
+                    $"{canvas}: editable shape and per-particle variations");
+                Check(material.Gravity.IsEqualApprox(Vector3.Right * 4) && Equal(material.AngleMin, -20) &&
+                    Equal(material.AngleMax, 40) && Equal(material.AngularVelocityMin, -60) &&
+                    Equal(material.AngularVelocityMax, 90) && Equal(material.RadialAccelMin, -2) &&
+                    Equal(material.TangentialAccelMax, 3), $"{canvas}: force/mass, rotation and radial/tangential forces");
+                row["shape"] = canvas ? 4 : 8;
+                row["line_length"] = 6.0;
+                stack.Update(values, .25);
+                Check(material.EmissionBoxExtents.IsEqualApprox(Vector3.Right * 3),
+                    $"{canvas}: line emission shape");
+                if (!canvas)
+                {
+                    row["shape"] = 7;
+                    row["ring_axis"] = Vector3.Up;
+                    row["ring_height"] = 5.0;
+                    stack.Update(values, .25);
+                    Check(material.EmissionShape == ParticleProcessMaterial.EmissionShapeEnum.Ring &&
+                        material.EmissionRingAxis.IsEqualApprox(Vector3.Up) && Equal(material.EmissionRingHeight, 5),
+                        "Cylinder shape uses native ring volume with authored axis and height");
+                }
+                row["velocity"] = double.NaN;
+                row["gravity"] = new Vector3(float.NaN, 0, 0);
+                row["direction"] = new Vector3(float.NaN, 0, 0);
+                row["size"] = double.PositiveInfinity;
+                row["mass"] = 0.0;
+                row["lifetime"] = double.NaN;
+                row["color"] = new Color(float.NaN, 1, 1, 1);
+                stack.Update(values, .25);
+                Check(material.Gravity.IsFinite() && material.Direction.IsFinite() &&
+                    float.IsFinite(material.InitialVelocityMax) && float.IsFinite(material.ScaleMax) &&
+                    double.IsFinite(node.Get("lifetime").AsDouble()) && float.IsFinite(material.Color.R),
+                    $"{canvas}: malformed imported or keyframed numeric settings remain finite");
+                row["burst"] = true;
+                row["lifetime"] = .2;
+                row["rate"] = 0.0;
+                stack.Update(values, .25);
+                Check(Equal(node.Get("amount_ratio").AsSingle(), 1), $"{canvas}: burst count is independent of continuous rate");
+                stack.Seek(4, false);
+                Check(!node.Get("visible").AsBool(), $"{canvas}: expired one-shot remains hidden on far seek");
+                stack.Seek(.1, false, true);
+                Check(node.Get("visible").AsBool(), $"{canvas}: rewinding reactivates burst");
+                // Overlapping bursts preserve prior pulses rather than restarting
+                // a single native node every time a repeat fires.
+                row["overlap_bursts"] = true;
+                row["lifetime"] = .5;
+                row["amount"] = 8;
+                using (var burstNodes = new Settings
+                {
+                    ["start"] = new Settings { ["kind"] = 0 },
+                    ["repeat"] = new Settings { ["kind"] = 2, ["seconds"] = .1, ["count"] = 8 },
+                    ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "test", ["seconds"] = .04 }
+                })
+                using (var burstEdges = new Godot.Collections.Array
+                {
+                    new ParticleCueGraph.Edge("start", 0, "repeat", 0).ToData(),
+                    new ParticleCueGraph.Edge("repeat", 0, "emit", 0).ToData()
+                })
+                using (var burstGraph = new Settings { ["nodes"] = burstNodes, ["edges"] = burstEdges })
+                {
+                    arrangement["graph"] = burstGraph;
+                    stack.Update(values, .45); stack.Seek(.45, false);
+                    Node[] Extras() => parent.GetChildren().Where(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "test").ToArray();
+                    var extra = Extras();
+                    uint[] seeds = extra.Select(n => n.Get("seed").AsUInt32()).OrderBy(seed => seed).ToArray();
+                    Check(extra.Length == 4 && extra.All(n => n.Get("visible").AsBool()) && seeds.Distinct().Count() == 4,
+                        $"{canvas}: independent overlapping native pulses retain tails and stable distinct seeds");
+                    stack.Update(values, .05); stack.Seek(.05, false);
+                    Check(Extras().Length == 0, $"{canvas}: rewind removes bursts that have not occurred");
+                    stack.Update(values, .45); stack.Seek(.45, false);
+                    Check(Extras().Select(n => n.Get("seed").AsUInt32()).OrderBy(seed => seed).SequenceEqual(seeds),
+                        $"{canvas}: overlapping burst identities reconstruct after rewind");
+                    arrangement.Remove("graph");
+                    row["overlap_bursts"] = false;
+                    stack.Update(values, .25); stack.Seek(.25, false);
+                    Check(Extras().Length == 0, $"{canvas}: removing graph routes releases all pooled nodes");
+                }
+                // All built-ins use the same editable stack; recipe indices remain stable.
+                for (int index = 0; index < ParticleEffectRecipes.Titles.Length; index++)
+                {
+                    var recipe = ParticleEffectRecipes.Create(index, canvas);
+                    Check(recipe.Length > 0 && recipe.Length <= ParticleEmitterStack.MaximumEmitters &&
+                        recipe.All(r => r.ContainsKey("lifetime") && r.ContainsKey("amount") && r.ContainsKey("title")),
+                        $"{canvas}: recipe {ParticleEffectRecipes.Titles[index]} has editable layers");
+                    foreach (var item in recipe) item.Dispose();
+                }
+                // Switching backend replaces the GPU node with a single batched
+                // CPU renderer. Its seek is independent of engine frame time.
+                row["backend"] = 1;
+                row["shape"] = 0;
+                row["amount"] = 4;
+                row["burst"] = true;
+                row["lifetime"] = 1.0;
+                row["velocity"] = 2.0;
+                row["direction"] = Vector3.Right;
+                row["gravity"] = Vector3.Zero;
+                row["physical_force"] = Vector3.Zero;
+                row["spread"] = 0.0;
+                row["size"] = .1;
+                row["trail"] = 1;
+                row["trail_time"] = .5;
+                row["collision"] = 0;
+                stack.Update(values, .4);
+                stack.Seek(.4, false);
+                var cpuNode = parent.GetChildren().Single(n => n.HasMeta("kiwi_particle_emitter_id"));
+                MultiMesh batched = cpuNode is MultiMeshInstance2D two ? two.Multimesh : ((MultiMeshInstance3D)cpuNode).Multimesh;
+                Vector3 Position() => canvas
+                    ? new Vector3(batched.GetInstanceTransform2D(0).Origin.X, batched.GetInstanceTransform2D(0).Origin.Y, 0)
+                    : batched.GetInstanceTransform(0).Origin;
+                Vector3 first = Position();
+                stack.Update(values, .75); stack.Seek(.75, false);
+                stack.Update(values, .4); stack.Seek(.4, false);
+                Check(batched.VisibleInstanceCount > 0 && first.IsEqualApprox(Position()) && first.X > 0,
+                    $"{canvas}: CPU backend uses batched geometry and reconstructs the same positions after rewind");
+                row["radial_accel"] = 0.0;
+                row["tangential_accel"] = 0.0;
+                row["velocity"] = 0.0;
+                row["wind_influence"] = 1.0;
+                stack.Update(values, .4);
+                Check(stack.UsesWind(), $"{canvas}: CPU emitters request weather wind");
+                stack.ApplyWind(Vector3.Right * 4);
+                stack.Seek(.4, false);
+                Vector3 windy = Position();
+                stack.ApplyWind(Vector3.Zero);
+                stack.Seek(.4, false);
+                Check(windy.X > .1f && Position().IsZeroApprox(), $"{canvas}: wind accelerates CPU particles and rewinds cleanly when removed");
+                // Native graph routes also run on the CPU backend in both renderers.
+                row["wind_influence"] = 0.0;
+                row["velocity"] = 0.0;
+                row["offset"] = Vector3.Right * 3;
+                row["amount"] = 2;
+                row["lifetime"] = .25;
+                row["trail"] = 0;
+                using var secondary = ParticleEmitterStack.NewEmitter(canvas, "Child");
+                secondary["backend"] = 1;
+                secondary["amount"] = 8;
+                secondary["velocity"] = 0.0;
+                secondary["gravity"] = Vector3.Zero;
+                secondary["lifetime"] = 2.0;
+                using var descendant = secondary.Duplicate(true);
+                descendant["title"] = "Grandchild";
+                rows["secondary"] = secondary; rows["descendant"] = descendant;
+                arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                using var graphNodes = new Settings
+                {
+                    ["a"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "test", ["emitter"] = "secondary", ["trigger"] = 2, ["count"] = 2 },
+                    ["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 4, ["count"] = 1 },
+                    ["c"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "descendant", ["emitter"] = "test", ["trigger"] = 4, ["count"] = 1 }
+                };
+                using var graph = new Settings { ["nodes"] = graphNodes };
+                arrangement["graph"] = graph;
+                stack.Update(values, .6); stack.Seek(.6, false);
+                MultiMesh Batch(string id)
+                {
+                    var child = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == id);
+                    return child is MultiMeshInstance2D overlay ? overlay.Multimesh : ((MultiMeshInstance3D)child).Multimesh;
+                }
+                float X(MultiMesh batch) => canvas ? batch.GetInstanceTransform2D(0).Origin.X : batch.GetInstanceTransform(0).Origin.X;
+                Check(Batch("secondary").VisibleInstanceCount == 4 && Batch("descendant").VisibleInstanceCount == 4 &&
+                    Math.Abs(X(Batch("secondary")) - 3) < .001f && Math.Abs(X(Batch("descendant")) - 3) < .001f,
+                    $"{canvas}: CPU graph chains spawn/death events even after parent particles have expired, rejecting a cycle");
+                stack.Update(values, .1); stack.Seek(.1, false);
+                Check(Batch("secondary").VisibleInstanceCount == 0 && Batch("descendant").VisibleInstanceCount == 0,
+                    $"{canvas}: seeking before the parent death removes both generations");
+                stack.Update(values, .6); stack.Seek(.6, false);
+                Check(Batch("secondary").VisibleInstanceCount == 4 && Batch("descendant").VisibleInstanceCount == 4,
+                    $"{canvas}: CPU secondary events replay without duplication");
+                stack.Hide();
+                view.QueueFree();
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+        }
+        catch (Exception error) { _failures++; GD.PushError(error.ToString()); }
+        GD.Print($"PARTICLE_VFX_REGRESSION checks={_checks} failures={_failures}");
+        GetTree().Quit(_failures);
+    }
+}

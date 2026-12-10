@@ -29,6 +29,7 @@ public partial class FogMotionBridgeOperations:RefCounted
         if(!dimensions.IsFinite()){state["initialized"]=false;state["fog_transport_error"]="Fog initialization requires finite dimensions.";controller._warn(state["fog_transport_error"].AsString());return;}
         var pose=new Transform3D(world.Basis.Orthonormalized(),world.Origin);int n=_definition.resolution(v);var rho=new float[n*n*n];
         if((int)N(v,"fog_initial")==0){var resource=Resolve(v.GetValueOrDefault("field",default(Variant)));var source=resource!=null?_field.prepare_cpu(resource.Get("values").AsGodotDictionary(),0):new Settings();string fieldError=source.GetValueOrDefault("error","").AsString();if(fieldError.Length>0)controller._warn("Initial fog: "+fieldError);int kind=(int)N(v,"shape",3);var boundary=new Godot.Collections.Array<Image>();if(resource!=null&&resource.Get("values").AsGodotDictionary().GetValueOrDefault("cloud_follow_ground",false).AsBool()){var ground=_ground.prepare(controller,pose,dimensions,resource.Get("values").AsGodotDictionary());if(ground.TryGetValue("image",out var image)&&image.VariantType==Variant.Type.Object&&image.AsGodotObject() is Image)source["ground"]=image;string error=ground.GetValueOrDefault("error","").AsString();if(error.Length>0)controller._warn(error);}Transform3D boundaryToUnit=Transform3D.Identity;bool actorBoundary=false;if(kind==7){string targetId=v.GetValueOrDefault("boundary_actor","").AsString();actorBoundary=targetId.Length>0;using var preparedBoundary=actorBoundary?FogActorOperations.PrepareActorBoundary(controller._runtime(targetId) as ActorRuntime,controller.animated_world(targetId,time,true),controller,time):_mesh.prepare(v.GetValueOrDefault("boundary_mesh","").AsString());string boundaryError=preparedBoundary.GetValueOrDefault("error","").AsString();if(boundaryError.Length>0)controller._warn("Initial fog boundary: "+boundaryError);if(actorBoundary&&boundaryError.Length==0)boundaryToUnit=preparedBoundary["world_to_unit"].AsTransform3D();foreach(var image in preparedBoundary.GetValueOrDefault("slices",new GArray()).AsGodotArray())boundary.Add(image.As<Image>());}var points=FogTransportOperations.Topology(n).Positions;for(int i=0;i<points.Length;i++){var unit=points[i]+Vector3.One*.5f;bool inside=true;if(kind is not (3 or 4 or 7)){int shape=kind switch{0=>2,1=>4,2=>3,5=>1,6=>5,_=>0};inside=_field.shape_distance(points[i]*dimensions,dimensions,shape)<=0;}else if(kind==7){var boundaryPoint=actorBoundary?boundaryToUnit*(pose*(points[i]*dimensions)):unit;inside=boundaryPoint.X>=0&&boundaryPoint.Y>=0&&boundaryPoint.Z>=0&&boundaryPoint.X<=1&&boundaryPoint.Y<=1&&boundaryPoint.Z<=1&&_field.sample_volume(boundary,boundaryPoint,false)>.5;}if(!inside)continue;double density=1;if(source.Count>0){var fields=source["values"].AsGodotDictionary();if(source.GetValueOrDefault("error","").AsString().Length==0&&fields.GetValueOrDefault("enabled",true).AsBool()&&(int)N(fields,"target")==0){var position=pose*(points[i]*dimensions);double mask=mask_value(source["mask"].AsGodotDictionary(),unit,position);density=_field.combine(1,_field.sample_prepared(source,unit,position),(int)N(fields,"combine",1),N(fields,"strength",1)*mask);}}rho[i]=(float)density;}}
+        state.Remove("fog_heat"); state.Remove("fog_trapped_heat");
         state.Merge(_solver.initialize(n,dimensions,rho),true);state["fog_pose"]=pose;state["fog_world_window"]=(int)N(v,"fog_domain_behavior")==2;state.Remove("fog_boundary_to_unit");state["fog_time"]=Local(controller,id,time);state["fog_source_previous"]=new Settings();state["fog_obstacle_previous"]=new Settings();state["fog_source_domain"]=pose;state["fog_obstacle_domain"]=pose;state["fog_transport_error"]="";obstacles(controller,id,state,v,0,time);if(state.GetValueOrDefault("fog_transport_error","").AsString().Length==0)emit_sources(controller,id,state,v,time,0);string initError=state.GetValueOrDefault("fog_transport_error","").AsString();if(initError.Length>0){state["initialized"]=false;controller._warn(initError);}
     }
     public bool contains(Shape3D shape,Vector3 p,Vector3 padding)
@@ -89,6 +90,8 @@ public partial class FogMotionBridgeOperations:RefCounted
                 flow[i] = flow[i].Lerp(otherFlow[i], weight);
             }
             result["fog_density"] = density;
+            BlendHeat(result, a, b, weight, density.Length);
+            result.Remove("fog_trapped_heat");
             result["fog_velocity"] = flow;
             result["fog_pressure"] = new float[density.Length];
             result["fog_solid"] = FogTransportOperations.RemapSolid(weight < .5f ? left : right, blendedPose);
@@ -107,9 +110,23 @@ public partial class FogMotionBridgeOperations:RefCounted
             result[key] = prior;
         }
         for (int i = 0; i < velocity.Length; i++) velocity[i] = velocity[i].Lerp(targetVelocity[i], weight);
+        BlendHeat(result, left, right, weight, count);
         result["fog_velocity"] = velocity;
         result["fog_solid"] = left["fog_solid"].AsByteArray();
     }
+    private static void BlendHeat(Settings result, Settings left, Settings right, float weight, int count)
+    {
+        var priorHeat = left.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+        var nextHeat = right.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+        if (priorHeat.Length == count || nextHeat.Length == count)
+        {
+            var blended = new float[count];
+            for (int i = 0; i < count; i++) blended[i] = Mathf.Lerp(priorHeat.Length == count ? priorHeat[i] : 0, nextHeat.Length == count ? nextHeat[i] : 0, weight);
+            result["fog_heat"] = blended;
+        }
+        else result.Remove("fog_heat");
+    }
+
     public void apply(KiwiTimelinePhysics controller, string id, Settings state, double time)
     {
         var runtime = controller._runtime(id);
