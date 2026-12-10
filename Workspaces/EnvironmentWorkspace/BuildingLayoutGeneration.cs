@@ -8,7 +8,7 @@ public partial class BuildingLayoutOperations
 {
     public Settings generate(Resource authored,int roomCount,double corridorWidth,string[] types,float[] weights)
     {
-        var source=_source.copy(authored);var errors=new List<string>(_source.validate(source));if(errors.Count>0)return new Settings {["source"]=default,["errors"]=errors.ToArray()};if(roomCount<2||roomCount>12)errors.Add("Choose between two and twelve rooms per level.");if(corridorWidth<.9)errors.Add("The hallway must be at least 0.9 m wide.");
+        var source=_source.copy(authored);var errors=new List<string>(_source.validate(source));if(errors.Count>0)return new Settings {["source"]=default,["errors"]=errors.ToArray()};if(roomCount<2||roomCount>12)errors.Add("Choose between two and twelve rooms per level.");if(!double.IsFinite(corridorWidth)||corridorWidth<.9||corridorWidth>10000)errors.Add("The hallway width must be finite and between 0.9 and 10,000 m.");
         // Invalid counts cannot be used for allocation or division while collecting plan errors.
         if(roomCount<2||roomCount>12||!double.IsFinite(corridorWidth))return new Settings {["source"]=default,["errors"]=errors.Count>0?errors.ToArray():new[]{"The hallway width must be finite."}};
         foreach (float weight in weights)
@@ -17,7 +17,12 @@ public partial class BuildingLayoutOperations
         if (errors.Count > 0) return new Settings { ["source"]=default, ["errors"]=errors.ToArray() };
         foreach(var floorValue in source.Get("floors").AsGodotArray())
         {
-            var floor=floorValue.AsGodotDictionary();var footprint=Get(floor,"footprint",source.Get("footprint")).AsVector2Array();var bounds=new Rect2(footprint[0],Vector2.Zero);foreach(var point in footprint)bounds=bounds.Expand(point);if(footprint.Length!=4||!rectangle(footprint,bounds)){errors.Add("Automatic layouts support rectangular, axis-aligned levels. Edit this footprint manually.");continue;}
+            var floor=floorValue.AsGodotDictionary();var footprint=Get(floor,"footprint",source.Get("footprint")).AsVector2Array();var bounds=new Rect2(footprint[0],Vector2.Zero);foreach(var point in footprint)bounds=bounds.Expand(point);if(footprint.Length!=4||!rectangle(footprint,bounds))
+            {
+                string error = PolygonLayout(source, floor, footprint, roomCount, (float)corridorWidth, types, weights);
+                if (error.Length > 0) errors.Add(error);
+                continue;
+            }
             float minimumLength=(float)Math.Ceiling(roomCount/2.0)*1.5f;
             bool swap=(bounds.Size.X<corridorWidth+3||bounds.Size.Y<minimumLength)&&
                 bounds.Size.Y>=corridorWidth+3&&bounds.Size.X>=minimumLength;
