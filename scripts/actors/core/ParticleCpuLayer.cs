@@ -12,6 +12,15 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private ParticleCpuMotion? _motion;
+    private readonly ParticleLinkedSurface _linked = new();
+    private readonly ParticleDissolveVisual _dissolve = new();
+    private ActorRuntime? _linkedSource;
+    private string _linkedActor = "";
+    private bool _dissolveSource, _dissolveReverse;
+    private int _dissolveAxis = 1, _linkedRevision = -1;
+    private float _dissolveDuration = 1, _dissolveEdge = .03f;
+    private Color _dissolveColor = Colors.Orange;
+    private Transform3D _linkedTransform = Transform3D.Identity;
     private Mesh? _source;
     private Action? _sourceChanged;
     private long _signature = -1, _motionSignature = -1;
@@ -65,6 +74,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
         _node.SetMeta("kiwi_particle_emitter_id", id);
         _node.TreeExiting += DetachSource;
+        _node.TreeExiting += ClearLinked;
     }
 
     private static StandardMaterial3D Material() => new()
@@ -84,6 +94,15 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_signature == signature) return;
         _signature = signature;
         _offset = V(row, "offset", Vector3.Zero);
+        string linkedActor = row.GetValueOrDefault("emission_actor", "").AsString();
+        if (_linkedActor != linkedActor) { ClearLinked(); _linkedActor = linkedActor; }
+        _dissolveSource = row.GetValueOrDefault("dissolve_source", false).AsBool();
+        _dissolveReverse = row.GetValueOrDefault("dissolve_reverse", false).AsBool();
+        _dissolveAxis = Math.Clamp(row.GetValueOrDefault("dissolve_axis", 1).AsInt32(), 0, _canvas ? 1 : 2);
+        _dissolveDuration = N(row, "dissolve_duration", 1, .05f, 30);
+        _dissolveEdge = N(row, "dissolve_edge_width", .03f, 0, .5f);
+        _dissolveColor = C(row, "dissolve_edge_color", Colors.Orange);
+        if (!_dissolveSource) _dissolve.Restore();
         _worldSpace = !_canvas && !row.GetValueOrDefault("local", true).AsBool();
         _bake = row.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
         _windInfluence = N(row, "wind_influence", 0, 0, 20);
@@ -111,7 +130,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         foreach (string key in new[] { "title", "enabled", "start", "end", "color", "end_color",
             "gradient", "fade", "fade_start", "color_transition_speed", "end_size", "sprite",
             "sprite_sheet", "additive", "mesh", "canvas_streak", "streak_length", "depth_fade",
-            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint", ParticleCpuBake.Field })
+            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint",
+            "dissolve_edge_width", "dissolve_edge_color", ParticleCpuBake.Field })
             inputs.Remove(key);
         long motionSignature = unchecked((uint)GD.Hash(inputs)) * 257L + capacity;
         if (_motion == null || _motionSignature != motionSignature)
@@ -165,6 +185,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
         _authoredGravity = config.Gravity;
         _motion = new ParticleCpuMotion(config);
+        _linkedRevision = -1;
         _snapshot = 0;
         }
         var simulation = _motion!.Config;
@@ -211,6 +232,21 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _trails.VisibleInstanceCount = 0;
             _trails.InstanceCount = trailCapacity;
         }
+    }
+
+    private void ClearLinked()
+    {
+        _dissolve.Restore(); _linked.Clear(); _linkedSource = null; _linkedRevision = -1;
+    }
+
+    internal void ResolveSource(Func<string, ActorRuntime?>? lookup)
+    {
+        ActorRuntime? next = _linkedActor.Length == 0 || lookup == null ? null : lookup(_linkedActor);
+        if (next == _owner || next != null && !GodotObject.IsInstanceValid(next)) next = null;
+        if (_linkedSource == next) return;
+        ClearLinked();
+        _linkedSource = next;
+        _motion?.Reset();
     }
 
     private void DetachSource()
@@ -263,7 +299,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force, Func<double, Transform3D>? authoredPose = null,
         long poseRevision = 0, double sceneTime = double.NaN, Func<string>? dependency = null, bool ignoreBake = false,
-        ParticleSceneColliders? sceneColliders = null)
+        ParticleSceneColliders? sceneColliders = null, Func<string, double, Transform3D>? linkedPose = null)
     {
         if (!_enabled || _motion == null || !double.IsFinite(_time) || !double.IsFinite(_start) || _time < _start || _amount <= 0)
         { Hide(); return; }
@@ -272,6 +308,33 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         Transform3D inverse = pose.AffineInverse();
         _renderInverse = _worldSpace ? inverse : Transform3D.Identity;
         var config = _motion.Config;
+        ParticleLinkedSurface.Snapshot? linked = null;
+        if (_linkedActor.Length > 0)
+        {
+            linked = _linked.Read(_linkedSource, _canvas, config.Seed, _motion.Particles.Length,
+                _dissolveAxis, _dissolveReverse, sceneTime, poseRevision);
+            if (linked == null) { Hide(); return; }
+            if (_dissolveSource && _linkedSource != null)
+                _dissolve.Apply(_linkedSource, linked, (float)Math.Clamp((_time - _start) / _dissolveDuration, 0, 1),
+                    _dissolveEdge, _dissolveColor);
+            else _dissolve.Restore();
+            Transform3D transform = _worldSpace ? Transform3D.Identity : inverse * linked.Pose;
+            if (_linkedRevision != linked.Revision || _linkedTransform != transform)
+            {
+                if (!transform.IsFinite() || Math.Abs(transform.Basis.Determinant()) < 1e-8f) { Hide(); return; }
+                var normalBasis = transform.Basis.Inverse().Transposed();
+                config.Points = new Vector3[linked.Points.Length];
+                config.Normals = new Vector3[linked.Normals.Length];
+                for (int i = 0; i < config.Points.Length; i++) config.Points[i] = transform * linked.Points[i];
+                for (int i = 0; i < config.Normals.Length; i++) config.Normals[i] = (normalBasis * linked.Normals[i]).Normalized();
+                config.LinkedSurface = true;
+                config.BirthFractions = _dissolveSource ? linked.Fractions : Array.Empty<float>();
+                config.BurstSpan = _dissolveSource ? _dissolveDuration : 0;
+                _linkedRevision = linked.Revision; _linkedTransform = transform;
+                _motion.Reset();
+            }
+        }
+        else _dissolve.Restore();
         if (!ignoreBake && _bake != null && dependency != null && _bake.world_space == _worldSpace &&
             _bake.Contains(sceneTime) && _bake.dependency == dependency() && _bake.TryApply(_motion, sceneTime))
         {
@@ -289,7 +352,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _motion.Reset();
         }
         Vector3 origin = _offset + _cueOffset;
-        if (_hit is { } hit && hit.IsFinite())
+        if (linked == null && _hit is { } hit && hit.IsFinite())
         {
             if (_canvas)
             {
@@ -325,15 +388,17 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         // weather still use the evaluated scene snapshot.
         Transform3D AtBirth(double birth)
         {
-            Transform3D result = authoredPose?.Invoke(_start + birth) ?? pose;
-            if (!result.IsFinite() || Math.Abs(result.Basis.Determinant()) < 1e-8f) result = pose;
-            if (_hit is { } point && point.IsFinite()) result.Origin = point;
+            Transform3D result = linked != null ? linkedPose?.Invoke(_linkedActor, _start + birth) ?? linked.Pose :
+                authoredPose?.Invoke(_start + birth) ?? pose;
+            if (!result.IsFinite() || Math.Abs(result.Basis.Determinant()) < 1e-8f) result = linked?.Pose ?? pose;
+            if (linked == null && _hit is { } point && point.IsFinite()) result.Origin = point;
             return result;
         }
         Transform3D collisionPose = _worldSpace ? Transform3D.Identity : pose;
         Transform3D collisionInverse = _worldSpace ? Transform3D.Identity : inverse;
         int snapshot = config.Collision == 0 ? 0 : HashCode.Combine(Snapshot(world, collisionPose), sceneColliders?.Signature ?? 0);
-        if (_worldSpace && authoredPose == null) snapshot = HashCode.Combine(snapshot, pose);
+        if (_worldSpace && (linked == null ? authoredPose == null : linkedPose == null))
+            snapshot = HashCode.Combine(snapshot, linked?.Pose ?? pose);
         if (force || snapshot != _snapshot || _worldSpace && poseRevision != _poseRevision ||
             config.Collision != 0 && (_canvas || world == null || !world.space.IsValid))
         { _motion.Reset(); _snapshot = snapshot; _poseRevision = poseRevision; }
@@ -495,6 +560,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     public void Hide()
     {
+        _dissolve.Restore();
         _node.Set("visible", false);
         _motion?.Reset();
         _wasBaked = false;
@@ -503,6 +569,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     public void Remove()
     {
+        ClearLinked();
         DetachSource();
         _node.GetParent()?.RemoveChild(_node);
         _node.QueueFree();

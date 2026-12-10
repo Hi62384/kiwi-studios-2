@@ -25,6 +25,9 @@ internal sealed class ParticleCpuMotion
         public float Bounce = .35f, Friction = .15f, CollisionSize = 1, TrailDuration;
         public Vector3 Box, RingAxis = Vector3.Back, Direction = Vector3.Up, Gravity;
         public Vector3[] Points = Array.Empty<Vector3>(), Normals = Array.Empty<Vector3>();
+        public bool LinkedSurface;
+        public float BurstSpan;
+        public float[] BirthFractions = Array.Empty<float>();
     }
 
     internal sealed class Particle
@@ -165,7 +168,16 @@ internal sealed class ParticleCpuMotion
         p.Life = Math.Max(.015f, Config.Lifetime * (1 - Config.LifetimeVariation * Next(ref random)));
         p.Death = p.Life;
         p.Origin = origin;
-        p.Position = origin + SpawnOffset(ref random, out Vector3 normal);
+        Vector3 normal, offset;
+        if (Config.LinkedSurface && Config.Points.Length > 0)
+        {
+            int index = Config.BirthFractions.Length > 0 ? slot % Config.Points.Length :
+                Math.Min(Config.Points.Length - 1, (int)(Next(ref random) * Config.Points.Length));
+            offset = Config.Points[index];
+            normal = index < Config.Normals.Length ? Config.Normals[index] : Vector3.Zero;
+        }
+        else offset = SpawnOffset(ref random, out normal);
+        p.Position = origin + offset;
         Transform3D? birthPose = poseAtBirth?.Invoke(birth);
         if (birthPose is { } pose && (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f))
             birthPose = Transform3D.Identity;
@@ -227,10 +239,13 @@ internal sealed class ParticleCpuMotion
             var p = Particles[slot];
             long generation;
             double birth;
-            if (Config.Burst)
+            bool progressive = Config.BurstSpan > 0 && Config.BirthFractions.Length > 0;
+            if (Config.Burst || progressive)
             {
                 if (slot >= burstCount || stop <= 0) { Clear(p); continue; }
-                generation = 0; birth = 0;
+                generation = 0;
+                birth = progressive ? Math.Clamp(Config.BirthFractions[slot % Config.BirthFractions.Length], 0, 1) * (double)Config.BurstSpan : 0;
+                if (birth > lastBirthTime) { Clear(p); continue; }
             }
             else
             {
@@ -356,8 +371,9 @@ internal sealed class ParticleCpuMotion
     private void Advance(Particle p, Sweep? sweep)
     {
         var c = Config;
-        float age = p.Steps * StepSeconds;
-        float dt = Math.Min(StepSeconds, p.Death - age);
+        double exactAge = p.Steps / (double)FixedRate;
+        float age = (float)exactAge;
+        float dt = (float)Math.Min(1.0 / FixedRate, p.Death - exactAge);
         p.Steps++;
         if (dt <= 0) return;
         if (!p.Stuck)

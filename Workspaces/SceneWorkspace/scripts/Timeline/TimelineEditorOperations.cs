@@ -171,6 +171,13 @@ public partial class TimelineEditorOperations:RefCounted
             double sceneAt = clip.start_time + (localAt - clip.source_offset) / clip.playback_speed;
             return double.IsFinite(sceneAt) ? editor.physics.animated_world(clip.actor_id, sceneAt, false) : runtime.GlobalTransform;
         }
+        Transform3D LinkedPose(string actorId, double localAt)
+        {
+            if (editor == null || !double.IsFinite(clip.playback_speed) || Math.Abs(clip.playback_speed) < 1e-9)
+                return runtime.GlobalTransform;
+            double sceneAt = clip.start_time + (localAt - clip.source_offset) / clip.playback_speed;
+            return double.IsFinite(sceneAt) ? editor.physics.animated_world(actorId, sceneAt, false) : runtime.GlobalTransform;
+        }
         bool baking = editor?.HasMeta(ParticleCpuBake.BakingMarker) == true;
         effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world,
             authoredPose: editor == null ? null : AuthoredPose,
@@ -178,7 +185,8 @@ public partial class TimelineEditorOperations:RefCounted
             sceneTime: time,
             dependency: editor != null && effect.HasCpuBake() && !baking ? () => ParticleCpuBakeDependencies.Current(editor) : null,
             ignoreBake: baking,
-            sceneColliders: editor != null && effect.HasCpuCollisions() ? ParticleSceneColliders.Capture(editor) : null);
+            sceneColliders: editor != null && effect.HasCpuCollisions() ? ParticleSceneColliders.Capture(editor) : null,
+            linkedPose: editor == null ? null : LinkedPose);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,

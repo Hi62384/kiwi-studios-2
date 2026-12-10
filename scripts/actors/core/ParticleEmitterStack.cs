@@ -140,6 +140,9 @@ internal sealed class ParticleEmitterStack
         ["start"] = 0.0, ["end"] = -1.0, ["burst"] = false, ["local"] = true,
         ["rate"] = -1.0, ["seed"] = -1, ["lifetime_randomness"] = 0.0, ["emission_randomness"] = 0.0,
         ["shape"] = 0, ["radius"] = is2D ? 18.0 : .2,
+        ["emission_actor"] = "", ["dissolve_source"] = false, ["dissolve_duration"] = 1.0,
+        ["dissolve_axis"] = 1, ["dissolve_reverse"] = false, ["dissolve_edge_width"] = .03,
+        ["dissolve_edge_color"] = new Color(1, .35f, .05f, 1),
         ["box_extents"] = Vector3.Zero, ["ring_axis"] = Vector3.Back, ["ring_height"] = is2D ? 1.0 : .5,
         ["ring_inner_ratio"] = .995, ["line_length"] = is2D ? 100.0 : 1.0,
         ["offset"] = Vector3.Zero, ["direction"] = is2D ? Vector3.Down : Vector3.Up,
@@ -386,8 +389,11 @@ internal sealed class ParticleEmitterStack
         foreach (var (id, emitter) in _emitters)
             if (!emitter.IsSecondary && _graph?.HasSceneSource(id) == true) ApplyWindow(emitter, id, localTime, source);
         foreach (var (id, layer) in _visualLayers)
+        {
+            if (layer is ParticleCpuLayer cpu) cpu.ResolveSource(lookup);
             if (_graph?.HasSceneSource(id) == true || layer is ParticleBolt { HasActorLinks: true })
                 ApplyVisualWindow(layer, id, localTime, source, lookup);
+        }
     }
 
     private void ApplyVisualWindow(IParticleVisualLayer visual, string id, double time,
@@ -1220,10 +1226,11 @@ internal sealed class ParticleEmitterStack
 
     internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
         Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
-        Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null)
+        Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null,
+        Func<string, double, Transform3D>? linkedPose = null)
     {
         foreach (var layer in _visualLayers.Values)
-            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders);
+            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

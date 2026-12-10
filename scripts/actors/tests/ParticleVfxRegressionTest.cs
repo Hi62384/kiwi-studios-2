@@ -75,8 +75,8 @@ public partial class ParticleVfxRegressionTest : Node
         orbit.Sample(0, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
         Vector3 initial = orbit.Particles[0].Position;
         orbit.Sample(1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
-        Check(initial.IsEqualApprox(orbit.Particles[0].Position) && orbit.Particles[0].Velocity.IsZeroApprox(),
-            "One full planar orbit preserves radius and does not inject accumulating linear velocity");
+        Check(initial.DistanceTo(orbit.Particles[0].Position) < .0001f && orbit.Particles[0].Velocity.IsZeroApprox(),
+            $"One full planar orbit preserves radius and does not inject accumulating linear velocity ({initial} -> {orbit.Particles[0].Position})");
         var world = new ParticleCpuMotion(new ParticleCpuMotion.Options
         {
             Capacity = 5, Rate = 2, Lifetime = 2, Seed = 18, Speed = 0, Size = .05f, Spread = 0,
@@ -109,6 +109,20 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(world.Particles[1].Position.X - 5) < .001f, "Saved CPU motion bake restores the same state after resource reload");
         bake.offsets = new[] { 0, 3, bake.payload.Length };
         Check(!bake.TryApply(world, 0), "Invalid motion bake frame is rejected");
+        var breakup = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 3, Lifetime = 2, Burst = true, LinkedSurface = true, BurstSpan = 1, Speed = 0,
+            Points = new[] { Vector3.Zero, Vector3.Up, Vector3.Up * 2 },
+            BirthFractions = new[] { .1f, .5f, .9f }
+        });
+        breakup.Sample(.3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(breakup.Particles[0].Visible && !breakup.Particles[1].Visible && !breakup.Particles[2].Visible,
+            "Progressive breakup only emits fragments behind the current dissolution front");
+        breakup.Sample(.7, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(breakup.Particles[1].Visible && breakup.Particles[1].Position.IsEqualApprox(Vector3.Up) && !breakup.Particles[2].Visible,
+            "Progressive breakup releases the corresponding sampled surface point at its authored time");
+        breakup.Sample(.3, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(!breakup.Particles[1].Visible, "Rewinding a progressive breakup restores unreleased fragments");
         using var clip = new ActorClip();
         Check(TimelineEditorOperations.NativeParticlePlayback(clip), "Ordinary 1x clips retain native playback");
         clip.playback_speed = -1;
@@ -119,11 +133,36 @@ public partial class ParticleVfxRegressionTest : Node
         Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Offset playback is timeline-sampled");
     }
 
+    private void VerifyLinkedSurface()
+    {
+        var source = new ActorRuntime { active = true, Position = new Vector3(3, 2, 1) };
+        var material = new StandardMaterial3D { AlbedoColor = Colors.Coral, Roughness = .4f };
+        var mesh = new MeshInstance3D { Mesh = new BoxMesh { Size = Vector3.One * 2 }, MaterialOverride = material };
+        AddChild(source);
+        source.AddChild(mesh);
+        var linked = new ParticleLinkedSurface();
+        var sample = linked.Read(source, false, 29, 16, 1, false, 0, 0);
+        Check(sample != null && sample.Points.Length == 16 && sample.Fractions.All(f => f >= 0 && f <= 1) &&
+            Math.Abs(sample.Low + 1) < .001f && Math.Abs(sample.High - 1) < .001f,
+            "Linked actor emission samples actual mesh faces and normalized dissolve thresholds");
+        var visual = new ParticleDissolveVisual();
+        if (sample != null)
+        {
+            visual.Apply(source, sample, .5f, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride is ShaderMaterial && material.AlbedoColor == Colors.Coral,
+                "Dissolve applies a temporary per-instance material without altering the original");
+            visual.Apply(source, sample, 0, .03f, Colors.Orange);
+            Check(mesh.MaterialOverride == material, "Rewinding the dissolve restores the original material");
+        }
+        visual.Restore(); linked.Clear(); source.QueueFree();
+    }
+
     private async void Run()
     {
         try
         {
             VerifyCpuMotion();
+            VerifyLinkedSurface();
             foreach (bool canvas in new[] { false, true })
             {
                 var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };

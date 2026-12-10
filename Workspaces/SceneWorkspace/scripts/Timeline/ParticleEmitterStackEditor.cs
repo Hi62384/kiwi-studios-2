@@ -413,7 +413,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak");
+            input.Toggled += active => Set(key, active, key is "wave_physics" or "canvas_streak" or "dissolve_source");
         }
         void Number(string key, string label, double minimum, double maximum, double step)
         {
@@ -695,6 +695,44 @@ internal sealed class ParticleEmitterStackEditor
                 }), (uint)GodotObject.ConnectFlags.OneShot);
             };
             Toggle("surface_normals", "Emit along surface normal");
+        }
+        if (cpu)
+        {
+            var source = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                CustomMinimumSize = new Vector2(150, 0), TooltipText = "Sample the evaluated surface of a linked actor. Overrides the emitter's ordinary shape." };
+            source.AddItem("Use emitter shape"); source.SetItemMetadata(0, ""); source.Select(0);
+            string linked = Get("emission_actor").AsString();
+            foreach (var candidate in _model.actors)
+            {
+                if (candidate.id == _actor.id) continue;
+                string type = candidate.type_id.ToString();
+                if (_is2D ? type is not ("basic_shape_2d" or "image_2d" or "video_2d") : type is not ("basic_shape" or "basic_mesh" or "image_3d")) continue;
+                source.AddItem(candidate.display_name);
+                int index = source.ItemCount - 1;
+                source.SetItemMetadata(index, candidate.id);
+                if (candidate.id == linked) source.Select(index);
+            }
+            if (linked.Length > 0 && source.Selected == 0)
+            {
+                source.AddItem("Unavailable actor"); source.SetItemMetadata(source.ItemCount - 1, linked);
+                source.SetItemDisabled(source.ItemCount - 1, true); source.Select(source.ItemCount - 1);
+            }
+            Row("Surface source actor").AddChild(source);
+            source.ItemSelected += index => Set("emission_actor", source.GetItemMetadata((int)index), true);
+            if (linked.Length > 0)
+            {
+                Toggle("surface_normals", "Emit along sampled surface normals");
+                Toggle("dissolve_source", "Synchronized source disintegration");
+                if (Get("dissolve_source").AsBool())
+                {
+                    Number("dissolve_duration", "Dissolve duration (s)", .05, 30, .01);
+                    Choice("dissolve_axis", "Dissolve axis", _is2D ? new[] { "X", "Y" } : new[] { "X", "Y", "Z" });
+                    Toggle("dissolve_reverse", "Reverse dissolve direction");
+                    Number("dissolve_edge_width", "Glowing edge fraction", 0, .5, .005);
+                    ColorField("dissolve_edge_color", "Dissolve edge color");
+                    _fields.AddChild(new Label { Text = "Disintegration uses an editable plane sweep and area-sampled fragment births. Custom source shaders are preserved (not dissolved); skin samples use the evaluated pose, and material replacement is temporary.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+                }
+            }
         }
         VectorField("offset", "Local position");
         VectorField("direction", "Direction");

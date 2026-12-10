@@ -408,17 +408,22 @@ internal static class ParticleEffectRecipes
             case 24:
             case 25:
             {
-                // These are editable particle breakup recipes. Assign the
-                // emission mesh and animate a source dissolve separately.
+                // Link a scene actor in the CPU emitter inspector to synchronize
+                // fragment births with the source's progressive plane dissolve.
                 bool digital = index == 23, burning = index == 24;
                 var fragments = Emitter(digital ? "Digital fragments" : burning ? "Burning fragments" : "Dust fragments",
                     new Color(digital ? "6beeff" : burning ? "ffb351" : "b9a995"), 1.8,
                     Length(.065, 5), Length(1.3, 62));
-                fragments["shape"] = is2D ? 3 : 4;
+                fragments["backend"] = 1;
+                fragments["local"] = is2D;
+                fragments["shape"] = 3;
+                fragments["dissolve_source"] = true;
+                fragments["dissolve_duration"] = 1.2;
+                fragments["dissolve_edge_color"] = new Color(digital ? "6beeff" : burning ? "ffb351" : "b9a995");
                 fragments["radius"] = Length(.5, 45);
                 fragments["surface_normals"] = !is2D;
                 fragments["burst"] = true;
-                fragments["amount"] = 260;
+                fragments["amount"] = 128;
                 fragments["mesh"] = digital ? 2 : burning ? 3 : 1;
                 fragments["sprite"] = !digital && !burning;
                 fragments["additive"] = digital || burning;

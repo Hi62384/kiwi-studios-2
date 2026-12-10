@@ -14,7 +14,7 @@ internal static class ParticleCpuBakeDependencies
         "title", "color", "end_color", "gradient", "fade", "fade_start", "color_transition_speed", "end_size",
         "sprite", "sprite_sheet", "additive", "mesh", "canvas_streak", "streak_length", "depth_fade", "lighting",
         "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint",
-        "trail_texture", "trail_material", "trail_repeat", "trail_ribbon_shape"
+        "trail_texture", "trail_material", "trail_repeat", "trail_ribbon_shape", "dissolve_edge_width", "dissolve_edge_color"
     };
 
     internal static Settings WithoutBakes(Settings original, bool appearance)

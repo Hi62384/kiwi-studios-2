@@ -1449,7 +1449,9 @@ internal sealed partial class ParticleCueGraph
         context = null;
         if (!_emitters.TryGetValue(id, out var cues)) return false;
         double best = start, window = duration;
-        float ratio = amount;
+        // Connected routes with no surviving cue must report no emission.
+        // Unconnected emitters retain the authored fallback ratio of one.
+        float ratio = 0;
         Vector3? point = null, offset = null, heading = null;
         Color? color = null;
         CuePath? route = null;
