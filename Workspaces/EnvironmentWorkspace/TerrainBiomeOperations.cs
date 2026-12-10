@@ -40,7 +40,22 @@ public partial class TerrainBiomeOperations : RefCounted
             var definition=entry.AsGodotDictionary();string id=Get(definition,"id", "").AsString();if(id.Length==0||!ids.Add(id))errors.Add("Every biome needs a unique stable ID.");
             foreach(string key in new[]{"frequency","region_size","transition","weight"})if(!double.IsFinite(Get(definition,key,1.0).AsDouble()))errors.Add("Biome suitability values must be finite.");
             var generator=new KiwiTerrainGenerator();var layers=generator.Get("layers").AsGodotArray();foreach(var layer in Get(definition,"landforms",new GArray()).AsGodotArray())layers.Add(layer);errors.AddRange(_generation.validate(generator));
-            foreach(string key in new[]{"temperature","humidity","altitude","slope","shore_distance","roughness"}){var limits=Get(definition,key,new Vector2(-100000,100000)).AsVector2();if(!limits.IsFinite()||limits.X>limits.Y)errors.Add("Biome ranges must be finite and ordered.");}
+            foreach(string key in new[]{"temperature","humidity","altitude","slope","shore_distance","roughness","cave_depth","submersion"}){var limits=Get(definition,key,new Vector2(-100000,100000)).AsVector2();if(!limits.IsFinite()||limits.X>limits.Y)errors.Add("Biome ranges must be finite and ordered.");}
+            if(definition.TryGetValue("cave_regions",out var regions))
+            {
+                if(regions.VariantType!=Variant.Type.Array){errors.Add("Cave biome regions must be an array.");continue;}
+                var array=regions.AsGodotArray();
+                if(array.Count>TerrainBiomeSampler.MaxCaveRegions)errors.Add("Too many cave biome regions (maximum 32 per biome).");
+                foreach(var entryRegion in array)
+                {
+                    if(entryRegion.VariantType!=Variant.Type.Dictionary){errors.Add("Invalid cave biome region.");continue;}
+                    var region=entryRegion.AsGodotDictionary();
+                    var center=Get(region,"center",Vector3.Zero).AsVector3();
+                    double radius=Get(region,"radius",3.0).AsDouble(),feather=Get(region,"feather",.25).AsDouble(),weight=Get(region,"weight",1.0).AsDouble();
+                    if(!center.IsFinite()||!double.IsFinite(radius)||radius<=0||!double.IsFinite(feather)||feather<0||feather>1||!double.IsFinite(weight)||weight<0||weight>1)
+                        errors.Add("Cave biome region requires a finite center, positive radius and feather/weight within 0–1.");
+                }
+            }
         }
         return errors.ToArray();
     }

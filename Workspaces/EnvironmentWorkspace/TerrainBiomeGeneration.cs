@@ -38,7 +38,9 @@ public partial class TerrainBiomeOperations
     private Settings Generate(Resource owner,Grid grid,long seed,Settings cancellation)
     {
         var errors=validate(owner);if(errors.Length>0)return new Settings {["error"]=string.Join("\n",errors)};
-        int n=grid.N,count=n*n;var temperatures=new float[count];var humidities=new float[count];var slopes=new float[count];var roughness=new float[count];var weights=new Dictionary<string,float[]>();var noises=noise_fields(owner,seed,"surface");foreach(var id in noises.Keys)weights[id.AsString()]=new float[count];
+        int n=grid.N,count=n*n;var noises=noise_fields(owner,seed,"surface");
+        if((long)count*4*(4L+noises.Count)>128L*1024*1024)return new Settings {["error"]="Surface biome fields exceed the 128 MiB climate/weight budget. Reduce active rules or terrain resolution."};
+        var temperatures=new float[count];var humidities=new float[count];var slopes=new float[count];var roughness=new float[count];var weights=new Dictionary<string,float[]>();foreach(var id in noises.Keys)weights[id.AsString()]=new float[count];
         using var climate=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)(1/Math.Max(1,owner.Get("climate_region_size").AsDouble()))};
         var moisture=Get(grid.Water,"moisture",Array.Empty<float>()).AsFloat32Array();var shore=Get(grid.Water,"shore_distance",Array.Empty<float>()).AsFloat32Array();var sampler=new TerrainBiomeSampler(owner,noises);using var features=new Settings {["geology"]=grid.Geology};var sampleWeights=new Dictionary<string,double>(StringComparer.Ordinal);
         var latitudeRange=owner.Get("latitude_range").AsVector2();double sea=owner.Get("sea_temperature").AsDouble(),lapse=owner.Get("altitude_lapse").AsDouble(),humidityBase=owner.Get("base_humidity").AsDouble();var spacing=grid.Dimensions/Math.Max(1,n-1);

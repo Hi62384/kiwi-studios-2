@@ -27,7 +27,7 @@ public partial class TerrainCaveTest : Node
         {
             switch (Suite)
             {
-                case 0: Geometry(); break;
+                case 0: Geometry(); CaveRegionMasks(); break;
                 case 1: await ChunkSeams(); break;
                 case 2: await Flooding(); break;
                 default: throw new InvalidOperationException("Unknown cave fixture.");
@@ -55,6 +55,36 @@ public partial class TerrainCaveTest : Node
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         return mesh;
+    }
+
+    private void CaveRegionMasks()
+    {
+        using var terrain=new KiwiEnvironmentTerrain {resolution=33,dimensions=new Vector2(32,32),voxel_height=.5};
+        using var cave=new KiwiTerrainCave {radius=1.5,radius_variation=0,roughness=0,chambers=new[]{new Vector4(0,-3,0,2),new Vector4(0,-9,0,2)}};
+        terrain.caves.Add(cave);
+        var dry=KiwiTerrainBiomes.cave_starter(0);var damp=KiwiTerrainBiomes.cave_starter(1);
+        dry["weight"]=1.0;damp["weight"]=0.0;
+        damp["cave_regions"]=new GArray {new Settings {["center"]=new Vector3(0,-9,0),["radius"]=2.5,["feather"]=.25,["weight"]=1.0}};
+        using var source=new KiwiTerrainBiomes {definitions=new GArray {KiwiTerrainBiomes.starter(0),dry,damp}};
+        terrain.biomes=source;
+        terrain.prepare();
+        Check(terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Cave region masks generate valid volumetric weights");
+        var upper=terrain.cave_biome_at(new Vector3(0,-3,0));var lower=terrain.cave_biome_at(new Vector3(0,-9,0));
+        Check(upper.TryGetValue("cave_dry",out var dryWeight)&&dryWeight.AsDouble()>.99&&lower.TryGetValue("cave_damp",out var dampWeight)&&dampWeight.AsDouble()>.99,
+            "Two chambers sharing XZ receive independent authored materials by height");
+        dry["cave_regions"]=new GArray {new Settings {["center"]=new Vector3(0,-9,0),["radius"]=2.5,["feather"]=.25,["weight"]=1.0}};
+        Check(terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Changing region masks invalidates the cached volume");
+        var overlap=terrain.cave_biome_at(new Vector3(0,-9,0));
+        Check(overlap.Count==2&&overlap.Values.All(value=>Math.Abs(value.AsDouble()-.5)<.00001),"Overlapping full-strength regions blend without exceeding normalized coverage");
+        const string path="user://terrain-cave-regions.res";
+        try
+        {
+            var saved=ResourceSaver.Save(terrain,path,ResourceSaver.SaverFlags.Compress);
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(saved==Error.Ok&&loaded!=null&&loaded.prepare_biomes()&&loaded.prepare_cave_biomes()&&loaded.cave_biome_at(new Vector3(0,-9,0)).RecursiveEqual(overlap),
+                "Cave region weights and authored volumes survive compressed save and reload");
+        }
+        finally {DirAccess.RemoveAbsolute(path);}
     }
 
     private void Geometry()
