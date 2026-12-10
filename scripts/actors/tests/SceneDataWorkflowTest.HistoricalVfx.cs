@@ -198,6 +198,46 @@ public partial class SceneDataWorkflowTest
         reactive.Advance(Vector3.Zero, initialVelocity, .1f, .5f, 100, 0, 20, false);
         Check(reactionVelocities.SequenceEqual(unchanged), "Liquid feedback remains opt-in");
 
+        var pointVelocities = new[] { Vector3.Zero, Vector3.Zero };
+        var pointContact = ParticlePointContacts.Create(new[] { Vector3.Zero, Vector3.Right * 3 }, pointVelocities,
+            new[] { .2f, .2f }, new[] { 2f, 2f }, 2, 100, 1, true,
+            new System.Collections.Generic.HashSet<int> { 1 })!;
+        bool contactHit = pointContact.Sweep(Vector3.Left * 5, Vector3.Right * 5, .1f, out var pointHit);
+        var particleVelocity = pointContact.Resolve(pointHit, Vector3.Right * 10, 1, .5f, 1, 0, true, .01f);
+        Check(contactHit && pointHit.Index == 0 && pointHit.Fraction > .46f && pointHit.Fraction < .48f &&
+            particleVelocity.X < 0 && (particleVelocity * .5f + pointVelocities[0] * 4).DistanceTo(Vector3.Right * 5) < .001f,
+            "Swept deformable point contacts prevent tunneling and conserve retimed momentum");
+        bool pinnedHit = pointContact.Sweep(Vector3.Right, Vector3.Right * 5, .1f, out var pinnedContact);
+        var pinnedBounce = pointContact.Resolve(pinnedContact, Vector3.Right * 5, 1, 1, 1, 0, true, .01f);
+        Check(pinnedHit && pinnedContact.Index == 1 && pinnedBounce.X < 0 && pointVelocities[1].IsZeroApprox(),
+            "Pinned deformable solver points collide without receiving impulses");
+
+        var grainVelocity = new[] { Vector3.Zero };
+        using var grainState = new Settings
+        {
+            ["points"] = new[] { Vector3.Zero }, ["velocities"] = grainVelocity,
+            ["powder_deposits"] = new Settings { [1] = new Settings() },
+            ["powder_ids"] = new[] { 1 }, ["powder_phase"] = new byte[] { 1 },
+            ["powder_radii"] = new[] { .2f }, ["powder_masses"] = new[] { 1f },
+            ["powder_compaction"] = new[] { 0f }, ["powder_sleep"] = new[] { 1f },
+            ["powder_settle"] = new[] { 1f }
+        };
+        var grainContact = ParticlePointContacts.Create(new[] { Vector3.Zero }, grainVelocity, new[] { .2f },
+            new[] { 1f }, 1, 100, 1, true, phase: new byte[] { 1 }, compaction: new[] { 0f },
+            displacement: true, resistance: .2f)!;
+        bool grainHit = grainContact.Sweep(Vector3.Left, Vector3.Right, .1f, out var grain);
+        grainContact.Resolve(grain, Vector3.Right * .1f, 1, 1, 1, 0, true, .01f);
+        grainContact.Commit(grainState);
+        Check(grainHit && grainState["powder_phase"].AsByteArray()[0] == 1 &&
+            grainState["velocities"].AsVector3Array()[0].IsZeroApprox(),
+            "Weak VFX impacts respect powder displacement resistance");
+        var grainBounce = grainContact.Resolve(grain, Vector3.Right * 4, 1, 1, 1, 0, true, .01f);
+        grainContact.Commit(grainState);
+        Check(grainState["powder_phase"].AsByteArray()[0] == 0 && grainState["powder_deposits"].AsGodotDictionary().Count == 0 &&
+            grainState["powder_releases"].AsInt64() == 1 && grainState["powder_sleep"].AsFloat32Array()[0] == 0 &&
+            (grainBounce + grainState["velocities"].AsVector3Array()[0]).IsEqualApprox(Vector3.Right * 4),
+            "Strong VFX impacts release deposited powder with a conserved impulse and stable grain identity");
+
         // The live evaluator initially clones the future sample whereas a
         // bake starts from the earlier sample; both must agree on discrete
         // destruction state and preserve independent snapshots.

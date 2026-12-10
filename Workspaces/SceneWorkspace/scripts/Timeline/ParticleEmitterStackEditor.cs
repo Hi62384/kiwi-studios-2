@@ -632,17 +632,22 @@ internal sealed class ParticleEmitterStackEditor
                 Number("bolt_target_radius", "Target radius (local units)", .01, 10000, .01);
         }
 
-        void ActorEndpoint(string key, string label, string? onlyType = null)
+        void ActorEndpoint(string key, string label, string? onlyType = null, bool deformable = false)
         {
             var input = new OptionButton { FitToLongestItem = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(130, 0), TooltipText = "Use the local point when the linked actor is outside its clip." };
-            input.AddItem(onlyType == null ? "Local point" : "None");
+            input.AddItem(onlyType == null && !deformable ? "Local point" : "None");
             input.SetItemMetadata(0, "");
             input.Select(0);
             string linked = Get(key).AsString();
             foreach (var candidate in _model.actors)
             {
                 if (!IsEndpoint(candidate) || onlyType != null && candidate.type_id.ToString() != onlyType) continue;
+                if (deformable)
+                {
+                    using var settings = KiwiPhysicsSettings.authored(candidate);
+                    if (settings["type"].AsInt32() is not (1 or 4 or 5)) continue;
+                }
                 input.AddItem(candidate.display_name);
                 int index = input.ItemCount - 1;
                 input.SetItemMetadata(index, candidate.id);
@@ -863,6 +868,16 @@ internal sealed class ParticleEmitterStackEditor
             Number("cpu_fluid_drag", "Liquid drag (1/s)", 0, 100, .1);
             Number("cpu_fluid_buoyancy", "Liquid buoyancy ratio", 0, 10, .05);
             Toggle("cpu_fluid_feedback", "Transfer momentum back to live liquid");
+            if (Get("collision").AsInt32() > 0)
+            {
+                ActorEndpoint("cpu_powder_actor", "Granular collision target", "powder");
+                ActorEndpoint("cpu_deformable_actor", "Cloth / rope / soft-body target", deformable: true);
+                if (Get("collision").AsInt32() == 1)
+                {
+                    Toggle("cpu_powder_feedback", "Transfer impulse / dislodge powder");
+                    Toggle("cpu_deformable_feedback", "Transfer impulse to unpinned deformable points");
+                }
+            }
         }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";

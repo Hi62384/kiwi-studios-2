@@ -41,14 +41,14 @@ internal static class ParticleHistoricalSimulation
             if (raw.VariantType != Variant.Type.Dictionary) continue;
             using var row = raw.AsGodotDictionary();
             if (row.GetValueOrDefault("backend", 0).AsInt32() != 2) continue;
-            foreach (string field in new[] { "cpu_fog_actor", "cpu_fluid_actor" })
+            foreach (string field in new[] { "cpu_fog_actor", "cpu_fluid_actor", "cpu_powder_actor", "cpu_deformable_actor" })
             {
                 string target = row.GetValueOrDefault(field, "").AsString();
                 if (target.Length > 0) linked.Add(target);
             }
         }
         foreach (var track in actor.animation_tracks)
-            if (track.path is ["emitter_stack", "rows", _, "cpu_fog_actor" or "cpu_fluid_actor"])
+            if (track.path is ["emitter_stack", "rows", _, "cpu_fog_actor" or "cpu_fluid_actor" or "cpu_powder_actor" or "cpu_deformable_actor"])
                 foreach (var key in track.keys)
                 {
                     string target = key.value.AsString();
@@ -211,6 +211,69 @@ public partial class TimelinePhysicsOperations
         int sceneBudget = ParticleHistoricalSimulation.SceneCapacity;
         var completed = new List<HistoricalLayerStep>();
         Dictionary<string, ParticleFluidInfluence?>? liquids = null;
+        Dictionary<string, ParticlePointContacts?>? pointTargets = null;
+        int pointBudget = ParticlePointContacts.ScenePointBudget;
+
+        ParticlePointContacts? PointTarget(string target, bool powder)
+        {
+            if (target.Length == 0) return null;
+            pointTargets ??= new Dictionary<string, ParticlePointContacts?>(StringComparer.Ordinal);
+            if (pointTargets.TryGetValue(target, out var cached))
+                return cached;
+            pointTargets[target] = null;
+            if (!configs.TryGetValue(target, out var rawConfig) || !owner.states.TryGetValue(target, out var rawState) ||
+                !owner.prototypes.TryGetValue(target, out var rawPrototype)) return null;
+            using var physical = rawConfig.AsGodotDictionary();
+            using var state = rawState.AsGodotDictionary();
+            using var prototype = rawPrototype.AsGodotDictionary();
+            int type = physical["type"].AsInt32();
+            if ((powder ? type != 7 : type is not (1 or 4 or 5)) || !physical["collision"].AsBool() ||
+                !state["active"].AsBool() || !state["initialized"].AsBool() ||
+                prototype["clip"].AsGodotObject() is not ActorClip targetClip) return null;
+            var points = state["points"].AsVector3Array();
+            if (points.Length == 0) return null;
+            if (points.Length > Math.Min(pointBudget, ParticlePointContacts.MaximumPoints))
+            { warn(owner, "VFX point contact budget exceeded: use a lower-resolution powder or deformable target."); return null; }
+            var velocities = state["velocities"].AsVector3Array();
+            bool live = physical["mode"].AsInt32() is 1 or 2 &&
+                (physical["end"].AsDouble() < 0 || targetClip.local_time(time) < physical["end"].AsDouble()) &&
+                time > state["initial_time"].AsDouble();
+            float speed = (float)targetClip.playback_speed;
+            int layer = physical["layer"].AsInt32();
+            ParticlePointContacts? result;
+            if (powder)
+            {
+                using var values = KiwiPowderBridge.values(owner, target, time);
+                using var effective = KiwiPowderSettings.effective(values);
+                var radii = state.GetValueOrDefault("powder_radii", Array.Empty<float>()).AsFloat32Array();
+                // A conservative bounding sphere supports elongated grains without
+                // introducing a second capsule solver into the VFX backend.
+                float aspect = PowderGrainContactShape.Aspect(values);
+                if (aspect > 1) for (int n = 0; n < radii.Length; n++) radii[n] *= aspect;
+                result = ParticlePointContacts.Create(points, velocities, radii,
+                    state.GetValueOrDefault("powder_masses", Array.Empty<float>()).AsFloat32Array(),
+                    speed, effective["max_speed"].AsSingle(), layer,
+                    live && values.GetValueOrDefault("powder_simulate", true).AsBool(),
+                    phase: state.GetValueOrDefault("powder_phase", Array.Empty<byte>()).AsByteArray(),
+                    compaction: state.GetValueOrDefault("powder_compaction", Array.Empty<float>()).AsFloat32Array(),
+                    displacement: values.GetValueOrDefault("powder_displacement", true).AsBool(),
+                    resistance: Math.Max(0, values.GetValueOrDefault("powder_displacement_resistance", .2f).AsSingle()),
+                    adhesion: Math.Max(0, values.GetValueOrDefault("powder_adhesion", 0f).AsSingle()));
+            }
+            else
+            {
+                float radius = type == 4 ? physical.GetValueOrDefault("cloth_thickness", .06f).AsSingle() :
+                    type == 5 ? physical.GetValueOrDefault("rope_radius", .06f).AsSingle() : .06f;
+                var radii = new float[points.Length]; Array.Fill(radii, Math.Max(.0001f, radius));
+                var masses = new float[points.Length]; Array.Fill(masses, physical["mass"].AsSingle() / points.Length);
+                using var pins = owner._pin_positions(target, state, physical, time);
+                var fixedPoints = new HashSet<int>();
+                foreach (var key in pins.Keys) fixedPoints.Add(key.AsInt32());
+                result = ParticlePointContacts.Create(points, velocities, radii, masses, speed, 100, layer, live, fixedPoints);
+            }
+            if (result != null) pointBudget -= result.Count;
+            return pointTargets[target] = result;
+        }
 
         ParticleFluidInfluence? Liquid(string target)
         {
@@ -310,12 +373,37 @@ public partial class TimelinePhysicsOperations
                 float mass = ParticleEmitterStack.Number(row, "mass", 1, .001f, 10000);
                 bool push = row.GetValueOrDefault("cpu_rigid_feedback", false).AsBool();
                 bool self = row.GetValueOrDefault("cpu_self_collision", false).AsBool();
+                var powderTarget = config.Collision > 0 && mask != 0 ? PointTarget(row.GetValueOrDefault("cpu_powder_actor", "").AsString(), true) : null;
+                var deformableTarget = config.Collision > 0 && mask != 0 ? PointTarget(row.GetValueOrDefault("cpu_deformable_actor", "").AsString(), false) : null;
+                bool powderFeedback = row.GetValueOrDefault("cpu_powder_feedback", false).AsBool();
+                bool deformableFeedback = row.GetValueOrDefault("cpu_deformable_feedback", false).AsBool();
                 bool Sweep(Vector3 a, Vector3 b, float radius, Vector3 velocity, out ParticleCpuMotion.HistoricalContact hit)
                 {
                     hit = default;
                     using var exclude = new GArray { actor.parent_id };
                     using var result = owner.world.point_motion(actor.id, a, b, radius, 0, mask, exclude);
                     using var hits = result["hits"].AsGodotArray();
+                    Vector3 span = b - a;
+                    float fraction = hits.Count == 0 ? 2 : span.LengthSquared() > 1e-12f ?
+                        Math.Clamp((result["position"].AsVector3() - a).Dot(span) / span.LengthSquared(), 0, 1) : 0;
+                    ParticlePointContacts? selected = null;
+                    ParticlePointContacts.Hit pointHit = default;
+                    bool transfer = false;
+                    void Select(ParticlePointContacts? candidate, bool enabled)
+                    {
+                        if (candidate == null || (mask & candidate.Layer) == 0 ||
+                            !candidate.Sweep(a, b, radius, out var contact) || contact.Fraction >= fraction) return;
+                        fraction = contact.Fraction; selected = candidate; pointHit = contact; transfer = enabled;
+                    }
+                    Select(powderTarget, powderFeedback);
+                    Select(deformableTarget, deformableFeedback);
+                    if (selected != null)
+                    {
+                        Vector3 response = config.Collision == 1 ? selected.Resolve(pointHit, velocity, mass,
+                            (float)clip.playback_speed, config.Bounce, config.Friction, transfer, (float)dt) : velocity;
+                        hit = new(pointHit.Position, pointHit.Normal, response);
+                        return true;
+                    }
                     if (hits.Count == 0) return false;
                     using var entry = hits[0].AsGodotDictionary();
                     Vector3 normal = entry["normal"].AsVector3().Normalized(), point = entry["point"].AsVector3();
@@ -471,6 +559,13 @@ public partial class TimelinePhysicsOperations
                     p.Velocity * (step.FogVelocity * step.PlaybackSpeed), step.FogMassRate * alive));
             }
         }
+        if (pointTargets != null)
+            foreach (var (target, points) in pointTargets)
+            {
+                if (points is not { Changed: true }) continue;
+                using var state = owner.states[target].AsGodotDictionary();
+                points.Commit(state);
+            }
         if (liquids != null)
             foreach (var (target, liquid) in liquids)
             {

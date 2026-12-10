@@ -396,7 +396,7 @@ internal sealed partial class ParticleCueGraph
         {
             if (pair.Value.VariantType != Variant.Type.Dictionary) continue;
             using var row = pair.Value.AsGodotDictionary();
-            foreach (string field in new[] { "bolt_start_actor", "bolt_end_actor", "emission_actor", "cpu_fog_actor", "cpu_fluid_actor" })
+            foreach (string field in new[] { "bolt_start_actor", "bolt_end_actor", "emission_actor", "cpu_fog_actor", "cpu_fluid_actor", "cpu_powder_actor", "cpu_deformable_actor" })
             {
                 string id = row.GetValueOrDefault(field, "").AsString();
                 if (id.Length == 0) continue;
