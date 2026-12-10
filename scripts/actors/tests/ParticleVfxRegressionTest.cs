@@ -117,7 +117,7 @@ public partial class ParticleVfxRegressionTest : Node
                 stack.Update(values, .25);
                 Node node = parent.GetChildren().Single(n => n.HasMeta("kiwi_particle_emitter_id"));
                 var material = (ParticleProcessMaterial)node.Get("process_material").AsGodotObject();
-                bool Equal(float a, float b) => Math.Abs(a - b) < .001;
+                bool Equal(double a, double b) => Math.Abs(a - b) < .001;
                 Check(Equal(node.Get("amount_ratio").AsSingle(), .3f) && node.Get("seed").AsUInt32() == 42 &&
                     Equal(node.Get("randomness").AsSingle(), .4f), $"{canvas}: independent rate, seed, timing variation");
                 Check(material.EmissionBoxExtents.IsEqualApprox(new Vector3(1, 2, canvas ? 0 : 3)) &&
