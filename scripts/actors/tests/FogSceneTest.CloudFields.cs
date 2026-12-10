@@ -32,6 +32,7 @@ public partial class FogSceneTest
     private void Solver()
     {
         ResizingGrid();
+        MovingWindowGrid();
         const int center = 2 + 8 * (4 + 8 * 4);
         using var state = SeedFog();
         double mass = FogTransportSolver.total_mass(state);

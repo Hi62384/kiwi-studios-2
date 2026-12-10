@@ -85,7 +85,7 @@ public partial class FogMotionDefinition : RefCounted
             "Domain behavior",
             0,
             "Domain",
-            new Settings { ["choices"] = new GArray { "Fixed world domain", "Move domain with actor" }, ["no_keyframes"] = true, ["tooltip"] = "A fixed domain retains previously emitted fog in world space. Moving emitters are evaluated separately." }
+            new Settings { ["choices"] = new GArray { "Fixed world domain", "Move domain with actor", "Moving window · world-space fog" }, ["no_keyframes"] = true, ["tooltip"] = "Fixed: keep the grid in world space. Attached: carry existing fog with the actor. Moving window: follow the actor but preserve world-space concentration and flow; fog outside the window is lost." }
         },
         new GArray
         {

@@ -47,7 +47,7 @@ public partial class FogMotionBridgeOperations
             var inverseDomain = domain.AffineInverse();
             // Boundary velocities are in grid coordinates. Compare against
             // the previous domain frame when the fog volume itself moves.
-            var previousInverseDomain = FogUsableTransform(previousDomain)
+            var previousInverseDomain = !state.GetValueOrDefault("fog_world_window", false).AsBool() && FogUsableTransform(previousDomain)
                 ? previousDomain.AffineInverse() : inverseDomain;
             var dimensions = state["fog_size"].AsVector3();
             if (!dimensions.IsFinite() || dimensions.X <= 0 || dimensions.Y <= 0 || dimensions.Z <= 0)
@@ -151,7 +151,8 @@ public partial class FogMotionBridgeOperations
             bool hadPrevious = actorBoundary && state.ContainsKey("fog_boundary_to_unit") &&
                 FogUsableTransform(state["fog_boundary_to_unit"].AsTransform3D()) && FogUsableTransform(previousDomain);
             var oldToWorld = hadPrevious ? state["fog_boundary_to_unit"].AsTransform3D().AffineInverse() : Transform3D.Identity;
-            var oldDomainInverse = hadPrevious ? previousDomain.AffineInverse() : Transform3D.Identity;
+            var oldDomainInverse = hadPrevious ? (state.GetValueOrDefault("fog_world_window", false).AsBool()
+                ? domain.AffineInverse() : previousDomain.AffineInverse()) : Transform3D.Identity;
             double boundaryMotion = N(values, "fog_obstacle_motion", 1);
             double inverseStep = hadPrevious && double.IsFinite(dt) && dt > 0 && double.IsFinite(boundaryMotion)
                 ? Math.Max(0, boundaryMotion) / dt : 0;
