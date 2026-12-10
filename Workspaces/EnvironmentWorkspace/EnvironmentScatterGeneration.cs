@@ -67,12 +67,36 @@ public partial class EnvironmentScatterOperations
         bool filterLight = sunlight != new Vector2(0, 1);
         var temperatureRange=owner.Get("temperature_range").AsVector2();var humidityRange=owner.Get("humidity_range").AsVector2();var shoreRange=owner.Get("shore_range").AsVector2();var waterRange=owner.Get("water_depth_range").AsVector2();var heightRange=owner.Get("height_range").AsVector2();var slopeRange=owner.Get("slope_range").AsVector2();var biomeIds=owner.Get("biome_ids").AsStringArray();double minimumBiome=owner.Get("minimum_biome_weight").AsDouble(),clusterRadius=Math.Max(.001,owner.Get("cluster_radius").AsDouble());var yaw=owner.Get("yaw_range").AsVector2();var scales=owner.Get("scale_range").AsVector2();int heightMode=owner.Get("anchor_height_mode").AsInt32();bool canCancel=Get(cancellation,"enabled",false).AsBool();using var candidateHash=new GArray {seed,0};using var emptyOverride=new Settings();var batchLists=new Dictionary<int,GArray>();var idLists=new Dictionary<int,GArray>();
         bool Outside(float[] field,int index,Vector2 limits)=>index<field.Length&&(field[index]<limits.X||field[index]>limits.Y);
+        void Publish(string identity, int selected, Transform3D pose)
+        {
+            if(!batchLists.TryGetValue(selected,out var batch))
+            {
+                batch=new GArray();var identities=new GArray();
+                batchLists[selected]=batch;idLists[selected]=identities;batches[selected]=batch;ids[selected]=identities;
+            }
+            batch.Add(pose);idLists[selected].Add(identity);
+            placements[identity]=new Settings {["transform"]=pose,["palette"]=selected};
+            occupied.Add(pose.Origin);count++;
+        }
+        // Locked authored poses are independent of procedural candidate enumeration:
+        // changing seed, region, budget, paint or habitat may not delete them.
+        foreach (var key in overrides.Keys.OrderBy(value => value.AsString(), StringComparer.Ordinal))
+        {
+            if (canCancel && count % 128 == 0 && WorldGenerationCallbacks.Cancelled(cancellation))
+                return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Generation canceled."};
+            using var entry = overrides[key].AsGodotDictionary();
+            if (!Get(entry,"locked",false).AsBool() || Get(entry,"deleted",false).AsBool()) continue;
+            int slot = Math.Clamp(Get(entry,"palette",0).AsInt32(),0,palette.Count-1);
+            Publish(key.AsString(),slot,entry["transform"].AsTransform3D());
+        }
+        desired = Math.Max(desired,count);
         int reserved = 0;
         var reservedIds = new GArray();
         while(count+reserved<desired&&attempts<maxAttempts)
         {
             if(attempts%(domain>0?8:128)==0&&canCancel&&WorldGenerationCallbacks.Cancelled(cancellation))return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Generation canceled."};
             attempts++;string identity=useAnchors&&anchorIds.Length>0?anchorIds[attempts-1]:seed.ToString(CultureInfo.InvariantCulture)+":"+attempts.ToString(CultureInfo.InvariantCulture);candidateHash[1]=useAnchors?Variant.From(identity):Variant.From(attempts);ulong candidateSeed=unchecked((ulong)Hash(candidateHash));rng.Seed=candidateSeed;var replacement=overrides.TryGetValue(identity,out var overridden)?overridden.AsGodotDictionary():emptyOverride;
+            if (placements.ContainsKey(identity)) continue;
             bool suppressed = Get(replacement, "deleted", false).AsBool();
             if (suppressed && !Get(replacement, "reserve_slot", false).AsBool()) continue;
             var point=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
@@ -146,7 +170,8 @@ public partial class EnvironmentScatterOperations
             }
             double choice=Math.Min(rng.Randf(),.99999994f)*totalWeight;int selected=0;while(selected<weights.Length-1&&choice>=weights[selected])selected++;selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
             var basis=align?new Basis(new Quaternion(Vector3.Up,normal)):Basis.Identity;if(useAnchors)basis*=anchors[attempts-1].Basis;basis*=new Basis(Vector3.Up,(float)Mathf.DegToRad((double)rng.RandfRange(yaw.X,yaw.Y)));basis=basis.Scaled(Vector3.One*rng.RandfRange((float)Math.Max(.001,Math.Min(scales.X,scales.Y)),(float)Math.Max(.001,Math.Max(scales.X,scales.Y))));
-            if(!batchLists.ContainsKey(selected)){var batch=new GArray();var identities=new GArray();batchLists[selected]=batch;idLists[selected]=identities;batches[selected]=batch;ids[selected]=identities;}if(useAnchors&&heightMode!=0)elevation=anchors[attempts-1].Origin.Y+(heightMode==1?elevation:0);var pose=Get(replacement,"transform",new Transform3D(basis,new Vector3(point.X,(float)elevation,point.Y))).AsTransform3D();batchLists[selected].Add(pose);idLists[selected].Add(identity);placements[identity]=new Settings {["transform"]=pose,["palette"]=selected};occupied.Add(pose.Origin);count++;
+            var pose=Get(replacement,"transform",new Transform3D(basis,surfacePosition)).AsTransform3D();
+            Publish(identity,selected,pose);
         }
         int remaining = desired - reserved;
         return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};

@@ -96,7 +96,20 @@ public partial class EnvironmentScatterInspector : RefCounted
                 Button(row, missing ? "Locate…" : "Change…", () => workspace.RelinkPaletteModel(id, slot));
             Number(parent, "Weight", Get(entry, "weight", 1.0).AsDouble(), 0, 100, .1, value =>
                 Edit(owner, scatter, "Change scatter weight", () => scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"] = value));
-            Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () => scatter.Get("palette").AsGodotArray().RemoveAt(slot)));
+            Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () =>
+            {
+                using var current = scatter.Get("palette").AsGodotArray();
+                if(slot < 0 || slot >= current.Count) return;
+                current.RemoveAt(slot);
+                using var overrides = scatter.Get("overrides").AsGodotDictionary();
+                foreach(var key in overrides.Keys)
+                {
+                    using var record = overrides[key].AsGodotDictionary();
+                    if(!record.TryGetValue("palette",out var old)) continue;
+                    int index = old.AsInt32();
+                    if(index >= slot) record["palette"] = Math.Clamp(index > slot ? index-1 : slot,0,Math.Max(0,current.Count-1));
+                }
+            }));
         }
         Button(parent,"Add palette model…",()=>owner.Call("_add_palette_asset",id));
     }
@@ -156,8 +169,86 @@ public partial class EnvironmentScatterInspector : RefCounted
             value => Edit(owner, scatter, "Change scatter relationship strength", () => scatter.ecology_strength = (float)value));
     }
 
-    public void instances(Control owner,Resource item,Resource scatter)
+    public void instances(Control owner, Resource item, Resource scatter)
     {
-        var nodes=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>().Get("nodes").AsGodotDictionary();string itemId=item.Get("id").AsString();if(!nodes.TryGetValue(itemId,out var value))return;var node=value.As<Node>();if(!GodotObject.IsInstanceValid(node))return;var result=node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();var placements=Get(result,"placements",new Settings()).AsGodotDictionary();var parent=Panel(owner);string warning=Get(result,"warning","").AsString();if(warning.Length>0)parent.AddChild(new Label {Text=warning,AutowrapMode=TextServer.AutowrapMode.WordSmart});if(placements.Count==0)return;Heading(parent,"Individual instances");var picker=new OptionButton {FitToLongestItem=false,TooltipText="Stable candidate identities; up to the first 1000 instances."};parent.AddChild(picker);var identities=placements.Keys.Take(1000).Select(id=>id.AsString()).ToArray();foreach(string id in identities)picker.AddItem(id);var row=new HBoxContainer();parent.AddChild(row);Button(row,"Remove",()=>Edit(owner,scatter,"Remove scatter instance",()=>scatter.Get("overrides").AsGodotDictionary()[identities[picker.Selected]]=new Settings {["deleted"]=true}));Button(row,"Make editable",()=>{string id=identities[picker.Selected];owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",itemId,id,placements[id]).AsString();});Button(parent,"Reset instance overrides",()=>Edit(owner,scatter,"Reset scatter overrides",()=>ResetOverrides(owner,scatter)));
+        var nodes = owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>().Get("nodes").AsGodotDictionary();
+        string itemId = item.Get("id").AsString();
+        if(!nodes.TryGetValue(itemId, out var value) || value.As<Node>() is not { } node || !GodotObject.IsInstanceValid(node)) return;
+        var result = node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();
+        var placements = Get(result,"placements",new Settings()).AsGodotDictionary();
+        var parent = Panel(owner);
+        string warning = Get(result,"warning","").AsString();
+        if(warning.Length>0) parent.AddChild(new Label {Text=warning,AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        if(placements.Count==0) return;
+        Heading(parent,"Individual instances");
+        var picker = new OptionButton {Name="ScatterInstancePicker", FitToLongestItem=false,TooltipText="Stable candidate identities; up to the first 1000 instances."};
+        parent.AddChild(picker);
+        var identities=placements.Keys.Take(1000).Select(id=>id.AsString()).ToArray();
+        foreach(string id in identities)
+        {
+            using var placement = placements[id].AsGodotDictionary();
+            var pos = placement["transform"].AsTransform3D().Origin;
+            picker.AddItem($"{pos.X:F1}, {pos.Y:F1}, {pos.Z:F1} · {id}");
+        }
+        picker.Select(0);
+        string Selected() => identities[picker.Selected];
+        var row = new HBoxContainer();
+        parent.AddChild(row);
+        if(scatter is KiwiEnvironmentScatter native)
+            Button(row,"Edit / lock…",() => EditInstance(owner,native,Selected(),placements[Selected()].AsGodotDictionary()));
+        Button(row,"Remove",()=>Edit(owner,scatter,"Remove scatter instance",()=>
+            scatter.Get("overrides").AsGodotDictionary()[Selected()]=new Settings {["deleted"]=true}));
+        Button(row,"Make editable",()=>{string id=Selected();owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",itemId,id,placements[id]).AsString();});
+        Button(parent,"Reset selected instance",()=>Edit(owner,scatter,"Reset scatter instance",()=>
+            scatter.Get("overrides").AsGodotDictionary().Remove(Selected())));
+        Button(parent,"Reset instance overrides",()=>Edit(owner,scatter,"Reset scatter overrides",()=>ResetOverrides(owner,scatter)));
+    }
+
+    private static void EditInstance(Control owner, KiwiEnvironmentScatter scatter, string identity, Settings placement)
+    {
+        var original = placement["transform"].AsTransform3D();
+        var dialog = new ConfirmationDialog {Title="Edit and lock scatter instance", OkButtonText="Apply"};
+        owner.AddChild(dialog);
+        var panel = new VBoxContainer { CustomMinimumSize = new Vector2(350,0) };
+        dialog.AddChild(panel);
+        panel.AddChild(new Label {Text="Locked poses stay fixed even when the seed or habitat changes.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        SpinBox[] Fields(string title, Vector3 initial, double min, double max, double step)
+        {
+            var row = new HBoxContainer(); panel.AddChild(row);
+            row.AddChild(new Label {Text=title,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var fields = new SpinBox[3];
+            for(int i=0;i<3;i++)
+            {
+                var input = new SpinBox {Name=title.Replace(" ","")+i,MinValue=min,MaxValue=max,Step=step,CustomMinimumSize=new Vector2(92,0)};
+                input.SetValueNoSignal(initial[i]);row.AddChild(input);fields[i]=input;
+            }
+            return fields;
+        }
+        var position = Fields("Position",original.Origin,-1e9,1e9,.01);
+        var rotation = Fields("Rotation",original.Basis.GetRotationQuaternion().GetEuler()*180/Mathf.Pi,-360,360,.1);
+        var scale = Fields("Scale",original.Basis.Scale,-1000,1000,.001);
+        Vector3 Read(SpinBox[] inputs)=>new((float)inputs[0].Value,(float)inputs[1].Value,(float)inputs[2].Value);
+        var choice = new OptionButton {Name="ScatterInstanceAsset",FitToLongestItem=false};
+        panel.AddChild(choice);
+        for(int i=0;i<scatter.palette.Count;i++)
+        {
+            using var entry=scatter.palette[i].AsGodotDictionary();
+            var source=entry["source"];
+            string name=source.VariantType is Variant.Type.String or Variant.Type.StringName ? source.AsString().GetFile() : $"Embedded model {i+1}";
+            choice.AddItem(name);
+        }
+        choice.Select(Math.Clamp(placement["palette"].AsInt32(),0,choice.ItemCount-1));
+        dialog.Canceled += dialog.QueueFree;
+        dialog.Confirmed += () =>
+        {
+            var sizes=Read(scale);
+            var pose=new Transform3D(Basis.FromEuler(Read(rotation)*Mathf.Pi/180)*Basis.FromScale(sizes),Read(position));
+            if(!pose.IsFinite() || Math.Abs(pose.Basis.Determinant())<1e-8f || choice.Selected<0)
+                owner.Get("status").As<Label>().Text="Choose a finite transform with nonzero scale and an asset.";
+            else
+                Edit(owner,scatter,"Edit and lock scatter instance",()=>scatter.lock_instance(identity,pose,choice.Selected));
+            dialog.QueueFree();
+        };
+        dialog.PopupCentered();
     }
 }

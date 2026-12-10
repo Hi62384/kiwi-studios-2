@@ -58,6 +58,7 @@ public partial class EnvironmentRuntimeOperations
         if(Get(signatures,id,-1).AsInt64()!=key)
         {
             double candidates=source.Get("use_anchors").AsBool()?source.Get("anchor_points").AsGodotArray().Count:Math.Min(source.Get("budget").AsDouble(),Math.Round(source.Get("region").AsRect2().Area*source.Get("density").AsDouble(),MidpointRounding.AwayFromZero));
+            if(source is KiwiEnvironmentScatter authored) candidates=Math.Max(candidates,authored.overrides.Count);
             if(owner.Get("progressive").AsBool()&&candidates>1000)
             {
                 if(!jobs.TryGetValue(id,out var current)||current.AsGodotDictionary()["key"].AsInt64()!=key)

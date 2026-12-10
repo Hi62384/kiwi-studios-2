@@ -60,6 +60,22 @@ public partial class KiwiEnvironmentScatter : Resource
     [Export] public Settings overrides { get; set; } = new();
     [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall")] public int surface_domain { get; set; } = 0;
 
+    // Called by the instance editor; the environment session owns undo history.
+    public bool lock_instance(string identity, Transform3D pose, int paletteIndex)
+    {
+        if (string.IsNullOrWhiteSpace(identity) || paletteIndex < 0 || paletteIndex >= palette.Count ||
+            !pose.IsFinite() || System.Math.Abs(pose.Basis.Determinant()) < 1e-8f) return false;
+        using var entry = overrides.GetValueOrDefault(identity, new Settings()).AsGodotDictionary().Duplicate();
+        if (entry.GetValueOrDefault("promotion_id", "").AsString().Length > 0) return false;
+        entry["transform"] = pose;
+        entry["palette"] = paletteIndex;
+        entry["locked"] = true;
+        entry.Remove("deleted");
+        entry.Remove("reserve_slot");
+        overrides[identity] = entry;
+        return true;
+    }
+
     public long signature() => Operations.signature(this);
 
     public string[] validate() => Operations.validate(this);

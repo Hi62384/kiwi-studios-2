@@ -7,7 +7,7 @@ using GArray = Godot.Collections.Array;
 
 public partial class NaturalEnvironmentTest : Node
 {
-    [Export(PropertyHint.Enum, "Cave Scatter,Stability,Vines,Workspace,Spatial Index,Embedded Scatter,Background Scatter,Wind,Tree Showcase,Collision LOD,Population,Natural Source Editing,Natural Generators,Scatter Rules")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Cave Scatter,Stability,Vines,Workspace,Spatial Index,Embedded Scatter,Background Scatter,Wind,Tree Showcase,Collision LOD,Population,Natural Source Editing,Natural Generators,Scatter Rules,Mixed Forest")] public int Suite { get; set; }
 
     private int _checks;
     private int _failures;
@@ -41,6 +41,7 @@ public partial class NaturalEnvironmentTest : Node
                 case 11: await NaturalSourceEditing(); break;
                 case 12: NaturalGenerators(); break;
                 case 13: ScatterRules(); break;
+                case 14: await ForestPopulation(); break;
                 default: throw new InvalidOperationException("Unknown environment fixture.");
             }
         }
@@ -129,6 +130,40 @@ public partial class NaturalEnvironmentTest : Node
         var clustered = scatter.generate(terrain);
         Check(clustered["count"].AsInt32() > 0 && clustered["batches"].AsGodotDictionary().RecursiveEqual(
             scatter.generate(terrain)["batches"].AsGodotDictionary()), "Cluster distributions are real and repeatable");
+        // An explicit manual edit is persistent even when its old candidate ID
+        // cannot be generated anymore (changed seed, masks or instance budget).
+        using var lockedRules = (KiwiEnvironmentScatter)scatter.Duplicate(true);
+        var lockedIdentity = clustered["placements"].AsGodotDictionary().Keys.First().AsString();
+        var pinned = new Transform3D(Basis.FromEuler(new Vector3(.2f,.4f,.1f)),new Vector3(6,1,-5));
+        Check(lockedRules.lock_instance(lockedIdentity,pinned,0),"Individual instance accepts a finite authored pose");
+        lockedRules.seed = 922;
+        lockedRules.density = 0;
+        lockedRules.paint_regions = new GArray { new Vector3(-6,-6,.1f) };
+        using var retained = lockedRules.generate(terrain);
+        Check(retained["count"].AsInt32()==1 && retained["placements"].AsGodotDictionary()[lockedIdentity].AsGodotDictionary()["transform"].AsTransform3D()==pinned,
+            "Locked instance survives seed, density and mask changes");
+        const string lockPath = "user://locked_scatter.res";
+        try
+        {
+            var savedLock = ResourceSaver.Save(lockedRules,lockPath);
+            using var reopened = ResourceLoader.Load<KiwiEnvironmentScatter>(lockPath,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(savedLock==Error.Ok && reopened.generate(terrain)["placements"].AsGodotDictionary().RecursiveEqual(retained["placements"].AsGodotDictionary()),
+                "Locked scatter pose and identity survive resource save and reopen");
+            using var session = new KiwiEnvironmentSession();
+            var layer = session.document.add_group("Locked object");
+            session.document.component_settings[layer.id] = new Settings {["kind"]="scatter",["scatter"]=lockedRules};
+            session.begin();
+            lockedRules.overrides.Remove(lockedIdentity);
+            session.commit("Unlock scatter object");
+            session.undo();
+            var restoredLock = session.environment()!.component_settings[layer.id].AsGodotDictionary()["scatter"].As<KiwiEnvironmentScatter>();
+            Check(restoredLock.generate(terrain)["count"].AsInt32()==1, "Undo restores a locked instance");
+            session.redo();
+            var removedLock = session.environment()!.component_settings[layer.id].AsGodotDictionary()["scatter"].As<KiwiEnvironmentScatter>();
+            Check(removedLock.generate(terrain)["count"].AsInt32()==0, "Redo removes the authored lock");
+            session._undo.Clear();session._redo.Clear();
+        }
+        finally { DirAccess.RemoveAbsolute(lockPath); }
         const string path = "user://stable_scatter.res";
         var saved = ResourceSaver.Save(scatter, path);
         using var loaded = ResourceLoader.Load<KiwiEnvironmentScatter>(path, cacheMode: ResourceLoader.CacheMode.Ignore);

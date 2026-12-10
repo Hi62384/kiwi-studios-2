@@ -197,6 +197,76 @@ public partial class NaturalEnvironmentTest
         }
     }
 
+    private async Task ForestPopulation()
+    {
+        using var pine = new KiwiModelSession();
+        using var oak = new KiwiModelSession();
+        using var grass = new KiwiModelSession();
+        using var rock = new KiwiModelSession();
+        var treeSettings = new Settings { ["levels"]=0, ["branches"]=4, ["foliage"]=.15, ["segments"]=6 };
+        pine.add("Tree / Pine", treeSettings);
+        oak.add("Tree / Oak", treeSettings);
+        grass.add("Plant / Grass", new Settings {["branches"]=4});
+        rock.add("Rock / Granite",new Settings {["detail"]=8});
+        using var document = new KiwiEnvironmentDocument();
+        using var terrain = new KiwiEnvironmentTerrain {dimensions=new Vector2(192,192),amplitude=4,resolution=65};
+        string terrainId = document.add_terrain(terrain).id;
+        using var trees = new KiwiEnvironmentScatter
+        {
+            terrain_id=terrainId, palette=new GArray {new Settings {["source"]=pine.document},new Settings {["source"]=oak.document}},
+            region=new Rect2(-94,-94,188,188), budget=512,density=.03,minimum_distance=2,scale_range=new Vector2(.8f,1.3f),
+            slope_range=new Vector2(0,90),lod_enabled=true
+        };
+        string treeId = ScatterLayer(document,"Mixed woodland",trees).id;
+        using var understory = new KiwiEnvironmentScatter
+        {
+            terrain_id=terrainId,palette=new GArray {new Settings {["source"]=grass.document,["weight"]=4.0},new Settings {["source"]=rock.document}},
+            region=trees.region,budget=2048,density=.2,minimum_distance=.35,slope_range=new Vector2(0,90),
+            ecology_layer=treeId,ecology_mode=KiwiEnvironmentScatter.RootCompetition,ecology_radius=1.2f
+        };
+        string understoryId = ScatterLayer(document,"Ground cover",understory).id;
+        var view = WorldView(new Vector2I(400,300),Colors.Black);
+        const string path = "user://vegetation_mixed_forest.res";
+        try
+        {
+            Look(view,new Vector3(20,110,110),Vector3.Zero);
+            var runtime = new KiwiEnvironmentRuntime();
+            view.AddChild(runtime);
+            long initial=(long)OS.GetStaticMemoryUsage();
+            ulong started=Time.GetTicksUsec();
+            runtime.configure(document);
+            double ms=(Time.GetTicksUsec()-started)/1000.0;
+            long bytes=(long)OS.GetStaticMemoryUsage()-initial;
+            int Count(string id)=>runtime.nodes[id].As<Node3D>().GetChildren().OfType<MultiMeshInstance3D>().Sum(batch=>batch.Multimesh.InstanceCount);
+            int batches=runtime.nodes[treeId].As<Node3D>().GetChildren().OfType<MultiMeshInstance3D>().Count()+
+                runtime.nodes[understoryId].As<Node3D>().GetChildren().OfType<MultiMeshInstance3D>().Count();
+            Check(Count(treeId)==512&&Count(understoryId)==2048&&batches<=4,"Mixed forest and understory reuse native instance batches");
+            Check(ms<20000&&bytes<300000000,"Mixed forest generation stays within bounded memory and time");
+            Settings Placements(string id)=>runtime.nodes[id].As<Node3D>().GetMeta("scatter_result").AsGodotDictionary()["placements"].AsGodotDictionary();
+            using var expected=Placements(treeId).Duplicate(true);
+            Check(ResourceSaver.Save(document,path)==Error.Ok,"Save mixed terrain, vegetation and rock layers");
+            using var reopened=ResourceLoader.Load<KiwiEnvironmentDocument>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            runtime.configure(reopened);
+            Check(Placements(treeId).RecursiveEqual(expected)&&Count(understoryId)==2048,
+                "Reopened woodland regenerates the same tree placement and ground cover count");
+            int primitives=0;
+            double frameMs=0;
+            if(DisplayServer.GetName()!="headless")
+            {
+                ulong frameStart=Time.GetTicksUsec();
+                using var frame=await Capture(view,6);
+                frameMs=(Time.GetTicksUsec()-frameStart)/6000.0;
+                primitives=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+                Check(primitives>2560,"Mixed forest is actually rendered with visible geometry");
+            }
+            GD.Print($"Forest population count={Count(treeId)+Count(understoryId)} batches={batches} generation_ms={ms:F2} tracked_bytes={bytes} visible_primitives={primitives} capture_ms_per_requested_frame={frameMs:F2}");
+        }
+        finally
+        {
+            view.QueueFree();await Frames();DirAccess.RemoveAbsolute(path);
+        }
+    }
+
     private async Task Population()
     {
         using var model = new KiwiModelSession();

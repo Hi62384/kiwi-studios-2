@@ -98,11 +98,15 @@ public partial class EnvironmentScatterOperations : RefCounted
                 errors.Add("Scatter palette weights must be finite and nonnegative.");
         }
         using var overrides = owner.Get("overrides").AsGodotDictionary();
+        int lockedCount = 0;
         foreach (var entry in overrides)
         {
             if (entry.Value.VariantType != Variant.Type.Dictionary)
             { errors.Add("Scatter instance overrides must be dictionaries."); break; }
             using var replacement = entry.Value.AsGodotDictionary();
+            bool locked = Get(replacement,"locked",false).AsBool() && !Get(replacement,"deleted",false).AsBool();
+            if (locked && (++lockedCount > 20000 || string.IsNullOrWhiteSpace(entry.Key.AsString()) || !replacement.ContainsKey("transform")))
+            { errors.Add("Locked instances need unique identities, transforms, and no more than 20,000 live entries."); break; }
             if (!replacement.TryGetValue("transform", out var transform)) continue;
             if (transform.VariantType != Variant.Type.Transform3D || !transform.AsTransform3D().IsFinite() ||
                 Math.Abs(transform.AsTransform3D().Basis.Determinant()) < 1e-8f)
