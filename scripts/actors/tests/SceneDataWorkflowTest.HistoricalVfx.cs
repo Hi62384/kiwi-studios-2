@@ -63,8 +63,14 @@ public partial class SceneDataWorkflowTest
         var runtime = _editor._runtime_for_clip(Model.clip_for_actor_id(source.id)!.id)!;
         var visual = runtime.GetChildren().OfType<MultiMeshInstance3D>().Single(node =>
             node.GetMeta("kiwi_particle_emitter_id", "").AsString() == "motion");
-        Check(visual.Multimesh.VisibleInstanceCount == 1 && visual.Multimesh.GetInstanceTransform(0).Origin.X < 1.8f,
-            "Historical renderer consumes solver state instead of resimulating at the playhead");
+        var decoded = new ParticleCpuMotion(ParticleCpuLayer.OptionsFor(row, false, 0, 1, 1));
+        bool validFrame = decoded.LoadMotion(frame);
+        var live = decoded.Particles.Where(p => p.Visible).ToArray();
+        await Frames(2);
+        var rendered = visual.GlobalTransform * visual.Multimesh.GetInstanceTransform(0).Origin;
+        Check(validFrame && live.Length == 1 && visual.Multimesh.VisibleInstanceCount == live.Length &&
+            rendered.DistanceTo(live[0].Position) < .001f,
+            $"Historical renderer consumes the exact world-space solver sample (count {visual.Multimesh.VisibleInstanceCount}, expected {live.Length}, rendered {rendered}, solved {(live.Length > 0 ? live[0].Position : Vector3.Zero)})");
         await Seek(.05); await Seek(.4);
         Check(Velocity().IsEqualApprox(impact) && Frame().SequenceEqual(frame),
             "Physics checkpoints reproduce particle motion and two-way impulses after rewind");
@@ -96,5 +102,35 @@ public partial class SceneDataWorkflowTest
         Check(pair.Particles[0].Position.DistanceTo(pair.Particles[1].Position) >= .399f &&
             pair.Particles[0].Velocity.X < 0 && pair.Particles[1].Velocity.X > 0,
             "Particle pair contacts separate overlap and exchange equal-and-opposite momentum");
+
+        var lightning = Create("particles_3d", new Vector3(200, 100, 100));
+        var struck = Create("basic_shape", new Vector3(204, 100, 100));
+        struck.set_value("box_size", Vector3.One * 2);
+        struck.set_value("destruction_enabled", true);
+        struck.set_value("destruction_mode", 1);
+        struck.set_value("destruction_resistance", .1);
+        struck.set_value("destruction_permanent", true);
+        struck.values["physics"] = new Settings { ["enabled"] = true, ["body_mode"] = 1, ["gravity"] = 0.0 };
+        using var bolt = ParticleEmitterStack.NewEmitter(false, "Physical lightning");
+        bolt["render_mode"] = ParticleBolt.LayerKind; bolt["start"] = .5; bolt["bolt_repeat"] = .5;
+        bolt["bolt_end_actor"] = struck.id; bolt["bolt_damage_energy"] = 10.0;
+        using var boltRows = new Settings { ["strike"] = bolt };
+        using var boltStack = new Settings { ["order"] = new[] { "strike" }, ["rows"] = boltRows, ["base_enabled"] = false };
+        Model.edit_property(lightning, definition, ParticleEmitterStack.Property, boltStack);
+        long DamageSerial()
+        {
+            using var state = _editor.physics.display_states[struck.id].AsGodotDictionary();
+            return state.GetValueOrDefault("destruction_damage_serial", 0L).AsInt64();
+        }
+        await Seek(.4);
+        Check(DamageSerial() == 0, "Physical lightning cannot damage before the authored onset");
+        await Seek(.8);
+        long firstDamage = DamageSerial();
+        Check(firstDamage == 1, $"Lightning applies persistent destruction damage once per strike ({firstDamage})");
+        await Seek(1.2);
+        long secondDamage = DamageSerial();
+        Check(secondDamage == 2, $"A repeated bolt deposits a second impact, not damage every frame ({secondDamage})");
+        await Seek(.4); await Seek(1.2);
+        Check(DamageSerial() == secondDamage, "Rewinding and replaying lightning preserves deterministic damage history");
     }
 }

@@ -426,17 +426,15 @@ public partial class TimelineEditorOperations:RefCounted
     public void sync_particle_seeks(Control owner)
     {
         var editor = (ActorTimelineEditor)owner;
-        var actors = editor.model.actors;
         var clips = editor.model.clips;
         var states = editor._particle_seek_states;
         var physics = editor.physics.display_states;
         double time = Time(owner);
         bool playing = Playing(owner);
-        for (int index = 0; index < Math.Min(actors.Count, clips.Count); index++)
+        foreach (var clip in clips)
         {
-            string type = actors[index].type_id.ToString();
+            string? type = editor.model.actor_for_id(clip.actor_id)?.type_id.ToString();
             if (type is not ("particles_2d" or "particles_3d")) continue;
-            var clip = clips[index];
             if (runtime_for_clip(owner, clip.id) is not ActorRuntime runtime) continue;
             double local = Math.Max(0, clip.local_time(time));
             SyncEmitterEvents(editor, runtime, clip, time, physics, playing);

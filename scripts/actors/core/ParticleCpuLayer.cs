@@ -609,7 +609,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _eventQuery = null;
         _dissolve.Restore();
         if (_motion == null || frame.Length < sizeof(int)) { Hide(); return; }
-        Transform3D pose = Pose();
+        Transform3D pose = _node is Node3D spatial ? spatial.GlobalTransform : Pose();
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f) { Hide(); return; }
         using var stream = new System.IO.MemoryStream(frame, false);
         using var reader = new System.IO.BinaryReader(stream);

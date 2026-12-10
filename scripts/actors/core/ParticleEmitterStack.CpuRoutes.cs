@@ -14,6 +14,19 @@ internal sealed partial class ParticleEmitterStack
         Func<double, Transform3D>? authoredPose, long poseRevision, double sceneTime, Func<string>? dependency,
         bool ignoreBake, ParticleSceneColliders? colliders, Func<string, double, Transform3D>? linkedPose, Settings? historical)
     {
+        RenderHistoricalFrames(historical);
+        if (_nativeLinks.Length == 0)
+        {
+            foreach (var layer in _visualLayers.Values)
+                if (layer is ParticleCpuLayer { Historical: false } cpu)
+                    cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, colliders, linkedPose);
+            return;
+        }
+        SeekCpuRoutes(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, colliders, linkedPose);
+    }
+
+    internal void RenderHistoricalFrames(Settings? historical)
+    {
         foreach (var (id, layer) in _visualLayers)
         {
             if (layer is not ParticleCpuLayer { Historical: true } cpu) continue;
@@ -24,13 +37,12 @@ internal sealed partial class ParticleEmitterStack
             }
             else cpu.Hide();
         }
-        if (_nativeLinks.Length == 0)
-        {
-            foreach (var layer in _visualLayers.Values)
-                if (layer is ParticleCpuLayer { Historical: false } cpu)
-                    cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, colliders, linkedPose);
-            return;
-        }
+    }
+
+    private void SeekCpuRoutes(double localTime, bool force, KiwiPhysicsCollisionWorld? world,
+        Func<double, Transform3D>? authoredPose, long poseRevision, double sceneTime, Func<string>? dependency,
+        bool ignoreBake, ParticleSceneColliders? colliders, Func<string, double, Transform3D>? linkedPose)
+    {
         var layers = new Dictionary<string, ParticleCpuLayer>(StringComparer.Ordinal);
         foreach (var (id, layer) in _visualLayers)
             if (layer is ParticleCpuLayer { Historical: false } cpu) layers.Add(id, cpu);
