@@ -111,7 +111,7 @@ public partial class PhysicsDataTest
             await PhysicsSeek(editor, 0.2);
             var emitted = Points(editor, attached);
             Check(emitted.Length == 2 && emitted[0].DistanceTo(new Vector3(9, 2, 0)) < 0.001,
-                "The powder source follows a named skeleton bone");
+                $"The powder source follows a named skeleton bone (count={emitted.Length}, first={emitted.FirstOrDefault()})");
         }
         finally
         {

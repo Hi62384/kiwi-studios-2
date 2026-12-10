@@ -35,8 +35,17 @@ public partial class PhysicsDataTest
         var points = result["points"].AsVector3Array();
         Check(result["powder_ids"].AsInt32Array().SequenceEqual(new[] { 1, 2, 3, 4 }) &&
             points.Length == 4 && points[0].X == 2 && points[1].X == 10 && points[2].X == 22 &&
-            Math.Abs(points[3].X - (100 + 4.0 / 3)) < .0001 && result["powder_radii"].AsFloat32Array().Length == 4,
-            "Granular scrubbing follows stable identities through reordered, removed and newly emitted grains");
+            Math.Abs(points[3].X - (100 + 4.0 * (3.0 / 9 - 2.0 / 27))) < .0001 && result["powder_radii"].AsFloat32Array().Length == 4,
+            "Granular scrubbing follows stable identities and zero-tangent Hermite newborn trajectories");
+        // A legacy bake without a recorded birth velocity must still use
+        // linear motion, and recover the corresponding linear velocity.
+        var birthVelocities = right["powder_birth_velocities"];
+        right.Remove("powder_birth_velocities");
+        physics.interpolate_points(result, left, right, .5);
+        Check(Math.Abs(result["points"].AsVector3Array()[3].X - (100 + 4.0 / 3)) < .0001 &&
+            Math.Abs(result["velocities"].AsVector3Array()[3].X - 4.0 / .75) < .0001,
+            "Legacy granular playback interpolates newborns linearly without inventing birth velocity");
+        right["powder_birth_velocities"] = birthVelocities;
         physics.interpolate_points(result, left, right, .125);
         Check(result["powder_ids"].AsInt32Array().Length == 3, "A substep before birth shows no future grain");
         physics.interpolate_points(result, left, right, 1);

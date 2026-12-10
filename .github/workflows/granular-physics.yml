@@ -49,6 +49,13 @@ jobs:
           # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
           dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
           dotnet nuget list source --configfile NuGet.Config
+      - name: Verify scene video encoder
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
       - name: Build C# project with one MSBuild worker
         run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
       - name: Import project
@@ -57,11 +64,15 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 150 --report granular_ci \
-            powder_source_test powder_solver_test powder_fluid_test powder_transport_test \
-            powder_transport_interactions_test powder_material_test powder_material_files_test \
-            powder_material_workspace_test powder_physics_test powder_system_test powder_timeline_test \
-            powder_workspace_test bake_storage_test fluid_solver_test fluid_boundary_test \
+            powder_solver_test powder_timeline_test powder_system_test powder_workspace_test powder_physics_test \
+            powder_source_test powder_fluid_test powder_transport_test powder_transport_interactions_test \
+            powder_material_test powder_material_files_test powder_material_workspace_test \
+            bake_storage_test fluid_solver_test fluid_boundary_test \
             timeline_physics_test fluid_physics_test physics_integration_test debris_fluid_test
+      - name: Report failed assertions
+        if: always()
+        run: |
+          grep -H -E '^FAIL |^PHYSICS_DATA |^POWDER_SOLVER' .godot/verification/granular_ci*.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

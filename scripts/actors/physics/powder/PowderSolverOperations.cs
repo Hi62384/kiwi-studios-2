@@ -235,9 +235,14 @@ public partial class PowderSolverOperations:RefCounted
         double damping = Math.Max(a.ContactDamping, b.ContactDamping);
         double target = Math.Max(0, -impact * restitution);
         double change = restitution > 0 ? Math.Max(0, target - speed) : Math.Max(0, -speed * damping);
+        // Position projection can manufacture separating speed in a compressed
+        // stack. Remove only the excess caused by this actual contact, not
+        // authored separation or the physically requested rebound.
+        if (f.Lambdas[pair] > 0 && speed > Math.Max(target, Math.Max(0, impact)))
+            change = (Math.Max(target, Math.Max(0, impact)) - speed) * damping;
         double effective = inverse + RotationalInverseMass(f, i, armI, normal) +
             RotationalInverseMass(f, j, armJ, normal);
-        if (!double.IsFinite(effective) || effective <= 0 || !double.IsFinite(change) || change <= 0) return;
+        if (!double.IsFinite(effective) || effective <= 0 || !double.IsFinite(change) || Math.Abs(change) <= 1e-10) return;
         var impulse = normal * (float)(change / effective);
         var dvI = impulse * f.Inverse[i];
         var dvJ = -impulse * f.Inverse[j];

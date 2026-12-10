@@ -141,12 +141,14 @@ public partial class TimelinePhysicsOperations
                 initialVelocities[index].IsFinite() && nextVelocities[index].IsFinite())
             {
                 float t2 = age * age, t3 = t2 * age;
-                var position = birthPositions[index] * (2 * t3 - 3 * t2 + 1) +
+                // Evaluate Hermite in birth-relative coordinates to avoid
+                // cancellation for tiny movements far from the world origin.
+                var displacement = nextPoints[index] - birthPositions[index];
+                var position = birthPositions[index] + displacement * (-2 * t3 + 3 * t2) +
                     initialVelocities[index] * (float)duration * (t3 - 2 * t2 + age) +
-                    nextPoints[index] * (-2 * t3 + 3 * t2) + nextVelocities[index] * (float)duration * (t3 - t2);
-                var velocity = birthPositions[index] * (float)((6 * t2 - 6 * age) / duration) +
-                    initialVelocities[index] * (3 * t2 - 4 * age + 1) +
-                    nextPoints[index] * (float)((-6 * t2 + 6 * age) / duration) + nextVelocities[index] * (3 * t2 - 2 * age);
+                    nextVelocities[index] * (float)duration * (t3 - t2);
+                var velocity = displacement * (float)((-6 * t2 + 6 * age) / duration) +
+                    initialVelocities[index] * (3 * t2 - 4 * age + 1) + nextVelocities[index] * (3 * t2 - 2 * age);
                 if (position.IsFinite() && velocity.IsFinite())
                 { combined[points.Length + i] = position; combinedVelocities[points.Length + i] = velocity; }
             }
