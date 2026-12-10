@@ -14,6 +14,10 @@ public partial class EnvironmentClimate : Resource
     [Export] public int date_day { get; set; } = 172;
     [Export(PropertyHint.Enum, "Spring,Summer,Autumn,Winter")] public int season { get; set; } = 1;
     [Export] public bool seasons_follow_calendar { get; set; }
+    [Export] public bool calendar_advances_with_time { get; set; }
+    [Export] public bool manual_sun_enabled { get; set; }
+    [Export(PropertyHint.Range, "-180,180,.1")] public double sun_azimuth { get; set; }
+    [Export(PropertyHint.Range, "-90,90,.1")] public double sun_elevation { get; set; } = 45;
     [Export] public double temperature { get; set; } = 18.0;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double humidity { get; set; } = .45;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double cloud_coverage { get; set; } = .15;
@@ -55,6 +59,7 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "0,1,.01")] public double rain_splash_strength { get; set; }
     [Export] public bool ground_wetness_enabled { get; set; }
     [Export] public bool roof_wetness_enabled { get; set; }
+    [Export] public bool asset_wetness_enabled { get; set; }
     [Export] public double ground_initial_wetness { get; set; }
     [Export] public double ground_wetting_rate { get; set; } = .35;
     [Export] public double ground_drying_rate { get; set; } = .12;
@@ -67,6 +72,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public double puddle_maximum_depth { get; set; } = .25;
     [Export] public bool ground_snow_enabled { get; set; }
     [Export] public bool roof_snow_enabled { get; set; }
+    [Export] public bool asset_snow_enabled { get; set; }
     [Export] public double ground_initial_snow { get; set; }
     [Export] public double ground_snowfall_rate { get; set; } = .4;
     [Export] public double ground_melt_rate { get; set; } = .15;

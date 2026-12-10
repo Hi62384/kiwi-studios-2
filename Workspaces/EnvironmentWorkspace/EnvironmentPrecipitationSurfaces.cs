@@ -7,7 +7,8 @@ internal sealed class EnvironmentPrecipitationSurfaces
     private const float CellSize = 2;
     private const int MaximumCachedCells = 4096;
     internal const uint CollisionMask = 1;
-    private readonly Dictionary<Vector2I, float> _height = new();
+    private readonly Dictionary<Vector3I, float> _height = new();
+    private readonly Dictionary<Vector3, bool> _exposure = new();
     private readonly HashSet<PhysicsBody3D> _obstacles = new();
     private SceneTree? _tree;
     private ulong _worldId;
@@ -19,6 +20,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
     internal void Invalidate()
     {
         _height.Clear();
+        _exposure.Clear();
         Revision++;
     }
 
@@ -42,12 +44,33 @@ internal sealed class EnvironmentPrecipitationSurfaces
         var signature = new HashCode();
         foreach (var body in _obstacles)
         {
-            if ((body.CollisionLayer & CollisionMask) == 0) continue;
+            if (!GodotObject.IsInstanceValid(body) || !body.IsInsideTree() || (body.CollisionLayer & CollisionMask) == 0) continue;
             signature.Add(body.GetInstanceId());
             signature.Add(body.GlobalTransform);
             signature.Add(body.ProcessMode);
             signature.Add(body.DisableMode);
             signature.Add(body.CanProcess());
+            foreach (var child in body.GetChildren())
+            {
+                if (child is CollisionShape3D shape)
+                {
+                    signature.Add(shape.Transform);
+                    signature.Add(shape.Disabled);
+                    signature.Add(shape.Shape?.GetInstanceId() ?? 0UL);
+                    switch (shape.Shape)
+                    {
+                        case BoxShape3D box: signature.Add(box.Size); break;
+                        case SphereShape3D sphere: signature.Add(sphere.Radius); break;
+                        case CapsuleShape3D capsule: signature.Add(capsule.Radius); signature.Add(capsule.Height); break;
+                        case CylinderShape3D cylinder: signature.Add(cylinder.Radius); signature.Add(cylinder.Height); break;
+                    }
+                }
+                else if (child is CollisionPolygon3D polygon)
+                {
+                    signature.Add(polygon.Transform); signature.Add(polygon.Disabled); signature.Add(polygon.Depth);
+                    foreach (var point in polygon.Polygon) signature.Add(point);
+                }
+            }
         }
         int obstacles = signature.ToHashCode();
         int band = Mathf.FloorToInt(camera.Y / 64);
@@ -86,20 +109,30 @@ internal sealed class EnvironmentPrecipitationSurfaces
     }
 
     internal bool IsCovered(Vector3 position, PhysicsDirectSpaceState3D space, PhysicsRayQueryParameters3D query)
-        => position.Y < HeightAt(position, space, query);
+    {
+        if (!position.IsFinite()) return false;
+        if (_exposure.TryGetValue(position, out bool covered)) return covered;
+        query.From = position + Vector3.Up * 4096;
+        query.To = position;
+        using var collision = space.IntersectRay(query);
+        covered = collision.Count > 0;
+        if (_exposure.Count < MaximumCachedCells) _exposure.Add(position, covered);
+        return covered;
+    }
 
     internal float HeightAt(Vector3 position, PhysicsDirectSpaceState3D space, PhysicsRayQueryParameters3D query)
     {
-        var cell = new Vector2I(Mathf.FloorToInt(position.X / CellSize), Mathf.FloorToInt(position.Z / CellSize));
+        if (!position.IsFinite()) return float.NegativeInfinity;
+        var cell = new Vector3I(Mathf.FloorToInt(position.X / CellSize), Mathf.FloorToInt(position.Y / 64), Mathf.FloorToInt(position.Z / CellSize));
         if (!_height.TryGetValue(cell, out float height))
         {
-            float x = (cell.X + .5f) * CellSize, z = (cell.Y + .5f) * CellSize;
-            float elevation = (_verticalBand ?? 0) * 64;
+            float x = (cell.X + .5f) * CellSize, z = (cell.Z + .5f) * CellSize;
+            float elevation = cell.Y * 64;
             query.From = new Vector3(x, elevation + 4096, z);
             query.To = new Vector3(x, elevation - 32, z);
             using var collision = space.IntersectRay(query);
             height = collision.TryGetValue("position", out var surface) ? surface.AsVector3().Y : float.NegativeInfinity;
-            _height.Add(cell, height);
+            if (_height.Count < MaximumCachedCells) _height.Add(cell, height);
         }
         return height;
     }

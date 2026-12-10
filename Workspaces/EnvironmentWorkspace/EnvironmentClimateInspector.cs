@@ -36,8 +36,14 @@ public partial class EnvironmentClimateInspector : RefCounted
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var source=Source(document);var parent=owner.Get("properties").As<VBoxContainer>();
         Heading(parent,"Climate and time");Choice(parent,new[]{"Manual time","Follow scene timeline","Automatic day cycle"},source.Get("time_mode").AsInt32(),value=>Edit(owner,document,"Change environment clock",next=>next.Set("time_mode",value)));
-        Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
+        Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Time speed","time_speed",0.0,100.0,.01),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
         Toggle(parent,"Pause time",source.Get("time_paused").AsBool(),value=>Edit(owner,document,"Pause environment time",next=>next.Set("time_paused",value)));
+        Toggle(parent, "Advance calendar with time", source.Get("calendar_advances_with_time").AsBool(),
+            value => Edit(owner, document, "Change calendar progression", next => next.Set("calendar_advances_with_time", value)));
+        Toggle(parent, "Manual sun direction", source.Get("manual_sun_enabled").AsBool(),
+            value => Edit(owner, document, "Change sun mode", next => next.Set("manual_sun_enabled", value)));
+        if (source.Get("manual_sun_enabled").AsBool())
+            Fields(owner, document, source, parent, new[] { ("Sun azimuth", "sun_azimuth", -180.0, 180.0, .1), ("Sun elevation", "sun_elevation", -90.0, 90.0, .1) });
         bool calendar = source.Get("seasons_follow_calendar").AsBool();
         Toggle(parent, "Seasons follow the calendar", calendar,
             value => Edit(owner, document, "Change season calendar", next => next.Set("seasons_follow_calendar", value)));
@@ -74,6 +80,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             value => Edit(owner, document, "Change ground wetness", next => next.Set("ground_wetness_enabled", value)));
         if (source.Get("ground_wetness_enabled").AsBool())
         {
+            Toggle(parent, "Wet environment objects", source.Get("asset_wetness_enabled").AsBool(),
+                value => Edit(owner, document, "Change object wetness", next => next.Set("asset_wetness_enabled", value)));
             Toggle(parent, "Wet generated roofs", source.Get("roof_wetness_enabled").AsBool(),
                 value => Edit(owner, document, "Change roof wetness", next => next.Set("roof_wetness_enabled", value)));
             Fields(owner, document, source, parent, new[] {
@@ -98,6 +106,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             value => Edit(owner, document, "Change ground snow cover", next => next.Set("ground_snow_enabled", value)));
         if (source.Get("ground_snow_enabled").AsBool())
         {
+            Toggle(parent, "Snow on environment objects", source.Get("asset_snow_enabled").AsBool(),
+                value => Edit(owner, document, "Change object snow", next => next.Set("asset_snow_enabled", value)));
             Toggle(parent, "Snow on generated roofs", source.Get("roof_snow_enabled").AsBool(),
                 value => Edit(owner, document, "Change roof snow cover", next => next.Set("roof_snow_enabled", value)));
             Fields(owner, document, source, parent, new[] {

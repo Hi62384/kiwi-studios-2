@@ -63,6 +63,10 @@ public partial class EnvironmentAccumulationTest : Node
             var melted = history.Sample(cold, Vector3.Zero, 1);
             Check(melted.Y < .02f && melted.X > .4f && melted.Z > .2f, "Warm snow transfers meltwater to wetness and puddles");
             Check(history.Sample(cold, Vector3.Zero, 0).Y < .02f, "Shelter does not delete authored initial snow before melting");
+            cold.puddle_drain_rate = .4;
+            history.Prepare(cold, 100, overrides);
+            var dried = history.Sample(cold, Vector3.Zero, 1);
+            Check(dried.X < .001f && dried.Y < .001f && dried.Z < .001f, "Old meltwater drains and dries during a long warm interval");
             cold.procedural_weather = true; cold.weather_interval = 1; cold.weather_transition = .5;
             history.Prepare(cold, 100000, overrides);
             Check(history.IntervalCount <= EnvironmentAccumulationHistory.MaximumIntervals, "Long procedural history retains a bounded interval budget");

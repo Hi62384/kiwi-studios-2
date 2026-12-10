@@ -1,0 +1,103 @@
+name: Environmental weather and timeline regressions
+on:
+  push:
+    branches: [dev/environment-weather-20261210]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: environment-weather-verification
+  cancel-in-progress: false
+jobs:
+  compatibility-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      KIWI_TEST_VAULT: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Godot .NET 4.6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          executable=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux.x86_64' -print -quit)
+          test -n "$executable"
+          chmod +x "$executable"
+          echo "GODOT=$executable" >> "$GITHUB_ENV"
+          sdk=$(find "$(dirname "$executable")" -type f -iname "Godot.NET.Sdk.4.6.1.nupkg" -print -quit)
+          test -n "$sdk" || { echo "::error::Godot 4.6.1 bundled SDK package not found"; exit 1; }
+          packages=$(dirname "$sdk")
+          echo "GODOT_NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+          printf "Godot bundled packages:\n"
+          ls -1 "$packages"/*.nupkg
+      - name: Configure runner-specific bundled NuGet source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked-in configuration points to a Windows-local Godot installation.
+          # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
+          dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
+          dotnet nuget list source --configfile NuGet.Config
+      - name: Build C# project with one MSBuild worker
+        id: build
+        run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
+      - name: Import project
+        id: import
+        run: timeout 600 "$GODOT" --headless --editor --path . --rendering-method gl_compatibility --import
+      - name: Targeted weather regression scenes (no application export)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report weather_ci_targeted environment_accumulation_test environment_climate_test environment_climate_inspector_test
+      - name: Environment and timeline regression scenes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_integration environment_document_test environment_runtime_test environment_scene_integration_test environment_world_test terrain_acceptance_test terrain_biomes_test terrain_water_runtime_test world_settlement_terrain_test actor_keyframes_test timeline_physics_test
+      - name: Forward+ Vulkan software renderer regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        env:
+          LP_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          fi
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_ICD_FILENAMES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+          set +e
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer forward_plus --timeout 240 --report weather_ci_forward \
+            environment_accumulation_test environment_climate_test environment_climate_inspector_test environment_scene_integration_test terrain_water_runtime_test
+          result=$?
+          set -e
+          # Fail instead of silently accepting a GL compatibility fallback.
+          grep -H -E 'Vulkan.*Forward\+' .godot/verification/weather_ci_forward*.log
+          for log in .godot/verification/weather_ci_forward*.log; do
+            grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer was not active in $log"; exit 1; }
+          done
+          exit "$result"
+      - name: Report failed assertions
+        if: always()
+        run: |
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^TERRAIN_|^ENVIRONMENT_' .godot/verification/weather_ci*.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weather-test-reports
+          path: .godot/verification/weather_ci*
+          if-no-files-found: ignore
+          include-hidden-files: true

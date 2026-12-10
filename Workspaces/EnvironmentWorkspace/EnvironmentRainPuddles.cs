@@ -8,6 +8,7 @@ internal sealed class EnvironmentRainPuddles
 {
     private const float RoadRange = 180;
     private const int RoadPatchBudget = 24;
+    private const int TerrainPatchBudget = 24;
     private sealed record Patch(KiwiEnvironmentTerrain? Terrain, long Version,
         MeshInstance3D Node, TerrainPuddleBasins Basins)
     {
@@ -33,15 +34,32 @@ internal sealed class EnvironmentRainPuddles
         var history = runtime.AccumulationHistory;
         _active.Clear();
         _roads.Clear();
+        var terrains = new List<(float Distance, string Id, Node3D Owner, KiwiEnvironmentTerrain Terrain)>();
         foreach (var entry in runtime.nodes)
         {
             string id = entry.Key.AsString();
             if (entry.Value.AsGodotObject() is not Node3D owner || !owner.IsVisibleInTree()) continue;
             var pose = owner.GlobalTransform;
-            if (!pose.IsFinite() || pose.Basis.Y.Normalized().Dot(Vector3.Up) < .999f) continue;
+            if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f || pose.Basis.Y.Normalized().Dot(Vector3.Up) < .999f) continue;
             if (climate.road_puddles_enabled && owner.GetMeta("kiwi_road_wetness", false).AsBool())
                 AddRoadCandidate(id, owner, camera);
             if (runtime.document.terrain(id) is not KiwiEnvironmentTerrain terrain) continue;
+            float distance = 0;
+            if (camera is { } eye)
+            {
+                var local = pose.AffineInverse() * eye;
+                var dimensions = terrain.dimensions;
+                var closest = pose * new Vector3(Math.Clamp(local.X, -dimensions.X * .5f, dimensions.X * .5f), local.Y,
+                    Math.Clamp(local.Z, -dimensions.Y * .5f, dimensions.Y * .5f));
+                distance = eye.DistanceSquaredTo(closest);
+                float range = terrain.render_distance > 0 ? (float)terrain.render_distance : 300;
+                if (!float.IsFinite(distance) || distance > range * range) continue;
+            }
+            terrains.Add((distance, id, owner, terrain));
+        }
+        foreach (var (_, id, owner, terrain) in terrains.OrderBy(t => t.Distance).ThenBy(t => t.Id, StringComparer.Ordinal).Take(TerrainPatchBudget))
+        {
+            var pose = owner.GlobalTransform;
             _active.Add(id);
             long version = HashCode.Combine(terrain.revision, terrain._base_key, terrain.water_key, terrain.dimensions,
                 terrain.resolution, terrain.puddle_mask_path,
@@ -126,9 +144,7 @@ internal sealed class EnvironmentRainPuddles
                 if (space != null && query != null && surfaces!.IsCovered(world + Vector3.Up * .25f, space, query)) exposure = 0;
                 fractions[index] = Mathf.RoundToInt(history.Sample(climate, local, exposure).Z * 128);
             }
-            double depthLimit = patch.Terrain == null
-                ? climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length())
-                : climate.puddle_maximum_depth;
+            double depthLimit = climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length());
             if (patch.PreviousDepth == depthLimit && patch.PreviousLevels != null &&
                 fractions.SequenceEqual(patch.PreviousLevels))
             {

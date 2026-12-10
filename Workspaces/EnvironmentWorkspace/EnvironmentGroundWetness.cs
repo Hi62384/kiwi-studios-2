@@ -15,6 +15,8 @@ internal sealed class EnvironmentGroundWetness
     private readonly Dictionary<(ulong, int), Slot> _slots = new();
     private readonly HashSet<(ulong, int)> _active = new();
     private readonly EnvironmentRoofSnow _roofs = new();
+    private readonly EnvironmentRoofSnow _objectSnow = new();
+    private const int ObjectMeshBudget = 256;
     private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response)> _wetShaderMeshes = new();
     private readonly HashSet<ulong> _wetShaderMeshesActive = new();
     internal void Update(KiwiEnvironmentRuntime runtime, Settings state, Transform3D worldToLocal,
@@ -34,6 +36,8 @@ internal sealed class EnvironmentGroundWetness
         _active.Clear();
         _wetShaderMeshesActive.Clear();
         _roofs.Begin();
+        _objectSnow.Begin();
+        int objectMeshes = 0;
         bool roofSnow = climate.ground_snow_enabled && climate.roof_snow_enabled;
         bool roofRain = climate.ground_wetness_enabled && climate.roof_wetness_enabled;
         foreach (var component in SurfaceComponents(runtime, roofSnow || roofRain))
@@ -42,16 +46,20 @@ internal sealed class EnvironmentGroundWetness
             bool road = component.GetMeta("kiwi_road_wetness", false).AsBool();
             bool roof = (roofSnow || roofRain) &&
                 component.GetMeta(EnvironmentRoofSnow.RoofTag, false).AsBool();
-            if (!roof && !road && component.GetMeta("environment_kind", "").AsString() != "terrain") continue;
+            bool asset = !component.GetMeta(EnvironmentRoofSnow.RoofTag, false).AsBool() &&
+                component.GetMeta("environment_kind", "").AsString() == "asset" &&
+                (climate.asset_wetness_enabled || climate.asset_snow_enabled);
+            if (!roof && !road && !asset && component.GetMeta("environment_kind", "").AsString() != "terrain") continue;
             foreach (var child in component.GetChildren())
             {
                 if (child is not MeshInstance3D { Mesh: { } mesh, Visible: true } chunk ||
-                    !roof && !road && !chunk.HasMeta("terrain_key")) continue;
+                    !roof && !road && !asset && !chunk.HasMeta("terrain_key")) continue;
+                if (asset && objectMeshes++ >= ObjectMeshBudget) continue;
                 var center = chunk.GlobalTransform * chunk.GetAabb().GetCenter();
                 var localCenter = worldToLocal * center;
                 float exposure = 1;
                 foreach (var shelter in shelters) exposure = Math.Min(exposure, 1 - shelter.Weight(localCenter));
-                var probe = roof ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
+                var probe = roof || asset ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
                 if (space != null && query != null && surfaces!.IsCovered(probe, space, query)) exposure = 0;
                 var cell = regional ? localCenter.Snapped(Vector3.One * 8) : Vector3.Zero;
                 var weather = history.Sample(climate, cell, exposure);
@@ -60,6 +68,18 @@ internal sealed class EnvironmentGroundWetness
                 {
                     if (roofSnow) _roofs.Apply(chunk, mesh, amount.Y, climate);
                     amount = new Vector2I(roofRain ? amount.X : 0, 0);
+                }
+                if (asset)
+                {
+                    if (climate.asset_snow_enabled && climate.ground_snow_enabled)
+                        _objectSnow.Apply(chunk, mesh, amount.Y, climate);
+                    amount = new Vector2I(climate.asset_wetness_enabled ? amount.X : 0, 0);
+                }
+                if (chunk.MaterialOverride is BaseMaterial3D)
+                {
+                    if (amount != Vector2I.Zero && Apply(chunk, -1, amount, climate, history.ClimateSignature))
+                        _active.Add((chunk.GetInstanceId(), -1));
+                    continue;
                 }
                 for (int surface = 0; surface < mesh.GetSurfaceCount(); surface++)
                 {
@@ -72,6 +92,7 @@ internal sealed class EnvironmentGroundWetness
             }
         }
         _roofs.Trim();
+        _objectSnow.Trim();
         TrimShaderWetness();
         foreach (var key in _slots.Keys.Where(key => !_active.Contains(key)).ToArray())
         {
@@ -128,7 +149,7 @@ internal sealed class EnvironmentGroundWetness
     private bool Apply(MeshInstance3D mesh, int surface, Vector2I amount, EnvironmentClimate climate, long response)
     {
         var key = (mesh.GetInstanceId(), surface);
-        var current = mesh.GetSurfaceOverrideMaterial(surface);
+        var current = surface < 0 ? mesh.MaterialOverride : mesh.GetSurfaceOverrideMaterial(surface);
         if (_slots.TryGetValue(key, out var slot) && current != slot.Wet)
         {
             Release(slot);
@@ -137,11 +158,12 @@ internal sealed class EnvironmentGroundWetness
         }
         if (slot == null)
         {
-            if (mesh.GetActiveMaterial(surface) is not BaseMaterial3D source) return false;
+            if ((surface < 0 ? mesh.MaterialOverride : mesh.GetActiveMaterial(surface)) is not BaseMaterial3D source) return false;
             var wet = (BaseMaterial3D)source.Duplicate();
             slot = new Slot(mesh, surface, current, source, wet);
             _slots.Add(key, slot);
-            mesh.SetSurfaceOverrideMaterial(surface, wet);
+            if (surface < 0) mesh.MaterialOverride = wet;
+            else mesh.SetSurfaceOverrideMaterial(surface, wet);
         }
         if (slot.Amount == amount && slot.Response == response) return true;
         float water = amount.X / 100f, snow = amount.Y / 100f;
@@ -177,13 +199,20 @@ internal sealed class EnvironmentGroundWetness
         _wetShaderMeshesActive.Clear();
         TrimShaderWetness();
         _roofs.Reset();
+        _objectSnow.Reset();
     }
 
     private static void Release(Slot slot)
     {
-        if (GodotObject.IsInstanceValid(slot.Mesh) && slot.Surface < slot.Mesh.Mesh?.GetSurfaceCount() &&
-            slot.Mesh.GetSurfaceOverrideMaterial(slot.Surface) == slot.Wet)
-            slot.Mesh.SetSurfaceOverrideMaterial(slot.Surface, slot.OriginalOverride);
+        if (GodotObject.IsInstanceValid(slot.Mesh))
+        {
+            if (slot.Surface < 0)
+            {
+                if (slot.Mesh.MaterialOverride == slot.Wet) slot.Mesh.MaterialOverride = slot.OriginalOverride;
+            }
+            else if (slot.Surface < slot.Mesh.Mesh?.GetSurfaceCount() && slot.Mesh.GetSurfaceOverrideMaterial(slot.Surface) == slot.Wet)
+                slot.Mesh.SetSurfaceOverrideMaterial(slot.Surface, slot.OriginalOverride);
+        }
         slot.Wet.Dispose();
     }
 }

@@ -87,7 +87,7 @@ internal sealed class EnvironmentAccumulationHistory
     {
         if (!(end > start)) return new[] { start, end };
         var cuts = new SortedSet<double> { start, end };
-        bool animated = false;
+        bool animated = climate.calendar_advances_with_time;
         // Reserve space for uniform samples and keep recent event boundaries.
         var events = new SortedSet<double>();
         void Event(double value)
@@ -157,31 +157,36 @@ internal sealed class EnvironmentAccumulationHistory
         {
             using var weather = climate.evaluate(position, interval.Time, double.NaN, interval.Overrides);
             double rain = interval.Enabled ? Unit(weather["rain"].AsDouble()) * shelter : 0;
-            double melt = 0;
-            if (climate.ground_snow_enabled)
+            double gain = climate.ground_snow_enabled && interval.Enabled ? Unit(weather["snow"].AsDouble()) * shelter * Rate(climate.ground_snowfall_rate) : 0;
+            double temperature = weather["temperature"].AsDouble();
+            double loss = climate.ground_snow_enabled && double.IsFinite(temperature)
+                ? Math.Clamp(temperature, 0, 20) * Rate(climate.ground_melt_rate) : 0;
+            double rate = gain + loss;
+            // Resolve the transient melt pulse near the start, then integrate
+            // the remainder once snow is essentially at equilibrium.
+            double transient = rate > 0 && loss > 0 ? Math.Min(interval.Length, 12 / rate) : 0;
+            int steps = transient > 0 ? (int)Math.Clamp(Math.Ceiling(transient * rate * 2), 1, 24) : 0;
+            for (int step = 0; step < steps; step++) AdvanceSurfaces(transient / steps);
+            if (interval.Length > transient) AdvanceSurfaces(interval.Length - transient);
+
+            void AdvanceSurfaces(double length)
             {
-                double gain = (interval.Enabled ? Unit(weather["snow"].AsDouble()) * shelter : 0) *
-                    Rate(climate.ground_snowfall_rate);
-                double temperature = weather["temperature"].AsDouble();
-                double loss = double.IsFinite(temperature) ? Math.Clamp(temperature, 0, 20) * Rate(climate.ground_melt_rate) : 0;
-                // Integrate the loss from the exponential snow solution rather
-                // than treating the beginning/end average as a constant melt.
-                double rate = gain + loss;
+                double melt = 0;
                 if (rate > 0)
                 {
                     double equilibrium = gain / rate;
-                    double x = rate * interval.Length;
-                    double averageFactor = x < 1e-5 ? 1 - x * .5 + x * x / 6 : (1 - Math.Exp(-x)) / x;
-                    melt = Math.Max(0, loss * (equilibrium + (snow - equilibrium) * averageFactor));
-                    snow = EnvironmentGroundWetness.Advance(snow, gain, loss, interval.Length);
+                    double x = rate * length;
+                    double average = x < 1e-5 ? 1 - x * .5 + x * x / 6 : (1 - Math.Exp(-x)) / x;
+                    melt = Math.Max(0, loss * (equilibrium + (snow - equilibrium) * average));
+                    snow = EnvironmentGroundWetness.Advance(snow, gain, loss, length);
                 }
+                if (climate.ground_wetness_enabled)
+                    wet = EnvironmentGroundWetness.Advance(wet, rain * Rate(climate.ground_wetting_rate) + melt,
+                        (1 - rain) * Rate(climate.ground_drying_rate), length);
+                if (climate.puddles_enabled)
+                    puddle = EnvironmentGroundWetness.Advance(puddle, (rain + melt) * Rate(climate.puddle_fill_rate),
+                        (1 - rain) * Rate(climate.puddle_drain_rate), length);
             }
-            if (climate.ground_wetness_enabled)
-                wet = EnvironmentGroundWetness.Advance(wet, rain * Rate(climate.ground_wetting_rate) + melt,
-                    (1 - rain) * Rate(climate.ground_drying_rate), interval.Length);
-            if (climate.puddles_enabled)
-                puddle = EnvironmentGroundWetness.Advance(puddle, (rain + melt) * Rate(climate.puddle_fill_rate),
-                    (1 - rain) * Rate(climate.puddle_drain_rate), interval.Length);
         }
         result = new Vector3((float)Unit(wet), (float)Unit(snow), (float)Unit(puddle));
         if (_cache.Count < MaximumCachedPositions) _cache.Add(cacheKey, result);

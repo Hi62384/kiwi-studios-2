@@ -20,7 +20,18 @@ public partial class EnvironmentClimateOperations
         if(environment.BackgroundMode==Godot.Environment.BGMode.Sky&&proceduralSky is { } material)
         {var colors=Get(authored,"sky_colors",new GArray {new Color(.12f,.2f,.38f),new Color(.55f,.68f,.8f),new Color(.08f,.1f,.14f),new Color(.35f,.38f,.4f)}).AsGodotArray();float twilight=(float)Math.Clamp(1-Math.Abs(elevation)/.24,0,1);var top=colors[0].AsColor().Lerp(new Color(.006f,.012f,.035f),night).Lerp(new Color(.38f,.2f,.12f),twilight*.4f);var horizon=colors[1].AsColor().Lerp(new Color(.025f,.035f,.08f),night).Lerp(new Color(.95f,.36f,.12f),twilight*.65f);var overcast=new Color(.43f,.48f,.53f);material.SkyTopColor=top.Lerp(overcast,clouds*.68f);material.SkyHorizonColor=horizon.Lerp(overcast,clouds*.78f);material.GroundBottomColor=colors[2].AsColor().Lerp(new Color(.015f,.019f,.028f),night);material.GroundHorizonColor=colors[3].AsColor().Lerp(new Color(.17f,.19f,.21f),clouds*.45f);}
         EnvironmentCelestialSky.Apply(source, environment, proceduralSky, state);
-        double fog=state["fog"].AsDouble()+state["rain"].AsDouble()*.12;environment.FogEnabled=Get(authored,"fog_enabled",false).AsBool()||fog>.01;environment.FogDensity=(float)Math.Max(Get(authored,"fog_density",0.0).AsDouble(),fog*.035);if(environment.FogEnabled)environment.FogLightColor=new Color(.48f,.54f,.62f).Lerp(new Color(.26f,.3f,.36f),night);environment.AmbientLightColor=Get(authored,"ambient_light_color",Colors.White).AsColor().Lerp(new Color(.2f,.27f,.4f),night*.65f).Lerp(new Color(.48f,.51f,.54f),clouds*.35f);double sunlight=state["sunlight_energy"].AsDouble();environment.AmbientLightEnergy=(float)(Get(authored,"ambient_light_energy",1.0).AsDouble()*Mathf.Lerp(.32,1.0,sunlight>0?sunlight/1.3:.15));
+        double fog = state["weather_fog_density"].AsDouble();
+        double baselineDensity = Get(authored,"fog_density",0.0).AsDouble();
+        bool baselineFog = Get(authored,"fog_enabled",false).AsBool();
+        environment.FogEnabled = baselineFog || fog > .00001;
+        environment.FogDensity = (float)Math.Max(baselineFog ? baselineDensity : 0, fog);
+        var baseFogColor = Get(authored,"fog_light_color",Colors.White).AsColor();
+        var weatherColor = new Color(.48f,.54f,.62f).Lerp(new Color(.65f,.49f,.30f), state["dust"].AsSingle()).Lerp(new Color(.26f,.3f,.36f),night);
+        float weatherBlend = fog <= 0 ? 0 : (float)(fog / Math.Max(1e-8, fog + (baselineFog ? baselineDensity : 0)));
+        environment.FogLightColor = baseFogColor.Lerp(weatherColor, weatherBlend);
+        environment.AmbientLightColor = Get(authored,"ambient_light_color",Colors.White).AsColor().Lerp(new Color(.2f,.27f,.4f),night*.65f).Lerp(new Color(.48f,.51f,.54f),clouds*.35f);
+        double daylight = Math.Clamp(Math.Sin(elevation), 0, 1);
+        environment.AmbientLightEnergy = (float)(Get(authored,"ambient_light_energy",1.0).AsDouble() * Mathf.Lerp(.32,1.0,daylight) * (1 - .30 * clouds));
     }
     public Godot.Environment make_environment(Resource source,double sceneTime)
     {var environment=new Godot.Environment {BackgroundMode=Godot.Environment.BGMode.Sky,AmbientLightSource=Godot.Environment.AmbientSource.Color,AmbientLightColor=Colors.White,AmbientLightEnergy=1};using var sky=new Sky();using var material=new ProceduralSkyMaterial();sky.SkyMaterial=material;environment.Sky=sky;using var overrides=new Settings();using var state=apply_environment(source,environment,sceneTime,Vector3.Zero,overrides);return environment;}
