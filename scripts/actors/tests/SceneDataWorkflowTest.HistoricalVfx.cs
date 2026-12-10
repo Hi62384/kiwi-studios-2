@@ -180,6 +180,24 @@ public partial class SceneDataWorkflowTest
         Check(bubble.Particles[0].Position.Y > 0 && bubble.Particles[0].Position.X > 0,
             "Fixed-step historical motion uses liquid forces before integrating position");
 
+        var reactionVelocities = Enumerable.Repeat(Vector3.Zero, liquidPoints.Count).ToArray();
+        var reactionMasses = Enumerable.Repeat(8f, liquidPoints.Count).ToArray();
+        var reactive = ParticleFluidInfluence.Create(liquidPoints.ToArray(), reactionVelocities, reactionMasses,
+            .2f, 1000, 2, Vector3.Zero, true, .05f)!;
+        var initialVelocity = Vector3.Right * 5;
+        var afterExchange = reactive.Advance(Vector3.Zero, initialVelocity, .1f, .5f, 100, 0, 20, true);
+        Vector3 momentum = afterExchange * 10;
+        for (int n = 0; n < reactionVelocities.Length; n++)
+            momentum += reactionVelocities[n] * reactionMasses[n] * 2;
+        Check(reactive.Changed && afterExchange.X < initialVelocity.X && afterExchange.X > 0 &&
+            reactionVelocities.All(v => v.Length() <= .05001f) && momentum.DistanceTo(initialVelocity * 10) < .001f,
+            "Two-way liquid coupling conserves scene-time momentum even under a liquid speed limit");
+        var unchanged = (Vector3[])reactionVelocities.Clone();
+        reactive.Advance(Vector3.One * 10, initialVelocity, .1f, .5f, 100, 0, 20, true);
+        Check(reactionVelocities.SequenceEqual(unchanged), "Dry particles do not transfer momentum to the liquid");
+        reactive.Advance(Vector3.Zero, initialVelocity, .1f, .5f, 100, 0, 20, false);
+        Check(reactionVelocities.SequenceEqual(unchanged), "Liquid feedback remains opt-in");
+
         // The live evaluator initially clones the future sample whereas a
         // bake starts from the earlier sample; both must agree on discrete
         // destruction state and preserve independent snapshots.

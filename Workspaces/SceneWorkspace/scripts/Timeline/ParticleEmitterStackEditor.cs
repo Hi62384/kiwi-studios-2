@@ -862,6 +862,7 @@ internal sealed class ParticleEmitterStackEditor
             ActorEndpoint("cpu_fluid_actor", "Liquid interaction target", "fluid");
             Number("cpu_fluid_drag", "Liquid drag (1/s)", 0, 100, .1);
             Number("cpu_fluid_buoyancy", "Liquid buoyancy ratio", 0, 10, .05);
+            Toggle("cpu_fluid_feedback", "Transfer momentum back to live liquid");
         }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";

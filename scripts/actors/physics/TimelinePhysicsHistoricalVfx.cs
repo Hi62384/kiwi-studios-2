@@ -233,7 +233,11 @@ public partial class TimelinePhysicsOperations
                 state.GetValueOrDefault("fluid_masses", Array.Empty<float>()).AsFloat32Array(),
                 values.GetValueOrDefault("spacing", .22f).AsSingle(),
                 values.GetValueOrDefault("fluid_density", 1000f).AsSingle(),
-                (float)fluidClip.playback_speed, owner._gravity(physical));
+                (float)fluidClip.playback_speed, owner._gravity(physical),
+                reacts: physical["mode"].AsInt32() is 1 or 2 &&
+                    (physical["end"].AsDouble() < 0 || fluidClip.local_time(time) < physical["end"].AsDouble()) &&
+                    time > state["initial_time"].AsDouble(),
+                maximumSpeed: values.GetValueOrDefault("fluid_max_speed", 100f).AsSingle());
             return liquids[target] = result;
         }
         foreach (var id in configs.Keys)
@@ -361,7 +365,8 @@ public partial class TimelinePhysicsOperations
                     Liquid(row.GetValueOrDefault("cpu_fluid_actor", "").AsString()) is { } liquid)
                 {
                     float playback = (float)clip.playback_speed;
-                    medium = (position, velocity, delta) => liquid.Advance(position, velocity, delta, playback, drag, buoyancy);
+                    bool exchange = row.GetValueOrDefault("cpu_fluid_feedback", false).AsBool();
+                    medium = (position, velocity, delta) => liquid.Advance(position, velocity, delta, playback, drag, buoyancy, mass, exchange);
                 }
                 if (to > from) motion.TickHistorical((float)(to - from), sweep, self, medium);
                 bool enabled = global && row.GetValueOrDefault("enabled", true).AsBool();
@@ -466,6 +471,13 @@ public partial class TimelinePhysicsOperations
                     p.Velocity * (step.FogVelocity * step.PlaybackSpeed), step.FogMassRate * alive));
             }
         }
+        if (liquids != null)
+            foreach (var (target, liquid) in liquids)
+            {
+                if (liquid is not { Changed: true }) continue;
+                using var state = owner.states[target].AsGodotDictionary();
+                state["velocities"] = liquid.Velocities;
+            }
         foreach (var key in _historicalVfx.Keys.Where(key => !activeLayers.Contains(key)).ToArray()) _historicalVfx.Remove(key);
     }
 }
