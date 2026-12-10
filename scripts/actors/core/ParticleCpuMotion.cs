@@ -2,7 +2,7 @@ using Godot;
 using System;
 using System.IO;
 
-internal sealed class ParticleCpuMotion
+internal sealed partial class ParticleCpuMotion
 {
     internal const int MaximumParticles = 128;
     internal const int MaximumTrailSections = 12;
@@ -37,7 +37,8 @@ internal sealed class ParticleCpuMotion
         internal int Steps, TrailCount, TrailHead;
         internal Vector3 Position, Velocity, Origin;
         internal float Life, Death, Age, Size, Angle, Spin;
-        internal bool Visible, Stuck;
+        internal bool Visible, Stuck, InContact;
+        internal Vector3 ExternalPosition, ExternalVelocity;
         internal readonly TrailPoint[] Trail;
         internal Particle(int count) => Trail = new TrailPoint[count];
         internal TrailPoint History(int index) => Trail[(TrailHead - TrailCount + index + Trail.Length) % Trail.Length];
@@ -165,6 +166,7 @@ internal sealed class ParticleCpuMotion
         p.Steps = 0;
         p.Age = 0;
         p.Stuck = false;
+        p.InContact = false;
         p.Life = Math.Max(.015f, Config.Lifetime * (1 - Config.LifetimeVariation * Next(ref random)));
         p.Death = p.Life;
         p.Origin = origin;
@@ -222,12 +224,13 @@ internal sealed class ParticleCpuMotion
         }
         amount = Math.Clamp(amount, 0, 1);
         speedScale = float.IsFinite(speedScale) ? Math.Clamp(speedScale, 0, 1000) : 1;
-        if (_lastAmount != amount || _lastOrigin != origin || _lastDirection != direction || _lastSpeedScale != speedScale ||
+        if (_lastExternal || _lastAmount != amount || _lastOrigin != origin || _lastDirection != direction || _lastSpeedScale != speedScale ||
             _lastWorldDirection != worldDirection || _lastWorldSpace != (poseAtBirth != null))
         {
             Reset();
             _lastAmount = amount; _lastOrigin = origin; _lastDirection = direction;
             _lastSpeedScale = speedScale; _lastWorldDirection = worldDirection; _lastWorldSpace = poseAtBirth != null;
+            _lastExternal = false;
         }
         float retention = Config.Lifetime + Config.TrailDuration;
         double maximumRate = Particles.Length / Math.Max(.05, retention);
@@ -368,14 +371,15 @@ internal sealed class ParticleCpuMotion
         p.TrailCount = p.TrailHead = 0;
     }
 
-    private void Advance(Particle p, Sweep? sweep)
+    private Contact? Advance(Particle p, Sweep? sweep)
     {
+        Contact? contact = null;
         var c = Config;
         double exactAge = p.Steps / (double)FixedRate;
         float age = (float)exactAge;
         float dt = (float)Math.Min(1.0 / FixedRate, p.Death - exactAge);
         p.Steps++;
-        if (dt <= 0) return;
+        if (dt <= 0) return null;
         if (!p.Stuck)
         {
             Vector3 delta = p.Position - p.Origin;
@@ -400,12 +404,14 @@ internal sealed class ParticleCpuMotion
             }
             if (!next.IsFinite() || !p.Velocity.IsFinite())
             {
-                p.Death = age; return;
+                p.Death = age; return null;
             }
             if (c.Collision != 0 && sweep != null && sweep(p.Position, next, Math.Max(.0001f, p.Size * c.CollisionSize), out var hit)
                 && hit.Position.IsFinite() && hit.Normal.IsFinite() && !hit.Normal.IsZeroApprox())
             {
                 p.Position = hit.Position;
+                if (!p.InContact) contact = hit;
+                p.InContact = true;
                 Vector3 n = hit.Normal.Normalized();
                 if (c.Collision == 2) p.Death = age + dt;
                 else if (c.Collision == 3) { p.Velocity = Vector3.Zero; p.Stuck = true; }
@@ -416,9 +422,10 @@ internal sealed class ParticleCpuMotion
                     p.Velocity = tangentVelocity * (1 - c.Friction) + n * (normalSpeed < 0 ? -normalSpeed * c.Bounce : normalSpeed);
                 }
             }
-            else p.Position = next;
+            else { p.Position = next; p.InContact = false; }
         }
         if (c.TrailSections > 0 && (p.Steps % _trailInterval == 0 || age + dt >= p.Death))
             Record(p, age + dt);
+        return contact;
     }
 }

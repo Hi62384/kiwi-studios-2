@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using Settings = Godot.Collections.Dictionary;
 
 internal sealed class ParticleCpuLayer : IParticleVisualLayer
@@ -12,6 +13,11 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private ParticleCpuMotion? _motion;
+    private ParticleCpuMotion.Query? _eventQuery;
+    private Transform3D _eventPose;
+    private double _eventStart;
+    internal float EventRetention => _motion == null ? 0 : _motion.Config.Lifetime + _motion.Config.TrailDuration;
+    internal bool CanReceiveEvents => _linkedActor.Length == 0;
     private readonly ParticleLinkedSurface _linked = new();
     private readonly ParticleDissolveVisual _dissolve = new();
     private ActorRuntime? _linkedSource;
@@ -299,9 +305,15 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force, Func<double, Transform3D>? authoredPose = null,
         long poseRevision = 0, double sceneTime = double.NaN, Func<string>? dependency = null, bool ignoreBake = false,
-        ParticleSceneColliders? sceneColliders = null, Func<string, double, Transform3D>? linkedPose = null)
+        ParticleSceneColliders? sceneColliders = null, Func<string, double, Transform3D>? linkedPose = null,
+        IReadOnlyList<ParticleCpuMotion.Spawn>? external = null, double effectTime = double.NaN)
     {
-        if (!_enabled || _motion == null || !double.IsFinite(_time) || !double.IsFinite(_start) || _time < _start || _amount <= 0)
+        _eventQuery = null;
+        double sampleTime = external == null ? _time : effectTime;
+        double sampleStart = external == null ? _start : Start;
+        float sampleAmount = external == null ? _amount : 1;
+        if (!_enabled || _motion == null || !double.IsFinite(sampleTime) || !double.IsFinite(sampleStart) || sampleTime < sampleStart ||
+            sampleAmount <= 0 || external != null && !CanReceiveEvents)
         { Hide(); return; }
         var pose = Pose();
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f) { Hide(); return; }
@@ -335,14 +347,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             }
         }
         else _dissolve.Restore();
-        if (!ignoreBake && _bake != null && dependency != null && _bake.world_space == _worldSpace &&
-            _bake.Contains(sceneTime) && _bake.dependency == dependency() && _bake.TryApply(_motion, sceneTime))
-        {
-            _wasBaked = true;
-            Draw();
-            return;
-        }
-        if (_wasBaked) { _motion.Reset(); _wasBaked = false; }
+        bool useBake = !ignoreBake && _bake != null && dependency != null && _bake.world_space == _worldSpace &&
+            _bake.Contains(sceneTime) && _bake.dependency == dependency();
+        if (_wasBaked && !useBake) { _motion.Reset(); _wasBaked = false; }
         Vector3 wind = _canvas ? new Vector3(_worldWind.X, -_worldWind.Z, 0) : _worldWind;
         Vector3 acceleration = _authoredGravity + (_worldSpace ? wind : pose.Basis.Orthonormalized().Inverse() * wind) * _windInfluence;
         if (_canvas) acceleration.Z = 0;
@@ -351,8 +358,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             config.Gravity = acceleration;
             _motion.Reset();
         }
-        Vector3 origin = _offset + _cueOffset;
-        if (linked == null && _hit is { } hit && hit.IsFinite())
+        Vector3 origin = _offset + (external == null ? _cueOffset : Vector3.Zero);
+        if (external == null && linked == null && _hit is { } hit && hit.IsFinite())
         {
             if (_canvas)
             {
@@ -368,13 +375,13 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         Vector3 direction = config.Direction;
         Vector3? worldDirection = null;
         float speedScale = 1;
-        if (!_canvas && _direction is { } heading && heading.IsFinite() && !heading.IsZeroApprox())
+        if (external == null && !_canvas && _direction is { } heading && heading.IsFinite() && !heading.IsZeroApprox())
         {
             speedScale = Math.Clamp(heading.Length(), 0, 1000);
             if (_worldSpace) worldDirection = heading.Normalized();
             else direction = (inverse.Basis * heading).Normalized();
         }
-        else if (_canvas && _direction is { } canvasHeading && canvasHeading.IsFinite() && !canvasHeading.IsZeroApprox() &&
+        else if (external == null && _canvas && _direction is { } canvasHeading && canvasHeading.IsFinite() && !canvasHeading.IsZeroApprox() &&
                  _hit is { } screenOrigin && _owner.GetViewport().GetCamera3D() is { } camera &&
                  !camera.IsPositionBehind(screenOrigin) && !camera.IsPositionBehind(screenOrigin + canvasHeading.Normalized()))
         {
@@ -388,10 +395,10 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         // weather still use the evaluated scene snapshot.
         Transform3D AtBirth(double birth)
         {
-            Transform3D result = linked != null ? linkedPose?.Invoke(_linkedActor, _start + birth) ?? linked.Pose :
-                authoredPose?.Invoke(_start + birth) ?? pose;
+            Transform3D result = linked != null ? linkedPose?.Invoke(_linkedActor, sampleStart + birth) ?? linked.Pose :
+                authoredPose?.Invoke(sampleStart + birth) ?? pose;
             if (!result.IsFinite() || Math.Abs(result.Basis.Determinant()) < 1e-8f) result = linked?.Pose ?? pose;
-            if (linked == null && _hit is { } point && point.IsFinite()) result.Origin = point;
+            if (external == null && linked == null && _hit is { } point && point.IsFinite()) result.Origin = point;
             return result;
         }
         Transform3D collisionPose = _worldSpace ? Transform3D.Identity : pose;
@@ -452,10 +459,47 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             }
             return false;
         }
-        double stop = _end < 0 ? double.PositiveInfinity : _end - _start;
-        _motion.Sample(_time - _start, stop, _amount, origin, direction, config.Collision == 0 ? null : Sweep,
-            _worldSpace ? AtBirth : null, worldDirection, speedScale);
+        double stop = _end < 0 ? double.PositiveInfinity : _end - sampleStart;
+        List<ParticleCpuMotion.Spawn>? localBirths = null;
+        if (external != null)
+        {
+            localBirths = new List<ParticleCpuMotion.Spawn>(Math.Min(external.Count, ParticleCpuMotion.MaximumEventBirths));
+            foreach (var birth in external)
+            {
+                if (localBirths.Count >= ParticleCpuMotion.MaximumEventBirths) break;
+                localBirths.Add(new ParticleCpuMotion.Spawn(birth.Time - sampleStart, birth.Id,
+                    _worldSpace ? birth.Position : inverse * birth.Position,
+                    _worldSpace ? birth.Velocity : inverse.Basis * birth.Velocity));
+            }
+        }
+        _eventStart = sampleStart;
+        _eventPose = _worldSpace ? Transform3D.Identity : pose;
+        _eventQuery = new ParticleCpuMotion.Query(stop, sampleAmount, origin, direction, config.Collision == 0 ? null : Sweep,
+            _worldSpace ? AtBirth : null, worldDirection, speedScale, localBirths);
+        if (useBake && _bake!.TryApply(_motion, sceneTime))
+        {
+            _wasBaked = true;
+            Draw();
+            return;
+        }
+        if (_wasBaked) { _motion.Reset(); _wasBaked = false; }
+        if (localBirths != null) _motion.SampleExternal(sampleTime - sampleStart, _eventQuery);
+        else _motion.Sample(sampleTime - sampleStart, stop, sampleAmount, origin, direction, _eventQuery.Sweep,
+            _eventQuery.PoseAtBirth, worldDirection, speedScale);
         Draw();
+    }
+
+    internal List<ParticleCpuMotion.Event> CollectRoute(ParticleCueGraph.NativeLink link, double earliest, double latest)
+    {
+        if (_motion == null || _eventQuery == null) return new();
+        var events = _motion.CollectEvents(_eventQuery, (int)link.Mode, link.Interval, earliest - _eventStart, latest - _eventStart);
+        for (int i = 0; i < events.Count; i++)
+        {
+            var hit = events[i];
+            events[i] = hit with { Time = hit.Time + _eventStart, Position = _eventPose * hit.Position,
+                Velocity = _eventPose.Basis * hit.Velocity, Normal = (_eventPose.Basis.Inverse().Transposed() * hit.Normal).Normalized() };
+        }
+        return events;
     }
 
     private Color ColorAt(ParticleCpuMotion.Particle p)
@@ -560,6 +604,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
 
     public void Hide()
     {
+        _eventQuery = null;
         _dissolve.Restore();
         _node.Set("visible", false);
         _motion?.Reset();

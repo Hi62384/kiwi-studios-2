@@ -271,8 +271,8 @@ public partial class SceneDataWorkflowTest
                 Check(!target.Emitting && !final.Emitting && !target.Visible && !final.Visible,
                     "Rewinding to the start hides secondary particles left by earlier playback");
             }
-            else Check(source.SubEmitter.IsEmpty && source.Emitting && !target.Emitting && !final.Emitting,
-                "Compatibility keeps the parent emitter and suppresses GPU-only secondary emission");
+            else Check(source.SubEmitter.IsEmpty && target.SubEmitter.IsEmpty && source.Emitting && target.Emitting && final.Emitting,
+                "Compatibility keeps independent authored GPU emission when native secondary routing is unavailable");
             stack.Remove("graph");
             runtime.ParticleEmitters!.Update(values, .6);
             Check(source.SubEmitter.IsEmpty && source.LocalCoords && target.LocalCoords && target.Emitting && source.FixedFps == 60,

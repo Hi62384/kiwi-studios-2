@@ -109,6 +109,34 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(world.Particles[1].Position.X - 5) < .001f, "Saved CPU motion bake restores the same state after resource reload");
         bake.offsets = new[] { 0, 3, bake.payload.Length };
         Check(!bake.TryApply(world, 0), "Invalid motion bake frame is rejected");
+        var eventSource = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Capacity = 2, Burst = true, Lifetime = .4f, Seed = 19, Speed = 4, SpeedVariation = 0,
+            Direction = Vector3.Down, Gravity = Vector3.Zero, Spread = 0, Size = .05f, Collision = 2
+        });
+        var query = new ParticleCpuMotion.Query(double.PositiveInfinity, 1, Vector3.Up, Vector3.Down, Floor, null, null, 1);
+        var births = eventSource.CollectEvents(query, 4, .1f, 0, 1);
+        var collisions = eventSource.CollectEvents(query, 3, .1f, 0, 1);
+        var deaths = eventSource.CollectEvents(query, 2, .1f, 0, 1);
+        var intervals = eventSource.CollectEvents(query, 1, .1f, 0, 1);
+        Check(births.Count == 2 && births.All(hit => hit.Time == 0 && hit.Position.IsEqualApprox(Vector3.Up)),
+            "CPU spawn events retain seeded birth identities and positions");
+        Check(collisions.Count == 2 && collisions.All(hit => hit.Normal == Vector3.Up && Math.Abs(hit.Position.Y - .05f) < .001f) &&
+            deaths.Count == 2 && deaths.All(hit => hit.Time < .4),
+            "CPU collision and death events use swept contact and early particle death");
+        Check(intervals.Count == 4 && eventSource.CollectEvents(query, 3, .1f, 0, 1).SequenceEqual(collisions),
+            "CPU interval and collision event histories reproduce identically after reconstruction");
+        var childMotion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 4, Lifetime = 2, Speed = 0, Seed = 40 });
+        var childBirths = collisions.Select(hit => new ParticleCpuMotion.Spawn(hit.Time, hit.Id, hit.Position, Vector3.Right * 3)).ToArray();
+        var childQuery = new ParticleCpuMotion.Query(double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up, null, null, null, 1, childBirths);
+        childMotion.SampleExternal(.8, childQuery);
+        Vector3 childPosition = childMotion.Particles[0].Position;
+        childMotion.SampleExternal(.1, childQuery);
+        Check(childMotion.Particles.All(p => !p.Visible), "Rewinding before a CPU secondary event removes its descendants");
+        childMotion.SampleExternal(.8, childQuery);
+        Check(childMotion.Particles.Count(p => p.Visible) == 2 && childPosition.X > 1 &&
+            childMotion.Particles[0].Position.IsEqualApprox(childPosition),
+            "CPU secondary births inherit velocity and reconstruct at the same positions");
         var breakup = new ParticleCpuMotion(new ParticleCpuMotion.Options
         {
             Capacity = 3, Lifetime = 2, Burst = true, LinkedSurface = true, BurstSpan = 1, Speed = 0,
@@ -296,6 +324,47 @@ public partial class ParticleVfxRegressionTest : Node
                 stack.ApplyWind(Vector3.Zero);
                 stack.Seek(.4, false);
                 Check(windy.X > .1f && Position().IsZeroApprox(), $"{canvas}: wind accelerates CPU particles and rewinds cleanly when removed");
+                // Native graph routes also run on the CPU backend in both renderers.
+                row["wind_influence"] = 0.0;
+                row["velocity"] = 0.0;
+                row["offset"] = Vector3.Right * 3;
+                row["amount"] = 2;
+                row["lifetime"] = .25;
+                row["trail"] = 0;
+                using var secondary = ParticleEmitterStack.NewEmitter(canvas, "Child");
+                secondary["backend"] = 1;
+                secondary["amount"] = 8;
+                secondary["velocity"] = 0.0;
+                secondary["gravity"] = Vector3.Zero;
+                secondary["lifetime"] = 2.0;
+                using var descendant = secondary.Duplicate(true);
+                descendant["title"] = "Grandchild";
+                rows["secondary"] = secondary; rows["descendant"] = descendant;
+                arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                using var graphNodes = new Settings
+                {
+                    ["a"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "test", ["emitter"] = "secondary", ["trigger"] = 2, ["count"] = 2 },
+                    ["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 4, ["count"] = 1 },
+                    ["c"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "descendant", ["emitter"] = "test", ["trigger"] = 4, ["count"] = 1 }
+                };
+                using var graph = new Settings { ["nodes"] = graphNodes };
+                arrangement["graph"] = graph;
+                stack.Update(values, .6); stack.Seek(.6, false);
+                MultiMesh Batch(string id)
+                {
+                    var child = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == id);
+                    return child is MultiMeshInstance2D overlay ? overlay.Multimesh : ((MultiMeshInstance3D)child).Multimesh;
+                }
+                float X(MultiMesh batch) => canvas ? batch.GetInstanceTransform2D(0).Origin.X : batch.GetInstanceTransform(0).Origin.X;
+                Check(Batch("secondary").VisibleInstanceCount == 4 && Batch("descendant").VisibleInstanceCount == 4 &&
+                    Math.Abs(X(Batch("secondary")) - 3) < .001f && Math.Abs(X(Batch("descendant")) - 3) < .001f,
+                    $"{canvas}: CPU graph chains spawn/death events even after parent particles have expired, rejecting a cycle");
+                stack.Update(values, .1); stack.Seek(.1, false);
+                Check(Batch("secondary").VisibleInstanceCount == 0 && Batch("descendant").VisibleInstanceCount == 0,
+                    $"{canvas}: seeking before the parent death removes both generations");
+                stack.Update(values, .6); stack.Seek(.6, false);
+                Check(Batch("secondary").VisibleInstanceCount == 4 && Batch("descendant").VisibleInstanceCount == 4,
+                    $"{canvas}: CPU secondary events replay without duplication");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

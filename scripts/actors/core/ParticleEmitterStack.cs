@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Godot;
 using Settings = Godot.Collections.Dictionary;
 
-internal sealed class ParticleEmitterStack
+internal sealed partial class ParticleEmitterStack
 {
     internal const string Property = "emitter_stack";
     internal const string ExportMarker = "kiwi_particle_stack_emitter";
@@ -1229,8 +1229,7 @@ internal sealed class ParticleEmitterStack
         Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null,
         Func<string, double, Transform3D>? linkedPose = null)
     {
-        foreach (var layer in _visualLayers.Values)
-            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose);
+        SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

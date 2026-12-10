@@ -1625,7 +1625,8 @@ internal sealed partial class ParticleCueGraphEditor
         }
         if (kind == ParticleCueGraph.NativeSubEmitterKind)
         {
-            if (!ParticleCueGraph.SupportsSubEmitters) Row("Requires a RenderingDevice renderer");
+            Row(ParticleCueGraph.SupportsSubEmitters ? "GPU → GPU or CPU → CPU" : "Use two CPU emitters for event routing on Compatibility");
+            Row("Mixed backends and linked-surface child emitters do not route events.");
             EmitterPicker("Parent emitter", "source_emitter");
             EmitterPicker("Secondary emitter", "emitter");
             var trigger = new OptionButton();
