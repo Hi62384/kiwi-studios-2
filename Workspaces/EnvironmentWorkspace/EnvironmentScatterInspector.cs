@@ -106,8 +106,8 @@ public partial class EnvironmentScatterInspector : RefCounted
                 {
                     using var record = overrides[key].AsGodotDictionary();
                     if(!record.TryGetValue("palette",out var old)) continue;
-                    int index = old.AsInt32();
-                    if(index >= slot) record["palette"] = Math.Clamp(index > slot ? index-1 : slot,0,Math.Max(0,current.Count-1));
+                    int oldIndex = old.AsInt32();
+                    if(oldIndex >= slot) record["palette"] = Math.Clamp(oldIndex > slot ? oldIndex-1 : slot,0,Math.Max(0,current.Count-1));
                 }
             }));
         }

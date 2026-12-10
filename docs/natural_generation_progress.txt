@@ -152,3 +152,37 @@ radius and a center above its root. The shade test projects those centers
 toward the authored sun, so the shaded area moves as the sun or source
 instances move. The existing background scatter job uses the same
 projection. Runtime verification was deferred.
+
+
+Vegetation continuation — 2026-12-10 (dev/vegetation-20261210)
+
+Reviewed the 264 procedural vegetation/natural object/scattering requirement
+rows in docs/queued_requirements.json. The specification remains partially
+verified: 242 not_audited and 22 verified_limited at the baseline. No blanket
+completion status has been assigned.
+
+Implemented checkpoints:
+- a1c4b862: independent seeded habitat rolls, sparse 64-bit placement grid,
+  volumetric cave spacing, deterministic ecological dependency validation;
+  native tests for root competition, canopy projection and stable choices.
+- e35fb4b6: editable crown profiles/dimensions/asymmetry/variation/density,
+  growth stages, pinnate compound leaves, input validation, and foliage
+  attachments following plant stems. Source UI and generator regression cases.
+- 4acd8a43: persistent authored scatter locks, position/rotation/scale and
+  palette replacement dialog, reset, save/reopen and undo/redo coverage,
+  mixed forest native performance fixture (512 trees, 2,048 understory
+  plants/rocks), and a dedicated sequential two-renderer Actions workflow.
+- Follow-up: correct the environment document type in the lock history fixture,
+  retain locks with zero procedural palette weights, interpolate climate fields,
+  and retain compact shrub defaults.
+
+Verification: first Actions run 48505189579 stopped at C# compilation with
+CS1061 in the new lock history fixture. The follow-up fixes those calls.
+The native suites must pass on the follow-up revision before acceptance.
+CI builds with one MSBuild worker; rendering tests run sequentially, with
+software renderer threads bounded. No application export is performed.
+
+Outstanding acceptance: validate the latest renderer results, visually review
+extreme species/branch junctions and canopy quality, finish distance-dependent
+foliage-density LOD (foliage is deliberately preserved to avoid vanishing
+leaves), richer multi-layer soil interactions, and audit all A–AI cases.

@@ -38,6 +38,7 @@ public partial class ModelNaturalSettings : RefCounted
             case "Stalactite": Set(("height", 2.0), ("radius", .2)); break;
             case "Stalagmite": Set(("height", 1.4), ("radius", .4)); break;
             case "Cactus": Set(("branches", 3)); break;
+            case "Bush": Set(("branches", 12), ("levels", 1), ("leaf_size", .15)); break;
         }
         if (tree)
             Set(("leaf_shape", 0), ("leaf_width", 1.0), ("leaf_curvature", 1.0),

@@ -142,6 +142,9 @@ public partial class NaturalEnvironmentTest : Node
         using var retained = lockedRules.generate(terrain);
         Check(retained["count"].AsInt32()==1 && retained["placements"].AsGodotDictionary()[lockedIdentity].AsGodotDictionary()["transform"].AsTransform3D()==pinned,
             "Locked instance survives seed, density and mask changes");
+        lockedRules.palette[0].AsGodotDictionary()["weight"]=0.0;
+        Check(lockedRules.generate(terrain)["count"].AsInt32()==1, "Locked instance survives zero procedural asset weight");
+        lockedRules.palette[0].AsGodotDictionary()["weight"]=1.0;
         const string lockPath = "user://locked_scatter.res";
         try
         {
@@ -150,8 +153,9 @@ public partial class NaturalEnvironmentTest : Node
             Check(savedLock==Error.Ok && reopened.generate(terrain)["placements"].AsGodotDictionary().RecursiveEqual(retained["placements"].AsGodotDictionary()),
                 "Locked scatter pose and identity survive resource save and reopen");
             using var session = new KiwiEnvironmentSession();
-            var layer = session.document.add_group("Locked object");
-            session.document.component_settings[layer.id] = new Settings {["kind"]="scatter",["scatter"]=lockedRules};
+            var environment = session.environment()!;
+            var layer = environment.add_group("Locked object");
+            environment.component_settings[layer.id] = new Settings {["kind"]="scatter",["scatter"]=lockedRules};
             session.begin();
             lockedRules.overrides.Remove(lockedIdentity);
             session.commit("Unlock scatter object");
