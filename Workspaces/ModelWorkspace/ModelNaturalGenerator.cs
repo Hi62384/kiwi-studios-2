@@ -27,6 +27,8 @@ public partial class ModelNaturalGenerator : RefCounted
         {
             if (CustomLeaf != null)
                 CustomLeaf.Append(Mesh, position, direction, size, Mathf.Clamp(F(settings, "leaf_width", 1), .05f, 3));
+            else if (profile.Style == 4)
+                ModelNaturalGeometry.CompoundLeaf(Mesh, position, direction, size, profile.Width, profile.Curvature);
             else
                 ModelNaturalGeometry.Leaf(Mesh, position, direction, size, profile.Width, 1, profile.Style, profile.Curvature);
         }
@@ -49,6 +51,24 @@ public partial class ModelNaturalGenerator : RefCounted
     internal Settings Generate(string kind, Settings settings, Func<bool> cancel)
     {
         var p = _settings.defaults(kind); p.Merge(settings, true); if (cancel()) return Cancelled();
+        // Public generator inputs and loaded documents are not limited by inspector widgets.
+        foreach (var (field, min, max) in new (string, double, double)[]
+        {
+            ("height", .02, 200), ("radius", .005, 30), ("length", .05, 1.5), ("angle", .1, 2),
+            ("curve", 0, 1), ("droop", 0, 1), ("lean", -1, 1), ("taper", .1, .98),
+            ("foliage", 0, 3), ("leaf_size", .01, 2), ("irregularity", 0, .8),
+            ("leaf_width", .05, 3), ("leaf_curvature", -3, 3), ("leaf_tip_bias", 0, 1),
+            ("leaf_branch_alignment", 0, 1), ("leaf_pitch_variation", 0, 2),
+            ("crown_start", -1, .95), ("crown_height", .25, 2), ("crown_width", .2, 2.5),
+            ("crown_asymmetry", 0, .8), ("crown_direction", -360, 360), ("crown_variation", 0, .6),
+            ("crown_density", 0, 2), ("canopy_clump_size", .25, 2)
+        })
+        {
+            if (!p.TryGetValue(field, out var value)) continue;
+            if (value.VariantType is not (Variant.Type.Int or Variant.Type.Float) || !double.IsFinite(value.AsDouble()))
+                return new Settings { ["mesh"] = default(Variant), ["cancelled"] = false, ["error"] = $"Natural source parameter {field} must be finite." };
+            p[field] = Math.Clamp(value.AsDouble(), min, max);
+        }
         p["height"] = Math.Clamp(p["height"].AsDouble(), .02, 200); p["radius"] = Math.Clamp(p["radius"].AsDouble(), .005, 30);
         foreach (var (key, minimum, maximum) in new[] { ("segments", 4, 16), ("levels", 0, 3), ("branches", 1, 16), ("detail", 6, 32), ("roots", 0, 16) }) p[key] = Mathf.Clamp(I(p, key), minimum, maximum);
         long keyHash = new EnvironmentDataHash().value( new Godot.Collections.Array { kind, p });

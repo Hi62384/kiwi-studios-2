@@ -123,6 +123,40 @@ public partial class NaturalEnvironmentTest
         Check(attachments.Count == baseLeaves["attachments"].AsGodotArray().Count &&
             attachments.All(leaf => leaf.AsGodotDictionary()["t"].AsDouble() == 1),
             "Tip concentration redistributes leaves to branch tips without altering density");
+        using var crownSettings = new Settings { ["levels"] = 0, ["branches"] = 4, ["foliage"] = .25 };
+        using var mature = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        crownSettings["crown_width"] = 1.8;
+        crownSettings["crown_shape"] = 5;
+        crownSettings["crown_asymmetry"] = .4;
+        using var crown = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        using var crownAgain = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        var matureMesh = mature["mesh"].As<KiwiModelMesh>();
+        var crownMesh = crown["mesh"].As<KiwiModelMesh>();
+        Check(crownMesh.validate().Length == 0 && !matureMesh.vertices.SequenceEqual(crownMesh.vertices) &&
+            crownMesh.vertices.SequenceEqual(crownAgain["mesh"].As<KiwiModelMesh>().vertices),
+            "Crown shape, width and asymmetry change connected morphology deterministically");
+        crownSettings["leaf_shape"] = 6;
+        using var compound = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        Check(compound["mesh"].As<KiwiModelMesh>().validate().Length == 0 &&
+            compound["mesh"].As<KiwiModelMesh>().vertices.Length > crownMesh.vertices.Length &&
+            compound["attachments"].AsGodotArray().Count == crown["attachments"].AsGodotArray().Count,
+            "Pinnate foliage adds rachis and paired leaflets at the same branch attachments");
+        crownSettings["growth_stage"] = 1;
+        using var sapling = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        var saplingTrunk = sapling["branches"].AsGodotArray()[0].AsGodotDictionary()["points"].AsVector3Array();
+        var matureTrunk = mature["branches"].AsGodotArray()[0].AsGodotDictionary()["points"].AsVector3Array();
+        Check(saplingTrunk[^1].Y < matureTrunk[^1].Y * .5f &&
+            sapling["branches"].AsGodotArray().Count < mature["branches"].AsGodotArray().Count &&
+            sapling["settings"].AsGodotDictionary()["height"].AsDouble() == 6,
+            "Sapling morphology changes branch count and trunk without baking multipliers into authored settings");
+        crownSettings["growth_stage"] = 4;
+        using var dead = KiwiNaturalGenerator.generate("Tree / Oak", crownSettings);
+        Check(dead["attachments"].AsGodotArray().Count == 0 && dead["mesh"].As<KiwiModelMesh>().validate().Length == 0,
+            "Dead growth stage retains wood but removes foliage");
+        using var invalidSource = KiwiNaturalGenerator.generate("Tree / Oak", new Settings { ["crown_width"] = double.NaN });
+        Check(invalidSource["mesh"].VariantType == Variant.Type.Nil &&
+            invalidSource["error"].AsString().Length > 0, "Nonfinite source controls fail without producing broken geometry");
+
         using var barePalm = KiwiNaturalGenerator.generate("Tree / Palm", new Settings { ["foliage"] = 0.0 });
         using var densePalm = KiwiNaturalGenerator.generate("Tree / Palm", new Settings { ["foliage"] = 2.0 });
         Check(barePalm["attachments"].AsGodotArray().Count == 0 && densePalm["attachments"].AsGodotArray().Count == 280,

@@ -20,7 +20,9 @@ public partial class ModelNaturalUi : RefCounted
     public void properties(Control workspace, Resource item, Node parent)
     {
         string kind = item.Get("generator").AsString(), id = item.Get("id").AsString(); parent.AddChild(new Label { Text = "PROCEDURAL · " + kind }); var groups = new Dictionary<string, VBoxContainer>(); var document = Session(workspace).Get("document").As<Resource>(); var state = document.Get("workspace_state").AsGodotDictionary().TryGetValue("natural_folds", out var folds) ? folds.AsGodotDictionary() : new Settings();
-        foreach (string name in new[] { "Form", "Branches & roots", "Foliage", "Detail" })
+        foreach (string name in (kind.StartsWith("Tree", StringComparison.Ordinal)
+            ? new[] { "Form", "Branches & roots", "Crown & growth", "Foliage", "Detail" }
+            : new[] { "Form", "Branches & roots", "Foliage", "Detail" }))
         {
             bool open = state.TryGetValue(id + name, out var saved) ? saved.AsBool() : name == "Form"; var button = new Button { Text = name, ToggleMode = true, ButtonPressed = open }; parent.AddChild(button); var content = new VBoxContainer { Visible = open }; parent.AddChild(content); groups[name] = content;
             button.Toggled += next => { content.Visible = next; state[id + name] = next; Session(workspace).Get("document").As<Resource>().Get("workspace_state").AsGodotDictionary()["natural_folds"] = state; };
@@ -36,7 +38,10 @@ public partial class ModelNaturalUi : RefCounted
             number.Connect("interaction_started", new Callable(Session(workspace), "begin")); number.Connect("preview_changed", Callable.From<double>(value => Request(workspace, id, key, value, false))); number.Connect("drag_committed", Callable.From<double>(_ => Finish(workspace))); number.Connect("drag_cancelled", Callable.From(() => Cancel(workspace))); number.Connect("value_changed", Callable.From<double>(value => { if (!number.Get("dragging").AsBool()) Request(workspace, id, key, value, true); }));
         }
         if (kind.StartsWith("Tree", StringComparison.Ordinal))
+        {
+            CrownControls(workspace, id, groups["Crown & growth"], parameters, defaults);
             FoliageControls(workspace, id, kind, groups["Foliage"], parameters, defaults);
+        }
         var bake = new Button { Text = "Make editable mesh" }; parent.AddChild(bake); bake.Pressed += () => { var session = Session(workspace); session.Call("begin"); var current = Component(workspace, id); current?.Set("generator", ""); session.Call("commit", "Make natural mesh editable"); };
         if (kind == "Plant / Vine") { var path = new Button { Text = "Edit growth path / attachment…" }; parent.AddChild(path); path.Pressed += () => open_path(workspace, id); }
         var materials = item.Get("surface_materials").AsGodotArray();
@@ -48,11 +53,50 @@ public partial class ModelNaturalUi : RefCounted
         if (kind.StartsWith("Tree", StringComparison.Ordinal)) { var edit = new Button { Text = "Edit individual branches…" }; parent.AddChild(edit); edit.Pressed += () => branches(workspace, id); var reset = new Button { Text = "Reset branch edits" }; parent.AddChild(reset); reset.Pressed += () => Request(workspace, id, "branch_overrides", new Settings(), true); }
     }
 
+    private void CrownControls(Control workspace, string id, Node parent, Settings parameters, Settings defaults)
+    {
+        void Choices(string key, string[] names)
+        {
+            var picker = new OptionButton { Name = key, FitToLongestItem = false };
+            parent.AddChild(picker);
+            foreach (string name in names) picker.AddItem(name);
+            picker.Select(Math.Clamp(parameters.GetValueOrDefault(key, defaults[key]).AsInt32(), 0, names.Length - 1));
+            picker.ItemSelected += index => Request(workspace, id, key, index, true);
+        }
+        Choices("crown_shape", new[] { "Species crown", "Rounded", "Oval", "Conical", "Columnar", "Spreading", "Flat-topped", "Weeping", "Irregular" });
+        Choices("growth_stage", new[] { "Mature / authored", "Sapling", "Young", "Old", "Dead" });
+        foreach (var (key, label, min, max, step) in new (string,string,double,double,double)[]
+        {
+            ("crown_start", "Crown base (-1 = species)", -1, .95, .01),
+            ("crown_height", "Crown height multiplier", .25, 2, .01),
+            ("crown_width", "Crown width multiplier", .2, 2.5, .01),
+            ("crown_asymmetry", "Crown asymmetry", 0, .8, .01),
+            ("crown_direction", "Asymmetry direction (°)", -360, 360, 1),
+            ("crown_variation", "Branch spread variation", 0, .6, .01),
+            ("crown_density", "Crown density multiplier", 0, 2, .01),
+            ("canopy_clump_size", "Leaf cluster scale", .25, 2, .01)
+        })
+        {
+            var row = new HBoxContainer();
+            parent.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+            var number = Number(row, min, max, step, parameters.GetValueOrDefault(key, defaults[key]).AsDouble());
+            number.Name = key;
+            number.CustomMinimumSize = new Vector2(95, 0);
+            number.Connect("interaction_started", new Callable(Session(workspace), "begin"));
+            number.Connect("preview_changed", Callable.From<double>(value => Request(workspace, id, key, value, false)));
+            number.Connect("drag_committed", Callable.From<double>(_ => Finish(workspace)));
+            number.Connect("drag_cancelled", Callable.From(() => Cancel(workspace)));
+            number.Connect("value_changed", Callable.From<double>(value =>
+            { if (!number.Get("dragging").AsBool()) Request(workspace, id, key, value, true); }));
+        }
+    }
+
     private void FoliageControls(Control workspace, string id, string kind, Node parent, Settings parameters, Settings defaults)
     {
         var shape = new OptionButton { Name = "LeafShape", FitToLongestItem = false };
         parent.AddChild(shape);
-        foreach (string name in new[] { "Species leaf", "Rounded leaf", "Needle", "Palmate leaf", "Scalloped leaf", "Pointed leaf" })
+        foreach (string name in new[] { "Species leaf", "Rounded leaf", "Needle", "Palmate leaf", "Scalloped leaf", "Pointed leaf", "Pinnate compound leaf" })
             shape.AddItem(name);
         shape.Select(Mathf.Clamp(parameters.GetValueOrDefault("leaf_shape", 0).AsInt32(), 0, shape.ItemCount - 1));
         shape.ItemSelected += index => Request(workspace, id, "leaf_shape", index, true);

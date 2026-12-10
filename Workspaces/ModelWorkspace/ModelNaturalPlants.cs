@@ -12,7 +12,7 @@ public partial class ModelNaturalGenerator
     {
         if (name == "Cactus") { Cactus(build, p); return; }
         if (name == "Vine" && p.TryGetValue("growth_path", out var growthPath) && growthPath.AsVector3Array().Length >= 2) { Vine(build, p); return; }
-        if (name == "Bush") { var q = p.Duplicate(); q["height"] = F(p, "height") * .8f; q["radius"] = F(p, "radius") * .12f; q["levels"] = 1; q["leaf_size"] = F(p, "height") * .15f; q["branches"] = 12; Tree(build, "Oak", q, rng); return; }
+        if (name == "Bush") { var q = p.Duplicate(); q["height"] = F(p, "height") * .8f; q["radius"] = F(p, "radius") * .12f; q["levels"] = I(p, "levels"); q["leaf_size"] = F(p, "leaf_size"); Tree(build, "Oak", q, rng); return; }
         for (int j = 0; j < I(p, "branches"); j++)
         {
             if (build.Stop()) return; float angle = j * 2.39996f; Vector3 d = new(Mathf.Cos(angle), 0, Mathf.Sin(angle)), origin = d * rng.Randf() * F(p, "radius") * .4f; float h = F(p, "height") * rng.RandfRange(.6f, 1);
@@ -26,7 +26,7 @@ public partial class ModelNaturalGenerator
                 foreach (Vector3 point in cap.Points) build.Mesh.Points.Add(point + path[^1]); foreach (int[] face in cap.Faces) build.Mesh.AddFace(face.Select(v => v + offset).ToArray(), null, 1);
             }
             else if (name == "Flower") for (int petal = 0; petal < 7; petal++) Geometry.Leaf(build.Mesh, path[^1], new Vector3(Mathf.Cos(Mathf.Tau * petal / 7), .1f, Mathf.Sin(Mathf.Tau * petal / 7)), h * .23f, .6f, 2);
-            else if (name != "Reed") for (int k = 0; k < 12; k++) { float t = (k + 1) / 13f; Vector3 center = path[0].Lerp(path[^1], t); float width = Mathf.Sin(t * Mathf.Pi) * h * .3f; foreach (float sign in new[] { -1f, 1f }) Geometry.Leaf(build.Mesh, center, d * sign + Vector3.Up * .2f, width, name == "Fern" ? .13f : .4f); }
+            else if (name != "Reed") for (int k = 0; k < 12; k++) { float t = (k + 1) / 13f; float segment = t * (path.Length - 1); int at = Math.Min(path.Length - 2, Mathf.FloorToInt(segment)); Vector3 center = path[at].Lerp(path[at+1], segment-at); float width = Mathf.Sin(t * Mathf.Pi) * h * .3f; foreach (float sign in new[] { -1f, 1f }) Geometry.Leaf(build.Mesh, center, d * sign + Vector3.Up * .2f, width, name == "Fern" ? .13f : .4f); }
         }
     }
     private static void Cactus(Build build, Settings p)

@@ -32,6 +32,17 @@ public partial class NaturalSourceUiTest : Node
             if (!originalLeaves.SequenceEqual(Current().Get("mesh").As<KiwiModelMesh>().vertices))
                 throw new Exception("Undo did not restore the original leaf profile.");
             GD.Print("PASS native leaf profile regenerates and restores with undo");
+            Descendants(properties).OfType<Button>().Single(button => button.Text == "Crown & growth").ButtonPressed = true;
+            var crownWidth = Descendants(properties).OfType<Control>().Single(control => control.Name == "crown_width");
+            crownWidth.Set("value", 1.7);
+            await FinishEdit(workspace);
+            if (Math.Abs(Current().Get("parameters").AsGodotDictionary()["crown_width"].AsDouble() - 1.7) > .001 ||
+                originalLeaves.SequenceEqual(Current().Get("mesh").As<KiwiModelMesh>().vertices))
+                throw new Exception("Crown width did not regenerate tree geometry.");
+            session.Call("undo"); await Settle();
+            if (!originalLeaves.SequenceEqual(Current().Get("mesh").As<KiwiModelMesh>().vertices))
+                throw new Exception("Crown edit did not undo to the original geometry.");
+            GD.Print("PASS native crown control updates morphology and undoes");
             string leafPath = $"user://model_leaf_{ActorData.new_id()}.res";
             string treePath = leafPath.GetBaseName() + "_tree.res";
             try

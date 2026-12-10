@@ -73,6 +73,53 @@ internal static class ModelNaturalGeometry
         var mapping = new[] { new Vector2(.5f, 0), new Vector2(0, .45f), new Vector2(.5f, 1), new Vector2(1, .45f), new Vector2(.5f, .5f) };
         foreach (int[] face in new[] { new[] { 0, 1, 4 }, new[] { 1, 2, 4 }, new[] { 2, 3, 4 }, new[] { 3, 0, 4 } }) mesh.AddFace(face.Select(index => at + index).ToArray(), face.Select(index => mapping[index]).ToArray(), slot);
     }
+    // A pinnate leaf has a continuous rachis and paired leaflets; shared UV
+    // progress at each attachment keeps the leaflets connected during wind.
+    internal static void CompoundLeaf(Topology mesh, Vector3 origin, Vector3 direction,
+        float size, float width, float curvature)
+    {
+        var d = direction.Normalized();
+        var side = d.Cross(Mathf.Abs(d.Y) < .95f ? Vector3.Up : Vector3.Right).Normalized();
+        var normal = side.Cross(d).Normalized();
+        Vector3 At(float t) => origin + d * size * t + normal * (size * .08f * curvature * t * t);
+        int first = mesh.Points.Count;
+        for (int i = 0; i <= 6; i++)
+        {
+            float t = i / 6f;
+            var center = At(t);
+            var offset = side * (size * .018f * (1 - .9f * t));
+            mesh.Points.Add(center - offset);
+            mesh.Points.Add(center + offset);
+            if (i == 0) continue;
+            int a = first + (i - 1) * 2;
+            mesh.AddFace(new[] { a, a+1, a+3, a+2 },
+                new[] { new Vector2(0,(i-1)/6f), new Vector2(1,(i-1)/6f), new Vector2(1,t), new Vector2(0,t) }, 1);
+        }
+        for (int pair = 1; pair <= 5; pair++)
+        {
+            float t = pair / 6f;
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                int faceStart = mesh.Faces.Count;
+                var leafletDirection = (side * sign + d * .55f).Normalized();
+                Leaf(mesh, At(t), leafletDirection, size * width * .95f * Mathf.Sin(Mathf.Pi * t),
+                    .27f, 1, 0, curvature);
+                for (int f = faceStart; f < mesh.Faces.Count; f++)
+                    for (int v = 0; v < mesh.Uv[f].Length; v++)
+                    {
+                        var uv = mesh.Uv[f][v];
+                        uv.Y = t + (1 - t) * uv.Y * .45f;
+                        mesh.Uv[f][v] = uv;
+                    }
+            }
+        }
+        Leaf(mesh, At(1), d, size * .22f, .26f, 1, 0, curvature);
+        int last = mesh.Faces.Count - 4;
+        for (int f = last; f < mesh.Faces.Count; f++)
+            for (int v = 0; v < mesh.Uv[f].Length; v++)
+                mesh.Uv[f][v] = new Vector2(mesh.Uv[f][v].X, 1);
+    }
+
     internal static void Blade(Topology mesh, Vector3 origin, Vector3 direction, float height, float curve)
     {
         int start = mesh.Points.Count; float width = height * .025f; Vector3 side = direction.Cross(Vector3.Up).Normalized();

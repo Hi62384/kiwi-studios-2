@@ -42,7 +42,10 @@ public partial class ModelNaturalSettings : RefCounted
         if (tree)
             Set(("leaf_shape", 0), ("leaf_width", 1.0), ("leaf_curvature", 1.0),
                 ("leaf_tip_bias", 0.0), ("leaf_branch_alignment", 0.0), ("leaf_pitch_variation", 1.0),
-                ("leaf_color_variation", 1.0));
+                ("leaf_color_variation", 1.0),
+                ("crown_shape", 0), ("crown_start", -1.0), ("crown_height", 1.0), ("crown_width", 1.0),
+                ("crown_asymmetry", 0.0), ("crown_direction", 0.0), ("crown_variation", 0.0),
+                ("crown_density", 1.0), ("canopy_clump_size", 1.0), ("growth_stage", 0));
         return p;
     }
     public Godot.Collections.Array<Material> materials(string kind, Settings settings)
