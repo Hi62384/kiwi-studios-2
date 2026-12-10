@@ -13,7 +13,7 @@ public partial class TerrainCaveBiomes : RefCounted
     private static bool Cancelled(Settings state)=>Get(state,"enabled",false).AsBool()&&WorldGenerationCallbacks.Cancelled(state);
     public Settings generate(Resource terrain,Settings cancellation)
     {
-        var biomes=terrain.Get("biomes").As<Resource>();if(biomes==null)return new Settings();var noises=_biomes.noise_fields(biomes,terrain.Get("seed").AsInt64(),"cave");if(noises.Count==0)return new Settings();
+        var biomes=terrain.Get("biomes").As<Resource>();if(biomes==null)return new Settings();var errors=_biomes.validate(biomes);if(errors.Length>0)return new Settings {["error"]=string.Join("\n",errors)};var noises=_biomes.noise_fields(biomes,terrain.Get("seed").AsInt64(),"cave");if(noises.Count==0)return new Settings();
         var sources=new List<TerrainCaveField>();var bounds=new Aabb();bool first=true;
         foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;cave.Call("prepare");var source=new TerrainCaveField(cave);sources.Add(source);bounds=first?source.Bounds():bounds.Merge(source.Bounds());first=false;}if(first)return new Settings();
         int n=terrain.Get("resolution").AsInt32();var dimensions=terrain.Get("dimensions").AsVector2();double step=Math.Max(.1,terrain.Get("voxel_height").AsDouble());
@@ -32,6 +32,8 @@ public partial class TerrainCaveBiomes : RefCounted
         var size=new Vector3I(end.X-start.X+1,(int)vertical,end.Y-start.Y+1);
         long cells=(long)size.X*size.Y*size.Z;
         if(cells>int.MaxValue||cells>terrain.Get("voxel_cell_budget").AsInt64())return new Settings {["error"]="Cave biome field budget exceeded. Reduce cave extent or increase voxel size/budget."};
+        // Bound managed biome-weight storage independently of geometric voxel count.
+        if(cells*(4L*noises.Count+1)>64L*1024*1024)return new Settings {["error"]="Cave biome fields exceed the 64 MiB weight/presence budget. Reduce active rules or increase voxel size."};
         int count=(int)cells;
         var fields=new Dictionary<string,float[]>();foreach(var id in noises.Keys)fields[id.AsString()]=new float[count];var presence=new byte[count];bool directional=false;
         foreach(var entry in biomes.Get("definitions").AsGodotArray()){var definition=entry.AsGodotDictionary();if(noises.ContainsKey(definition["id"].AsString())&&Get(definition,"surface_type","any").AsString()!="any")directional=true;}

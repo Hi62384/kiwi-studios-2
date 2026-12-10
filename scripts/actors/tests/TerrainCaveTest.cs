@@ -27,7 +27,7 @@ public partial class TerrainCaveTest : Node
         {
             switch (Suite)
             {
-                case 0: Geometry(); break;
+                case 0: Geometry(); CaveRegionMasks(); break;
                 case 1: await ChunkSeams(); break;
                 case 2: await Flooding(); break;
                 default: throw new InvalidOperationException("Unknown cave fixture.");
@@ -55,6 +55,51 @@ public partial class TerrainCaveTest : Node
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         return mesh;
+    }
+
+    private void CaveRegionMasks()
+    {
+        using var terrain=new KiwiEnvironmentTerrain {resolution=33,dimensions=new Vector2(32,32),voxel_height=.5};
+        using var cave=new KiwiTerrainCave {radius=1.5,radius_variation=0,roughness=0,chambers=new[]{new Vector4(0,-3,0,2),new Vector4(0,-9,0,2)}};
+        terrain.caves.Add(cave);
+        var dry=KiwiTerrainBiomes.cave_starter(0);var damp=KiwiTerrainBiomes.cave_starter(1);
+        dry["weight"]=1.0;damp["weight"]=0.0;
+        damp["cave_regions"]=new GArray {new Settings {["center"]=new Vector3(0,-9,0),["radius"]=2.5,["feather"]=.25,["weight"]=1.0}};
+        using var source=new KiwiTerrainBiomes {definitions=new GArray {KiwiTerrainBiomes.starter(0),dry,damp}};
+        terrain.biomes=source;
+        terrain.prepare();
+        Check(terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Cave region masks generate valid volumetric weights");
+        var upper=terrain.cave_biome_at(new Vector3(0,-3,0));var lower=terrain.cave_biome_at(new Vector3(0,-9,0));
+        Check(upper.TryGetValue("cave_dry",out var dryWeight)&&dryWeight.AsDouble()>.99&&lower.TryGetValue("cave_damp",out var dampWeight)&&dampWeight.AsDouble()>.99,
+            "Two chambers sharing XZ receive independent authored materials by height");
+        dry["cave_regions"]=new GArray {new Settings {["center"]=new Vector3(0,-9,0),["radius"]=2.5,["feather"]=.25,["weight"]=1.0}};
+        Check(terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Changing region masks invalidates the cached volume");
+        var overlap=terrain.cave_biome_at(new Vector3(0,-9,0));
+        Check(overlap.Count==2&&overlap.Values.All(value=>Math.Abs(value.AsDouble()-.5)<.00001),"Overlapping full-strength regions blend without exceeding normalized coverage");
+        // Freehand overrides are independent of procedural and spherical masks.
+        dry.Remove("cave_regions");damp.Remove("cave_regions");
+        var points=new[]{new Vector3(0,-9,0),new Vector3(1,-9,0)};
+        var paint=new Settings {["points"]=points,["radius"]=2.0,["strength"]=1.0,["falloff"]=1.0,["erase"]=false};
+        Check(TerrainCavePaintStroke.Append(damp,paint)&&terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"A freehand cave brush regenerates its 3D field");
+        var painted=terrain.cave_biome_at(points[0]);
+        Check(painted["cave_damp"].AsDouble()>.99&&terrain.cave_biome_at(new Vector3(0,-3,0))["cave_dry"].AsDouble()>.99,
+            "Freehand strokes do not leak into vertically stacked caves");
+        var erase=new Settings {["points"]=new[]{points[0]},["radius"]=1.0,["strength"]=1.0,["falloff"]=1.0,["erase"]=true};
+        Check(TerrainCavePaintStroke.Append(damp,erase)&&terrain.prepare_biomes()&&terrain.prepare_cave_biomes(),"Cave eraser regenerates its authored field");
+        Check(terrain.cave_biome_at(points[0])["cave_dry"].AsDouble()>.99&&terrain.cave_biome_at(points[1])["cave_damp"].AsDouble()>.99,
+            "3D erasing restores procedural coverage locally without removing nearby strokes");
+        var invalid=new Settings {["points"]=new[]{new Vector3(float.NaN,0,0)},["radius"]=1.0,["strength"]=1.0,["falloff"]=1.0};
+        Check(!TerrainCavePaintStroke.Append(damp,invalid),"Malformed cave paint is rejected without modifying the authored strokes");
+        overlap=terrain.cave_biome_at(points[1]);
+        const string path="user://terrain-cave-regions.res";
+        try
+        {
+            var saved=ResourceSaver.Save(terrain,path,ResourceSaver.SaverFlags.Compress);
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(saved==Error.Ok&&loaded!=null&&loaded.prepare_biomes()&&loaded.prepare_cave_biomes()&&loaded.cave_biome_at(points[1]).RecursiveEqual(overlap),
+                "Cave region weights and authored volumes survive compressed save and reload");
+        }
+        finally {DirAccess.RemoveAbsolute(path);}
     }
 
     private void Geometry()
@@ -138,6 +183,10 @@ public partial class TerrainCaveTest : Node
             runtime.configure(document);
             Mesh MeshAtSeam() => runtime.nodes[item.id].As<Node3D>().GetNode<MeshInstance3D>("Chunk_1_0").Mesh;
             var untouched = MeshAtSeam();
+            MeshInstance3D LeftChunk()=>runtime.nodes[item.id].As<Node3D>().GetNode<MeshInstance3D>("Chunk_0_0");
+            ConcavePolygonShape3D LeftCollision()=>(ConcavePolygonShape3D)LeftChunk().GetNode<CollisionShape3D>("Collision/Shape").Shape;
+            var oldFaces=LeftCollision().GetFaces();
+            Check(oldFaces.SequenceEqual(LeftChunk().Mesh.GetFaces()),"Cave collision initially matches every visible triangle");
             long key = right["key"].AsInt64();
             cave.edits.Add(new Settings { ["center"] = new Vector3(-8, -3, -8), ["radius"] = 2.5, ["fill"] = false });
             Check(terrain.prepare_volumes() && terrain.volume_chunks_rebuilt == 1 &&
@@ -145,6 +194,9 @@ public partial class TerrainCaveTest : Node
                 "A local dig preserves the neighboring generated data");
             runtime.sync();
             Check(runtime.chunks_rebuilt == 1 && MeshAtSeam() == untouched, "Regional edits retain untouched native meshes");
+            var newFaces=LeftCollision().GetFaces();
+            Check(!newFaces.SequenceEqual(oldFaces)&&newFaces.SequenceEqual(LeftChunk().Mesh.GetFaces()),
+                "A local cave excavation replaces the actual collider with the edited visual mesh");
         }
         finally
         {

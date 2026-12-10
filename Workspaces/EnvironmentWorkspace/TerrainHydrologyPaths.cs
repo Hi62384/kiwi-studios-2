@@ -11,11 +11,21 @@ public partial class TerrainHydrologyOperations
     {
         internal void Flood(int[] seeds,double level,float[] ground,float[] levels,byte[] kinds,byte kind)
         {
-            var queue=new List<int>(seeds);var seen=new bool[N*N];int cursor=0;
-            while(cursor<queue.Count)
+            // Mark on enqueue, not dequeue. Each wet cell enters the frontier once;
+            // separate lake fills no longer allocate a full terrain-sized visited grid.
+            var queue=new Queue<int>();float surface=(float)level;
+            void Visit(int index)
             {
-                if(cursor%128==0&&Cancelled())return;int index=queue[cursor++];if(seen[index])continue;seen[index]=true;if(ground[index]>=level-.000001||levels[index]>=level-.000001)continue;levels[index]=(float)level;kinds[index]=kind;var point=new Vector2I(index%N,index/N);
-                foreach(var direction in Directions){var next=point+direction;if(next.X>=0&&next.Y>=0&&next.X<N&&next.Y<N)queue.Add(next.X+next.Y*N);}
+                if(ground[index]>=level-.000001||levels[index]>=surface) return;
+                levels[index]=surface;kinds[index]=kind;queue.Enqueue(index);
+            }
+            foreach(int seed in seeds)Visit(seed);
+            int visited=0;
+            while(queue.Count>0)
+            {
+                if(visited++%128==0&&Cancelled())return;
+                int index=queue.Dequeue();var point=new Vector2I(index%N,index/N);
+                foreach(var direction in Directions){var next=point+direction;if(next.X>=0&&next.Y>=0&&next.X<N&&next.Y<N)Visit(next.X+next.Y*N);}
             }
         }
         internal List<Settings> Rivers(float[] source,float[] filled,int[] downstream,float[] accumulation,float[] levels)
@@ -46,6 +56,7 @@ public partial class TerrainHydrologyOperations
             var points=path["points"].AsVector3Array();var widths=path["widths"].AsFloat32Array();double depth=Math.Max(.01,path["depth"].AsDouble());
             for(int segment=0;segment<points.Length-1;segment++)
             {
+                if(Cancelled())return;
                 var a=points[segment];var b=points[segment+1];var a2=new Vector2(a.X,a.Z);var b2=new Vector2(b.X,b.Z);var direction=b2-a2;if(direction.LengthSquared()<.000001)continue;
                 double bank=Math.Max(widths[segment],widths[segment+1])*.5/.860662966;var begin=((a2.Min(b2)-Vector2.One*(float)bank)/Dimensions+Vector2.One*.5f)*(N-1);var finish=(((a2.Max(b2)+Vector2.One*(float)bank)/Dimensions+Vector2.One*.5f)*(N-1)).Ceil();
                 for(int z=Math.Max(0,(int)begin.Y);z<=Math.Min(N-1,(int)finish.Y);z++)for(int x=Math.Max(0,(int)begin.X);x<=Math.Min(N-1,(int)finish.X);x++)
@@ -60,14 +71,29 @@ public partial class TerrainHydrologyOperations
         internal float[] Distance(byte[] wet,bool toWater)
         {
             var distance=new float[wet.Length];Array.Fill(distance,Dimensions.Length()*2);var heap=new PriorityQueue<int,(float,int)>();
-            for(int index=0;index<wet.Length;index++)if((wet[index]!=0)==toWater){distance[index]=0;heap.Enqueue(index,(0,index));}
+            // Interior seeds already have distance zero; only their boundary can
+            // improve a nonseed cell. This keeps a mostly ocean/land grid from
+            // filling the heap with a million redundant entries.
+            for(int index=0;index<wet.Length;index++)
+            {
+                if(index%N==0&&Cancelled())return distance;
+                if((wet[index]!=0)!=toWater)continue;
+                distance[index]=0;
+                int x=index%N,z=index/N;bool boundary=false;
+                for(int dz=-1;dz<=1&&!boundary;dz++)for(int dx=-1;dx<=1;dx++)
+                {
+                    int nx=x+dx,nz=z+dz;
+                    if(nx>=0&&nz>=0&&nx<N&&nz<N&&(wet[nx+nz*N]!=0)!=toWater){boundary=true;break;}
+                }
+                if(boundary)heap.Enqueue(index,(0,index));
+            }
             int iterations=0;
             while(heap.Count>0)
             {
                 iterations++;if(iterations%128==0&&Cancelled())return distance;heap.TryDequeue(out int index,out var item);if(item.Item1>distance[index]+.00001)continue;var point=new Vector2I(index%N,index/N);
                 for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
                 {
-                    if(dx==0&&dz==0)continue;var next=point+new Vector2I(dx,dz);if(next.X<0||next.Y<0||next.X>=N||next.Y>=N)continue;int neighbor=next.X+next.Y*N;double value=(double)distance[index]+(new Vector2(dx,dz)*Spacing).Length();if(value<distance[neighbor]){distance[neighbor]=(float)value;heap.Enqueue(neighbor,((float)value,neighbor));}
+                    if(dx==0&&dz==0)continue;var next=point+new Vector2I(dx,dz);if(next.X<0||next.Y<0||next.X>=N||next.Y>=N)continue;int neighbor=next.X+next.Y*N;float value=distance[index]+(new Vector2(dx,dz)*Spacing).Length();if(value<distance[neighbor]){distance[neighbor]=value;heap.Enqueue(neighbor,(value,neighbor));}
                 }
             }
             return distance;

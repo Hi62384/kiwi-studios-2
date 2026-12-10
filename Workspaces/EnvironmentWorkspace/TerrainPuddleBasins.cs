@@ -32,7 +32,7 @@ internal sealed partial class TerrainPuddleBasins
         float threshold = float.IsFinite(terrain.puddle_mask_threshold)
             ? Math.Clamp(terrain.puddle_mask_threshold, .01f, 1) : .5f;
         bool filterSurface = terrain.puddle_surface is 1 or 2;
-        var paintedSurface=filterSurface?TerrainErosionPaint.Mask(terrain):Array.Empty<float>();
+        var paintedSurface=filterSurface?TerrainMaterialLayers.Coverage(terrain):Array.Empty<float>();
         bool filterShore = float.IsFinite(terrain.puddle_shore_distance) && terrain.puddle_shore_distance > 0;
         var shore = filterShore ? terrain.water_data.GetValueOrDefault("shore_distance", Array.Empty<float>()).AsFloat32Array() : Array.Empty<float>();
         float sampleSpacing = Math.Max(.001f, Math.Min(terrain.dimensions.X, terrain.dimensions.Y) / (side - 1));

@@ -13,11 +13,13 @@ public partial class EnvironmentWeatherRuntime : RefCounted
 
     public void update(Node3D runtime, Settings state, Camera3D? camera)
     {
-        if (runtime is not KiwiEnvironmentRuntime environment) return;
+        if (runtime is not KiwiEnvironmentRuntime environment || !GodotObject.IsInstanceValid(environment)) return;
         var batches = environment.WeatherBatches;
-        var pose = environment.GlobalTransform;
-        if (camera == null || !GodotObject.IsInstanceValid(camera) || !pose.IsFinite() ||
-            Math.Abs(pose.Basis.Determinant()) < 1e-10f)
+        // A linked environment may remain referenced while its Scene tab is detached.
+        // Neither it nor a detached camera has a valid global transform.
+        bool attached = environment.IsInsideTree() && GodotObject.IsInstanceValid(camera) && camera!.IsInsideTree();
+        var pose = attached ? environment.GlobalTransform : Transform3D.Identity;
+        if (!attached || !pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-10f)
         {
             foreach (var batch in batches.Values) batch.Node.Hide();
             environment.WeatherFlash?.Hide();

@@ -18,12 +18,18 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     [Signal] public delegate void world_replacedEventHandler(string world_id, Resource source);
     public Node3D renderer { get; set; } = new KiwiEnvironmentRuntime();
     public string environment_tool { get; set; } = "Select";
+    public string terrain_debug_mode { get; set; } = "Off";
+    public int terrain_preview_quality { get; set; } = 1;
     public double brush_radius { get; set; } = 2.0;
     public double brush_strength { get; set; } = .2;
     public double brush_falloff { get; set; } = 1.0;
     public double brush_spacing { get; set; } = .2;
+    public int material_brush_mode { get; set; } = 0;
+    public string material_brush_layer { get; set; } = "";
+    public double material_brush_weight { get; set; } = 1.0;
     public double brush_target_height { get; set; } = 0.0;
     public double brush_terrace_step { get; set; } = .5;
+    public double brush_shore_width { get; set; } = 4.0;
     public bool brush_square { get; set; } = false;
     public bool brush_symmetry_x { get; set; } = false;
     public bool brush_symmetry_z { get; set; } = false;
@@ -44,12 +50,19 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public RefCounted water_tool { get; set; } = new KiwiEnvironmentWaterTool();
     public RefCounted biome_tool { get; set; } = new KiwiEnvironmentBiomeTool();
     public WorldRoadTool road_tool { get; set; } = new();
-    private static readonly string[] _brush_tools = { "Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp" };
+    private static readonly string[] _brush_tools = { "Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp","Smooth shoreline" };
     public static string[] brush_tools() => (string[])_brush_tools.Clone();
 
     public override void _Ready() => _environment.setup(this);
+    public override void _ExitTree()
+    {
+        _environment.release_diagnostics(this);
+        base._ExitTree();
+    }
     public override Settings capture_state() => _environment.capture(this);
     public override void restore_state(Settings state) => _environment.restore(this, state);
+    public bool terrain_base_wireframe()=>_environment.base_wireframe(this);
+    public void toggle_terrain_wireframe()=>_environment.toggle_wireframe(this);
     public override void frame(bool all) => _environment.frame(this, all);
     public KiwiEnvironmentSession? environment_session() => _environment.environment_session(this) as KiwiEnvironmentSession;
     public override void sync() => _environment.sync(this);

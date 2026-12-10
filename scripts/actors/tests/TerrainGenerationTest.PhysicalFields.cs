@@ -65,6 +65,21 @@ public partial class TerrainGenerationTest
         terrain.erosion.Clear();
         terrain.prepare();
         Check(terrain._base.SequenceEqual(before), "Removing erosion restores the procedural source");
+
+        thermal.include_sculpt = true;
+        terrain.erosion.Add(thermal);
+        terrain.apply_samples(new Settings { [16+16*33]=2.0 });
+        terrain.resolution=65;
+        terrain.prepare();
+        using var operations=new TerrainDataOperations();
+        Check(terrain.edits.Length==65*65 && terrain._base_key==operations.base_signature(terrain),
+            "Resizing sculpt-aware erosion commits the signature of the actual resampled grid");
+        var committedBase=terrain._base;
+        terrain.prepare();
+        Check(ReferenceEquals(committedBase,terrain._base),"An unchanged resized terrain does not regenerate again");
+        terrain.resolution=129;
+        Check(!terrain.prepare_water(Callable.From(()=>true)) && terrain._base_key==long.MinValue,
+            "Cancelling base preparation prevents downstream water publication");
     }
 
     private void DrainageFields()
@@ -142,5 +157,47 @@ public partial class TerrainGenerationTest
             FloatField(ocean, "depth")[4 + 16 * size] > 1, "Ocean geometry clips to the actual coastline");
         using var cancelled = water.generate(coast, size, dimensions, 1, Callable.From(() => true));
         Check(cancelled["cancelled"].AsBool(), "Cancelling hydrology leaves partial output unpublished");
+        var committedVertices=(Vector3[])water._vertices.Clone();
+        var committedGround=(float[])water._ground.Clone();
+        long oldSignature=water.geometry_signature();
+        water.wave_direction=Vector2.Up;
+        Check(water.geometry_signature()!=oldSignature,"Changing baked ocean flow direction invalidates the water mesh");
+        water.mesh_vertex_budget=3;
+        using var overBudget=water.generate(coast,size,dimensions,1);
+        Check(overBudget.ContainsKey("error") && water._vertices.SequenceEqual(committedVertices) && water._ground.SequenceEqual(committedGround),
+            "A water mesh that exceeds its budget leaves the last complete output intact");
+        using var invalidGrid=water.generate(new float[5],size,dimensions,1);
+        Check(invalidGrid.ContainsKey("error"),"Invalid water source grids are rejected before allocation or publication");
+        water.mesh_vertex_budget=500000;
+        water.manual_lakes.Add(new Settings { ["center"]=new Vector2(float.NaN,0),["level"]=0.0 });
+        using var invalidLake=water.generate(coast,size,dimensions,1);
+        Check(invalidLake.ContainsKey("error"),"Nonfinite lake controls are rejected");
+        water.manual_lakes.Clear();
+        // Large ocean interiors must not exceed the default vertex budget.
+        const int large=513;var oceanFloor=Enumerable.Repeat(-2f,large*large).ToArray();
+        water.wave_direction=Vector2.Right;water.mesh_vertex_budget=200000;
+        using(var broad=water.generate(oceanFloor,large,new Vector2(512,512),1))
+        {
+            bool valid=broad.TryGetValue("mesh",out var meshValue);
+            Check(valid,"Large ocean stays within a bounded mesh budget");
+            if(valid)
+            {
+                var mesh=meshValue.AsGodotDictionary();var verts=mesh["vertices"].AsVector3Array();var tris=mesh["indices"].AsInt32Array();
+                double area=0;for(int i=0;i<tris.Length;i+=3)area+=(verts[tris[i+1]]-verts[tris[i]]).Cross(verts[tris[i+2]]-verts[tris[i]]).Length()*.5;
+                Check(verts.Length<large*large*.4&&Math.Abs(area-512.0*512)<.01,"Indexed deep-water tiles cover the complete ocean without holes");
+                GD.Print($"TERRAIN_WATER large_grid={large} vertices={verts.Length} triangles={tris.Length/3} ms={broad["milliseconds"].AsDouble():F2}");
+            }
+        }
+        water.automatic_lakes=false;water.ocean_enabled=false;
+        water.manual_rivers.Add(new Settings {["id"]="bend",["points"]=new[]{new Vector3(-8,-.5f,-8),new Vector3(0,-.6f,-8),new Vector3(0,-.7f,0)},["follow_terrain"]=false,["width"]=2.0,["depth"]=1.0});
+        using(var bent=water.generate(new float[size*size],size,dimensions,1))
+        {
+            var mesh=bent["mesh"].AsGodotDictionary();var points=mesh["vertices"].AsVector3Array();var flows=mesh["uv2"].AsVector2Array();
+            Check(points.Length>=12&&points.Skip(3).Take(3).SequenceEqual(points.Skip(6).Take(3))&&flows.Skip(3).Take(3).SequenceEqual(flows.Skip(6).Take(3)),"River bends share identical cross-sections and animated flow vectors");
+        }
+        water.manual_rivers.Clear();water.enabled=false;
+        using var disabled=water.generate(coast,size,dimensions,1);
+        Check(water._vertices.Length==0 && water._indices.Length==0 && FloatField(disabled,"depth").All(depth=>depth==0),
+            "Disabling water clears previously published geometry and depth");
     }
 }

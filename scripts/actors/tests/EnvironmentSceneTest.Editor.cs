@@ -71,13 +71,37 @@ public partial class EnvironmentSceneTest
             int before = workspace.session.document.components.Count;
             Check(canvas._CanDropData(center, data) && canvas._drop_preview != null && workspace.session.document.components.Count == before,
                 "A model drag previews placement without changing the document");
+            var placement=canvas._drop_preview!.Transform;
             canvas._clear_preview();
             await Frames(1);
             Check(canvas._drop_preview == null && workspace.session.document.components.Count == before, "Cancel clears only the placement preview");
             canvas._DropData(center, data);
             Check(workspace.session.document.components.Count == before + 1, "Dropping the preview places a real source asset");
+            var placed=workspace.session.document.components[before];
+            string placedId=placed.id;
+            float lowest=float.PositiveInfinity;
+            foreach(var vertex in placed.mesh!.vertices)lowest=Math.Min(lowest,(placed.transform*vertex).Y);
+            Check(placed.transform.IsEqualApprox(placement)&&Math.Abs(lowest)<.001f,
+                "The centered source model rests on the terrain and exactly matches its drag preview");
+            workspace.session.begin();
+            placed.transform=new Transform3D(new Basis(Vector3.Up,.5f).Scaled(Vector3.One*1.4f),placement.Origin+new Vector3(2,1,3));
+            var edited=placed.transform;
+            workspace.session.commit("Move, rotate and scale placed source");
+            Check(workspace.session.document.component(placedId)!.transform.IsEqualApprox(edited),"A placed model retains authored translation, rotation and scale");
             workspace.session.undo();
-            Check(workspace.session.document.components.Count == before, "One undo removes the entire newly placed source");
+            Check(workspace.session.document.component(placedId)!.transform.IsEqualApprox(placement),"Undo restores the placed asset pose");
+            workspace.session.redo();
+            Check(workspace.session.document.component(placedId)!.transform.IsEqualApprox(edited),"Redo restores the transformed asset pose");
+            workspace.session.select(placedId);
+            workspace.session.duplicate_selected();
+            Check(workspace.session.document.components.Count==before+2,"A placed source can be duplicated independently");
+            workspace.session.delete_selected();
+            Check(workspace.session.document.components.Count==before+1&&workspace.session.document.component(placedId)!=null,"Deleting the duplicate preserves the original");
+            workspace.session.undo();
+            workspace.session.undo();
+            workspace.session.undo();
+            workspace.session.undo();
+            Check(workspace.session.document.components.Count == before, "Undo restores the complete original placement state");
         }
         finally
         {

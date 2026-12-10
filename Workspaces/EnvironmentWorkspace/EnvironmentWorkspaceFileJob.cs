@@ -21,11 +21,14 @@ public partial class EnvironmentWorkspaceFileJob : Node
             var startedDocument = session.Get("document").As<Resource>();
             var biomeRules = kind == "biome" && startedDocument is KiwiEnvironmentDocument environment
                 ? environment.terrain(id)?.Get("biomes").As<Resource>() : null;
+            var paintTerrain=kind=="terrain_layer"&&startedDocument is KiwiEnvironmentDocument paintDocument?paintDocument.terrain(id) as KiwiEnvironmentTerrain:null;
+            string paintLayer=paintTerrain!=null&&index>=0&&index<paintTerrain.paint_layers.Count?paintTerrain.paint_layers[index].AsGodotDictionary()["id"].AsString():"";
             Variant expected = relink ? EnvironmentWorkspaceOperations.LinkedModel(startedDocument, kind, id, index) : default;
             if (relink && expected.VariantType == Variant.Type.Nil) return;
             Settings options;string title;
             switch(kind)
             {
+                case "terrain_layer":options=Options(new[]{"tres","res","png","jpg","jpeg","webp"},new[]{"Material","Texture2D"},new[]{"material","natural_material","image","noise_image"});title="Choose terrain paint layer material";break;
                 case "biome":options=Options(new[]{"tres","res","png","jpg","jpeg","webp"},new[]{"Material","Texture2D"},new[]{"material","natural_material","image","noise_image"});title=materialSlot<0?"Choose biome surface":"Choose replacement biome surface";break;
                 case "ground":case "paint":options=Options(new[]{"tres","res","png","jpg","jpeg","webp"},new[]{"Material","Texture2D"},new[]{"material","natural_material","shader_material","image","noise_image"});title="Choose ground material";break;
                 case "stamp":options=Options(new[]{"png","jpg","jpeg","webp"},new[]{"Texture2D"},null,new[]{"png","jpg","jpeg","webp"});title="Choose a terrain height stamp";break;
@@ -39,6 +42,19 @@ public partial class EnvironmentWorkspaceFileJob : Node
             var native=Engine.GetSingleton("KiwiNativeServices").Call("service","environment_workspace").As<EnvironmentWorkspaceOperations>();var document=session.Get("document").As<Resource>();
             switch(kind)
             {
+                case "terrain_layer":
+                    if(!empty&&document==startedDocument&&paintTerrain!=null&&document is KiwiEnvironmentDocument live&&live.terrain(id)==paintTerrain)
+                    {
+                        if(KiwiEnvironmentAssets.material(path) is not BaseMaterial3D){owner.Get("status").As<Label>().Text="Choose a compatible PBR material.";break;}
+                        using var layer=TerrainMaterialLayers.Find(paintTerrain,paintLayer);
+                        if(index<0&&paintTerrain.paint_layers.Count<TerrainMaterialLayers.MaxLayers)
+                        {
+                            session.Call("begin");string added=TerrainMaterialLayers.Add(paintTerrain,path,path.GetFile().GetBaseName());session.Call("commit","Add terrain material layer");
+                            var paintCanvas=owner.Get("canvas").As<Control>();paintCanvas.Set("material_brush_layer",added);paintCanvas.Set("environment_tool","Paint material");native.refresh_context(owner);
+                        }
+                        else if(layer!=null){session.Call("begin");layer["source"]=path;layer["name"]=path.GetFile().GetBaseName();session.Call("commit","Relink terrain material layer");}
+                    }
+                    break;
                 case "biome":
                     if (!empty && document == startedDocument && biomeRules != null)
                         native.SetBiomeMaterial(owner, id, biomeRules, index, materialSlot, path);

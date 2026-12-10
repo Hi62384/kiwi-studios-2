@@ -1,0 +1,159 @@
+name: Environment and terrain regressions
+on:
+  push:
+    branches: [dev/environment-terrain-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: environment-terrain-verification
+  cancel-in-progress: false
+jobs:
+  compatibility-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      KIWI_TEST_VAULT: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Godot .NET 4.6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          executable=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux.x86_64' -print -quit)
+          test -n "$executable"
+          chmod +x "$executable"
+          echo "GODOT=$executable" >> "$GITHUB_ENV"
+          sdk=$(find "$(dirname "$executable")" -type f -iname "Godot.NET.Sdk.4.6.1.nupkg" -print -quit)
+          test -n "$sdk" || { echo "::error::Godot 4.6.1 bundled SDK package not found"; exit 1; }
+          packages=$(dirname "$sdk")
+          echo "GODOT_NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+          printf "Godot bundled packages:\n"
+          ls -1 "$packages"/*.nupkg
+      - name: Configure runner-specific bundled NuGet source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked-in configuration points to a Windows-local Godot installation.
+          # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
+          dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
+          dotnet nuget list source --configfile NuGet.Config
+      - name: Build C# project with one MSBuild worker
+        id: build
+        run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
+      - name: Import project
+        id: import
+        run: timeout 600 "$GODOT" --headless --editor --path . --rendering-method gl_compatibility --import
+      - name: Targeted terrain regression scenes (no application export)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report terrain_ci_targeted \
+            terrain_erosion_test terrain_hydrology_test terrain_generation_test terrain_brush_test terrain_palette_test terrain_cave_biome_paint_test terrain_lod_test terrain_biomes_test super_clipboard_resources_test terrain_multi_material_test
+      - name: Verify scene video encoder
+        id: encoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          have_encoder() { command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; }
+          if ! have_encoder; then
+            if ! (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends ffmpeg); then
+              echo "::warning::Ubuntu FFmpeg package unavailable; trying upstream static build."
+            fi
+          fi
+          if ! have_encoder; then
+            # Keep both binaries together; the video fixtures require ffprobe too.
+            # The FFmpeg project links these Linux builds on its downloads page.
+            dir="$RUNNER_TEMP/kiwi-ffmpeg"
+            mkdir -p "$dir"
+            name=ffmpeg-master-latest-linux64-gpl.tar.xz
+            base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+            curl -fL --retry 3 "$base/checksums.sha256" -o "$dir/checksums.sha256"
+            curl -fL --retry 3 "$base/$name" -o "$dir/$name"
+            expected=$(awk -v name="$name" '{file=$2; sub(/^\*/,"",file); sub(/^\.\//,"",file); if(file==name) print $1}' "$dir/checksums.sha256")
+            [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]]
+            printf '%s  %s\n' "$expected" "$dir/$name" | sha256sum -c -
+            tar -xJf "$dir/$name" -C "$dir"
+            bin=$(find "$dir" -type f -name ffmpeg -executable -print -quit)
+            test -n "$bin"
+            export PATH="$(dirname "$bin"):$PATH"
+            echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+          fi
+          have_encoder
+          ffmpeg -version
+          ffprobe -version
+          # Verify actual codecs and probing rather than only an executable name.
+          sample="$RUNNER_TEMP/kiwi-encoder-check.mp4"
+          ffmpeg -nostdin -y -v error -f lavfi -i color=c=black:s=32x32:r=8 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 0.25 -c:v libx264 -threads 1 -pix_fmt yuv420p -c:a aac "$sample"
+          codecs=$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$sample")
+          grep -qx h264 <<< "$codecs"
+          grep -qx aac <<< "$codecs"
+          rm -f "$sample"
+      - name: Comprehensive terrain and environment scenes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        run: |
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report terrain_ci_full \
+            environment_document_test environment_generation_test environment_workspace_test environment_material_test \
+            environment_save_workflow_test environment_portability_test environment_runtime_test environment_scene_integration_test \
+            environment_scatter_test environment_scatter_async_test environment_world_test \
+            terrain_acceptance_test terrain_actor_prepare_test terrain_bake_test terrain_biome_material_test terrain_biome_paint_test \
+            terrain_biomes_test terrain_biomes_workspace_test terrain_cave_biomes_test terrain_cave_flood_test terrain_cave_geometry_test \
+            terrain_cave_physics_test terrain_cave_runtime_test terrain_cave_seams_test terrain_cave_tools_test terrain_cave_water_test \
+            terrain_cave_workspace_test terrain_cliff_texture_test terrain_erosion_workspace_test terrain_geology_test \
+            terrain_large_world_test terrain_lod_test terrain_paint_render_test terrain_scene_scale_test terrain_water_handles_test \
+            terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test \
+            world_terrain_field_test world_terrain_test environment_upload_test environment_inline_scatter_test \
+            model_workspace_operations_test super_clipboard_resources_test timeline_physics_test physics_integration_test fluid_physics_test \
+            model_scene_integration_test model_workspace_test scene_data_test actor_smoke_test actor_keyframes_test remote_transform_tabs_test video_link_test \
+            world_settlement_terrain_test environment_climate_inspector_test environment_preview_render_check
+      - name: Forward+ Vulkan software renderer regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        env:
+          LP_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          fi
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_ICD_FILENAMES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+          set +e
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer forward_plus --timeout 240 --report terrain_ci_forward \
+            terrain_palette_test terrain_lod_test terrain_cliff_texture_test terrain_biome_material_test \
+            terrain_paint_render_test terrain_cave_biomes_test terrain_cave_runtime_test terrain_water_runtime_test terrain_acceptance_test terrain_multi_material_test environment_scene_integration_test
+          result=$?
+          set -e
+          # Fail instead of silently accepting a GL compatibility fallback.
+          grep -H -E 'Vulkan.*Forward\+' .godot/verification/terrain_ci_forward*.log
+          for log in .godot/verification/terrain_ci_forward*.log; do
+            grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer was not active in $log"; exit 1; }
+          done
+          exit "$result"
+      - name: Report failed assertions
+        if: always()
+        run: |
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^TERRAIN_|^ENVIRONMENT_' .godot/verification/terrain_ci*.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terrain-test-reports
+          path: .godot/verification/terrain_ci*
+          if-no-files-found: ignore
+          include-hidden-files: true

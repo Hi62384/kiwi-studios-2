@@ -70,6 +70,23 @@ public partial class EnvironmentWorkspaceOperations
         using var settings = Get(componentSettings, id, new Settings()).AsGodotDictionary();
         TerrainMaterialButton("material", "Ground material", paint: false);
         TerrainMaterialButton("paint_material", "Paint material", paint: true);
+        if(terrain is KiwiEnvironmentTerrain paletteTerrain)
+        {
+            Heading(parent,"Manual material layers");
+            if(paletteTerrain.paint_layers.Count<TerrainMaterialLayers.MaxLayers)
+                Button(parent,"＋ Add paint layer…",()=>choose_file(owner,"terrain_layer",id,-1));
+            for(int i=0;i<paletteTerrain.paint_layers.Count;i++)
+            {
+                int slot=i;using var layer=paletteTerrain.paint_layers[i].AsGodotDictionary();
+                string layerId=Get(layer,"id","").AsString(),name=Get(layer,"name","Material").AsString();
+                var row=new HBoxContainer();parent.AddChild(row);
+                Button(row,name,()=>{var canvas=owner.Get("canvas").As<Control>();canvas.Set("material_brush_layer",layerId);canvas.Set("environment_tool","Paint material");refresh_context(owner);canvas.GrabFocus();});
+                Button(row,"Change…",()=>choose_file(owner,"terrain_layer",id,slot));
+                Button(row,"Clear",()=>EditTerrain(owner,id,terrain,"Clear terrain layer paint",()=>{using var target=TerrainMaterialLayers.Find(paletteTerrain,layerId);if(target!=null){target["mask"]=Array.Empty<float>();paletteTerrain.revision++;}}));
+                Button(row,"×",()=>EditTerrain(owner,id,terrain,"Remove terrain paint layer",()=>{paletteTerrain.paint_layers.RemoveAt(slot);paletteTerrain.revision++;}));
+            }
+            var hint=new Label {Text="Four extra masks maximum. Manual layers share the renderer's finite material palette with biomes. Overlapping masks blend; erase reveals underlying materials."};hint.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(hint);
+        }
         if(terrain is KiwiEnvironmentTerrain erosionTerrain)
         {
             var choice=new OptionButton {FitToLongestItem=false,TooltipText="Blend the paint material into areas affected by erosion."};parent.AddChild(choice);
@@ -93,7 +110,19 @@ public partial class EnvironmentWorkspaceOperations
         }
         Button(parent,"Reset sculpt edits",()=>regenerate_terrain(owner,id,new Settings(),true,false));Button(parent,"Bake to editable model…",()=>owner.Call("_bake_terrain",id));Button(parent,"Paint terrain",()=>{var canvas=owner.Get("canvas").As<Control>();canvas.Set("environment_tool","Paint material");owner.Call("_refresh_context");canvas.GrabFocus();});Heading(parent,"Render detail");
         var lod=new CheckButton {Text="Automatic terrain LOD",ButtonPressed=terrain.Get("lod_enabled").AsBool()};parent.AddChild(lod);lod.Toggled+=value=>EditTerrain(owner,id,terrain,"Toggle terrain LOD",()=>terrain.Set("lod_enabled",value));Number(parent,"LOD detail bias",terrain.Get("lod_bias").AsDouble(),.1,4,.1,value=>EditTerrain(owner,id,terrain,"Change terrain LOD",()=>terrain.Set("lod_bias",value)));Number(parent,"Render distance (0 = all)",terrain.Get("render_distance").AsDouble(),0,100000,10,value=>EditTerrain(owner,id,terrain,"Change terrain render distance",()=>terrain.Set("render_distance",value)));
-        if (terrain is KiwiEnvironmentTerrain native) PuddleMaskProperties(owner, parent, id, native);
+        if (terrain is KiwiEnvironmentTerrain native)
+        {
+            Heading(parent,"Editor preview");
+            var canvas=owner.Get("canvas").As<Control>();
+            var quality=new OptionButton {FitToLongestItem=false,TooltipText="Changes editor LOD bias and per-frame mesh upload budget, not saved geometry or scene quality."};
+            parent.AddChild(quality);foreach(string name in TerrainDiagnosticOverlay.Quality)quality.AddItem(name);
+            quality.Select(Math.Clamp(canvas.Get("terrain_preview_quality").AsInt32(),0,3));quality.ItemSelected+=index=>{canvas.Set("terrain_preview_quality",(int)index);canvas.Call("request_sync");};
+            var diagnostic=new OptionButton {FitToLongestItem=false,TooltipText="Preview only. Generate the relevant water, erosion or biome fields before selecting a derived diagnostic."};
+            parent.AddChild(diagnostic);foreach(string mode in TerrainDiagnosticOverlay.Modes)diagnostic.AddItem(mode);
+            diagnostic.Select(Math.Max(0,Array.IndexOf(TerrainDiagnosticOverlay.Modes,canvas.Get("terrain_debug_mode").AsString())));diagnostic.ItemSelected+=index=>{canvas.Set("terrain_debug_mode",TerrainDiagnosticOverlay.Modes[(int)index]);canvas.Call("request_sync");};
+            var legend=new Label {Text="Scalar fields: dark = low, teal = middle, gold = high. Flow: hue = direction. Cave entrances: gold = surface opening. Collision: exact nearest active shapes. LOD: live renderer statistics; wireframe in Forward+."};legend.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(legend);
+            PuddleMaskProperties(owner, parent, id, native);
+        }
 
         void TerrainMaterialButton(string property, string name, bool paint)
         {

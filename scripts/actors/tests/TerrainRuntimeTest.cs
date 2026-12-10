@@ -6,7 +6,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class TerrainRuntimeTest : Node
 {
-    [Export(PropertyHint.Enum, "Actor Preparation,Bake,Cave Water,Cave Runtime,Water Runtime,LOD,Cliff Texture,Cave Biomes,Scene Scale,Biome Materials,Combined Terrain,Paint Materials")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Actor Preparation,Bake,Cave Water,Cave Runtime,Water Runtime,LOD,Cliff Texture,Cave Biomes,Scene Scale,Biome Materials,Combined Terrain,Paint Materials,Multi Material Paint")] public int Suite { get; set; }
     private int _checks;
     private int _failures;
 
@@ -37,6 +37,7 @@ public partial class TerrainRuntimeTest : Node
                 case 9: await BiomeMaterials(); break;
                 case 10: await CombinedTerrain(); break;
                 case 11: await PaintMaterials(); break;
+                case 12: await MultiMaterialPaint(); break;
                 default: throw new InvalidOperationException("Unknown terrain runtime suite.");
             }
         }

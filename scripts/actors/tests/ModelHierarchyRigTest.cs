@@ -58,7 +58,7 @@ public partial class ModelHierarchyRigTest : Node
         GetTree().Root.PushInput(up, true);
     }
 
-    private static PackedScene RigFixture()
+    internal static PackedScene RigFixture()
     {
         var source = new Node3D { Name = "Character" };
         try

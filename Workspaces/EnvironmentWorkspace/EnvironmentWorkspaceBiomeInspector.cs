@@ -7,7 +7,7 @@ using GArray=Godot.Collections.Array;
 public partial class EnvironmentWorkspaceOperations
 {
     private readonly TerrainBiomeOperations _biomes=new();
-    private static readonly string[] BiomeNames={"Grassland","Forest","Desert","Tropical","Jungle","Savanna","Swamp","Snow / tundra","Alpine","Rocky mountains","Badlands","Volcanic","Coastal beach","Rocky coast"};
+    private static readonly string[] BiomeNames={"Grassland","Forest","Desert","Tropical","Jungle","Savanna","Swamp","Snow / tundra","Alpine","Rocky mountains","Badlands","Volcanic","Coastal beach","Rocky coast","Wet sand","Wet rock","Shallow seabed"};
     internal void EditBiomes(Control owner,string id,Action<Resource> edit)
     {var terrain=_documents.terrain(Document(Session(owner)),id);if(terrain==null)return;var next=terrain.Get("biomes").As<Resource>()?.Duplicate(true)??new KiwiTerrainBiomes();edit(next);regenerate_terrain(owner,id,new Settings {["biomes"]=next},false,false);}
     internal void SetBiomeMaterial(Control owner, string terrainId, Resource expected, int biomeIndex, int materialIndex, string path)
@@ -44,8 +44,49 @@ public partial class EnvironmentWorkspaceOperations
         {
             int slot=index;var definition=definitions[index].AsGodotDictionary();string id=definition["id"].AsString();bool cave=Get(definition,"domain","surface").AsString()=="cave";Settings Definition(Resource next)=>next.Get("definitions").AsGodotArray()[slot].AsGodotDictionary();var row=new HBoxContainer();parent.AddChild(row);var toggle=new CheckBox {ButtonPressed=Get(definition,"enabled",true).AsBool()};row.AddChild(toggle);toggle.Toggled+=value=>EditBiomes(owner,terrainId,next=>Definition(next)["enabled"]=value);var expand=new Button {Text=Get(definition,"name","Biome").AsString(),ToggleMode=true,ButtonPressed=Get(State(owner,"_expanded_landforms"),id,false).AsBool()};row.AddChild(expand);expand.Toggled+=value=>{State(owner,"_expanded_landforms")[id]=value;owner.Set("_refresh_pending",true);};Button(row,"×",()=>EditBiomes(owner,terrainId,next=>next.Get("definitions").AsGodotArray().RemoveAt(slot)));if(!expand.ButtonPressed)continue;
             var name=new LineEdit {Text=definition["name"].AsString()};parent.AddChild(name);name.TextSubmitted+=value=>EditBiomes(owner,terrainId,next=>Definition(next)["name"]=value);foreach(var spec in new[]{("Frequency","frequency",0.0,1.0,.01),("Region size","region_size",1.0,100000.0,1.0),("Transition","transition",.001,1.0,.01),("Suitability weight","weight",0.0,100.0,.1)})Number(parent,spec.Item1,Get(definition,spec.Item2,1.0).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>EditBiomes(owner,terrainId,next=>Definition(next)[spec.Item2]=value));
-            string[] ranges={"temperature","humidity","altitude","slope","shore_distance","roughness"};if(cave)ranges=ranges.Concat(new[]{"cave_depth","submersion"}).ToArray();foreach(string key in ranges)for(int axis=0;axis<2;axis++){int component=axis;Number(parent,key.Capitalize()+(axis==0?" min":" max"),Get(definition,key,new Vector2(-100000,100000)).AsVector2()[axis],-100000,100000,.1,value=>EditBiomes(owner,terrainId,next=>{var target=Definition(next);var limits=Get(target,key,new Vector2(-100000,100000)).AsVector2();limits[component]=(float)value;target[key]=limits;}));}
+            string[] ranges={"temperature","humidity","altitude","slope","shore_distance","roughness"};if(cave)ranges=ranges.Concat(new[]{"cave_depth","submersion"}).ToArray();else if(definition.ContainsKey("water_depth"))ranges=ranges.Concat(new[]{"water_depth"}).ToArray();foreach(string key in ranges)for(int axis=0;axis<2;axis++){int component=axis;Number(parent,key.Capitalize()+(axis==0?" min":" max"),Get(definition,key,new Vector2(-100000,100000)).AsVector2()[axis],-100000,100000,.1,value=>EditBiomes(owner,terrainId,next=>{var target=Definition(next);var limits=Get(target,key,new Vector2(-100000,100000)).AsVector2();limits[component]=(float)value;target[key]=limits;}));}
+            if(!cave)
+            {
+                Number(parent,"Shore transition (m, 0 = auto)",Get(definition,"shore_transition",0.0).AsDouble(),0,1000,.1,value=>EditBiomes(owner,terrainId,next=>Definition(next)["shore_transition"]=value));
+                Toggle(parent,"Limit by water depth",definition.ContainsKey("water_depth"),value=>EditBiomes(owner,terrainId,next=>{var target=Definition(next);if(value)target["water_depth"]=new Vector2(0,2);else target.Remove("water_depth");}));
+            }
             Button(parent,"Use as fallback",()=>EditBiomes(owner,terrainId,next=>next.Set(cave?"cave_fallback_id":"fallback_id",id)));if(!cave)Button(parent,"Paint biome mask",()=>{canvas.Get("biome_tool").As<RefCounted>().Set("biome_id",id);canvas.Set("environment_tool","Paint biome");refresh_context(owner);canvas.GrabFocus();});else{string[] faces={"any","floor","wall","ceiling"};var face=MenuChoice(parent,faces.Select(value=>value.Capitalize()).ToArray(),Math.Max(0,Array.IndexOf(faces,Get(definition,"surface_type","any").AsString())),which=>EditBiomes(owner,terrainId,next=>Definition(next)["surface_type"]=faces[which]));face.FitToLongestItem=false;for(int which=0;which<faces.Length;which++)face.SetItemMetadata(which,faces[which]);}
+            if(cave)
+            {
+                Heading(parent,"3D cave painting");
+                foreach(string mode in new[]{"Paint cave biome","Erase cave biome"})Button(parent,mode,()=>{canvas.Get("biome_tool").As<RefCounted>().Set("biome_id",id);canvas.Set("environment_tool",mode);refresh_context(owner);canvas.GrabFocus();});
+                var strokes=Get(definition,"cave_strokes",new GArray()).AsGodotArray();
+                if(strokes.Count>0){parent.AddChild(new Label {Text=$"{strokes.Count} saved brush strokes"});Button(parent,"Clear cave brush strokes",()=>EditBiomes(owner,terrainId,next=>Definition(next).Remove("cave_strokes")));}
+                Heading(parent,"3D cave region masks");
+                var regions=Get(definition,"cave_regions",new GArray()).AsGodotArray();
+                if(regions.Count<TerrainBiomeSampler.MaxCaveRegions)
+                    Button(parent,"+ Spherical cave region",()=>EditBiomes(owner,terrainId,next=>{
+                        var target=Definition(next);var list=Get(target,"cave_regions",new GArray()).AsGodotArray();
+                        Vector3 center=new(0,(float)terrain.Get("base_height").AsDouble()-3,0);
+                        foreach(var value in terrain.Get("caves").AsGodotArray())
+                        {
+                            if(value.As<Resource>() is Resource caveSource&&caveSource.Get("enabled").AsBool())
+                            {var bounds=caveSource.Call("bounds").AsAabb();center=bounds.Position+bounds.Size*.5f;break;}
+                        }
+                        list.Add(new Settings {["center"]=center,["radius"]=3.0,["feather"]=.25,["weight"]=1.0});target["cave_regions"]=list;
+                    }));
+                for(int regionIndex=0;regionIndex<regions.Count;regionIndex++)
+                {
+                    int regionSlot=regionIndex;
+                    var region=regions[regionSlot].AsGodotDictionary();
+                    Settings Region(Resource next)=>Definition(next)["cave_regions"].AsGodotArray()[regionSlot].AsGodotDictionary();
+                    Heading(parent,$"Region {regionSlot+1} · terrain-local coordinates");
+                    for(int axis=0;axis<3;axis++)
+                    {
+                        int component=axis;
+                        Number(parent,"XYZ"[axis]+" center",Get(region,"center",Vector3.Zero).AsVector3()[axis],-100000,100000,.1,
+                            value=>EditBiomes(owner,terrainId,next=>{var target=Region(next);var center=Get(target,"center",Vector3.Zero).AsVector3();center[component]=(float)value;target["center"]=center;}));
+                    }
+                    foreach(var spec in new[]{("Radius (m)","radius",3.0,.1,100000.0,.1),("Feather","feather",.25,0.0,1.0,.01),("Weight","weight",1.0,0.0,1.0,.01)})
+                        Number(parent,spec.Item1,Get(region,spec.Item2,spec.Item3).AsDouble(),spec.Item4,spec.Item5,spec.Item6,value=>EditBiomes(owner,terrainId,next=>Region(next)[spec.Item2]=value));
+                    Button(parent,"Remove cave region",()=>EditBiomes(owner,terrainId,next=>Definition(next)["cave_regions"].AsGodotArray().RemoveAt(regionSlot)));
+                }
+            }
             void PickSurface(int targetSlot)
             {
                 var job = new EnvironmentWorkspaceFileJob();

@@ -141,6 +141,7 @@ public partial class EnvironmentSceneTest : Node
             Check(saved && ((KiwiEnvironmentTerrain)Content().document!.terrain(id)!).base_height == 1,
                 "Environment save refreshes the linked actor in place");
             Check(Math.Abs(BodyHeight() - 1.5) < .15, "Terrain refresh rebuilds the existing collision cache");
+            await AnimatedTerrainScene(editor,folder,Content(),id);
             int count = tabs.documents.Count;
             tabs._filesystem_resource_opened(file);
             await Frames();

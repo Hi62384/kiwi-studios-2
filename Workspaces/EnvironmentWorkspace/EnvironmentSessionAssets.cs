@@ -9,6 +9,33 @@ public partial class EnvironmentSessionOperations
     private readonly ModelImport _import = new();
     private static Resource Component() => new KiwiModelComponent();
     private static Settings LoadParts(string path) => GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs").Call("load_parts", path).AsGodotDictionary();
+    // A placement point denotes the contact with the terrain, not the source
+    // model's pivot. Use the same support calculation for the preview and the
+    // committed transform, including offset and multipart source geometry.
+    internal static Transform3D SurfacePlacement(Godot.Collections.Array parts, Vector3 point, Vector3 normal, bool align)
+    {
+        if(!normal.IsFinite()||normal.LengthSquared()<.000001f)normal=Vector3.Up;
+        normal=normal.Normalized();
+        var basis=align?new Basis(new Quaternion(Vector3.Up,normal)):Basis.Identity;
+        float support=float.PositiveInfinity;
+        foreach(var value in parts)
+        {
+            using var part=value.AsGodotDictionary();
+            var mesh=part["mesh"].As<Mesh>();
+            var transform=part["transform"].AsTransform3D();
+            var box=mesh.GetAabb();
+            for(int corner=0;corner<8;corner++)
+            {
+                var vertex=box.Position+box.Size*new Vector3(corner&1,(corner>>1)&1,(corner>>2)&1);
+                support=Math.Min(support,(basis*(transform*vertex)).Dot(normal));
+            }
+        }
+        if(!float.IsFinite(support))support=0;
+        // Retain the snapped horizontal location for upright props on walkable
+        // slopes; for walls or aligned props use the actual contact normal.
+        Vector3 offset=!align&&normal.Y>.2f?Vector3.Up*(-support/normal.Y):normal*-support;
+        return new Transform3D(basis,point+offset);
+    }
     public string place_asset(RefCounted session, string path, Vector3 point, Vector3 normal, bool align)
     {
         var source = LoadParts(path); string error = source["error"].AsString(); if (error.Length > 0) return error; Aabb bounds = new(); bool first = true;
@@ -20,7 +47,7 @@ public partial class EnvironmentSessionOperations
         Action(session, "Place environment asset", () =>
         {
             var item = Component(); item.Set("id", Guid.NewGuid().ToString("N")); item.Set("title", path.GetFile().GetBaseName()); using var box = new BoxMesh { Size = bounds.Size.Max(Vector3.One * .01f) }; var mesh = _meshes.from_mesh(box); var vertices = mesh.Get("vertices").AsVector3Array(); Vector3 center = bounds.GetCenter(); for (int i = 0; i < vertices.Length; i++) vertices[i] += center; mesh.Set("vertices", vertices); item.Set("mesh", mesh);
-            item.Set("transform", new Transform3D(align ? new Basis(new Quaternion(Vector3.Up, normal.Normalized())) : Basis.Identity, point)); var document = Doc(session); document.Get("components").AsGodotArray().Add(item); Dict(document, "component_settings")[item.Get("id")] = new Settings { ["kind"] = "asset", ["source"] = path, ["collision"] = false }; SelectOnly(session, item.Get("id").AsString());
+            item.Set("transform", SurfacePlacement(source["parts"].AsGodotArray(),point,normal,align)); var document = Doc(session); document.Get("components").AsGodotArray().Add(item); Dict(document, "component_settings")[item.Get("id")] = new Settings { ["kind"] = "asset", ["source"] = path, ["collision"] = false }; SelectOnly(session, item.Get("id").AsString());
         }); return "";
     }
     public string add_scatter(RefCounted session, string terrainId, string asset)
