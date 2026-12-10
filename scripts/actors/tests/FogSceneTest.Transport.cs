@@ -574,6 +574,7 @@ public partial class FogSceneTest
             var boxCells = boxed["fog_solid"].AsByteArray();
             Check(boxCells[middle + cellsPerSide * (middle + cellsPerSide * middle)] == 1 && boxCells[0] == 0,
                 "A watertight mesh occupies its interior while preserving the surrounding free cells");
+            await CharacterFogWake(editor, fog);
         }
         finally
         {
@@ -581,7 +582,6 @@ public partial class FogSceneTest
             DirAccess.RemoveAbsolute(openPath);
             DirAccess.RemoveAbsolute(boxPath);
         }
-        await CharacterFogWake(editor, fog);
     }
 
     private void Appearance()

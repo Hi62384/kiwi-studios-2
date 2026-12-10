@@ -31,6 +31,9 @@ public partial class FogSceneTest
         });
         rigClip.start_time = 0; rigClip.duration = 2; rigClip.layer = editor.model.clips.Count - 1;
         var rig = editor.model.actor_for_id(rigClip.actor_id)!;
+        fog.set_value("position", Vector3.Zero);
+        fog.set_value("volume_size", Vector3.One * 4);
+        fog.set_value("fog_obstacles", true);
         fog.set_value("fog_initial", 0);
         fog.set_value("fog_source_0", default(Variant));
         fog.set_value("fog_wind", Vector3.Zero);

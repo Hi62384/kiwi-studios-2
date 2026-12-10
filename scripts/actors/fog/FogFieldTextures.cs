@@ -108,8 +108,8 @@ public partial class FogFieldOperations
                 if (nestedTexture == null) return null;
                 nestedIdentity = unchecked((long)nestedTexture.GetInstanceId());
                 if (!FogField.texture_images.TryGetValue(nestedIdentity, out var rawSlices)) return null;
-                using var images = rawSlices.AsGodotArray();
-                foreach (var item in images) nestedImages.Add(item);
+                using var nestedSlices = rawSlices.AsGodotArray();
+                foreach (var item in nestedSlices) nestedImages.Add(item);
             }
         }
         int mode = (int)N(v, "mode");
