@@ -6,6 +6,7 @@ internal sealed partial class ParticleCpuMotion
 {
     internal delegate bool HistoricalSweep(Vector3 from, Vector3 to, float radius, Vector3 velocity, out HistoricalContact hit);
     internal readonly record struct HistoricalContact(Vector3 Position, Vector3 Normal, Vector3 Velocity);
+    internal delegate Vector3 HistoricalMedium(Vector3 position, Vector3 velocity, float delta);
 
     internal byte[] SaveMotion()
     {
@@ -23,7 +24,7 @@ internal sealed partial class ParticleCpuMotion
         return ReadFrame(reader, stream.Length);
     }
 
-    internal void TickHistorical(float delta, HistoricalSweep? sweep, bool selfCollision)
+    internal void TickHistorical(float delta, HistoricalSweep? sweep, bool selfCollision, HistoricalMedium? medium = null)
     {
         if (!float.IsFinite(delta) || delta <= 0) return;
         int steps = Math.Clamp((int)Math.Ceiling(delta * FixedRate - 1e-6f), 1, 16);
@@ -31,13 +32,13 @@ internal sealed partial class ParticleCpuMotion
         for (int step = 0; step < steps; step++)
         {
             foreach (var particle in Particles)
-                if (particle.Generation != long.MinValue) AdvanceHistorical(particle, dt, sweep);
+                if (particle.Generation != long.MinValue) AdvanceHistorical(particle, dt, sweep, medium);
             if (selfCollision) ResolveParticlePairs();
         }
     }
 
     internal bool BirthHistorical(long identity, double birth, Vector3 offset, Vector3 direction,
-        Transform3D pose, Vector3? heading, float speedScale, float remaining, HistoricalSweep? sweep)
+        Transform3D pose, Vector3? heading, float speedScale, float remaining, HistoricalSweep? sweep, HistoricalMedium? medium = null)
     {
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8 || identity < 0) return false;
         for (int index = 0; index < Particles.Length; index++)
@@ -46,13 +47,13 @@ internal sealed partial class ParticleCpuMotion
             if (p.Generation != long.MinValue) continue;
             Begin(p, index, identity, birth, offset, direction, _ => pose, heading, speedScale);
             p.Visible = true;
-            if (remaining > 0) AdvanceHistorical(p, remaining, sweep);
+            if (remaining > 0) AdvanceHistorical(p, remaining, sweep, medium);
             return true;
         }
         return false;
     }
 
-    private void AdvanceHistorical(Particle p, float dt, HistoricalSweep? sweep)
+    private void AdvanceHistorical(Particle p, float dt, HistoricalSweep? sweep, HistoricalMedium? medium)
     {
         float live = Math.Clamp(p.Death - p.Age, 0, dt);
         if (live > 0 && !p.Stuck)
@@ -67,6 +68,11 @@ internal sealed partial class ParticleCpuMotion
                     Mathf.Cos(q.X - p.Age)) * c.Turbulence;
             }
             p.Velocity = (p.Velocity + force * live) * MathF.Exp(-c.Damping * live);
+            if (medium != null)
+            {
+                Vector3 adjusted = medium(p.Position, p.Velocity, live);
+                if (adjusted.IsFinite()) p.Velocity = adjusted;
+            }
             Vector3 next = p.Position + p.Velocity * live;
             if (!next.IsFinite() || !p.Velocity.IsFinite()) { Clear(p); return; }
             if (c.Collision > 0 && sweep != null && sweep(p.Position, next, Math.Max(.0001f, p.Size * c.CollisionSize), p.Velocity, out var hit))

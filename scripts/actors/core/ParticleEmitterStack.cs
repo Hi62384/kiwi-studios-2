@@ -161,6 +161,7 @@ internal sealed partial class ParticleEmitterStack
         ["collision_size"] = 1.0, ["cpu_collision_mask"] = 1,
         ["cpu_self_collision"] = false, ["cpu_rigid_feedback"] = false,
         ["cpu_fog_actor"] = "", ["cpu_fog_mass_rate"] = 0.0, ["cpu_fog_velocity"] = 1.0,
+        ["cpu_fluid_actor"] = "", ["cpu_fluid_drag"] = 0.0, ["cpu_fluid_buoyancy"] = 0.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,

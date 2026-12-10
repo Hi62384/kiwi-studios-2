@@ -158,6 +158,28 @@ public partial class SceneDataWorkflowTest
         Check(ContactFrame(firstContact).SequenceEqual(contactA) && ContactFrame(secondContact).SequenceEqual(contactB),
             "Cross-emitter contacts survive deterministic checkpoint rewind");
 
+        var liquidPoints = new System.Collections.Generic.List<Vector3>();
+        for (int z = -1; z <= 1; z++)
+        for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) liquidPoints.Add(new Vector3(x, y, z) * .2f);
+        var liquid = ParticleFluidInfluence.Create(liquidPoints.ToArray(),
+            Enumerable.Repeat(Vector3.Right * 2, liquidPoints.Count).ToArray(),
+            Enumerable.Repeat(8f, liquidPoints.Count).ToArray(), .2f, 1000, 2, Vector3.Down * 10)!;
+        Check(liquid.TrySample(Vector3.Zero, out var submerged, out var flow) && submerged > .8f &&
+            flow.IsEqualApprox(Vector3.Right * 2), "Particle liquid adapter samples density and real local flow");
+        var dry = Vector3.Up;
+        Check(liquid.Advance(Vector3.One * 10, dry, .1f, 1, 4, 2) == dry,
+            "Liquid drag and buoyancy do not affect particles outside the sampled water");
+        Vector3 wet = liquid.Advance(Vector3.Zero, Vector3.Down, .1f, 1, 4, 2);
+        Check(wet.X > .8f && wet.Y > 1,
+            "Submerged bubbles rise and drift with the retimed liquid flow");
+        var bubble = SingleParticle(Vector3.Zero, Vector3.Zero);
+        bubble.Config.Gravity = Vector3.Down * 10;
+        bubble.TickHistorical(1f / 30, null, false,
+            (position, velocity, delta) => liquid.Advance(position, velocity, delta, 1, 4, 2));
+        Check(bubble.Particles[0].Position.Y > 0 && bubble.Particles[0].Position.X > 0,
+            "Fixed-step historical motion uses liquid forces before integrating position");
+
         var lightning = Create("particles_3d", new Vector3(200, 100, 100));
         var struck = Create("basic_shape", new Vector3(204, 100, 100));
         struck.set_value("box_size", Vector3.One * 2);

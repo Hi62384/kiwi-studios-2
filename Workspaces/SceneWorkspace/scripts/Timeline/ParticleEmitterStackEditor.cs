@@ -849,6 +849,9 @@ internal sealed class ParticleEmitterStackEditor
             ActorEndpoint("cpu_fog_actor", "Smoke / fog simulation target", "fog_volume");
             Number("cpu_fog_mass_rate", "Fog mass / live particle / second", 0, 10, .01);
             Number("cpu_fog_velocity", "Fog inherits particle velocity", 0, 4, .05);
+            ActorEndpoint("cpu_fluid_actor", "Liquid interaction target", "fluid");
+            Number("cpu_fluid_drag", "Liquid drag (1/s)", 0, 100, .1);
+            Number("cpu_fluid_buoyancy", "Liquid buoyancy ratio", 0, 10, .05);
         }
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";

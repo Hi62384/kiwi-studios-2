@@ -41,9 +41,19 @@ internal static class ParticleHistoricalSimulation
             if (raw.VariantType != Variant.Type.Dictionary) continue;
             using var row = raw.AsGodotDictionary();
             if (row.GetValueOrDefault("backend", 0).AsInt32() != 2) continue;
-            string fog = row.GetValueOrDefault("cpu_fog_actor", "").AsString();
-            if (fog.Length > 0) linked.Add(fog);
+            foreach (string field in new[] { "cpu_fog_actor", "cpu_fluid_actor" })
+            {
+                string target = row.GetValueOrDefault(field, "").AsString();
+                if (target.Length > 0) linked.Add(target);
+            }
         }
+        foreach (var track in actor.animation_tracks)
+            if (track.path is ["emitter_stack", "rows", _, "cpu_fog_actor" or "cpu_fluid_actor"])
+                foreach (var key in track.keys)
+                {
+                    string target = key.value.AsString();
+                    if (target.Length > 0) linked.Add(target);
+                }
         return linked.ToArray();
     }
 
@@ -200,6 +210,32 @@ public partial class TimelinePhysicsOperations
         var activeLayers = new HashSet<(string Actor, string Emitter)>();
         int sceneBudget = ParticleHistoricalSimulation.SceneCapacity;
         var completed = new List<HistoricalLayerStep>();
+        Dictionary<string, ParticleFluidInfluence?>? liquids = null;
+
+        ParticleFluidInfluence? Liquid(string target)
+        {
+            if (target.Length == 0) return null;
+            liquids ??= new Dictionary<string, ParticleFluidInfluence?>(StringComparer.Ordinal);
+            if (liquids.TryGetValue(target, out var cached)) return cached;
+            liquids[target] = null;
+            if (!configs.TryGetValue(target, out var rawConfig) || !owner.states.TryGetValue(target, out var rawState) ||
+                !owner.prototypes.TryGetValue(target, out var rawPrototype)) return null;
+            using var physical = rawConfig.AsGodotDictionary();
+            using var state = rawState.AsGodotDictionary();
+            using var prototype = rawPrototype.AsGodotDictionary();
+            if (physical["type"].AsInt32() != 6 || !physical["enabled"].AsBool() ||
+                !state["active"].AsBool() || !state["initialized"].AsBool() ||
+                prototype["clip"].AsGodotObject() is not ActorClip fluidClip) return null;
+            using var values = KiwiFluidBridge.values(owner, target, time);
+            var result = ParticleFluidInfluence.Create(
+                state.GetValueOrDefault("points", Array.Empty<Vector3>()).AsVector3Array(),
+                state.GetValueOrDefault("velocities", Array.Empty<Vector3>()).AsVector3Array(),
+                state.GetValueOrDefault("fluid_masses", Array.Empty<float>()).AsFloat32Array(),
+                values.GetValueOrDefault("spacing", .22f).AsSingle(),
+                values.GetValueOrDefault("fluid_density", 1000f).AsSingle(),
+                (float)fluidClip.playback_speed, owner._gravity(physical));
+            return liquids[target] = result;
+        }
         foreach (var id in configs.Keys)
         {
             using var physical = configs[id].AsGodotDictionary();
@@ -318,7 +354,16 @@ public partial class TimelinePhysicsOperations
                     return true;
                 }
                 ParticleCpuMotion.HistoricalSweep? sweep = config.Collision > 0 && mask != 0 ? Sweep : null;
-                if (to > from) motion.TickHistorical((float)(to - from), sweep, self);
+                float drag = ParticleEmitterStack.Number(row, "cpu_fluid_drag", 0, 0, 100);
+                float buoyancy = ParticleEmitterStack.Number(row, "cpu_fluid_buoyancy", 0, 0, 10);
+                ParticleCpuMotion.HistoricalMedium? medium = null;
+                if ((drag > 0 || buoyancy > 0) &&
+                    Liquid(row.GetValueOrDefault("cpu_fluid_actor", "").AsString()) is { } liquid)
+                {
+                    float playback = (float)clip.playback_speed;
+                    medium = (position, velocity, delta) => liquid.Advance(position, velocity, delta, playback, drag, buoyancy);
+                }
+                if (to > from) motion.TickHistorical((float)(to - from), sweep, self, medium);
                 bool enabled = global && row.GetValueOrDefault("enabled", true).AsBool();
                 double start = ParticleEmitterStack.Number(row, "start", 0, 0, 86400);
                 double stop = ParticleEmitterStack.Number(row, "end", -1, -1, 86400);
@@ -337,7 +382,7 @@ public partial class TimelinePhysicsOperations
                     if (serial == long.MaxValue) return;
                     float speed = direction is { } heading && heading.IsFinite() ? Math.Clamp(heading.Length(), 0, 1000) : 1;
                     motion.BirthHistorical(serial++, at, offset + localOffset, config.Direction, BirthPose(at, point),
-                        direction, speed, (float)Math.Max(0, to - at), sweep);
+                        direction, speed, (float)Math.Max(0, to - at), sweep, medium);
                 }
                 if (enabled && config.Burst)
                 {
