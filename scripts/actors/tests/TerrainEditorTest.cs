@@ -89,6 +89,58 @@ public partial class TerrainEditorTest : Node
         var point = new Vector2(1.5f, 1.5f);
         Check(square.sample(point)["height"].AsDouble() > 0 && circle.sample(point)["height"].AsDouble() == 0,
             "Square brush uses its square footprint");
+        MaterialBrushes();
+    }
+
+    private void MaterialBrushes()
+    {
+        const int center=16+16*33,neighbor=center+1;
+        using var terrain=BrushTerrain();
+        terrain.apply_samples(new Settings { [center]=2.0 });
+        var heights=(float[])terrain.edits.Clone();
+        var baseHeights=(float[])terrain._base.Clone();
+        for(int mode=0;mode<6;mode++)
+        {
+            terrain.material_mask=new float[33*33];
+            terrain.apply_material_samples(new Settings { [center]=mode is 1 or 3?.8:.2 });
+            var before=(float[])terrain.material_mask.Clone();
+            using var result=terrain.paint_material_mode(Vector2.Zero,2,1,1,mode,1,true);
+            var changed=(float[])terrain.material_mask.Clone();
+            Check(result["after"].AsGodotDictionary().Count>0&&!before.SequenceEqual(changed),$"Material brush {mode} changes the authored mask");
+            Check(mode==1?changed[center]<before[center]:mode==3?changed[center]<before[center]&&changed[neighbor]>before[neighbor]:changed[center]>before[center],$"Material brush {mode} applies its intended operation");
+            terrain.apply_material_samples(result["before"].AsGodotDictionary());
+            Check(terrain.material_mask.SequenceEqual(before),$"Material brush {mode} sparse undo is exact");
+            terrain.apply_material_samples(result["after"].AsGodotDictionary());
+            Check(terrain.material_mask.SequenceEqual(changed),$"Material brush {mode} sparse redo is exact");
+            Check(terrain.edits.SequenceEqual(heights)&&terrain._base.SequenceEqual(baseHeights),$"Material brush {mode} never changes terrain geometry");
+        }
+        using var session=new KiwiEnvironmentSession();
+        var doc=session.environment()!;
+        var item=doc.add_terrain(terrain);
+        var source=(KiwiEnvironmentTerrain)doc.terrain(item.id)!;
+        var initial=(float[])source.material_mask.Clone();
+        var options=new Settings { ["material_brush_mode"]=5,["material_brush_weight"]=.4,["square"]=true };
+        Check(session.begin_terrain(item.id,true),"Material brush starts a terrain history transaction");
+        session.sculpt(Vector2.Zero,1,1,1,0,0,options);
+        session.finish_terrain(false);
+        var painted=(float[])source.material_mask.Clone();
+        Check(Math.Abs(painted[center]-.4)<.00001,"Session fill uses the authored brush weight");
+        session.undo();
+        Check(source.material_mask.SequenceEqual(initial),"Material brush stroke undoes as one operation");
+        session.redo();
+        Check(source.material_mask.SequenceEqual(painted),"Material brush stroke redoes as one operation");
+        session.begin_terrain(item.id,true);
+        session.sculpt(Vector2.Zero,1,1,1,1,0,options);
+        session.finish_terrain(true);
+        Check(source.material_mask.SequenceEqual(painted),"Cancelling a material brush restores the mask exactly");
+        const string path="user://terrain-material-brushes.res";
+        try
+        {
+            var saved=ResourceSaver.Save(source,path,ResourceSaver.SaverFlags.Compress);
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentTerrain>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(saved==Error.Ok&&loaded!=null&&loaded.material_mask.SequenceEqual(painted),"Painted terrain weights survive resource save/load");
+        }
+        finally{DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));}
     }
 
     private void Palette()

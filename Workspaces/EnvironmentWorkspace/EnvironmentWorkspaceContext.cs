@@ -10,7 +10,23 @@ public partial class EnvironmentWorkspaceOperations
         var parent=owner.Get("_context").As<HBoxContainer>();Clear(parent);var canvas=owner.Get("canvas").As<Control>();string tool=canvas.Get("environment_tool").AsString();
         if(BrushTools.Contains(tool)||new[]{"Paint material","Paint biome","Erase biome","Paint scatter","Erase scatter"}.Contains(tool))
         {
-            parent.AddChild(new Label {Text=tool});foreach(var spec in new[]{("Radius","brush_radius",.05,1000.0,.05),("Strength","brush_strength",.001,10.0,.01),("Falloff","brush_falloff",.01,8.0,.01),("Spacing","brush_spacing",.05,1.0,.05)})Number(parent,spec.Item1,canvas.Get(spec.Item2).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>canvas.Set(spec.Item2,value));
+            parent.AddChild(new Label {Text=tool});foreach(var spec in new[]{("Radius","brush_radius",.05,1000.0,.05),("Strength","brush_strength",.001,tool=="Paint material"?1.0:10.0,.01),("Falloff","brush_falloff",.01,8.0,.01),("Spacing","brush_spacing",.05,1.0,.05)})Number(parent,spec.Item1,canvas.Get(spec.Item2).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>canvas.Set(spec.Item2,value));
+            if(tool=="Paint material")
+            {
+                var mode=new OptionButton {FitToLongestItem=false,TooltipText="Ctrl temporarily erases; Ctrl in erase mode paints."};parent.AddChild(mode);
+                foreach(string label in new[]{"Paint","Erase","Blend weight","Smooth weights","Replace opposite material","Fill brush region"})mode.AddItem(label);
+                mode.Select(Math.Clamp(canvas.Get("material_brush_mode").AsInt32(),0,5));
+                mode.ItemSelected+=index=>{canvas.Set("material_brush_mode",(int)index);refresh_context(owner);};
+                int selected=mode.Selected;
+                if(selected is 2 or 5)Number(parent,"Weight",canvas.Get("material_brush_weight").AsDouble(),0,1,.01,value=>canvas.Set("material_brush_weight",value));
+                if(selected==4)
+                {
+                    var target=new OptionButton {FitToLongestItem=false};parent.AddChild(target);
+                    target.AddItem("Replace with ground");target.AddItem("Replace with paint");
+                    target.Select(canvas.Get("material_brush_weight").AsDouble()>=.5?1:0);
+                    target.ItemSelected+=index=>canvas.Set("material_brush_weight",(double)index);
+                }
+            }
             if(tool is "Paint biome" or "Erase biome")
             {
                 var editor=canvas.Get("biome_tool").As<RefCounted>();var info=editor.Call("target").AsGodotDictionary();if(info.Count>0){var chooser=new OptionButton {FitToLongestItem=false};parent.AddChild(chooser);var biomes=info["terrain"].As<Resource>().Get("biomes").As<Resource>();foreach(var entry in biomes.Get("definitions").AsGodotArray()){var definition=entry.AsGodotDictionary();if(!Get(definition,"enabled",true).AsBool()||Get(definition,"domain","surface").AsString()!="surface")continue;string id=definition["id"].AsString();chooser.AddItem(Get(definition,"name","Biome").AsString());chooser.SetItemMetadata(chooser.ItemCount-1,id);if(id==editor.Get("biome_id").AsString())chooser.Select(chooser.ItemCount-1);}chooser.ItemSelected+=index=>{editor.Set("biome_id",chooser.GetItemMetadata((int)index).AsString());canvas.Call("request_sync");};}

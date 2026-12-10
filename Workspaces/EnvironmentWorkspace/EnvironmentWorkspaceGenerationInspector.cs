@@ -27,7 +27,11 @@ public partial class EnvironmentWorkspaceOperations
         for(int index=0;index<operations.Count;index++)
         {
             int slot=index;var operation=operations[index].As<Resource>();string operationId=operation.Get("operation_id").AsString();var row=new HBoxContainer();parent.AddChild(row);var enabled=new CheckBox {ButtonPressed=operation.Get("enabled").AsBool()};row.AddChild(enabled);enabled.Toggled+=value=>EditErosion(owner,id,next=>next[slot].As<Resource>().Set("enabled",value));ExpandButton(owner,row,operation.Get("mode").AsInt32()==0?"Hydraulic":"Thermal",operationId);
-            foreach(string action in new[]{"↑","↓","×"})Button(row,action,()=>EditErosion(owner,id,next=>{if(action=="×")next.RemoveAt(slot);else Move(next,slot,action=="↑"?-1:1);}));if(!Get(State(owner,"_expanded_landforms"),operationId,false).AsBool())continue;
+            foreach(string action in new[]{"↑","↓","Duplicate","×"})Button(row,action,()=>EditErosion(owner,id,next=>{
+                if(action=="×")next.RemoveAt(slot);
+                else if(action=="Duplicate"){var copy=next[slot].As<Resource>().Duplicate(true);copy.Set("operation_id",ActorData.new_id());next.Insert(slot+1,copy);}
+                else Move(next,slot,action=="↑"?-1:1);
+            }));if(!Get(State(owner,"_expanded_landforms"),operationId,false).AsBool())continue;
             var specs=new List<(string Title,string Key,double Low,double High,double Step)>{("Iterations","iterations",1,1000,1),("Strength","strength",0,1,.01)};
             if(operation.Get("mode").AsInt32()==0)specs.AddRange(new[]{("Rainfall","rainfall",0.0,1.0,.005),("Initial water","initial_water",0.0,10.0,.01),("Sediment capacity","sediment_capacity",0.0,20.0,.1),("Deposition rate","deposition_rate",0.0,1.0,.01),("Evaporation","evaporation",0.0,1.0,.01),("Flow rate","flow_rate",0.0,1.0,.01),("Minimum slope","minimum_slope",0.0,1.0,.001),("Rain seed","seed",-100000.0,100000.0,1.0)});else specs.AddRange(new[]{("Talus angle","talus_angle",0.0,85.0,1.0),("Material mobility","mobility",0.0,1.0,.01)});
             foreach(var spec in specs)Number(parent,spec.Title,operation.Get(spec.Key).AsDouble(),spec.Low,spec.High,spec.Step,value=>EditErosion(owner,id,next=>next[slot].As<Resource>().Set(spec.Key,spec.Key is "iterations" or "seed"?Variant.From((long)value):Variant.From(value))));

@@ -212,6 +212,9 @@ public partial class KiwiEnvironmentTerrain : Resource
 
     public Settings paint_material(Vector2 center, double radius, double strength, double falloff, bool erase) => Operations.paint_material(this, center, radius, strength, falloff, erase);
 
+    public Settings paint_material_mode(Vector2 center,double radius,double strength,double falloff,int mode,double target,bool square)
+        =>Operations.paint_material_mode(this,center,radius,strength,falloff,mode,target,square);
+
     public ArrayMesh chunk_mesh(Vector2I chunk, bool cutaway, bool smooth_paint) => Operations.chunk_mesh(this, chunk, cutaway, smooth_paint);
     public ArrayMesh chunk_mesh(Vector2I chunk) => chunk_mesh(chunk, false, false);
     public ArrayMesh chunk_mesh(Vector2I chunk, bool cutaway) => chunk_mesh(chunk, cutaway, false);

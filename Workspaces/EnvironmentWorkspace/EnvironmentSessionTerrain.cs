@@ -26,10 +26,22 @@ public partial class EnvironmentSessionOperations : RefCounted
     public void sculpt(RefCounted session, Vector2 center, double radius, double amount, double falloff, int operation, double flatten, Settings options)
     {
         var stroke = Dict(session, "_terrain_stroke"); if (stroke.Count == 0) return; string id = stroke["id"].AsString(); var terrain = Terrain(session, id); if (terrain == null) return;
-        var edits = stroke["material"].AsBool() ? terrain.Call("paint_material", center, radius, amount, falloff, operation == 1).AsGodotDictionary() : terrain.Call("sculpt", center, radius, amount, falloff, operation, flatten, options).AsGodotDictionary();
+        bool material=stroke["material"].AsBool();
+        Settings edits;
+        if(material)
+        {
+            int mode=Math.Clamp(Get(options,"material_brush_mode",0).AsInt32(),0,5);
+            // Ctrl reverses painting/erasing; in the other modes it provides
+            // a temporary eraser without changing the selected brush.
+            if(operation==1)mode=mode==1?0:1;
+            edits=terrain.Call("paint_material_mode",center,radius,amount,falloff,mode,Get(options,"material_brush_weight",1.0),Get(options,"square",false)).AsGodotDictionary();
+        }
+        else edits=terrain.Call("sculpt", center, radius, amount, falloff, operation, flatten, options).AsGodotDictionary();
         var before = stroke["before"].AsGodotDictionary(); var after = stroke["after"].AsGodotDictionary(); var next = edits["after"].AsGodotDictionary();
         foreach (var pair in edits["before"].AsGodotDictionary()) { if (!before.ContainsKey(pair.Key)) before[pair.Key] = pair.Value; after[pair.Key] = next[pair.Key]; }
-        patch_editable(session, id, next); Changed(session);
+        if(next.Count==0)return;
+        if(!material)patch_editable(session, id, next);
+        Changed(session);
     }
     public void patch_editable(RefCounted session, string id, Settings samples)
     {

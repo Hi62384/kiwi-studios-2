@@ -80,7 +80,9 @@ jobs:
             terrain_cave_physics_test terrain_cave_runtime_test terrain_cave_seams_test terrain_cave_tools_test terrain_cave_water_test \
             terrain_cave_workspace_test terrain_cliff_texture_test terrain_erosion_workspace_test terrain_geology_test \
             terrain_large_world_test terrain_lod_test terrain_paint_render_test terrain_scene_scale_test terrain_water_handles_test \
-            terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test
+            terrain_water_physics_test terrain_water_runtime_test terrain_water_workspace_test terrain_waterfall_test world_owned_terrain_test \
+            world_terrain_field_test world_terrain_test environment_upload_test environment_inline_scatter_test \
+            model_workspace_operations_test super_clipboard_resources_test timeline_physics_test physics_integration_test fluid_physics_test
       - name: Report failed assertions
         if: always()
         run: |

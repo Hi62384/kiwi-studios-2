@@ -39,8 +39,53 @@ public partial class TerrainDataOperations : RefCounted
     public void apply_material_samples(Resource source,Settings samples)
     {if(samples.Count==0)return;source.Call("prepare");var mask=source.Get("material_mask").AsFloat32Array();foreach(var pair in samples){int index=pair.Key.AsInt32();if(index>=0&&index<mask.Length)mask[index]=(float)Math.Clamp(pair.Value.AsDouble(),0,1);}source.Set("material_mask",mask);mark_samples_dirty(source,samples);}
     public Settings paint_material(Resource source,Vector2 center,double radius,double strength,double falloff,bool erase)
+        =>paint_material_mode(source,center,radius,strength,falloff,erase?1:0,1,false);
+    // All six operations edit only the authored two-layer mask. Derived
+    // biome/erosion weights and the terrain geometry remain untouched.
+    public Settings paint_material_mode(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double target,bool square)
     {
-        source.Call("prepare");var data=ReadSamples(source);var bounds=data.Bounds(center,radius);var before=new Settings();var after=new Settings();for(int z=bounds.Low.Y;z<=bounds.High.Y;z++)for(int x=bounds.Low.X;x<=bounds.High.X;x++){double distance=((new Vector2(x,z)-bounds.Center)*bounds.Spacing).Length();if(distance>radius)continue;int index=x+z*data.N;double weight=Math.Pow(Math.Max(0,1-distance/Math.Max(.001,radius)),Math.Max(.01,falloff)),value=Math.Clamp(data.Mask[index]+strength*weight*(erase?-1:1),0,1);if(Mathf.IsEqualApprox(value,data.Mask[index]))continue;before[index]=data.Mask[index];after[index]=value;}apply_material_samples(source,after);return new Settings {["before"]=before,["after"]=after};
+        var before=new Settings();var after=new Settings();
+        var result=new Settings {["before"]=before,["after"]=after};
+        if(!center.IsFinite()||!double.IsFinite(radius)||radius<=0||!double.IsFinite(strength)||strength<=0||
+            !double.IsFinite(falloff)||!double.IsFinite(target)||mode<0||mode>5)return result;
+        source.Call("prepare");var data=ReadSamples(source);var bounds=data.Bounds(center,radius);
+        strength=Math.Clamp(strength,0,1);target=Math.Clamp(target,0,1);
+        double MaskAt(int x,int z)
+        {
+            float value=data.Mask[Math.Clamp(x,0,data.N-1)+Math.Clamp(z,0,data.N-1)*data.N];
+            return float.IsFinite(value)?Math.Clamp(value,0,1):0;
+        }
+        for(int z=bounds.Low.Y;z<=bounds.High.Y;z++)for(int x=bounds.Low.X;x<=bounds.High.X;x++)
+        {
+            var offset=(new Vector2(x,z)-bounds.Center)*bounds.Spacing;
+            double distance=square?Math.Max(Math.Abs(offset.X),Math.Abs(offset.Y)):offset.Length();
+            if(distance>radius)continue;
+            int index=x+z*data.N;double original=MaskAt(x,z),value=original;
+            double influence=strength*Math.Pow(Math.Max(0,1-distance/radius),Math.Max(.01,falloff));
+            switch(mode)
+            {
+                case 0:value=original+influence;break;
+                case 1:value=original-influence;break;
+                case 2:value=Mathf.Lerp(original,target,influence);break;
+                case 3:
+                    double sum=0;for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)sum+=MaskAt(x+dx,z+dz);
+                    value=Mathf.Lerp(original,sum/9,influence);break;
+                case 4:
+                    // Replace the opposite material in the brush footprint,
+                    // preserving samples already dominated by the target.
+                    if((target>=.5&&original<.5)||(target<.5&&original>=.5))
+                        value=Mathf.Lerp(original,target>=.5?1:0,influence);
+                    break;
+                case 5:
+                    // Fill the chosen circular/square region uniformly.
+                    value=Mathf.Lerp(original,target,strength);break;
+            }
+            value=Math.Clamp(value,0,1);
+            if(Mathf.IsEqualApprox(value,original))continue;
+            before[index]=data.Mask[index];after[index]=value;
+        }
+        apply_material_samples(source,after);
+        return result;
     }
     public Settings sculpt(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double flattenHeight,Settings options)
     {

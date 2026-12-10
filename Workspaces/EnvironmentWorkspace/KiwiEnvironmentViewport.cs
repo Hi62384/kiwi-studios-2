@@ -22,6 +22,8 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public double brush_strength { get; set; } = .2;
     public double brush_falloff { get; set; } = 1.0;
     public double brush_spacing { get; set; } = .2;
+    public int material_brush_mode { get; set; } = 0;
+    public double material_brush_weight { get; set; } = 1.0;
     public double brush_target_height { get; set; } = 0.0;
     public double brush_terrace_step { get; set; } = .5;
     public bool brush_square { get; set; } = false;
