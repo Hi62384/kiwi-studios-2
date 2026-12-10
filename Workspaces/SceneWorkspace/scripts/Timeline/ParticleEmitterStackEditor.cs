@@ -358,7 +358,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
+            bool integer = key is "amount" or "seed" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
@@ -399,7 +399,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh");
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape");
             return input;
         }
         var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -488,7 +488,7 @@ internal sealed class ParticleEmitterStackEditor
                 Set("bolt_targets", selected.OrderBy(id => id, StringComparer.Ordinal).ToArray(), true);
             };
             if (selected.Count > 0)
-                Number("Target radius (local units)", "bolt_target_radius", .01, 10000, .01);
+                Number("bolt_target_radius", "Target radius (local units)", .01, 10000, .01);
         }
 
         void ActorEndpoint(string key, string label)
@@ -549,11 +549,21 @@ internal sealed class ParticleEmitterStackEditor
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
         Number("amount", "Capacity", 1, 4096, 1);
+        Number("rate", "Particles/s (−1 = capacity / lifetime; capped by capacity)", -1, 100000, .1);
         Number("lifetime", "Lifetime (s)", .05, 30, .01);
-        if (_is2D) Choice("shape", "Emission shape", "Point", "Disc", "Ring", "Box");
-        else Choice("shape", "Emission shape", "Point", "Sphere", "Sphere surface", "Box", "Mesh surface", "Ring", "Mesh volume");
+        Number("lifetime_randomness", "Lifetime variation", 0, .99, .01);
+        Number("emission_randomness", "Spawn timing variation", 0, 1, .01);
+        Number("seed", "Random seed (−1 = automatic)", -1, int.MaxValue, 1);
+        if (_is2D) Choice("shape", "Emission shape", "Point", "Disc", "Ring", "Box", "Line");
+        else Choice("shape", "Emission shape", "Point", "Sphere", "Sphere surface", "Box", "Mesh surface", "Ring", "Mesh volume", "Cylinder", "Line");
+        int shape = Get("shape").AsInt32();
         Number("radius", "Shape radius", .001, 10000, .01);
-        if (!_is2D)
+        if (shape == 3) VectorField("box_extents", "Box half extents (zero = radius)");
+        if ((_is2D && shape == 4) || (!_is2D && shape == 8)) Number("line_length", "Line length", .001, 10000, .01);
+        if (!_is2D && shape is 5 or 7) VectorField("ring_axis", "Ring/cylinder axis");
+        if (!_is2D && shape == 7) Number("ring_height", "Cylinder height", .001, 10000, .01);
+        if ((_is2D && shape == 2) || (!_is2D && shape == 5)) Number("ring_inner_ratio", "Inner radius fraction", 0, .9999, .001);
+        if (!_is2D && shape is 4 or 6)
         {
             string sourceId = _selected;
             var rawMesh = values.GetValueOrDefault("emission_mesh", default(Variant));
@@ -590,8 +600,14 @@ internal sealed class ParticleEmitterStackEditor
         VectorField("direction", "Direction");
         Number("spread", "Spread (°)", 0, 180, .1);
         Number("velocity", "Speed", 0, 5000, .01);
+        Number("speed_randomness", "Speed variation", 0, 1, .01);
         VectorField("gravity", "Gravity");
         VectorField("force", "Directional acceleration");
+        VectorField("physical_force", "Directional force (force / mass)");
+        Number("mass", "Particle mass", .001, 10000, .01);
+        Number("radial_accel", "Radial acceleration", -1000, 1000, .01);
+        Number("tangential_accel", "Tangential acceleration", -1000, 1000, .01);
+        if (_is2D) Number("orbit_velocity", "Orbit speed (revolutions/s)", -20, 20, .01);
         Number("wind_influence", "Environment wind influence", 0, 20, .01);
         Number("damping", "Damping", 0, 100, .01);
         Number("turbulence", "Turbulence", 0, 100, .01);
@@ -602,6 +618,8 @@ internal sealed class ParticleEmitterStackEditor
             "Bounce and slide", "Hide on contact");
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
+        if (collisionAvailable && Get("collision").AsInt32() > 0)
+            Number("collision_size", "Collision size multiplier", .01, 20, .01);
         if (collisionAvailable && Get("collision").AsInt32() == 1)
         {
             Number("bounce", "Bounce", 0, 1, .01);
@@ -672,7 +690,12 @@ internal sealed class ParticleEmitterStackEditor
                 }), (uint)GodotObject.ConnectFlags.OneShot);
             };
         }
+        Number("angle_min", "Initial angle minimum (°)", -360, 360, .1);
+        Number("angle_max", "Initial angle maximum (°)", -360, 360, .1);
+        Number("spin_min", "Spin minimum (°/s)", -720, 720, .1);
+        Number("spin_max", "Spin maximum (°/s)", -720, 720, .1);
         Number("size", "Particle size", .001, 500, .01);
+        Number("size_randomness", "Size variation", 0, .99, .01);
         Number("end_size", "End size multiplier", .01, 4, .01);
         void ColorField(string key, string label)
         {

@@ -7,14 +7,15 @@ internal static class ParticleEffectRecipes
     {
         "Sparks and Smoke", "Fire", "Explosion", "Magic Portal", "Rain", "Snow", "Confetti", "Dust",
         "Cartoon Flame", "Falling Leaves", "Glowing Motes", "Smoke Puff", "Lightning",
-        "Water Splash", "Rain Splash", "Hail", "Sandstorm", "Ground Mist", "Steam", "Snow Gust", "Embers"
+        "Water Splash", "Rain Splash", "Hail", "Sandstorm", "Ground Mist", "Steam", "Snow Gust", "Embers", "Energy Beam", "Energy Orb", "Digital Disintegration", "Burn Away", "Dust Disintegration", "Magic Vortex"
     };
 
     internal static string Category(int index) => index switch
     {
         0 or 1 or 2 or 8 or 20 => "Fire and impact",
+        23 or 24 or 25 => "Disintegration",
         4 or 5 or 9 or 12 or 15 or 16 or 17 or 19 => "Weather and nature",
-        3 or 6 or 10 => "Magic and celebration",
+        3 or 6 or 10 or 21 or 22 or 26 => "Magic and energy",
         13 or 14 or 18 => "Water and steam",
         _ => "Smoke and dust"
     };
@@ -43,6 +44,14 @@ internal static class ParticleEffectRecipes
             row["sprite"] = true;
             row["end_size"] = 2.6;
             row["turbulence"] = .55;
+            row["lifetime_randomness"] = .24;
+            row["size_randomness"] = .42;
+            row["speed_randomness"] = .45;
+            row["angle_min"] = -180.0;
+            row["angle_max"] = 180.0;
+            row["spin_min"] = -20.0;
+            row["spin_max"] = 20.0;
+            row["depth_fade"] = is2D ? 0.0 : .16;
             return row;
         }
 
@@ -57,6 +66,11 @@ internal static class ParticleEffectRecipes
             row["mesh"] = 3;
             row["canvas_streak"] = is2D;
             row["streak_length"] = 4.0;
+            row["lifetime_randomness"] = .35;
+            row["size_randomness"] = .55;
+            row["speed_randomness"] = .6;
+            row["collision"] = 1;
+            row["bounce"] = .25;
             return row;
         }
 
@@ -76,6 +90,11 @@ internal static class ParticleEffectRecipes
                 flame["sprite"] = true;
                 flame["mesh"] = 1;
                 flame["additive"] = true;
+                flame["lifetime_randomness"] = .25;
+                flame["size_randomness"] = .4;
+                flame["turbulence"] = .45;
+                flame["wind_influence"] = .2;
+                flame["speed_randomness"] = .4;
                 var smoke = Fog("Smoke", new Color(.29f, .26f, .24f, .42f));
                 smoke["start"] = .15;
                 smoke["offset"] = Up() * (float)Length(.45, 25);
@@ -141,6 +160,12 @@ internal static class ParticleEffectRecipes
                 row["sprite"] = !rain;
                 row["mesh"] = rain ? 3 : 1;
                 row["turbulence"] = rain ? 0.0 : .6;
+                row["wind_influence"] = rain ? .5 : 1.0;
+                row["speed_randomness"] = rain ? .2 : .55;
+                row["size_randomness"] = .45;
+                row["collision"] = 2;
+                row["canvas_streak"] = rain && is2D;
+                row["streak_length"] = rain ? 8.0 : 1.0;
                 return new[] { row };
             }
             case 6:
@@ -155,6 +180,11 @@ internal static class ParticleEffectRecipes
                     row["spread"] = 75.0;
                     row["damping"] = .8;
                     row["mesh"] = 2;
+                    row["angle_min"] = -180.0;
+                    row["angle_max"] = 180.0;
+                    row["spin_min"] = -240.0;
+                    row["spin_max"] = 240.0;
+                    row["size_randomness"] = .5;
                     row["amount"] = 36;
                     rows[i] = row;
                 }
@@ -337,6 +367,80 @@ internal static class ParticleEffectRecipes
                 embers["shape"] = 1;
                 embers["radius"] = Length(.3, 24);
                 return new[] { embers };
+            }
+            case 21:
+            case 22:
+            case 26:
+            {
+                bool beam = index == 21;
+                bool vortex = index == 26;
+                var energy = Emitter(beam ? "Beam motes" : vortex ? "Vortex stream" : "Energy shell",
+                    new Color("76e8ff"), beam ? .55 : 1.8, Length(.045, 4), Length(beam ? 12 : 1.8, beam ? 580 : 100));
+                energy["gravity"] = Vector3.Zero;
+                energy["shape"] = beam ? 0 : is2D ? 2 : 5;
+                energy["radius"] = Length(.65, 64);
+                energy["direction"] = beam ? Vector3.Right : Up();
+                energy["spread"] = beam ? 2.5 : 65.0;
+                energy["amount"] = 180;
+                energy["mesh"] = beam ? 3 : 1;
+                energy["sprite"] = !beam;
+                energy["canvas_streak"] = beam && is2D;
+                energy["additive"] = true;
+                energy["gradient"] = true;
+                energy["end_color"] = new Color("9b52ff");
+                energy["size_randomness"] = .45;
+                energy["end_size"] = .1;
+                energy["tangential_accel"] = vortex ? Length(3.5, 135) : 0.0;
+                energy["radial_accel"] = vortex ? Length(-1.7, -65) : 0.0;
+                var halo = Fog("Energy halo", new Color(.35f, .55f, 1, .2f));
+                halo["gravity"] = Vector3.Zero;
+                halo["shape"] = beam ? 0 : is2D ? 2 : 5;
+                halo["direction"] = energy["direction"];
+                halo["radius"] = energy["radius"];
+                halo["velocity"] = Length(beam ? 6 : .5, beam ? 300 : 28);
+                halo["spread"] = beam ? 4.0 : 25.0;
+                halo["lifetime"] = beam ? .7 : 1.5;
+                halo["size"] = Length(.13, 13);
+                halo["additive"] = true;
+                return new[] { energy, halo };
+            }
+            case 23:
+            case 24:
+            case 25:
+            {
+                // These are editable particle breakup recipes. Assign the
+                // emission mesh and animate a source dissolve separately.
+                bool digital = index == 23, burning = index == 24;
+                var fragments = Emitter(digital ? "Digital fragments" : burning ? "Burning fragments" : "Dust fragments",
+                    new Color(digital ? "6beeff" : burning ? "ffb351" : "b9a995"), 1.8,
+                    Length(.065, 5), Length(1.3, 62));
+                fragments["shape"] = is2D ? 3 : 4;
+                fragments["radius"] = Length(.5, 45);
+                fragments["surface_normals"] = !is2D;
+                fragments["burst"] = true;
+                fragments["amount"] = 260;
+                fragments["mesh"] = digital ? 2 : burning ? 3 : 1;
+                fragments["sprite"] = !digital && !burning;
+                fragments["additive"] = digital || burning;
+                fragments["gradient"] = true;
+                fragments["end_color"] = new Color(digital ? "4030a2" : burning ? "732b19" : "73695d");
+                fragments["size_randomness"] = .6;
+                fragments["lifetime_randomness"] = .5;
+                fragments["speed_randomness"] = .7;
+                fragments["end_size"] = .05;
+                fragments["gravity"] = Up() * (float)Length(.55, 25);
+                fragments["turbulence"] = .8;
+                fragments["angle_min"] = -180.0;
+                fragments["angle_max"] = 180.0;
+                fragments["spin_min"] = -120.0;
+                fragments["spin_max"] = 120.0;
+                var residue = Fog(burning ? "Ash smoke" : "Residual dust",
+                    new Color(digital ? "7364c444" : burning ? "453a3266" : "b1a18d55"));
+                residue["burst"] = true;
+                residue["start"] = .12;
+                residue["shape"] = fragments["shape"];
+                residue["radius"] = fragments["radius"];
+                return new[] { fragments, residue };
             }
             default:
                 return new[] { Fog("Dust", new Color(.68f, .54f, .38f, .45f)) };
