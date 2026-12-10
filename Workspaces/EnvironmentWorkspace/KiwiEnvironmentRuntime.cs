@@ -50,6 +50,7 @@ public partial class KiwiEnvironmentRuntime : Node3D
     internal readonly System.Collections.Generic.Dictionary<string, EnvironmentWeatherBatch> WeatherBatches = new();
     internal readonly EnvironmentPrecipitationShelters PrecipitationShelters = new();
     internal readonly EnvironmentPrecipitationField PrecipitationField = new();
+    internal readonly EnvironmentAccumulationHistory AccumulationHistory = new();
     internal EnvironmentRainSplashes? RainSplashes;
     internal DirectionalLight3D? MoonLight;
     internal EnvironmentThunderRuntime? Thunder;
@@ -86,6 +87,7 @@ public partial class KiwiEnvironmentRuntime : Node3D
     public override void _ExitTree()
     {
         PrecipitationSurfaces.Detach();
+        AccumulationHistory.Reset();
         TerrainWind.Clear();
         RainPuddles.Clear();
         Operations.release(this);

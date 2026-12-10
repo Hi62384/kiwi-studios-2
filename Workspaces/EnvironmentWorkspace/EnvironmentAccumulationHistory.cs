@@ -1,0 +1,203 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using Settings = Godot.Collections.Dictionary;
+
+// Bounded scene-time history shared by snow, ground wetness and puddles.
+// Stores only authored climate samples, never per-frame world geometry.
+internal sealed class EnvironmentAccumulationHistory
+{
+    internal const int MaximumIntervals = 256;
+    private const int MaximumCachedPositions = 4096;
+    private static readonly string[] HistoryProperties =
+    {
+        "include_atmosphere", "climate_weather", "climate_intensity",
+        "climate_temperature_offset", "climate_season", "climate_date"
+    };
+
+    private readonly record struct Interval(double Time, double Length, Settings Overrides, bool Enabled);
+    private readonly List<Interval> _intervals = new();
+    private readonly Dictionary<(Vector3 Position, int Exposure), Vector3> _cache = new();
+    private (long Clock, long Climate, int Authored)? _sample;
+    internal int Revision { get; private set; }
+    internal long ClimateSignature => _sample?.Climate ?? 0;
+    internal int IntervalCount => _intervals.Count;
+
+    internal void Prepare(EnvironmentClimate climate, double time, Settings current,
+        ActorData? actor = null, ActorClip? clip = null, Settings? external = null)
+    {
+        long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24) : 0;
+        double end = clock / 24.0;
+        bool keyed = actor != null && clip != null && clip.actor_id == actor.id &&
+            double.IsFinite(clip.start_time) && double.IsFinite(clip.source_offset) &&
+            double.IsFinite(clip.playback_speed) && clip.playback_speed != 0;
+        int authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
+        var sample = (clock, climate.signature(), authored);
+        if (_sample == sample) return;
+        Reset();
+        _sample = sample;
+        double start = keyed ? Math.Clamp(clip!.start_time, 0, end) : 0;
+        var boundaries = Boundaries(climate, start, end, keyed ? actor : null, keyed ? clip : null);
+        for (int i = 1; i < boundaries.Length; i++)
+        {
+            double length = boundaries[i] - boundaries[i - 1];
+            if (length <= 0) continue;
+            double at = boundaries[i - 1] + length * .5;
+            if (keyed)
+            {
+                using var values = ActorAnimation.sampled_values(actor!, clip!.local_time(at));
+                if (external != null) values.Merge(external, true);
+                _intervals.Add(new Interval(at, length, EnvironmentActorOperations.ClimateOverrides(values),
+                    values.GetValueOrDefault("include_atmosphere", false).AsBool()));
+            }
+            else _intervals.Add(new Interval(at, length, current.Duplicate(false), true));
+        }
+    }
+
+    private static int AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
+    {
+        var hash = new HashCode();
+        hash.Add(actor.id); hash.Add(clip.start_time); hash.Add(clip.source_offset); hash.Add(clip.playback_speed);
+        foreach (string property in HistoryProperties)
+            hash.Add(GD.Hash(actor.get_value(new StringName(property))));
+        hash.Add(GD.Hash(actor.animation_previews));
+        if (external != null) hash.Add(GD.Hash(external));
+        foreach (var track in actor.animation_tracks)
+        {
+            if (track.path.Length != 1 || Array.IndexOf(HistoryProperties, track.path[0]) < 0) continue;
+            hash.Add(track.path[0]); hash.Add(track.component); hash.Add(GD.Hash(track.component_base));
+            foreach (var key in track.keys)
+            {
+                hash.Add(key.time); hash.Add(GD.Hash(key.value)); hash.Add(key.interpolation);
+                hash.Add(key.attenuation); hash.Add(key.curve_template); hash.Add(key.curve_adjustment);
+                if (key.value_curve is not { } curve) continue;
+                hash.Add(curve.PointCount);
+                for (int i = 0; i < curve.PointCount; i++)
+                {
+                    hash.Add(curve.GetPointPosition(i)); hash.Add(curve.GetPointLeftTangent(i));
+                    hash.Add(curve.GetPointRightTangent(i));
+                }
+            }
+        }
+        return hash.ToHashCode();
+    }
+
+    internal static double[] Boundaries(EnvironmentClimate climate, double start, double end,
+        ActorData? actor = null, ActorClip? clip = null)
+    {
+        if (!(end > start)) return new[] { start, end };
+        var cuts = new SortedSet<double> { start, end };
+        bool animated = false;
+        // Reserve space for uniform samples and keep recent event boundaries.
+        var events = new SortedSet<double>();
+        void Event(double value)
+        {
+            if (!double.IsFinite(value) || value <= start || value >= end) return;
+            events.Add(value);
+            if (events.Count > 160) events.Remove(events.Min);
+        }
+        if (climate.procedural_weather)
+        {
+            animated = true;
+            double interval = Math.Max(1, climate.weather_interval);
+            long last = (long)Math.Floor(end / interval);
+            long first = Math.Max((long)Math.Floor(start / interval), last - 31);
+            for (long slot = first; slot <= last; slot++)
+            {
+                double at = slot * interval;
+                double transition = Math.Clamp(climate.weather_transition, 0, interval);
+                Event(at); Event(at + transition * .5); Event(at + transition);
+            }
+        }
+        else
+        {
+            foreach (var entry in climate.schedule)
+            {
+                animated = true;
+                double at = entry.GetValueOrDefault("time", 0.0).AsDouble();
+                double duration = entry.GetValueOrDefault("duration", 1.0).AsDouble();
+                Event(at); Event(at + duration * .25); Event(at + duration * .5);
+                Event(at + duration * .75); Event(at + duration);
+            }
+        }
+        if (actor != null && clip != null)
+        {
+            foreach (var track in actor.animation_tracks)
+            {
+                if (track.path.Length != 1 || Array.IndexOf(HistoryProperties, track.path[0]) < 0 ||
+                    track.keys.Count == 0) continue;
+                animated = true;
+                foreach (var key in track.keys)
+                    Event(clip.start_time + (key.time - clip.source_offset) / clip.playback_speed);
+            }
+        }
+        if (animated)
+        {
+            int count = (int)Math.Clamp(Math.Ceiling((end - start) * 4), 1, MaximumIntervals - 160);
+            for (int i = 1; i < count; i++) cuts.Add(start + (end - start) * i / count);
+        }
+        cuts.UnionWith(events);
+        var result = new double[cuts.Count];
+        cuts.CopyTo(result);
+        return result;
+    }
+
+    // X = material wetness, Y = snow coverage, Z = puddle fill fraction.
+    internal Vector3 Sample(EnvironmentClimate climate, Vector3 position, float exposure)
+    {
+        if (!position.IsFinite()) return Vector3.Zero;
+        int exposed = Mathf.RoundToInt((float)Unit(exposure) * 100);
+        var cacheKey = (position, exposed);
+        if (_cache.TryGetValue(cacheKey, out var result)) return result;
+        double shelter = exposed / 100.0;
+        double wet = climate.ground_wetness_enabled ? Unit(climate.ground_initial_wetness) : 0;
+        double snow = climate.ground_snow_enabled ? Unit(climate.ground_initial_snow) : 0;
+        double puddle = 0;
+        foreach (var interval in _intervals)
+        {
+            using var weather = climate.evaluate(position, interval.Time, double.NaN, interval.Overrides);
+            double rain = interval.Enabled ? Unit(weather["rain"].AsDouble()) * shelter : 0;
+            double melt = 0;
+            if (climate.ground_snow_enabled)
+            {
+                double gain = (interval.Enabled ? Unit(weather["snow"].AsDouble()) * shelter : 0) *
+                    Rate(climate.ground_snowfall_rate);
+                double temperature = weather["temperature"].AsDouble();
+                double loss = double.IsFinite(temperature) ? Math.Clamp(temperature, 0, 20) * Rate(climate.ground_melt_rate) : 0;
+                // Integrate the loss from the exponential snow solution rather
+                // than treating the beginning/end average as a constant melt.
+                double rate = gain + loss;
+                if (rate > 0)
+                {
+                    double equilibrium = gain / rate;
+                    double x = rate * interval.Length;
+                    double averageFactor = x < 1e-5 ? 1 - x * .5 + x * x / 6 : (1 - Math.Exp(-x)) / x;
+                    melt = Math.Max(0, loss * (equilibrium + (snow - equilibrium) * averageFactor));
+                    snow = EnvironmentGroundWetness.Advance(snow, gain, loss, interval.Length);
+                }
+            }
+            if (climate.ground_wetness_enabled)
+                wet = EnvironmentGroundWetness.Advance(wet, rain * Rate(climate.ground_wetting_rate) + melt,
+                    (1 - rain) * Rate(climate.ground_drying_rate), interval.Length);
+            if (climate.puddles_enabled)
+                puddle = EnvironmentGroundWetness.Advance(puddle, (rain + melt) * Rate(climate.puddle_fill_rate),
+                    (1 - rain) * Rate(climate.puddle_drain_rate), interval.Length);
+        }
+        result = new Vector3((float)Unit(wet), (float)Unit(snow), (float)Unit(puddle));
+        if (_cache.Count < MaximumCachedPositions) _cache.Add(cacheKey, result);
+        return result;
+    }
+
+    private static double Unit(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0;
+    private static double Rate(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 5) : 0;
+
+    internal void Reset()
+    {
+        if (_sample == null) return;
+        foreach (var interval in _intervals) interval.Overrides.Dispose();
+        _intervals.Clear();
+        _cache.Clear();
+        _sample = null;
+        Revision++;
+    }
+}

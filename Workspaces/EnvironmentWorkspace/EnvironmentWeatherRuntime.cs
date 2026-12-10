@@ -29,6 +29,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             environment.Thunder?.Stop();
             environment.Foliage.Reset();
             environment.GroundWetness.Reset();
+            environment.AccumulationHistory.Reset();
             environment.RainPuddles.Hide();
             environment.PrecipitationSurfaces.Detach();
             return;
@@ -74,6 +75,15 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         {
             CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false
         } : null;
+        if (environment.document?.climate is { } accumulation &&
+            (accumulation.ground_wetness_enabled || accumulation.ground_snow_enabled || accumulation.puddles_enabled))
+        {
+            using var authored = state.TryGetValue("climate_overrides", out var raw) ? raw.AsGodotDictionary() : new Settings();
+            var actor = environment.GetParent() as EnvironmentActorRuntime;
+            environment.AccumulationHistory.Prepare(accumulation, time, authored, actor?.actor,
+                actor?.ClimateHistoryClip, actor?.ClimateHistoryOverrides);
+        }
+        else environment.AccumulationHistory.Reset();
         environment.GroundWetness.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
             occlude ? surfaces : null, occlude ? space : null, occlude ? query : null);
         environment.RainPuddles.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
@@ -187,6 +197,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
     {
         if (runtime is not KiwiEnvironmentRuntime environment) return;
         environment.GroundWetness.Reset();
+        environment.AccumulationHistory.Reset();
         environment.WeatherFlash?.QueueFree();
         environment.WeatherFlash = null;
         environment.WeatherBolt?.Node.QueueFree();

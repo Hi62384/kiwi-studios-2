@@ -17,10 +17,6 @@ internal sealed class EnvironmentGroundWetness
     private readonly EnvironmentRoofSnow _roofs = new();
     private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response)> _wetShaderMeshes = new();
     private readonly HashSet<ulong> _wetShaderMeshesActive = new();
-    private (long Clock, long Climate, int Overrides)? _lastSample;
-    private readonly Dictionary<Vector3, Vector2> _weatherByPosition = new();
-    private double[] _sampleBoundaries = Array.Empty<double>();
-
     internal void Update(KiwiEnvironmentRuntime runtime, Settings state, Transform3D worldToLocal,
         IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, EnvironmentPrecipitationSurfaces? surfaces,
         PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query)
@@ -31,16 +27,7 @@ internal sealed class EnvironmentGroundWetness
             Reset();
             return;
         }
-        double time = state["precipitation_time"].AsDouble();
-        using var overrides = state.TryGetValue("climate_overrides", out var config) ? config.AsGodotDictionary() : new Settings();
-        long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24) : 0;
-        var sample = (clock, climate.signature(), GD.Hash(overrides));
-        if (sample != _lastSample)
-        {
-            _lastSample = sample;
-            _weatherByPosition.Clear();
-            _sampleBoundaries = Boundaries(climate, clock / 24.0);
-        }
+        var history = runtime.AccumulationHistory;
         bool regional = climate.temperature_precipitation || climate.ground_snow_enabled && climate.altitude_temperature_lapse > 0 ||
             climate.regions.Any(HasLocalPrecipitation);
 
@@ -67,12 +54,8 @@ internal sealed class EnvironmentGroundWetness
                 var probe = roof ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
                 if (space != null && query != null && surfaces!.IsCovered(probe, space, query)) exposure = 0;
                 var cell = regional ? localCenter.Snapped(Vector3.One * 8) : Vector3.Zero;
-                if (!_weatherByPosition.TryGetValue(cell, out var weather))
-                {
-                    weather = Integrate(climate, cell, _sampleBoundaries, overrides);
-                    _weatherByPosition.Add(cell, weather);
-                }
-                var amount = new Vector2I(Mathf.RoundToInt(exposure * weather.X * 100), Mathf.RoundToInt(exposure * weather.Y * 100));
+                var weather = history.Sample(climate, cell, exposure);
+                var amount = new Vector2I(Mathf.RoundToInt(weather.X * 100), Mathf.RoundToInt(weather.Y * 100));
                 if (roof)
                 {
                     if (roofSnow) _roofs.Apply(chunk, mesh, amount.Y, climate);
@@ -83,7 +66,7 @@ internal sealed class EnvironmentGroundWetness
                     if (amount.X > 0 && chunk.GetActiveMaterial(surface) is ShaderMaterial material &&
                         material.Shader?.GetMeta("kiwi_weather_wetting", false).AsBool() == true)
                         ApplyShaderWetness(chunk, amount.X, climate);
-                    if (amount == Vector2I.Zero || !Apply(chunk, surface, amount, climate)) continue;
+                    if (amount == Vector2I.Zero || !Apply(chunk, surface, amount, climate, history.ClimateSignature)) continue;
                     _active.Add((chunk.GetInstanceId(), surface));
                 }
             }
@@ -142,7 +125,7 @@ internal sealed class EnvironmentGroundWetness
         return weather.ContainsKey("weather") || weather.ContainsKey("temperature");
     }
 
-    private bool Apply(MeshInstance3D mesh, int surface, Vector2I amount, EnvironmentClimate climate)
+    private bool Apply(MeshInstance3D mesh, int surface, Vector2I amount, EnvironmentClimate climate, long response)
     {
         var key = (mesh.GetInstanceId(), surface);
         var current = mesh.GetSurfaceOverrideMaterial(surface);
@@ -160,7 +143,6 @@ internal sealed class EnvironmentGroundWetness
             _slots.Add(key, slot);
             mesh.SetSurfaceOverrideMaterial(surface, wet);
         }
-        long response = _lastSample?.Climate ?? 0;
         if (slot.Amount == amount && slot.Response == response) return true;
         float water = amount.X / 100f, snow = amount.Y / 100f;
         Color tint = slot.Source.AlbedoColor;
@@ -176,54 +158,8 @@ internal sealed class EnvironmentGroundWetness
         return true;
     }
 
-    internal static double[] Boundaries(EnvironmentClimate climate, double time)
-    {
-        if (time <= 0 || climate.schedule.Count == 0 && !climate.procedural_weather) return new[] { 0.0, time };
-        if (!climate.procedural_weather && climate.schedule.Count <= 32)
-        {
-            var boundaries = new SortedSet<double> { 0, time };
-            foreach (var entry in climate.schedule)
-            {
-                double start = entry.GetValueOrDefault("time", 0.0).AsDouble();
-                double length = entry.GetValueOrDefault("duration", 1.0).AsDouble();
-                foreach (double point in new[] { start, start + length * .5, start + length })
-                    if (point > 0 && point < time) boundaries.Add(point);
-            }
-            return boundaries.ToArray();
-        }
-        int steps = Math.Clamp((int)Math.Ceiling(time * 4), 1, 96);
-        return Enumerable.Range(0, steps + 1).Select(step => time * step / steps).ToArray();
-    }
-
-    private static Vector2 Integrate(EnvironmentClimate climate, Vector3 position, double[] boundaries, Settings overrides)
-    {
-        double wetness = climate.ground_wetness_enabled ? Math.Clamp(climate.ground_initial_wetness, 0, 1) : 0;
-        double snow = climate.ground_snow_enabled ? Math.Clamp(climate.ground_initial_snow, 0, 1) : 0;
-        double wetRate = Math.Clamp(climate.ground_wetting_rate, 0, 5);
-        double dryRate = Math.Clamp(climate.ground_drying_rate, 0, 5);
-        for (int i = 1; i < boundaries.Length; i++)
-        {
-            double interval = boundaries[i] - boundaries[i - 1];
-            if (interval <= 0) continue;
-            using var state = climate.evaluate(position, boundaries[i - 1] + interval * .5, double.NaN, overrides);
-            double melt = 0;
-            if (climate.ground_snow_enabled)
-            {
-                double gain = Math.Clamp(state["snow"].AsDouble(), 0, 1) * Math.Clamp(climate.ground_snowfall_rate, 0, 5);
-                double warm = Math.Clamp(state["temperature"].AsDouble(), 0, 20);
-                double loss = warm * Math.Clamp(climate.ground_melt_rate, 0, 5);
-                double previous = snow;
-                snow = Advance(snow, gain, loss, interval);
-                melt = (previous + snow) * .5 * loss;
-            }
-            if (climate.ground_wetness_enabled)
-            {
-                double rain = Math.Clamp(state["rain"].AsDouble(), 0, 1);
-                wetness = Advance(wetness, rain * wetRate + melt, (1 - rain) * dryRate, interval);
-            }
-        }
-        return new Vector2((float)wetness, (float)snow);
-    }
+    internal static double[] Boundaries(EnvironmentClimate climate, double time) =>
+        EnvironmentAccumulationHistory.Boundaries(climate, 0, time);
 
     internal static double Advance(double previous, double gain, double loss, double interval)
     {
@@ -241,9 +177,6 @@ internal sealed class EnvironmentGroundWetness
         _wetShaderMeshesActive.Clear();
         TrimShaderWetness();
         _roofs.Reset();
-        _weatherByPosition.Clear();
-        _sampleBoundaries = Array.Empty<double>();
-        _lastSample = null;
     }
 
     private static void Release(Slot slot)
