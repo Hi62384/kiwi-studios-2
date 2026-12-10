@@ -130,7 +130,7 @@ public partial class FogMotionBridgeOperations
             bool actorBoundary = targetId.Length > 0;
             using var prepared = actorBoundary
                 ? FogActorOperations.PrepareActorBoundary(controller._runtime(targetId) as ActorRuntime,
-                    controller.animated_world(targetId, time, true))
+                    controller.animated_world(targetId, time, true), controller, time)
                 : _mesh.prepare(values.GetValueOrDefault("boundary_mesh", "").AsString());
             string error = prepared.GetValueOrDefault("error", "").AsString();
             if (error.Length > 0)

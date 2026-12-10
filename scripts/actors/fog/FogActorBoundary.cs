@@ -5,7 +5,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class FogActorOperations
 {
-    internal static Settings PrepareActorBoundary(ActorRuntime? target, Transform3D? actorPose = null)
+    internal static Settings PrepareActorBoundary(ActorRuntime? target, Transform3D? actorPose = null, KiwiTimelinePhysics? controller = null, double time = 0)
     {
         Settings Error(string message) => new() { ["error"] = message };
         if (target == null || !GodotObject.IsInstanceValid(target)) return Error("The boundary mesh actor is missing.");
@@ -18,6 +18,16 @@ public partial class FogActorOperations
         }
         Collect(root);
         if (meshes.Count == 0) return Error("Select an actor containing closed meshes for the fog boundary.");
+        if (meshes.Count > 16) return Error("Fog boundaries support at most 16 mesh components.");
+        using var sampled = controller != null && target.Get("actor").As<ActorData>() is ActorData data
+            ? ActorAnimation.sampled_values(data, controller._local(data, time)) : null;
+        var snapshots = new Dictionary<MeshInstance3D, (Mesh Mesh, Transform3D? RigPose)>();
+        foreach (var item in meshes)
+        {
+            if (!FogDeformedMesh.TryPrepare(item, controller, time, sampled, out var snapshot, out string snapshotError, out var rigPose) || snapshot == null)
+                return Error(snapshotError);
+            snapshots[item] = (snapshot, rigPose);
+        }
         if (meshes.Count > 1)
         {
             var current = target.supports_remote_transform() ? target.remote_transform() : target.GlobalTransform;
@@ -37,7 +47,9 @@ public partial class FogActorOperations
                 if (node == null || root is not Node3D ||
                     !(target is BasicActorRuntime basicRoot && basicRoot.content == root))
                     local = current.AffineInverse() * item.GlobalTransform;
-                parts.Add((item.Mesh!, local));
+                if (actorPose.HasValue && snapshots[item].RigPose is Transform3D sampledRig)
+                    local = actorPose.Value.AffineInverse() * sampledRig;
+                parts.Add((snapshots[item].Mesh, local));
             }
             using var combined = FogCompositeBoundary.Prepare(parts);
             string combinedError = combined.GetValueOrDefault("error", "").AsString();
@@ -56,8 +68,9 @@ public partial class FogActorOperations
             if (!UsableBoundaryTransform(current)) return Error("The boundary mesh actor has an invalid transform.");
             pose = actorPose.Value * current.AffineInverse() * pose;
         }
+        if (actorPose.HasValue && snapshots[mesh].RigPose is Transform3D sampledRigPose) pose = sampledRigPose;
         if (!UsableBoundaryTransform(pose)) return Error("The boundary mesh actor has an invalid transform.");
-        using var prepared = FogMesh.prepare_mesh(mesh.Mesh!);
+        using var prepared = FogMesh.prepare_mesh(snapshots[mesh].Mesh);
         string error = prepared.GetValueOrDefault("error", "").AsString();
         var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
         if (error.Length > 0 || texture == null)

@@ -26,8 +26,8 @@ public partial class FogActorOperations
         });
         Add("fog_exclusion_shape", "Shape", 0, new Settings
         {
-            ["choices"] = new GArray { "Box", "Sphere", "Ellipsoid", "Cylinder", "Cone", "Capsule", "Closed mesh" },
-            ["refresh_inspector"] = true
+            ["choices"] = new GArray { "Box", "Sphere", "Ellipsoid", "Cylinder", "Cone", "Capsule", "Closed mesh", "Scene actor mesh" },
+            ["refresh_inspector"] = true, ["tooltip"] = "Scene actor mesh uses the posed closed geometry; size, offset and bone attachment apply to the other shapes only."
         });
         Add("fog_exclusion_size", "Local size", Vector3.One, new Settings { ["min"] = .001 }, true);
         Add("fog_exclusion_offset", "Local offset", Vector3.Zero, new Settings(), true);
@@ -57,6 +57,7 @@ public partial class FogActorOperations
             target = "";
         }
         fog.SetMeta("kiwi_exclusion_target", target);
+        fog.SetMeta("kiwi_exclusion_scene_mesh", shape == 7);
         fog.SetMeta("kiwi_exclusion_bone", Get(values, "fog_exclusion_bone", "").AsString());
         fog.SetMeta("kiwi_exclusion_offset", V(values, "fog_exclusion_offset", Vector3.Zero));
         material.SetShaderParameter("has_exclusion", false);
@@ -86,6 +87,37 @@ public partial class FogActorOperations
         if (runtime.content is not FogVolume fog || fog.Material is not ShaderMaterial material ||
             !ReferenceEquals(material, fog.GetMeta("kiwi_fog_material", default(Variant)).AsGodotObject())) return;
         bool hasTarget = target != null && target != runtime && target.active && target.supports_remote_transform();
+        if (fog.GetMeta("kiwi_exclusion_scene_mesh", false).AsBool())
+        {
+            material.SetShaderParameter("has_exclusion", false);
+            if (!hasTarget) return;
+            using var prepared = PrepareActorBoundary(target);
+            if (prepared.GetValueOrDefault("error", "").AsString().Length > 0 ||
+                prepared.GetValueOrDefault("texture", default).AsGodotObject() is not Texture3D texture)
+            {
+                fog.SetMeta("fog_boundary_error", prepared.GetValueOrDefault("error", "Invalid exclusion mesh."));
+                return;
+            }
+            var unit = prepared["world_to_unit"].AsTransform3D();
+            if (!UsableBoundaryTransform(unit)) return;
+            var dimensions = unit.AffineInverse().Basis.Scale.Abs();
+            var map = new Transform3D(Basis.FromScale(dimensions), Vector3.Zero) * unit;
+            if (!UsableBoundaryTransform(map)) return;
+            using var slices = prepared["slices"].AsGodotArray();
+            var bounds = new Aabb(Vector3.Zero, dimensions);
+            float softness = material.GetShaderParameter("exclusion_softness").AsSingle();
+            float strength = material.GetShaderParameter("exclusion_strength").AsSingle();
+            var profile = new FogExclusionProfile(6, Vector3.One, bounds, softness, strength, texture, FogExclusionVoxels.Read(texture, slices));
+            material.SetShaderParameter("exclusion_shape", 6);
+            material.SetShaderParameter("exclusion_size", Vector3.One);
+            material.SetShaderParameter("exclusion_bounds_min", Vector3.Zero);
+            material.SetShaderParameter("exclusion_bounds_size", dimensions);
+            material.SetShaderParameter("exclusion_mesh", texture);
+            material.SetShaderParameter("exclusion_to_local", map);
+            runtime.FogProjection = new FogExclusionProjection(profile, map);
+            material.SetShaderParameter("has_exclusion", true);
+            return;
+        }
         if (hasTarget)
         {
             var pose = target!.remote_transform();

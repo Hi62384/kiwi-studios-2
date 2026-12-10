@@ -194,6 +194,7 @@ public partial class FogFieldTest : Node
         try
         {
             Occupancy();
+            DeformedOccupancy();
             VoxelOperations();
             PreviewOwnership();
             BasicActors.register_all(registry);
