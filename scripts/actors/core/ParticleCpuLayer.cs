@@ -14,9 +14,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private ParticleCpuMotion? _motion;
     private Mesh? _source;
     private Action? _sourceChanged;
-    private long _signature = -1;
+    private long _signature = -1, _motionSignature = -1;
+    private Vector3 _authoredGravity, _worldWind;
+    private float _windInfluence;
+    internal bool UsesWind => _enabled && _windInfluence > 0;
     private int _collisionMask, _geometry, _trailKind;
-    private bool _enabled, _local, _gradient, _fade, _sprite, _streak;
+    private bool _enabled, _gradient, _fade, _sprite, _streak;
     private double _end, _time, _start;
     private float _endSize, _transition, _fadeStart, _trailWidth, _tailWidth, _taper, _amount, _streakLength;
     private Color _startColor, _endColor, _trailHead, _trailTail, _tint = Colors.White;
@@ -75,7 +78,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (_signature == signature) return;
         _signature = signature;
         _offset = V(row, "offset", Vector3.Zero);
-        _local = row.GetValueOrDefault("local", true).AsBool();
+        _windInfluence = N(row, "wind_influence", 0, 0, 20);
+        int previousGeometry = _geometry, previousTrail = _trailKind;
+        float previousStreak = _streakLength;
         _geometry = Math.Clamp(row.GetValueOrDefault("mesh", 0).AsInt32(), 0, 3);
         _trailKind = Math.Clamp(row.GetValueOrDefault("trail", 0).AsInt32(), 0, _canvas ? 1 : 2);
         _collisionMask = row.GetValueOrDefault("cpu_collision_mask", 1).AsInt32();
@@ -92,6 +97,18 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _tailWidth = N(row, "trail_tail_width", .02f, 0, 1);
         _taper = N(row, "trail_taper", 1, .1f, 8);
         _trailHead = C(row, "trail_head_tint", Colors.White); _trailTail = C(row, "trail_tail_tint", new Color(1, 1, 1, 0));
+        // Only changes to simulation inputs invalidate reconstructed particle state.
+        // Appearance animation must not regenerate mesh samples or particle arrays.
+        using var inputs = row.Duplicate();
+        foreach (string key in new[] { "title", "enabled", "start", "end", "color", "end_color",
+            "gradient", "fade", "fade_start", "color_transition_speed", "end_size", "sprite",
+            "sprite_sheet", "additive", "mesh", "canvas_streak", "streak_length", "depth_fade",
+            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint" })
+            inputs.Remove(key);
+        long motionSignature = unchecked((uint)GD.Hash(inputs)) * 257L + capacity;
+        if (_motion == null || _motionSignature != motionSignature)
+        {
+        _motionSignature = motionSignature;
         long authoredSeed = row.GetValueOrDefault("seed", -1).AsInt64();
         var config = new ParticleCpuMotion.Options
         {
@@ -129,7 +146,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _source = mesh;
             if (_source != null)
             {
-                _sourceChanged = () => _signature = -1;
+                _sourceChanged = () => { _signature = -1; _motionSignature = -1; };
                 _source.Changed += _sourceChanged;
             }
         }
@@ -138,18 +155,25 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             var samples = ParticleMeshEmission.ReadSamples(mesh, config.Seed, config.Shape == 6);
             config.Points = samples.Points; config.Normals = samples.Normals;
         }
+        _authoredGravity = config.Gravity;
         _motion = new ParticleCpuMotion(config);
+        _snapshot = 0;
+        }
+        var simulation = _motion!.Config;
         bool additive = row.GetValueOrDefault("additive", false).AsBool();
         if (_canvas)
         {
-            _mesh.Mesh = new QuadMesh { Size = Vector2.One * 2 };
-            _trails.Mesh = new QuadMesh { Size = Vector2.One };
+            _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
+            _trails.Mesh ??= new QuadMesh { Size = Vector2.One };
             var main = (MultiMeshInstance2D)_node;
             main.Texture = _sprite ? ParticleEmitterStack.SoftSprite() : null;
-            main.Material = additive ? new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add } : null;
+            if (additive && main.Material is not CanvasItemMaterial)
+                main.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
+            else if (!additive && main.Material != null) main.Material = null;
         }
         else
         {
+            if (_mesh.Mesh == null || previousGeometry != _geometry || (_geometry == 3 && previousStreak != _streakLength))
             _mesh.Mesh = _geometry switch
             {
                 1 => new QuadMesh { Size = Vector2.One * 2 },
@@ -157,6 +181,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 3 => new CapsuleMesh { Radius = .25f, Height = _streakLength, RadialSegments = 6, Rings = 2 },
                 _ => new SphereMesh { Radius = 1, Height = 2, RadialSegments = 6, Rings = 3 }
             };
+            if (_trails.Mesh == null || previousTrail != _trailKind)
             _trails.Mesh = _trailKind == 2 ? new CylinderMesh { TopRadius = .5f, BottomRadius = .5f, Height = 1, RadialSegments = 6 } :
                 new QuadMesh { Size = Vector2.One };
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
@@ -167,10 +192,17 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;
         }
-        _mesh.InstanceCount = capacity;
-        _trails.InstanceCount = _trailKind == 0 ? 0 : capacity * (config.TrailSections + 2);
-        _mesh.VisibleInstanceCount = _trails.VisibleInstanceCount = 0;
-        _snapshot = 0;
+        if (_mesh.InstanceCount != capacity)
+        {
+            _mesh.VisibleInstanceCount = 0;
+            _mesh.InstanceCount = capacity;
+        }
+        int trailCapacity = _trailKind == 0 ? 0 : capacity * (simulation.TrailSections + 2);
+        if (_trails.InstanceCount != trailCapacity)
+        {
+            _trails.VisibleInstanceCount = 0;
+            _trails.InstanceCount = trailCapacity;
+        }
     }
 
     private void DetachSource()
@@ -219,6 +251,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         return hash.ToHashCode();
     }
 
+    internal void ApplyWind(Vector3 wind) => _worldWind = wind.IsFinite() ? wind : Vector3.Zero;
+
     internal void Evaluate(KiwiPhysicsCollisionWorld? world, bool force)
     {
         if (!_enabled || _motion == null || !double.IsFinite(_time) || !double.IsFinite(_start) || _time < _start || _amount <= 0)
@@ -227,6 +261,14 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f) { Hide(); return; }
         Transform3D inverse = pose.AffineInverse();
         var config = _motion.Config;
+        Vector3 wind = _canvas ? new Vector3(_worldWind.X, -_worldWind.Z, 0) : _worldWind;
+        Vector3 acceleration = _authoredGravity + pose.Basis.Orthonormalized().Inverse() * wind * _windInfluence;
+        if (_canvas) acceleration.Z = 0;
+        if (!config.Gravity.IsEqualApprox(acceleration))
+        {
+            config.Gravity = acceleration;
+            _motion.Reset();
+        }
         Vector3 origin = _offset + _cueOffset;
         if (_hit is { } hit && hit.IsFinite())
         {
@@ -246,8 +288,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             direction = (inverse.Basis * heading).Normalized();
         // CPU collision replay is deterministic for a fixed geometry snapshot.
         // If a timeline collider moves, regenerate against its current pose.
-        // Native GPU mode remains the supported historical moving-emitter path.
-        int snapshot = Snapshot(world, config.Collision == 0 && _local ? Transform3D.Identity : pose);
+        // CPU simulations follow the actor. World-space emission requires historical birth transforms.
+        int snapshot = config.Collision == 0 ? 0 : Snapshot(world, pose);
         if (force || snapshot != _snapshot || config.Collision != 0 && (_canvas || world == null || !world.space.IsValid))
         { _motion.Reset(); _snapshot = snapshot; }
 

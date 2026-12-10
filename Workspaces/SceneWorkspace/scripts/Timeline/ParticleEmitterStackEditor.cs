@@ -550,12 +550,12 @@ internal sealed class ParticleEmitterStackEditor
         {
             _fields.AddChild(new Label
             {
-                Text = "CPU: up to 128 particles per layer, 8 s lifetime; swept scene collisions and history trails. Moving colliders use the current scene snapshot, not historical poses. Native sub-emission and flipbooks are GPU-only.",
+                Text = "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. Particles follow the actor. Moving colliders and wind use the current scene snapshot, not historical poses. Native world-space emission, sub-emission and flipbooks are GPU-only.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             });
         }
         Toggle("burst", "Single burst");
-        Toggle("local", "Follow actor");
+        if (!cpu) Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
         Number("amount", "Capacity", 1, cpu ? ParticleCpuMotion.MaximumParticles : 4096, 1);

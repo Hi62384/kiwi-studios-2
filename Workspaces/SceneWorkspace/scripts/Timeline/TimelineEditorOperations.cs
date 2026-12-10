@@ -164,7 +164,7 @@ public partial class TimelineEditorOperations:RefCounted
             editor == null ? null : id => editor.model.clip_for_actor_id(id) is { } target
                 ? editor._runtime_for_clip(target.id) as ActorRuntime
                 : null);
-        effect.Seek(local, playing, world: editor?.physics.world);
+        effect.Seek(local, playing && NativeParticlePlayback(clip), world: editor?.physics.world);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,
@@ -395,6 +395,10 @@ public partial class TimelineEditorOperations:RefCounted
         return CueAt(boundary, source.id + ":" + query.Source.Kind, ends) is { } cue ? [cue] : [];
     }
 
+    // Reversed, frozen, retimed and offset clips cannot use unmodified engine wall-clock playback.
+    internal static bool NativeParticlePlayback(ActorClip clip) =>
+        Math.Abs(clip.playback_speed - 1.0) < .000001 && Math.Abs(clip.source_offset) < .000001;
+
     public void sync_particle_seeks(Control owner)
     {
         var editor = (ActorTimelineEditor)owner;
@@ -425,7 +429,7 @@ public partial class TimelineEditorOperations:RefCounted
                 states.Remove(clip.id);
                 continue;
             }
-            if (playing)
+            if (playing && NativeParticlePlayback(clip))
             {
                 particle.Set("speed_scale", 1.0);
                 states.Remove(clip.id);

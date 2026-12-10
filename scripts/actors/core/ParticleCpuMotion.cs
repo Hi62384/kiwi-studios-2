@@ -268,12 +268,13 @@ internal sealed class ParticleCpuMotion
                     c.Canvas ? 0 : Mathf.Cos(q.X - age)) * c.Turbulence;
             }
             p.Velocity = (p.Velocity + acceleration * dt) * MathF.Exp(-c.Damping * dt);
-            if (c.Canvas && c.Orbit != 0 && !delta.IsZeroApprox())
-            {
-                Vector3 rotated = delta.Rotated(Vector3.Back, c.Orbit * Mathf.Tau * dt);
-                p.Velocity += (rotated - delta) / dt;
-            }
             Vector3 next = p.Position + p.Velocity * dt;
+            if (c.Canvas && c.Orbit != 0)
+            {
+                float angle = c.Orbit * Mathf.Tau * dt;
+                next = p.Origin + (next - p.Origin).Rotated(Vector3.Back, angle);
+                p.Velocity = p.Velocity.Rotated(Vector3.Back, angle);
+            }
             if (!next.IsFinite() || !p.Velocity.IsFinite())
             {
                 p.Death = age; return;

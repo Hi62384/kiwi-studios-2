@@ -53,7 +53,26 @@ public partial class ParticleVfxRegressionTest : Node
         var late = motion.Particles[0].Position;
         motion.Sample(2, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
         motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
-        Check(late.IsEqualApprox(motion.Particles[0].Position), "Long looping CPU seek reconstructs absolute seeded births without replaying all previous cycles");
+        Check(motion.Particles[0].Visible && late.Length() > .1f && late.IsEqualApprox(motion.Particles[0].Position),
+            "Long looping CPU seek reconstructs absolute seeded births without replaying all previous cycles");
+        var orbit = new ParticleCpuMotion(new ParticleCpuMotion.Options
+        {
+            Canvas = true, Burst = true, Capacity = 1, Shape = 2, Radius = 3, RingInner = .9999f,
+            Speed = 0, Lifetime = 2, Orbit = 1
+        });
+        orbit.Sample(0, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+        Vector3 initial = orbit.Particles[0].Position;
+        orbit.Sample(1, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+        Check(initial.IsEqualApprox(orbit.Particles[0].Position) && orbit.Particles[0].Velocity.IsZeroApprox(),
+            "One full planar orbit preserves radius and does not inject accumulating linear velocity");
+        using var clip = new ActorClip();
+        Check(TimelineEditorOperations.NativeParticlePlayback(clip), "Ordinary 1x clips retain native playback");
+        clip.playback_speed = -1;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Reverse playback is timeline-sampled");
+        clip.playback_speed = .5;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Retimed playback is timeline-sampled");
+        clip.playback_speed = 1; clip.source_offset = 2;
+        Check(!TimelineEditorOperations.NativeParticlePlayback(clip), "Offset playback is timeline-sampled");
     }
 
     private async void Run()
@@ -182,6 +201,18 @@ public partial class ParticleVfxRegressionTest : Node
                 stack.Update(values, .4); stack.Seek(.4, false);
                 Check(batched.VisibleInstanceCount > 0 && first.IsEqualApprox(Position()) && first.X > 0,
                     $"{canvas}: CPU backend uses batched geometry and reconstructs the same positions after rewind");
+                row["radial_accel"] = 0.0;
+                row["tangential_accel"] = 0.0;
+                row["velocity"] = 0.0;
+                row["wind_influence"] = 1.0;
+                stack.Update(values, .4);
+                Check(stack.UsesWind(), $"{canvas}: CPU emitters request weather wind");
+                stack.ApplyWind(Vector3.Right * 4);
+                stack.Seek(.4, false);
+                Vector3 windy = Position();
+                stack.ApplyWind(Vector3.Zero);
+                stack.Seek(.4, false);
+                Check(windy.X > .1f && Position().IsZeroApprox(), $"{canvas}: wind accelerates CPU particles and rewinds cleanly when removed");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

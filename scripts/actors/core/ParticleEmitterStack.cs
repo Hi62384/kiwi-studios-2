@@ -1112,12 +1112,16 @@ internal sealed class ParticleEmitterStack
     {
         foreach (var emitter in _emitters.Values)
             if (emitter.Enabled && emitter.WindInfluence > 0) return true;
+        foreach (var layer in _visualLayers.Values)
+            if (layer is ParticleCpuLayer { UsesWind: true }) return true;
         return false;
     }
 
     internal void ApplyWind(Vector3 worldWind)
     {
         if (!worldWind.IsFinite()) worldWind = Vector3.Zero;
+        foreach (var layer in _visualLayers.Values)
+            if (layer is ParticleCpuLayer cpu) cpu.ApplyWind(worldWind);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled || !(emitter.WindInfluence > 0)) continue;
