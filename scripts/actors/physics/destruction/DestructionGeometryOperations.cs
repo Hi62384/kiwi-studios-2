@@ -37,6 +37,40 @@ public partial class DestructionGeometryOperations:RefCounted
         return result/6;
     }
 
+    // Integrate mass moments rather than using the bounding-box midpoint.
+    // Relative coordinates keep distant imported meshes numerically stable;
+    // signed tetrahedra subtract enclosed inward-wound cavities.
+    internal Vector3 CenterOfMass(Resource mesh)
+    {
+        var data=new ModelMeshOperations.Snapshot(mesh);
+        if(data.Vertices.Length==0)return Vector3.Zero;
+        var origin=data.Vertices[0];bool solid=closed(mesh);
+        double weight=0,x=0,y=0,z=0,absolute=0;
+        for(int f=0;f<data.Faces.Length;f++)
+        {
+            var face=data.Faces[f];var triangles=data.Triangles(f);
+            for(int i=0;i+2<triangles.Length;i+=3)
+            {
+                var a=data.Vertices[face[triangles[i]]];
+                var b=data.Vertices[face[triangles[i+1]]];
+                var c=data.Vertices[face[triangles[i+2]]];
+                double ax=(double)a.X-origin.X,ay=(double)a.Y-origin.Y,az=(double)a.Z-origin.Z;
+                double bx=(double)b.X-origin.X,by=(double)b.Y-origin.Y,bz=(double)b.Z-origin.Z;
+                double cx=(double)c.X-origin.X,cy=(double)c.Y-origin.Y,cz=(double)c.Z-origin.Z;
+                double w=solid?ax*(by*cz-bz*cy)+ay*(bz*cx-bx*cz)+az*(bx*cy-by*cx):(b-a).Cross(c-a).Length();
+                double divisor=solid?4:3;
+                weight+=w;absolute+=Math.Abs(w);
+                x+=w*(ax+bx+cx)/divisor;y+=w*(ay+by+cy)/divisor;z+=w*(az+bz+cz)/divisor;
+            }
+        }
+        if(absolute>0&&Math.Abs(weight)>absolute*1e-12)
+        {
+            var center=origin+new Vector3((float)(x/weight),(float)(y/weight),(float)(z/weight));
+            if(center.IsFinite())return center;
+        }
+        return _meshes.bounds(mesh).GetCenter();
+    }
+
     // Sutherland-Hodgman clipping can bridge disjoint portions of a concave
     // n-gon. Tessellate those faces only, retaining source corner attributes.
     private Resource ClipInput(Resource mesh)

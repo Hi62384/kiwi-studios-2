@@ -142,6 +142,11 @@ public partial class PhysicsDataTest : Node
         Check(parts.All(KiwiDestructionGeometry.closed) && Math.Abs(parts.Sum(KiwiDestructionGeometry.volume) - 1) < 0.00001,
             "Cut solids are closed and conserve volume");
         Check(parts.All(part => part.materials.Contains(1)), "Fresh cut surfaces use the interior material");
+        Check(parts.All(part=>Math.Abs(Math.Abs(KiwiDestructionGeometry.center_of_mass(part).X)-.25f)<1e-5), "Half-cube fragments have their volume centroid at the correct position");
+        using var shifted=KiwiModelPrimitives.box(Vector3.One);
+        using var smaller=KiwiModelPrimitives.box(Vector3.One*.5f);
+        new ModelMeshOperations().append_mesh(shifted,smaller,new Transform3D(Basis.Identity,Vector3.Right*2),0);
+        Check(KiwiDestructionGeometry.center_of_mass(shifted).DistanceTo(new Vector3(2f/9f,0,0))<1e-5f,"Unequal disconnected volumes use a mass-weighted centroid, not a bounds midpoint");
         cut["type"] = 1;
         cut["pieces"] = 7;
         using var multi = KiwiDestructionGeometry.evaluate(cube, new Settings { ["multi"] = cut }, 1);

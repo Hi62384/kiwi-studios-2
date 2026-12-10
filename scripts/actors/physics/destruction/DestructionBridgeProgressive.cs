@@ -70,7 +70,7 @@ public partial class DestructionBridgeOperations
                 for(int i=0;i<parts.Count;i++)
                 {
                     var part=parts[i].As<Resource>();
-                    var center=_meshes.bounds(part).GetCenter();
+                    var center=_geometry.CenterOfMass(part);
                     var local=_meshes.copy_mesh(part);
                     var vertices=local.Get("vertices").AsVector3Array();
                     for(int j=0;j<vertices.Length;j++)vertices[j]-=center;

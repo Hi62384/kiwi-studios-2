@@ -96,6 +96,9 @@ public partial class PhysicsDataTest
             await PhysicsSeek(editor, 0.49);
             Check(Pose(Fragment()) == pinned, "Temporary pin holds the selected fragment through the authored interval");
 
+            cube.set_value("debris_budget",32);
+            cube.set_value("destruction_use_density",false);
+            cube.set_value("debris_deformables",false);
             using var setup = KiwiDestructionAuthoring.capture_setup(physics, cube);
             await PhysicsSeek(editor, 0);
             await PhysicsFrames(1);
@@ -103,6 +106,7 @@ public partial class PhysicsDataTest
             string status = KiwiDestructionAuthoring.apply_setup(editor.model, physics, second, setup);
             Check(status.Length == 0 && second.get_value("destruction_operations").AsGodotDictionary().ContainsKey("cut"),
                 $"Reusable setup validates topology and copies independent operations ({status})");
+            Check(second.get_value("debris_budget").AsInt32()==32&&!second.get_value("debris_deformables").AsBool(),"Reusable setup copies debris budgets and contact controls");
             FragmentEdit("impulse", Vector3.Right);
             FragmentEdit("impulse_time", 0.55);
             async Task<string> Bake(Variant progress = default)

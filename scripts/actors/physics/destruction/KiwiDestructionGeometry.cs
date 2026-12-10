@@ -30,6 +30,7 @@ public partial class KiwiDestructionGeometry : RefCounted
     public static bool closed(KiwiModelMesh mesh) => Operations.closed(mesh);
 
     public static double volume(KiwiModelMesh mesh) => Operations.volume(mesh);
+    public static Vector3 center_of_mass(KiwiModelMesh mesh) => Operations.CenterOfMass(mesh);
 
     public static KiwiModelMesh cut(KiwiModelMesh mesh, Vector3 normal, double distance, int interior) => (KiwiModelMesh)Operations.cut(mesh, normal, distance, interior);
 
