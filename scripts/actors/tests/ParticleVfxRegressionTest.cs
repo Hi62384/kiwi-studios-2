@@ -16,10 +16,51 @@ public partial class ParticleVfxRegressionTest : Node
         GD.Print(ok ? "PASS " : "FAIL ", message);
     }
 
+    private void VerifyCpuMotion()
+    {
+        var options = new ParticleCpuMotion.Options
+        {
+            Capacity = 3, Burst = true, Seed = 11, Lifetime = 2, Speed = 12, SpeedVariation = 0,
+            Direction = Vector3.Down, Gravity = Vector3.Down * 9.8f, Spread = 0, Size = .05f,
+            Collision = 1, Bounce = .8f, Friction = .2f, TrailDuration = .4f, TrailSections = 8
+        };
+        bool Floor(Vector3 a, Vector3 b, float radius, out ParticleCpuMotion.Contact contact)
+        {
+            contact = default;
+            if (a.Y < radius || b.Y >= radius) return false;
+            float t = (a.Y - radius) / (a.Y - b.Y);
+            contact = new(a.Lerp(b, t), Vector3.Up);
+            return true;
+        }
+        var motion = new ParticleCpuMotion(options);
+        void At(double t) => motion.Sample(t, double.PositiveInfinity, 1, Vector3.Up, Vector3.Down, Floor);
+        At(.2);
+        var first = motion.Particles[0].Position;
+        Check(first.Y >= options.Size && motion.Particles[0].Velocity.Y > 0 && motion.Particles[0].TrailCount > 1,
+            "Swept CPU collision prevents tunneling, bounces and records real trajectory samples");
+        At(.7); At(.2);
+        Check(first.IsEqualApprox(motion.Particles[0].Position), "Fixed-step CPU simulation reproduces position after backward seek");
+        options.Collision = 3;
+        motion.Reset(); At(.5);
+        Check(motion.Particles[0].Stuck && motion.Particles[0].Velocity.IsZeroApprox(), "CPU stick response holds at contact");
+        options.Collision = 2;
+        motion.Reset(); At(.2);
+        Check(!motion.Particles[0].Visible && motion.Particles[0].TrailCount > 0, "Collision death preserves a fading history trail");
+        At(.8);
+        Check(motion.Particles[0].TrailCount == 0, "Expired CPU trails release their visible history");
+        options.Collision = 0; options.Burst = false; options.Rate = 1;
+        motion.Reset(); motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        var late = motion.Particles[0].Position;
+        motion.Sample(2, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        motion.Sample(70000.5, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Up);
+        Check(late.IsEqualApprox(motion.Particles[0].Position), "Long looping CPU seek reconstructs absolute seeded births without replaying all previous cycles");
+    }
+
     private async void Run()
     {
         try
         {
+            VerifyCpuMotion();
             foreach (bool canvas in new[] { false, true })
             {
                 var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };
@@ -113,6 +154,34 @@ public partial class ParticleVfxRegressionTest : Node
                         $"{canvas}: recipe {ParticleEffectRecipes.Titles[index]} has editable layers");
                     foreach (var item in recipe) item.Dispose();
                 }
+                // Switching backend replaces the GPU node with a single batched
+                // CPU renderer. Its seek is independent of engine frame time.
+                row["backend"] = 1;
+                row["shape"] = 0;
+                row["amount"] = 4;
+                row["burst"] = true;
+                row["lifetime"] = 1.0;
+                row["velocity"] = 2.0;
+                row["direction"] = Vector3.Right;
+                row["gravity"] = Vector3.Zero;
+                row["physical_force"] = Vector3.Zero;
+                row["spread"] = 0.0;
+                row["size"] = .1;
+                row["trail"] = 1;
+                row["trail_time"] = .5;
+                row["collision"] = 0;
+                stack.Update(values, .4);
+                stack.Seek(.4, false);
+                var cpuNode = parent.GetChildren().Single(n => n.HasMeta("kiwi_particle_emitter_id"));
+                MultiMesh batched = cpuNode is MultiMeshInstance2D two ? two.Multimesh : ((MultiMeshInstance3D)cpuNode).Multimesh;
+                Vector3 Position() => canvas
+                    ? new Vector3(batched.GetInstanceTransform2D(0).Origin.X, batched.GetInstanceTransform2D(0).Origin.Y, 0)
+                    : batched.GetInstanceTransform(0).Origin;
+                Vector3 first = Position();
+                stack.Update(values, .75); stack.Seek(.75, false);
+                stack.Update(values, .4); stack.Seek(.4, false);
+                Check(batched.VisibleInstanceCount > 0 && first.IsEqualApprox(Position()) && first.X > 0,
+                    $"{canvas}: CPU backend uses batched geometry and reconstructs the same positions after rewind");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

@@ -136,7 +136,7 @@ internal sealed class ParticleEmitterStack
 
     internal static Settings NewEmitter(bool is2D, string title) => new()
     {
-        ["title"] = title, ["render_mode"] = 0, ["enabled"] = true, ["amount"] = 64, ["lifetime"] = 1.0,
+        ["title"] = title, ["render_mode"] = 0, ["backend"] = 0, ["enabled"] = true, ["amount"] = 64, ["lifetime"] = 1.0,
         ["start"] = 0.0, ["end"] = -1.0, ["burst"] = false, ["local"] = true,
         ["rate"] = -1.0, ["seed"] = -1, ["lifetime_randomness"] = 0.0, ["emission_randomness"] = 0.0,
         ["shape"] = 0, ["radius"] = is2D ? 18.0 : .2,
@@ -151,7 +151,7 @@ internal sealed class ParticleEmitterStack
         ["color"] = Colors.White, ["mesh"] = 0, ["streak_length"] = 4.0, ["canvas_streak"] = false, ["surface_normals"] = false,
         ["force"] = Vector3.Zero, ["physical_force"] = Vector3.Zero, ["mass"] = 1.0, ["damping"] = 0.0, ["turbulence"] = 0.0,
         ["turbulence_scale"] = 1.0, ["collision"] = 0, ["bounce"] = .35, ["friction"] = .15,
-        ["collision_size"] = 1.0,
+        ["collision_size"] = 1.0, ["cpu_collision_mask"] = 1,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
@@ -177,13 +177,13 @@ internal sealed class ParticleEmitterStack
 
     // Saved dictionaries and animation keys are not restricted to the inspector's
     // bounds. Keep invalid values out of native particle resources.
-    private static float Number(Settings row, string key, float fallback, float min, float max)
+    internal static float Number(Settings row, string key, float fallback, float min, float max)
     {
         float value = Value(row, key, fallback).AsSingle();
         return float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
     }
 
-    private static Vector3 Vector(Settings row, string key, Vector3 fallback, float limit = 10000)
+    internal static Vector3 Vector(Settings row, string key, Vector3 fallback, float limit = 10000)
     {
         Vector3 value = Value(row, key, fallback).AsVector3();
         if (!value.IsFinite()) return fallback;
@@ -191,7 +191,7 @@ internal sealed class ParticleEmitterStack
             Math.Clamp(value.Z, -limit, limit));
     }
 
-    private static Color Tint(Settings row, string key, Color fallback)
+    internal static Color Tint(Settings row, string key, Color fallback)
     {
         Color value = Value(row, key, fallback).AsColor();
         return float.IsFinite(value.R) && float.IsFinite(value.G) && float.IsFinite(value.B) && float.IsFinite(value.A)
@@ -232,6 +232,7 @@ internal sealed class ParticleEmitterStack
         var live = new HashSet<string>(StringComparer.Ordinal);
         var liveVisuals = new HashSet<string>(StringComparer.Ordinal);
         int budget = 16384;
+        int cpuBudget = 512;
         bool globalEnabled = Value(values, "emitting", true).AsBool();
 
         foreach (string id in order)
@@ -241,7 +242,12 @@ internal sealed class ParticleEmitterStack
                 live.Contains(id) || liveVisuals.Contains(id)) continue;
             using var row = item.AsGodotDictionary();
             int kind = row.GetValueOrDefault("render_mode", 0).AsInt32();
-            if (kind == 1 || kind == 2 && !_is2D || kind == ParticleBolt.LayerKind)
+            if (kind == 0 && Value(row, "backend", 0).AsInt32() == 1)
+            {
+                if (cpuBudget <= 0) continue;
+                kind = ParticleCpuLayer.LayerKind;
+            }
+            if (kind == 1 || kind == 2 && !_is2D || kind == ParticleBolt.LayerKind || kind == ParticleCpuLayer.LayerKind)
             {
                 liveVisuals.Add(id);
                 if (_visualLayers.TryGetValue(id, out var prior) && prior.Kind != kind)
@@ -251,10 +257,21 @@ internal sealed class ParticleEmitterStack
                 }
                 if (!_visualLayers.TryGetValue(id, out var layer))
                 {
-                    layer = kind == ParticleBolt.LayerKind ? new ParticleBolt(_owner, id) : new ParticleWave(_owner, id, kind);
+                    layer = kind switch
+                    {
+                        ParticleCpuLayer.LayerKind => new ParticleCpuLayer(_owner, id),
+                        ParticleBolt.LayerKind => new ParticleBolt(_owner, id),
+                        _ => new ParticleWave(_owner, id, kind)
+                    };
                     _visualLayers.Add(id, layer);
                 }
-                layer.Configure(row, globalEnabled);
+                if (layer is ParticleCpuLayer cpu)
+                {
+                    int capacity = Math.Clamp(Value(row, "amount", 64).AsInt32(), 1, Math.Min(cpuBudget, ParticleCpuMotion.MaximumParticles));
+                    cpuBudget -= capacity;
+                    cpu.Configure(row, globalEnabled, capacity);
+                }
+                else layer.Configure(row, globalEnabled);
                 if (_graph?.HasSceneSource(id) != true && layer is not ParticleBolt { HasActorLinks: true, FollowedScene: true })
                     ApplyVisualWindow(layer, id, localTime, null);
                 continue;
@@ -378,6 +395,14 @@ internal sealed class ParticleEmitterStack
         Func<string, ActorRuntime?>? lookup = null)
     {
         double start = visual.Start;
+        if (visual is ParticleCpuLayer cpu)
+        {
+            if (_graph != null && _graph.InspectWindow(id, time, start, source, out var cue))
+                cpu.QueueSample(time, cue.Start, cue.Amount, cue.Position, cue.Offset ?? Vector3.Zero, cue.Direction, cue.Tint,
+                    cue.Event?.Info?.Id ?? "");
+            else cpu.Sample(time, start, 1, null);
+            return;
+        }
         if (visual is ParticleWave wave && _graph != null &&
             _graph.TryWaveWindows(id, time, time, start, wave.Lifetime, source, _waveWindows))
         {
@@ -1112,7 +1137,7 @@ internal sealed class ParticleEmitterStack
         }
     }
 
-    private static Texture2D SoftSprite()
+    internal static Texture2D SoftSprite()
     {
         return _softSprite ??= new GradientTexture2D
         {
@@ -1167,8 +1192,10 @@ internal sealed class ParticleEmitterStack
         foreach (var visual in _visualLayers.Values) visual.Hide();
     }
 
-    internal void Seek(double localTime, bool playing, bool force = false)
+    internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null)
     {
+        foreach (var layer in _visualLayers.Values)
+            if (layer is ParticleCpuLayer cpu) cpu.Evaluate(world, force);
         foreach (var emitter in _emitters.Values)
         {
             if (!emitter.Enabled) continue;

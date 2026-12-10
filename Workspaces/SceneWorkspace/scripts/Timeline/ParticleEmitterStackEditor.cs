@@ -358,7 +358,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "seed" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
+            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed";
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
@@ -399,7 +399,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape");
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend");
             return input;
         }
         var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -544,13 +544,23 @@ internal sealed class ParticleEmitterStackEditor
             }
             return;
         }
+        Choice("backend", "Simulation backend", "Native GPU", "CPU collision / fixed-step");
+        bool cpu = Get("backend").AsInt32() == 1;
+        if (cpu)
+        {
+            _fields.AddChild(new Label
+            {
+                Text = "CPU: up to 128 particles per layer, 8 s lifetime; swept scene collisions and history trails. Moving colliders use the current scene snapshot, not historical poses. Native sub-emission and flipbooks are GPU-only.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart
+            });
+        }
         Toggle("burst", "Single burst");
         Toggle("local", "Follow actor");
         Number("start", "Start (s)", 0, 86400, .01);
         Number("end", "End (s), −1 for full clip", -1, 86400, .01);
-        Number("amount", "Capacity", 1, 4096, 1);
+        Number("amount", "Capacity", 1, cpu ? ParticleCpuMotion.MaximumParticles : 4096, 1);
         Number("rate", "Particles/s (−1 = capacity / lifetime; capped by capacity)", -1, 100000, .1);
-        Number("lifetime", "Lifetime (s)", .05, 30, .01);
+        Number("lifetime", "Lifetime (s)", .05, cpu ? ParticleCpuMotion.MaximumLifetime : 30, .01);
         Number("lifetime_randomness", "Lifetime variation", 0, .99, .01);
         Number("emission_randomness", "Spawn timing variation", 0, 1, .01);
         Number("seed", "Random seed (−1 = automatic)", -1, int.MaxValue, 1);
@@ -612,10 +622,12 @@ internal sealed class ParticleEmitterStackEditor
         Number("damping", "Damping", 0, 100, .01);
         Number("turbulence", "Turbulence", 0, 100, .01);
         Number("turbulence_scale", "Turbulence scale", .001, 100, .01);
-        if (!_is2D) Toggle("use_attractors", "Scene force volumes");
-        bool collisionAvailable = !_is2D || ParticleEmitterStack.SupportsCanvasCollision;
-        var collision = Choice("collision", _is2D ? "Shape collision" : "GPU collision", "Off",
-            "Bounce and slide", "Hide on contact");
+        if (!_is2D && !cpu) Toggle("use_attractors", "Scene force volumes");
+        bool collisionAvailable = cpu || !_is2D || ParticleEmitterStack.SupportsCanvasCollision;
+        var collision = Choice("collision", cpu ? "Swept CPU collision" : _is2D ? "Shape collision" : "GPU collision",
+            cpu ? new[] { "Off", "Bounce and slide", "Hide on contact", "Stick on contact" } :
+                new[] { "Off", "Bounce and slide", "Hide on contact" });
+        if (cpu && Get("collision").AsInt32() > 0) Number("cpu_collision_mask", "CPU collision layer mask", 0, int.MaxValue, 1);
         collision.Disabled = !collisionAvailable;
         if (!collisionAvailable) collision.TooltipText = "2D shape collision is available in Forward+.";
         if (collisionAvailable && Get("collision").AsInt32() > 0)
@@ -635,14 +647,22 @@ internal sealed class ParticleEmitterStackEditor
             Toggle("canvas_streak", "Velocity streak (without sheet or trail)");
             if (Get("canvas_streak").AsBool()) Number("streak_length", "Streak length", .5, 100, .05);
         }
-        if (ParticleEmitterStack.SupportsTrails)
+        if (ParticleEmitterStack.SupportsTrails || cpu)
         {
             Choice("trail", "Particle trail", _is2D ? new[] { "Off", "Ribbon" } : new[] { "Off", "Ribbon", "Tube" });
             if (Get("trail").AsInt32() > 0)
             {
                 Number("trail_time", "Trail duration (s)", .01, 10, .01);
-                Number("trail_sections", "Trail sections", 2, 24, 1);
-                if (_is2D)
+                Number("trail_sections", "Trail sections", 2, cpu ? ParticleCpuMotion.MaximumTrailSections : 24, 1);
+                if (cpu)
+                {
+                    Number("trail_width", "Trail width multiplier", .01, 20, .01);
+                    Number("trail_tail_width", "Tail width multiplier", 0, 1, .01);
+                    Number("trail_taper", "Taper exponent", .1, 8, .05);
+                    ColorField("trail_head_tint", "Trail head tint and opacity");
+                    ColorField("trail_tail_tint", "Trail tail tint and opacity");
+                }
+                else if (_is2D)
                 {
                     Number("trail_subdivisions", "Section subdivisions", 1, 6, 1);
                 }
@@ -710,7 +730,7 @@ internal sealed class ParticleEmitterStackEditor
         ColorField("end_color", "End color");
         Number("color_transition_speed", "Color transition speed", .25, 4, .05);
         Toggle("sprite", "Soft sprite");
-        if (_is2D)
+        if (_is2D && !cpu)
         {
             string emitter = _selected;
             string sheet = Get("sprite_sheet").AsString();

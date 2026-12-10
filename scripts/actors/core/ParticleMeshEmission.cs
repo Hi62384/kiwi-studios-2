@@ -76,8 +76,16 @@ internal static class ParticleMeshEmission
 
     internal static (Texture2D Points, Texture2D? Normals, int Count)? PrepareVolume(Mesh source, uint seed)
     {
+        var sample = ReadSamples(source, seed, true);
+        return sample.Points.Length == 0 ? null : (Texture(sample.Points), null, sample.Points.Length);
+    }
+
+    internal static Samples ReadSamples(Mesh source, uint seed, bool volume)
+    {
         var faces = source.GetFaces();
-        if (faces.Length < 12 || faces.Length / 3 > MaximumFaces) return null;
+        if (!volume) return SurfaceSamples(faces, seed);
+        if (faces.Length < 12 || faces.Length / 3 > MaximumFaces)
+            return new(Array.Empty<Vector3>(), Array.Empty<Vector3>(), "Choose a closed mesh with up to 100,000 triangle faces.");
         using var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
         arrays[(int)Mesh.ArrayType.Vertex] = faces;
@@ -85,8 +93,7 @@ internal static class ParticleMeshEmission
         using var item = new Settings { ["local"] = Transform3D.Identity, ["surfaces"] = surfaces };
         using var meshes = new Godot.Collections.Array { item };
         using var geometry = new Settings { ["meshes"] = meshes };
-        var sample = VolumeSamples(geometry, seed);
-        return sample.Points.Length == 0 ? null : (Texture(sample.Points), null, sample.Points.Length);
+        return VolumeSamples(geometry, seed);
     }
 
     internal static Samples VolumeSamples(Settings geometry, uint seed)

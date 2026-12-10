@@ -164,7 +164,7 @@ public partial class TimelineEditorOperations:RefCounted
             editor == null ? null : id => editor.model.clip_for_actor_id(id) is { } target
                 ? editor._runtime_for_clip(target.id) as ActorRuntime
                 : null);
-        effect.Seek(local, playing);
+        effect.Seek(local, playing, world: editor?.physics.world);
     }
 
     internal static IReadOnlyList<ParticleCueGraph.SceneCue> ResolveParticleCue(ActorTimelineEditor? editor,
