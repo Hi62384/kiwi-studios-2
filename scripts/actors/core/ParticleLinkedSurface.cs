@@ -225,13 +225,13 @@ internal sealed class ParticleLinkedSurface
         var sampled = ParticleMeshEmission.SurfaceSamples(faces.ToArray(), seed, sampleCount: count);
         if (sampled.Points.Length == 0) { _cached = null; return null; }
         var fractions = new float[sampled.Points.Length];
-        Vector3 size = (maximum - minimum).Max(Vector3.One * .00001f);
-        if (!minimum.IsFinite() || !size.IsFinite()) { _cached = null; return null; }
+        Vector3 boundsSize = (maximum - minimum).Max(Vector3.One * .00001f);
+        if (!minimum.IsFinite() || !boundsSize.IsFinite()) { _cached = null; return null; }
         var field = _field!;
         for (int i = 0; i < fractions.Length; i++)
-            fractions[i] = field.Threshold(sampled.Points[i], axis, low, high, minimum, size);
+            fractions[i] = field.Threshold(sampled.Points[i], axis, low, high, minimum, boundsSize);
         _cached = new Snapshot(sampled.Points, sampled.Normals, fractions, axis, low, high, pose, meshes.ToArray(), visual, ++_revision,
-            minimum, size, field);
+            minimum, boundsSize, field);
         return _cached;
     }
 }
