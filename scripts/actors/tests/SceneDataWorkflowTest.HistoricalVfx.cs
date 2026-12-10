@@ -238,6 +238,58 @@ public partial class SceneDataWorkflowTest
             (grainBounce + grainState["velocities"].AsVector3Array()[0]).IsEqualApprox(Vector3.Right * 4),
             "Strong VFX impacts release deposited powder with a conserved impulse and stable grain identity");
 
+        // Real timeline route chain, including delayed spawn and inherited
+        // velocity, in intentionally reverse-authored order.
+        var routedActor = Create("particles_3d", new Vector3(175, 100, 100));
+        using var parentRow = row.Duplicate(true);
+        parentRow["collision"] = 0; parentRow["trail"] = 0; parentRow["lifetime"] = .2;
+        parentRow["velocity"] = 2.0; parentRow["cpu_rigid_feedback"] = false;
+        using var childRow = parentRow.Duplicate(true);
+        childRow["start"] = .15; childRow["lifetime"] = 1.0; childRow["velocity"] = 0.0; childRow["amount"] = 2;
+        using var grandRow = childRow.Duplicate(true);
+        grandRow["start"] = 0.0;
+        using var routeRows = new Settings { ["parent"] = parentRow, ["child"] = childRow, ["grand"] = grandRow };
+        using var routeNodes = new Settings
+        {
+            ["a"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "parent",
+                ["emitter"] = "child", ["trigger"] = 2, ["count"] = 2, ["inherit_velocity"] = true },
+            ["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "child",
+                ["emitter"] = "grand", ["trigger"] = 4, ["count"] = 1, ["inherit_velocity"] = true },
+            ["c"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"] = "grand",
+                ["emitter"] = "parent", ["trigger"] = 4, ["count"] = 1 }
+        };
+        using var routeGraph = new Settings { ["nodes"] = routeNodes };
+        using var routeStack = new Settings { ["order"] = new[] { "grand", "child", "parent" }, ["rows"] = routeRows,
+            ["base_enabled"] = false, ["graph"] = routeGraph };
+        Model.edit_property(routedActor, definition, ParticleEmitterStack.Property, routeStack);
+        byte[] RoutedFrame(string emitter)
+        {
+            using var state = _editor.physics.display_states[routedActor.id].AsGodotDictionary();
+            using var frames = state[ParticleHistoricalSimulation.StateKey].AsGodotDictionary();
+            using var frame = frames[emitter].AsGodotDictionary();
+            return frame["frame"].AsByteArray();
+        }
+        int RoutedCount(string emitter, out Vector3 velocity)
+        {
+            var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 2 });
+            bool loaded = motion.LoadMotion(RoutedFrame(emitter));
+            var live = motion.Particles.Where(p => p.Visible).ToArray();
+            velocity = live.Length == 0 ? Vector3.Zero : live[0].Velocity;
+            return loaded ? live.Length : -1;
+        }
+        await Seek(.3);
+        Check(RoutedCount("child", out _) == 0 && RoutedCount("grand", out _) == 0,
+            "Delayed historical graph births do not leak before their authored event");
+        await Seek(.45);
+        byte[] routedChild = RoutedFrame("child"), routedGrand = RoutedFrame("grand");
+        Check(RoutedCount("child", out var inheritedChild) == 2 &&
+            RoutedCount("grand", out var inheritedGrand) == 2 &&
+            inheritedChild.X > 1.5f && inheritedGrand.X > 1.5f,
+            "Historical graph routes death into delayed children and nested spawn with inherited velocity");
+        await Seek(.1); await Seek(.45);
+        Check(RoutedFrame("child").SequenceEqual(routedChild) && RoutedFrame("grand").SequenceEqual(routedGrand),
+            "Historical event chains and pending births reproduce exactly after rewind");
+
         // The live evaluator initially clones the future sample whereas a
         // bake starts from the earlier sample; both must agree on discrete
         // destruction state and preserve independent snapshots.

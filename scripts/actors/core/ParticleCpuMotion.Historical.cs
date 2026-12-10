@@ -7,6 +7,8 @@ internal sealed partial class ParticleCpuMotion
     internal delegate bool HistoricalSweep(Vector3 from, Vector3 to, float radius, Vector3 velocity, out HistoricalContact hit);
     internal readonly record struct HistoricalContact(Vector3 Position, Vector3 Normal, Vector3 Velocity);
     internal delegate Vector3 HistoricalMedium(Vector3 position, Vector3 velocity, float delta);
+    internal readonly record struct HistoricalTrace(long Identity, double Birth, float Age0, float Age1,
+        Vector3 From, Vector3 To, Vector3 Velocity, bool Born, bool Died, bool Contact);
 
     internal byte[] SaveMotion()
     {
@@ -24,7 +26,8 @@ internal sealed partial class ParticleCpuMotion
         return ReadFrame(reader, stream.Length);
     }
 
-    internal void TickHistorical(float delta, HistoricalSweep? sweep, bool selfCollision, HistoricalMedium? medium = null)
+    internal void TickHistorical(float delta, HistoricalSweep? sweep, bool selfCollision, HistoricalMedium? medium = null,
+        Action<HistoricalTrace>? observe = null)
     {
         if (!float.IsFinite(delta) || delta <= 0) return;
         int steps = Math.Clamp((int)Math.Ceiling(delta * FixedRate - 1e-6f), 1, 16);
@@ -32,13 +35,14 @@ internal sealed partial class ParticleCpuMotion
         for (int step = 0; step < steps; step++)
         {
             foreach (var particle in Particles)
-                if (particle.Generation != long.MinValue) AdvanceHistorical(particle, dt, sweep, medium);
+                if (particle.Generation != long.MinValue) AdvanceHistorical(particle, dt, sweep, medium, observe);
             if (selfCollision) ResolveParticlePairs();
         }
     }
 
     internal bool BirthHistorical(long identity, double birth, Vector3 offset, Vector3 direction,
-        Transform3D pose, Vector3? heading, float speedScale, float remaining, HistoricalSweep? sweep, HistoricalMedium? medium = null)
+        Transform3D pose, Vector3? heading, float speedScale, float remaining, HistoricalSweep? sweep, HistoricalMedium? medium = null,
+        Action<HistoricalTrace>? observe = null, Vector3 inheritedVelocity = default)
     {
         if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8 || identity < 0) return false;
         for (int index = 0; index < Particles.Length; index++)
@@ -46,16 +50,23 @@ internal sealed partial class ParticleCpuMotion
             var p = Particles[index];
             if (p.Generation != long.MinValue) continue;
             Begin(p, index, identity, birth, offset, direction, _ => pose, heading, speedScale);
+            p.Velocity += inheritedVelocity;
+            if (!p.Position.IsFinite() || !p.Velocity.IsFinite()) { Clear(p); return false; }
             p.Visible = true;
-            if (remaining > 0) AdvanceHistorical(p, remaining, sweep, medium);
+            observe?.Invoke(new(p.Generation, p.Birth, 0, 0, p.Position, p.Position, p.Velocity, true, false, false));
+            if (remaining > 0) AdvanceHistorical(p, remaining, sweep, medium, observe);
             return true;
         }
         return false;
     }
 
-    private void AdvanceHistorical(Particle p, float dt, HistoricalSweep? sweep, HistoricalMedium? medium)
+    private void AdvanceHistorical(Particle p, float dt, HistoricalSweep? sweep, HistoricalMedium? medium,
+        Action<HistoricalTrace>? observe)
     {
         float live = Math.Clamp(p.Death - p.Age, 0, dt);
+        float previousAge = p.Age;
+        Vector3 previousPosition = p.Position;
+        bool contact = false;
         if (live > 0 && !p.Stuck)
         {
             var c = Config;
@@ -79,11 +90,13 @@ internal sealed partial class ParticleCpuMotion
             {
                 if (!hit.Position.IsFinite() || !hit.Normal.IsFinite() || !hit.Velocity.IsFinite()) { Clear(p); return; }
                 p.Position = hit.Position;
+                contact = !p.InContact;
+                p.InContact = true;
                 if (c.Collision == 2) p.Death = p.Age + live;
                 else if (c.Collision == 3) { p.Stuck = true; p.Velocity = Vector3.Zero; }
                 else p.Velocity = hit.Velocity;
             }
-            else p.Position = next;
+            else { p.Position = next; p.InContact = false; }
         }
         if (live > 0 && Config.TrailSections > 0)
         {
@@ -93,6 +106,9 @@ internal sealed partial class ParticleCpuMotion
         }
         p.Age += dt;
         p.Visible = p.Age < p.Death;
+        if (observe != null && live > 0)
+            observe(new(p.Generation, p.Birth, previousAge, Math.Min(p.Death, previousAge + live),
+                previousPosition, p.Position, p.Velocity, false, !p.Visible, contact));
         if (!p.Visible && p.Age > p.Death + Config.TrailDuration) Clear(p);
     }
 

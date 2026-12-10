@@ -333,7 +333,7 @@ internal sealed partial class ParticleCpuMotion
                 var p = Particles[slot];
                 p.Generation = input.ReadInt64(); p.Birth = input.ReadDouble();
                 if (p.Generation < 0 || !double.IsFinite(p.Birth)) throw new InvalidDataException("Invalid particle identity.");
-                p.Visible = input.ReadBoolean(); p.Stuck = input.ReadBoolean();
+                p.Visible = input.ReadBoolean(); p.Stuck = input.ReadBoolean(); p.InContact = false;
                 p.Life = Finite(input); p.Death = Finite(input); p.Age = Finite(input);
                 p.Size = Finite(input); p.Angle = Finite(input); p.Spin = Finite(input);
                 if (p.Life <= 0 || p.Death < 0 || p.Age < 0 || p.Size <= 0)

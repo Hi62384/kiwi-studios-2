@@ -698,7 +698,7 @@ internal sealed class ParticleEmitterStackEditor
         {
             _fields.AddChild(new Label
             {
-                Text = historical ? "Timeline physics: world-space particles use fixed-step collider and wind history. 128 particles per layer, 512 across the scene; use the scene physics bake for coupled motion. Enable physics on target colliders. Positive-speed clips; secondary-emitter routing and linked source dissolve use the other CPU backend." :
+                Text = historical ? "Timeline physics: world-space particles use fixed-step collider and wind history. 128 particles per layer, 512 across the scene; use the scene physics bake for coupled motion. Enable physics on target colliders. Positive-speed clips; historical CPU-to-CPU graph routes support spawn, death, collision and interval events. Linked source dissolve uses the other CPU backend." :
                     "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native flipbooks are GPU-only.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             });

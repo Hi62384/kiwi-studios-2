@@ -66,6 +66,9 @@ internal static class ParticleHistoricalSimulation
         {
             using var row = entry.AsGodotDictionary();
             bytes += 256 + row.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray().LongLength;
+            bytes += row.GetValueOrDefault("contact_ids", Array.Empty<long>()).AsInt64Array().LongLength * 8;
+            using var pending = row.GetValueOrDefault("route_pending", new GArray()).AsGodotArray();
+            bytes += pending.Count * 192L;
         }
         return bytes;
     }
@@ -341,6 +344,8 @@ public partial class TimelinePhysicsOperations
             var seen = new HashSet<string>(StringComparer.Ordinal);
             bool global = values.GetValueOrDefault("emitting", true).AsBool();
             var feedback = new RigidContactFeedback(owner, time, clip.playback_speed);
+            var capacities = new Dictionary<string, int>(StringComparer.Ordinal);
+            var authoredOrder = new List<string>();
             foreach (string emitter in stack.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray())
             {
                 if (layers >= ParticleEmitterStack.MaximumEmitters || actorBudget <= 0 || !seen.Add(emitter)) continue;
@@ -354,6 +359,13 @@ public partial class TimelinePhysicsOperations
                 if (backend != 2 || sceneBudget <= 0) continue;
                 capacity = Math.Min(capacity, sceneBudget);
                 sceneBudget -= capacity;
+                capacities[emitter] = capacity; authoredOrder.Add(emitter);
+            }
+            var routes = new ParticleHistoricalRoutes(authoredOrder.ToArray(), rows, graphData, previous);
+            foreach (string emitter in routes.Order)
+            {
+                using var row = rows[emitter].AsGodotDictionary();
+                int capacity = capacities[emitter];
                 var key = (actor.id, emitter);
                 activeLayers.Add(key);
                 if (!_historicalVfx.TryGetValue(key, out var layer))
@@ -366,6 +378,14 @@ public partial class TimelinePhysicsOperations
                 bool emitting = saved.GetValueOrDefault("emitting", false).AsBool();
                 bool hadFrame = motion.LoadMotion(saved.GetValueOrDefault("frame", Array.Empty<byte>()).AsByteArray());
                 if (!hadFrame) { serial = 0; carry = 0; emitting = false; }
+                else
+                {
+                    var contacts = saved.GetValueOrDefault("contact_ids", Array.Empty<long>()).AsInt64Array().ToHashSet();
+                    foreach (var particle in motion.Particles)
+                        particle.InContact = particle.Generation != long.MinValue && contacts.Contains(particle.Generation);
+                }
+                Action<ParticleCpuMotion.HistoricalTrace>? observe = routes.HasOutgoing(emitter) ?
+                    trace => routes.Observe(emitter, trace) : null;
                 var config = motion.Config;
                 config.Gravity += physical.GetValueOrDefault("environment_wind", Vector3.Zero).AsVector3() *
                     ParticleEmitterStack.Number(row, "wind_influence", 0, 0, 20);
@@ -456,7 +476,7 @@ public partial class TimelinePhysicsOperations
                     bool exchange = row.GetValueOrDefault("cpu_fluid_feedback", false).AsBool();
                     medium = (position, velocity, delta) => liquid.Advance(position, velocity, delta, playback, drag, buoyancy, mass, exchange);
                 }
-                if (to > from) motion.TickHistorical((float)(to - from), sweep, self, medium);
+                if (to > from) motion.TickHistorical((float)(to - from), sweep, self, medium, observe);
                 bool enabled = global && row.GetValueOrDefault("enabled", true).AsBool();
                 double start = ParticleEmitterStack.Number(row, "start", 0, 0, 86400);
                 double stop = ParticleEmitterStack.Number(row, "end", -1, -1, 86400);
@@ -475,9 +495,19 @@ public partial class TimelinePhysicsOperations
                     if (serial == long.MaxValue) return;
                     float speed = direction is { } heading && heading.IsFinite() ? Math.Clamp(heading.Length(), 0, 1000) : 1;
                     motion.BirthHistorical(serial++, at, offset + localOffset, config.Direction, BirthPose(at, point),
-                        direction, speed, (float)Math.Max(0, to - at), sweep, medium);
+                        direction, speed, (float)Math.Max(0, to - at), sweep, medium, observe);
                 }
-                if (enabled && config.Burst)
+                if (routes.HasIncoming(emitter))
+                {
+                    foreach (var birth in routes.Take(emitter, from, to))
+                    {
+                        if (!enabled || stop >= 0 && birth.Time >= stop) continue;
+                        motion.BirthHistorical(birth.Id, birth.Time, offset, config.Direction, BirthPose(birth.Time, birth.Position),
+                            null, 1, (float)Math.Max(0, to - birth.Time), sweep, medium, observe, birth.Velocity);
+                    }
+                    emitting = false; carry = 0;
+                }
+                else if (enabled && config.Burst)
                 {
                     var windows = new List<ParticleCueGraph.WaveWindow>();
                     bool connected = graph != null && graph.TryWaveWindows(emitter, from - 1e-8, to, start,
@@ -524,6 +554,14 @@ public partial class TimelinePhysicsOperations
                     ParticleEmitterStack.Number(row, "cpu_fog_mass_rate", 0, 0, 10),
                     ParticleEmitterStack.Number(row, "cpu_fog_velocity", 1, 0, 4), Math.Max(0, to - from)));
                 using var frame = new Settings { ["serial"] = serial, ["carry"] = carry, ["emitting"] = emitting };
+                if (routes.HasIncoming(emitter))
+                {
+                    using var pending = routes.Save(emitter);
+                    frame["route_pending"] = pending;
+                }
+                if (observe != null)
+                    frame["contact_ids"] = motion.Particles.Where(p => p.Generation != long.MinValue && p.InContact)
+                        .Select(p => p.Generation).ToArray();
                 next[emitter] = frame;
             }
             state[ParticleHistoricalSimulation.StateKey] = next;
