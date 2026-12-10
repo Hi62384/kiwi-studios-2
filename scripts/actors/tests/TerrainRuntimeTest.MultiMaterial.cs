@@ -65,7 +65,7 @@ public partial class TerrainRuntimeTest
             Check(baked!=null&&baked.validate().Length==0,"Multi-material terrain bakes into an independent editable model");
             if(baked!=null)
             {
-                var bakedMaterial=baked.components[1].surface_materials[0].As<ShaderMaterial>();
+                var bakedMaterial=(ShaderMaterial)baked.components[1].surface_materials[0];
                 using var bakedMap=bakedMaterial.GetShaderParameter("weights0").As<Texture2D>().GetImage();
                 Paint(second,new Vector2(-3,0),false,1);runtime.sync();
                 Check(bakedMap.GetPixel(10,16).IsEqualApprox(overlap)&&bakedMaterial.GetShaderParameter("weights0").As<Texture2D>()!=weights,
