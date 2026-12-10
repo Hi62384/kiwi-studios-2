@@ -28,6 +28,7 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public double material_brush_weight { get; set; } = 1.0;
     public double brush_target_height { get; set; } = 0.0;
     public double brush_terrace_step { get; set; } = .5;
+    public double brush_shore_width { get; set; } = 4.0;
     public bool brush_square { get; set; } = false;
     public bool brush_symmetry_x { get; set; } = false;
     public bool brush_symmetry_z { get; set; } = false;
@@ -48,7 +49,7 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public RefCounted water_tool { get; set; } = new KiwiEnvironmentWaterTool();
     public RefCounted biome_tool { get; set; } = new KiwiEnvironmentBiomeTool();
     public WorldRoadTool road_tool { get; set; } = new();
-    private static readonly string[] _brush_tools = { "Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp" };
+    private static readonly string[] _brush_tools = { "Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp","Smooth shoreline" };
     public static string[] brush_tools() => (string[])_brush_tools.Clone();
 
     public override void _Ready() => _environment.setup(this);

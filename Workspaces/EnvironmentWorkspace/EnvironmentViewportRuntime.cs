@@ -14,7 +14,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
     private readonly ModelViewportOverlay _overlay = new();
     private readonly ModelDocumentOperations _documents = new();
     private readonly ModelMeshOperations _meshes = new();
-    private static readonly string[] BrushTools = { "Raise", "Lower", "Smooth", "Flatten", "Level to height", "Terrace", "Noise", "Ridge", "Valley", "Pinch / sharpen", "Relax", "Erode brush", "Stamp" };
+    private static readonly string[] BrushTools = { "Raise", "Lower", "Smooth", "Flatten", "Level to height", "Terrace", "Noise", "Ridge", "Valley", "Pinch / sharpen", "Relax", "Erode brush", "Stamp", "Smooth shoreline" };
     private static Settings Dict(GodotObject value, string key) => value.Get(key).AsGodotDictionary();
     private static Variant Get(Settings values, Variant key, Variant fallback = default) => values.TryGetValue(key, out var value) ? value : fallback;
     private static RefCounted Tool(Control canvas, string key) => canvas.Get(key).As<RefCounted>();

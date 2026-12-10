@@ -22,7 +22,10 @@ public partial class KiwiTerrainBiomes : Resource
         "Badlands",
         "Volcanic",
         "Coastal beach",
-        "Rocky coast"
+        "Rocky coast",
+        "Wet sand",
+        "Wet rock",
+        "Shallow seabed"
     };
     public static GArray names_options() => Names.Duplicate();
     internal static readonly GArray CaveNames = new GArray { "Dry cave", "Damp cave", "Flooded cave", "Cold cave", "Limestone cave", "Volcanic cave" };

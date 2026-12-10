@@ -110,8 +110,41 @@ public partial class TerrainGenerationTest
 
     private static double Height(KiwiEnvironmentTerrain terrain, Vector2 point) => terrain.sample(point)["height"].AsDouble();
 
+    private void CoastalBiomes()
+    {
+        const int n=65;
+        using var terrain=new KiwiEnvironmentTerrain {resolution=n,dimensions=new Vector2(64,64)};
+        terrain.prepare();
+        var sculpt=new Settings();for(int z=0;z<n;z++)for(int x=0;x<n;x++)
+        {double slope=z<n/2?.1:.8;sculpt[x+z*n]=(x-32)*slope;}
+        terrain.apply_samples(sculpt);
+        using var water=new KiwiTerrainHydrology {automatic_rivers=false,automatic_lakes=false,ocean_enabled=true,sea_level=0};terrain.hydrology=water;
+        Check(terrain.prepare_water(),"A mixed-slope shoreline generates actual water depth and distance fields");
+        using var palette=new KiwiTerrainBiomes {latitude_range=Vector2.Zero,sea_temperature=24,base_humidity=.5,definitions=new GArray {KiwiTerrainBiomes.starter(0),KiwiTerrainBiomes.starter(12),KiwiTerrainBiomes.starter(13)}};
+        terrain.biomes=palette;Check(terrain.prepare_biomes(),"Coastal biome rules evaluate with real water proximity");
+        var sandy=terrain.biome_at(new Vector2(3,-16));var rocky=terrain.biome_at(new Vector2(3,16));var inland=terrain.biome_at(new Vector2(24,-16));
+        Check(sandy["beach"].AsDouble()>sandy["rocky_coast"].AsDouble()&&rocky["rocky_coast"].AsDouble()>rocky["beach"].AsDouble(),
+            "Gentle beaches and steep rocky shores receive different physical-slope suitability");
+        Check(inland["beach"].AsDouble()<.00001&&inland["rocky_coast"].AsDouble()<.00001,
+            "Coastal biome transitions do not leak far inland");
+        Check(TerrainBiomeSampler.ShoreRange(100,new Vector2(-10000,8),.2,0,true)==0,
+            "Legacy one-sided shore ranges cannot expand their transition into kilometres");
+        for(int i=14;i<=16;i++)palette.definitions.Add(KiwiTerrainBiomes.starter(i));
+        Check(terrain.prepare_biomes(),"Wet sand, wet rock and shallow seabed presets evaluate real depth");
+        var wetSand=terrain.biome_at(new Vector2(0,-16));var wetRock=terrain.biome_at(new Vector2(0,16));var shallow=terrain.biome_at(new Vector2(-3,-16));
+        Check(wetSand["wet_sand"].AsDouble()>wetSand["wet_rock"].AsDouble()&&wetRock["wet_rock"].AsDouble()>wetRock["wet_sand"].AsDouble()&&shallow["shallow_seabed"].AsDouble()>.1,
+            "Wet shore materials distinguish gentle banks, rocky banks and submerged shallow regions");
+        water.enabled=false;Check(terrain.prepare_water()&&terrain.prepare_biomes(),"Disabling water refreshes the coastal climate");
+        Check(terrain.biome_at(Vector2.Zero)["beach"].AsDouble()==0&&terrain.biome_at(Vector2.Zero)["wet_sand"].AsDouble()==0,
+            "Water-dependent materials do not cover dry terrains");
+        using var onlyCoast=new KiwiTerrainBiomes {definitions=new GArray {KiwiTerrainBiomes.starter(12)}};
+        terrain.biomes=onlyCoast;Check(terrain.prepare_biomes()&&terrain.biome_at(Vector2.Zero)["beach"].AsDouble()==0,
+            "A single coast rule cannot become an unintended global fallback");
+    }
+
     private void BiomeFields()
     {
+        CoastalBiomes();
         using var terrain = new KiwiEnvironmentTerrain { resolution = 33, dimensions = new Vector2(128, 128), amplitude = 15 };
         terrain.prepare();
         using var source = new KiwiTerrainBiomes { definitions = new GArray {

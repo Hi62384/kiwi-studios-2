@@ -91,6 +91,7 @@ public partial class TerrainEditorTest : Node
             "Square brush uses its square footprint");
         MaterialBrushes();
         TriangleSampling();
+        ShorelineBrush();
     }
 
     private void Diagnostics()
@@ -113,6 +114,23 @@ public partial class TerrainEditorTest : Node
         caves.caves.Add(opening);using var openings=TerrainDiagnosticOverlay.Create(caves,"Cave entrances");
         Check(openings!=null&&openings.GetPixel(8,16).R>openings.GetPixel(24,16).R+.4f,"Cave entrance diagnostic distinguishes a real surface opening from a buried chamber");
         Check(TerrainDiagnosticOverlay.LodFactor(0)<TerrainDiagnosticOverlay.LodFactor(3)&&TerrainDiagnosticOverlay.UploadBudget(0)<TerrainDiagnosticOverlay.UploadBudget(3),"Preview presets change rendering and upload budgets");
+    }
+
+    private void ShorelineBrush()
+    {
+        using var terrain=BrushTerrain();var edits=new Settings();
+        for(int z=0;z<33;z++)for(int x=0;x<33;x++)edits[x+z*33]=(x-16)*.25;
+        edits[17+16*33]=2.0;edits[25+16*33]=3.5;terrain.apply_samples(edits);
+        using var hydro=new KiwiTerrainHydrology {automatic_rivers=false,automatic_lakes=false,ocean_enabled=true};
+        terrain.hydrology=hydro;Check(terrain.prepare_water(),"Shore brush fixture prepares connected ocean data");
+        var before=terrain.edits.ToArray();const int bank=17+16*33,inland=25+16*33;
+        using var changed=terrain.sculpt(Vector2.Zero,8,1,.01,13,0,new Settings {["shore_width"]=2.0});
+        Check(terrain.edits[bank]<before[bank]&&terrain.edits[inland]==before[inland],
+            "Shoreline smoothing relaxes the bank while preserving an inland peak inside the same brush");
+        terrain.apply_samples(changed["before"].AsGodotDictionary());Check(terrain.edits.SequenceEqual(before),"Shoreline smoothing uses exact sparse undo");
+        hydro.enabled=false;terrain.prepare_water();
+        using var dry=terrain.sculpt(Vector2.Zero,8,1,1,13,0,new Settings {["shore_width"]=2.0});
+        Check(dry["after"].AsGodotDictionary().Count==0&&terrain.edits.SequenceEqual(before),"Shore brush is a no-op without active water");
     }
 
     private void TriangleSampling()

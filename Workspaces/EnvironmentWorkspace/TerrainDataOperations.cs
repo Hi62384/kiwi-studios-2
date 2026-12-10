@@ -91,6 +91,14 @@ public partial class TerrainDataOperations : RefCounted
     public Settings sculpt(Resource source,Vector2 center,double radius,double strength,double falloff,int mode,double flattenHeight,Settings options)
     {
         source.Call("prepare");var data=ReadSamples(source);var bounds=data.Bounds(center,radius);var before=new Settings();var after=new Settings();var targets=new Settings();using var noise=new FastNoiseLite {Seed=Get(options,"seed",source.Get("seed")).AsInt32(),Frequency=(float)(1/Math.Max(.01,radius*.25))};var transfers=new Dictionary<int,double>();bool square=Get(options,"square",false).AsBool();
+        float[] shore=Array.Empty<float>();double shoreWidth=Get(options,"shore_width",4.0).AsDouble();
+        if(mode==13)
+        {
+            var hydro=source.Get("hydrology").As<Resource>();var fields=source.Get("water_data").AsGodotDictionary();
+            shore=Get(fields,"shore_distance",Array.Empty<float>()).AsFloat32Array();var depth=Get(fields,"depth",Array.Empty<float>()).AsFloat32Array();
+            bool wet=false;foreach(float value in depth)if(value>.0001f){wet=true;break;}
+            if(hydro==null||!hydro.Get("enabled").AsBool()||shore.Length!=data.N*data.N||!wet||!double.IsFinite(shoreWidth)||shoreWidth<=0)return new Settings {["before"]=before,["after"]=after};
+        }
         for(int z=bounds.Low.Y;z<=bounds.High.Y;z++)for(int x=bounds.Low.X;x<=bounds.High.X;x++)
         {
             var offset=(new Vector2(x,z)-bounds.Center)*bounds.Spacing;double distance=square?Math.Max(Math.Abs(offset.X),Math.Abs(offset.Y)):offset.Length();if(distance>radius)continue;double weight=Math.Pow(Math.Max(0,1-distance/Math.Max(.001,radius)),Math.Max(.01,falloff)),old=data.Height(x,z),next=old,blend=Math.Clamp(strength*weight,0,1);int index=x+z*data.N;
@@ -107,6 +115,10 @@ public partial class TerrainDataOperations : RefCounted
                     double lower=old;int destination=index;foreach(var direction in new[]{Vector2I.Left,Vector2I.Right,Vector2I.Up,Vector2I.Down}){int nx=x+direction.X,nz=z+direction.Y;if(nx<0||nz<0||nx>=data.N||nz>=data.N)continue;double neighbor=data.Height(nx,nz);if(neighbor<lower){lower=neighbor;destination=nx+nz*data.N;}}double amount=Math.Max(0,old-lower)*blend*.25;if(amount>0){transfers[index]=transfers.GetValueOrDefault(index)-amount;transfers[destination]=transfers.GetValueOrDefault(destination)+amount;}break;
                 case 12:
                     var stampValue=Get(options,"stamp");if(stampValue.VariantType==Variant.Type.Object&&stampValue.AsGodotObject() is Image image&&!image.IsEmpty()){var uv=offset/(float)Math.Max(.001,radius)*.5f+Vector2.One*.5f;int px=Math.Clamp((int)Math.Round(uv.X*(image.GetWidth()-1),MidpointRounding.AwayFromZero),0,image.GetWidth()-1),py=Math.Clamp((int)Math.Round(uv.Y*(image.GetHeight()-1),MidpointRounding.AwayFromZero),0,image.GetHeight()-1);var color=image.GetPixel(px,py);next=old+color.Luminance*color.A*strength*weight;}break;
+                case 13:
+                    double fromShore=Math.Abs(shore[index]);if(!double.IsFinite(fromShore)||fromShore>=shoreWidth)continue;
+                    double shoreBlend=blend*(1-Mathf.SmoothStep(0,shoreWidth,fromShore));
+                    next=Mathf.Lerp(old,(data.Height(x-1,z)+data.Height(x+1,z)+data.Height(x,z-1)+data.Height(x,z+1))*.25,shoreBlend);break;
             }
             if(Mathf.IsEqualApprox(old,next))continue;before[index]=data.Edits[index];double edit=next-data.Base[index]-data.WaterAt(index);after[index]=edit;targets[index]=edit;
         }

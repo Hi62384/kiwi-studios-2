@@ -4,7 +4,7 @@ using System.Linq;
 
 public partial class EnvironmentWorkspaceOperations
 {
-    private static readonly string[] BrushTools={"Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp"};
+    private static readonly string[] BrushTools={"Raise","Lower","Smooth","Flatten","Level to height","Terrace","Noise","Ridge","Valley","Pinch / sharpen","Relax","Erode brush","Stamp","Smooth shoreline"};
     public void refresh_context(Control owner)
     {
         var parent=owner.Get("_context").As<HBoxContainer>();Clear(parent);var canvas=owner.Get("canvas").As<Control>();string tool=canvas.Get("environment_tool").AsString();
@@ -33,6 +33,7 @@ public partial class EnvironmentWorkspaceOperations
             }
             if(tool is "Paint cave biome" or "Erase cave biome")parent.AddChild(new Label {Text="3D sphere · apply on release · Ctrl reverses stroke"});
             if(tool=="Level to height")Number(parent,"Height",canvas.Get("brush_target_height").AsDouble(),-10000,10000,.1,value=>canvas.Set("brush_target_height",value));if(tool=="Terrace")Number(parent,"Step",canvas.Get("brush_terrace_step").AsDouble(),.01,1000,.1,value=>canvas.Set("brush_terrace_step",value));
+            if(tool=="Smooth shoreline")Number(parent,"Shore width (m)",canvas.Get("brush_shore_width").AsDouble(),.05,1000,.1,value=>canvas.Set("brush_shore_width",value));
             var settings=new MenuButton {Text="Brush ▾"};parent.AddChild(settings);var popup=settings.GetPopup();string[] keys={"brush_square","brush_symmetry_x","brush_symmetry_z"};string[] labels={"Square brush","Mirror X","Mirror Z"};for(int index=0;index<3;index++){popup.AddCheckItem(labels[index]);popup.SetItemChecked(index,canvas.Get(keys[index]).AsBool());}popup.HideOnCheckableItemSelection=false;popup.IdPressed+=index=>{string key=keys[index];bool value=!canvas.Get(key).AsBool();canvas.Set(key,value);popup.SetItemChecked((int)index,value);};if(tool=="Stamp"){string path=canvas.Get("stamp_path").AsString();Button(parent,path.Length==0?"Choose stamp…":path.GetFile(),()=>owner.Call("_choose_stamp"));}
         }
         else if(tool is "Cave dig" or "Cave fill" or "Cave smooth")

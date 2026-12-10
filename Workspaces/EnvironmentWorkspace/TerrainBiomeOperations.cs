@@ -28,7 +28,7 @@ public partial class TerrainBiomeOperations : RefCounted
             if(domain=="surface"){rule.Remove("cave_regions");rule.Remove("cave_strokes");}
             rules.Add(rule);
         }
-        using var values=new GArray {5,domain,rules};
+        using var values=new GArray {6,domain,rules};
         foreach(string field in new[]{"sea_temperature","latitude_range","altitude_lapse","base_humidity","climate_region_size","paint_masks"})values.Add(owner.Get(field));
         values.Add(owner.Get(domain=="cave"?"cave_fallback_id":"fallback_id"));return _hash.value(values);
     }
@@ -53,7 +53,8 @@ public partial class TerrainBiomeOperations : RefCounted
             var definition=entry.AsGodotDictionary();string id=Get(definition,"id", "").AsString();if(id.Length==0||!ids.Add(id))errors.Add("Every biome needs a unique stable ID.");
             foreach(string key in new[]{"frequency","region_size","transition","weight"})if(!double.IsFinite(Get(definition,key,1.0).AsDouble()))errors.Add("Biome suitability values must be finite.");
             var generator=new KiwiTerrainGenerator();var layers=generator.Get("layers").AsGodotArray();foreach(var layer in Get(definition,"landforms",new GArray()).AsGodotArray())layers.Add(layer);errors.AddRange(_generation.validate(generator));
-            foreach(string key in new[]{"temperature","humidity","altitude","slope","shore_distance","roughness","cave_depth","submersion"}){var limits=Get(definition,key,new Vector2(-100000,100000)).AsVector2();if(!limits.IsFinite()||limits.X>limits.Y)errors.Add("Biome ranges must be finite and ordered.");}
+            foreach(string key in new[]{"temperature","humidity","altitude","slope","shore_distance","roughness","cave_depth","submersion","water_depth"}){var limits=Get(definition,key,new Vector2(-100000,100000)).AsVector2();if(!limits.IsFinite()||limits.X>limits.Y)errors.Add("Biome ranges must be finite and ordered.");}
+            if(definition.TryGetValue("shore_transition",out var shoreFade)&&(!double.IsFinite(shoreFade.AsDouble())||shoreFade.AsDouble()<0))errors.Add("Shoreline transition must be a finite nonnegative distance.");
             if(TerrainCavePaintStroke.Validate(definition) is string strokeError)errors.Add(strokeError);
             if(definition.TryGetValue("cave_regions",out var regions))
             {
@@ -79,12 +80,27 @@ public partial class TerrainBiomeOperations : RefCounted
     public double mask_at(float[] mask,int x,int z,int n)=>TerrainBiomeSampler.MaskAt(mask,x,z,n);
     public Settings starter(int index)
     {
-        index=Math.Clamp(index,0,13);string[] ids={"grassland","forest","desert","tropical","jungle","savanna","swamp","snow","alpine","mountains","badlands","volcanic","beach","rocky_coast"};
+        index=Math.Clamp(index,0,16);
+        if(index>=14)
+        {
+            var coastal=starter(index==15?13:12);
+            coastal["id"]=new[]{"wet_sand","wet_rock","shallow_seabed"}[index-14];coastal["name"]=KiwiTerrainBiomes.Names[index];
+            coastal["shore_distance"]=index==16?new Vector2(-8,0):new Vector2(-1,1.5f);
+            coastal["shore_transition"]=.75;coastal["water_depth"]=index==16?new Vector2(.02f,2):new Vector2(0,.25f);
+            coastal["weight"]=2.5;coastal["slope"]=index==16?new Vector2(0,60):index==15?new Vector2(20,90):new Vector2(0,18);
+            var color=new[]{new Color("aa8660"),new Color("50595a"),new Color("aca18b")}[index-14];
+            coastal["materials"]=new GArray {new StandardMaterial3D {AlbedoColor=color,Roughness=index==16?.7f:.38f}};
+            return coastal;
+        }
+        string[] ids={"grassland","forest","desert","tropical","jungle","savanna","swamp","snow","alpine","mountains","badlands","volcanic","beach","rocky_coast"};
         Vector2[] temperatures={new(4,30),new(-4,25),new(16,60),new(22,45),new(23,45),new(18,40),new(8,38),new(-80,3),new(-15,12),new(-50,40),new(8,45),new(-80,80),new(0,50),new(-40,40)};
         Vector2[] humidity={new(.2f,.75f),new(.45f,1),new(0,.3f),new(.5f,1),new(.7f,1),new(.12f,.5f),new(.7f,1),new(0,1),new(0,1),new(0,1),new(0,.4f),new(0,1),new(0,1),new(0,1)};
         Vector2[] slopes={new(0,35),new(0,45),new(0,50),new(0,55),new(0,45),new(0,30),new(0,8),new(0,60),new(15,70),new(35,90),new(12,75),new(0,90),new(0,15),new(25,90)};
         var names=KiwiTerrainBiomes.Names;
-        var result=new Settings {["id"]=ids[index],["name"]=names[index],["enabled"]=true,["temperature"]=temperatures[index],["humidity"]=humidity[index],["altitude"]=new Vector2(-10000,10000),["slope"]=slopes[index],["shore_distance"]=index is 6 or 12 or 13?new Vector2(-10000,8):new Vector2(-100000,100000),["roughness"]=new Vector2(0,10000),["frequency"]=index is 10 or 11?.2:1.0,["region_size"]=80.0,["transition"]=.2,["weight"]=1.0,["materials"]=new GArray()};
+        var result=new Settings {["id"]=ids[index],["name"]=names[index],["enabled"]=true,["temperature"]=temperatures[index],["humidity"]=humidity[index],["altitude"]=new Vector2(-10000,10000),["slope"]=slopes[index],["shore_distance"]=index==6?new Vector2(-10,8):index is 12 or 13?new Vector2(-2,8):new Vector2(-100000,100000),["roughness"]=new Vector2(0,10000),["frequency"]=index is 10 or 11?.2:1.0,["region_size"]=80.0,["transition"]=.2,["weight"]=1.0,["materials"]=new GArray()};
+        if(index is 6 or 12 or 13)result["shore_transition"]=2.0;
+        if(index is 12 or 13)
+            result["materials"]=new GArray {new StandardMaterial3D {AlbedoColor=index==12?new Color("dac49c"):new Color("767772"),Roughness=.9f}};
         if(index==11)result["geology"]=new GArray {4,5};if(index==10)result["geology"]=new GArray {3};return result;
     }
     public Settings cave_starter(int index)
