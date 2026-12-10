@@ -77,7 +77,7 @@ public partial class PowderSolverOperations:RefCounted
     }
     private sealed class Frame
     {
-        internal readonly RefCounted Owner;internal readonly GArray Rows;internal readonly Batch[] Batches;internal Vector3[] Positions,Previous,Velocities;internal float[] Radii,Masses,Inverse,Lambdas;internal int[] Owners,Slots,Contacts,Pairs;internal float[] AuthoredInverse = Array.Empty<float>();internal bool[] Active = Array.Empty<bool>();internal float[] ActiveFraction = Array.Empty<float>();internal long Checks;internal string Error;
+        internal readonly RefCounted Owner;internal readonly GArray Rows;internal readonly Batch[] Batches;internal Vector3[] Positions,Previous,Velocities;internal float[] Radii,Masses,Inverse,Lambdas;internal int[] Owners,Slots,Contacts,Pairs;internal float[] AuthoredInverse = Array.Empty<float>();internal readonly Dictionary<Vector3I,int> Grid = new();internal readonly List<int> PairBuffer = new();internal Vector3I[] Cells = Array.Empty<Vector3I>();internal int[] Next = Array.Empty<int>();internal bool[] Active = Array.Empty<bool>();internal float[] ActiveFraction = Array.Empty<float>();internal long Checks;internal string Error;
         internal Frame(RefCounted owner){Owner=owner;Rows=owner.Get("batches").AsGodotArray();Batches=Rows.Select(row=>new Batch(row.AsGodotDictionary())).ToArray();Positions=owner.Get("positions").AsVector3Array();Previous=owner.Get("previous").AsVector3Array();Velocities=owner.Get("velocities").AsVector3Array();Radii=owner.Get("radii").AsFloat32Array();Masses=owner.Get("masses").AsFloat32Array();Inverse=owner.Get("inverse_masses").AsFloat32Array();Owners=owner.Get("owners").AsInt32Array();Slots=owner.Get("slots").AsInt32Array();Contacts=owner.Get("contacts").AsInt32Array();Pairs=owner.Get("pairs").AsInt32Array();Lambdas=owner.Get("lambdas").AsFloat32Array();Checks=owner.Get("checks").AsInt64();Error=owner.Get("error").AsString();}
         internal void Commit(){Owner.Set("positions",Positions);Owner.Set("previous",Previous);Owner.Set("velocities",Velocities);Owner.Set("radii",Radii);Owner.Set("masses",Masses);Owner.Set("inverse_masses",Inverse);Owner.Set("owners",Owners);Owner.Set("slots",Slots);Owner.Set("contacts",Contacts);Owner.Set("pairs",Pairs);Owner.Set("lambdas",Lambdas);Owner.Set("checks",Checks);Owner.Set("error",Error);foreach(var batch in Batches)batch.Commit();}
     }
@@ -100,9 +100,11 @@ public partial class PowderSolverOperations:RefCounted
             f.Pairs = Array.Empty<int>();
             return false;
         }
-        var grid = new Dictionary<Vector3I, int>();
-        var cells = new Vector3I[f.Positions.Length];
-        var next = new int[f.Positions.Length];
+        var grid = f.Grid; grid.Clear();
+        if (f.Cells.Length != f.Positions.Length) f.Cells = new Vector3I[f.Positions.Length];
+        if (f.Next.Length != f.Positions.Length) f.Next = new int[f.Positions.Length];
+        var cells = f.Cells;
+        var next = f.Next;
         for (int i = f.Positions.Length - 1; i >= 0; i--)
         {
             if (f.Active.Length == f.Positions.Length && !f.Active[i]) continue;
@@ -120,7 +122,7 @@ public partial class PowderSolverOperations:RefCounted
             next[i] = grid.GetValueOrDefault(cell, -1);
             grid[cell] = i;
         }
-        var pairs = new List<int>();
+        var pairs = f.PairBuffer; pairs.Clear();
         for (int i = 0; i < f.Positions.Length; i++)
         {
             if (f.Active.Length == f.Positions.Length && !f.Active[i]) continue;
@@ -159,7 +161,8 @@ public partial class PowderSolverOperations:RefCounted
                 }
             }
         }
-        f.Pairs = pairs.ToArray();
+        if (f.Pairs.Length != pairs.Count) f.Pairs = new int[pairs.Count];
+        pairs.CopyTo(f.Pairs);
         return true;
     }
     private static void Contact(Frame f,int pair,int iterations,int substeps,bool countContact)

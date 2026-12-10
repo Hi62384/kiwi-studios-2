@@ -113,5 +113,56 @@ public partial class PhysicsDataTest
                 await PhysicsFrames(3);
             }
         }
+        await PowderSurfaceAbrasion();
+    }
+
+    private async Task PowderSurfaceAbrasion()
+    {
+        var editor = new ActorTimelineEditor();
+        var view = new SubViewport { Size = new Vector2I(128, 128), OwnWorld3D = true };
+        AddChild(editor); AddChild(view);
+        editor.runtime_holder = new Node3D(); view.AddChild(editor.runtime_holder);
+        try
+        {
+            var floor = Destructible(editor, Vector3.Down * .1f, new Vector3(1.2f, .2f, 1.2f), false);
+            floor.set_value("box_subdivide_width", 12);
+            floor.set_value("box_subdivide_depth", 12);
+            floor.set_value("physics", new Settings { ["enabled"] = true, ["body_mode"] = 1, ["shape"] = 6,
+                ["powder_erodible"] = true, ["powder_wear_rate"] = .8, ["powder_wear_limit"] = .07,
+                ["powder_wear_cell"] = .2, ["bounce"] = 0.0 });
+            var powder = AddActor(editor, "powder", new Settings {
+                [new StringName("position")] = Vector3.Up * .6f,
+                [new StringName("powder_dimensions")] = new Vector3(.22f, .10f, .22f),
+                [new StringName("powder_spacing")] = .11,
+                [new StringName("powder_radius")] = .04,
+                [new StringName("powder_density")] = 1600.0,
+                [new StringName("powder_erosion")] = true,
+                [new StringName("powder_deposition")] = false,
+                [new StringName("powder_restitution")] = 0.0 });
+            editor.model.clip_for_actor_id(floor.id)!.duration = 2;
+            editor.model.clip_for_actor_id(powder.id)!.duration = 2;
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            await PhysicsSeek(editor, 0);
+            MeshInstance3D Surface() => (MeshInstance3D)((BasicActorRuntime)editor._runtime_for_clip(editor.model.clip_for_actor_id(floor.id)!.id)!).content!;
+            var original = Surface().Mesh;
+            var before = original.GetFaces();
+            await PhysicsSeek(editor, .7);
+            using var state = State(editor, powder);
+            var worn = Surface().Mesh;
+            var after = worn.GetFaces();
+            Check(state.ContainsKey(PowderSurfaceWear.StateKey) && state["powder_wear_count"].AsInt32() > 0,
+                "Falling powder records actual abrasion work on an enabled triangle collider");
+            Check(worn.HasMeta("kiwi_powder_wear") && before.Length == after.Length &&
+                before.Zip(after).Any(pair => pair.First.DistanceTo(pair.Second) > .0001f),
+                "Sparse abrasion changes the displayed surface geometry");
+            await PhysicsSeek(editor, 0);
+            Check(Surface().Mesh.GetFaces().SequenceEqual(before), "Seeking before impact restores the original surface");
+            await PhysicsSeek(editor, .7);
+            Check(Surface().Mesh.GetFaces().SequenceEqual(after), "Abrasion geometry replays deterministically");
+        }
+        finally
+        {
+            ResetPhysicsScene(editor); editor.QueueFree(); view.QueueFree(); await PhysicsFrames(3);
+        }
     }
 }

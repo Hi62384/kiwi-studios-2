@@ -206,7 +206,7 @@ internal sealed class PowderSurfaceWear
             if (body["shape"].AsGodotObject() is not ConcavePolygonShape3D shape) continue;
             fields.TryGetValue(id, out var field);
             ulong hash = field?.Hash ?? 0;
-            if (!_collision.TryGetValue(id, out var cache) || cache.Shape.GetInstanceId() != shape.GetInstanceId())
+            if (!_collision.TryGetValue(id, out var cache) || !GodotObject.IsInstanceValid(cache.Shape) || cache.Shape.GetInstanceId() != shape.GetInstanceId())
             {
                 if (hash == 0) continue;
                 var rest = shape.GetFaces();
@@ -248,7 +248,7 @@ internal sealed class PowderSurfaceWear
                     item["skin"].AsGodotObject() is Skin || item["original"].AsGodotObject() is not Mesh original) continue;
                 ulong key = node.GetInstanceId();
                 if (_visuals.TryGetValue(key, out var saved) && saved.Hash == field.Hash)
-                { node.Mesh = saved.Result; live.Add(key); continue; }
+                { node.SetMeta("kiwi_powder_original", saved.Original); node.Mesh = saved.Result; live.Add(key); continue; }
                 var transform = item["local"].AsTransform3D();
                 if (!transform.IsFinite() || Math.Abs(transform.Basis.Determinant()) < 1e-8) continue;
                 var surfaces = item["surfaces"].AsGodotArray();
@@ -274,6 +274,7 @@ internal sealed class PowderSurfaceWear
                     if (i < original.GetSurfaceCount()) mesh.SurfaceSetMaterial(i, original.SurfaceGetMaterial(i));
                 }
                 if (mesh.GetSurfaceCount() == 0) { mesh.Dispose(); continue; }
+                node.SetMeta("kiwi_powder_original", original);
                 node.Mesh = mesh;
                 _visuals[key] = new VisualCache { Actor = id, Node = node, Original = original, Result = mesh, Hash = field.Hash };
                 live.Add(key);
@@ -283,7 +284,7 @@ internal sealed class PowderSurfaceWear
         foreach (var (key, cached) in _visuals)
             if (!live.Contains(key))
             {
-                if (GodotObject.IsInstanceValid(cached.Node) && cached.Node.Mesh == cached.Result) cached.Node.Mesh = cached.Original;
+                if (GodotObject.IsInstanceValid(cached.Node)) { if (cached.Node.Mesh == cached.Result) cached.Node.Mesh = cached.Original; cached.Node.RemoveMeta("kiwi_powder_original"); }
                 expired.Add(key);
             }
         foreach (ulong key in expired) _visuals.Remove(key);
@@ -292,8 +293,8 @@ internal sealed class PowderSurfaceWear
     private static void RecalculateNormals(GArray arrays, Vector3[] vertices)
     {
         var normal = new Vector3[vertices.Length];
-        var previous = arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
-        var indices = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+        var previous = arrays[(int)Mesh.ArrayType.Normal].VariantType == Variant.Type.Nil ? Array.Empty<Vector3>() : arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+        var indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.Nil ? Array.Empty<int>() : arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
         int count = indices.Length > 0 ? indices.Length : vertices.Length;
         for (int i = 0; i + 2 < count; i += 3)
         {
@@ -319,7 +320,7 @@ internal sealed class PowderSurfaceWear
     internal void RestoreVisuals()
     {
         foreach (var cached in _visuals.Values)
-            if (GodotObject.IsInstanceValid(cached.Node) && cached.Node.Mesh == cached.Result) cached.Node.Mesh = cached.Original;
+            if (GodotObject.IsInstanceValid(cached.Node)) { if (cached.Node.Mesh == cached.Result) cached.Node.Mesh = cached.Original; cached.Node.RemoveMeta("kiwi_powder_original"); }
         _visuals.Clear();
     }
 
