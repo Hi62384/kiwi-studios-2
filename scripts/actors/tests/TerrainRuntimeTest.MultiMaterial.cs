@@ -23,7 +23,11 @@ public partial class TerrainRuntimeTest
             session.sculpt(position,3,1,1,0,0,new Settings {["material_brush_layer"]=layer,["material_brush_mode"]=mode,["material_brush_weight"]=1.0});
             session.finish_terrain(cancel);
         }
-        float[] Mask(string layer)=>TerrainMaterialLayers.Mask(TerrainMaterialLayers.Find((KiwiEnvironmentTerrain)session.environment()!.terrain(id)!,layer)!);
+        float[] Mask(string layer)
+        {
+            using var row=TerrainMaterialLayers.Find((KiwiEnvironmentTerrain)session.environment()!.terrain(id)!,layer);
+            return TerrainMaterialLayers.Mask(row!);
+        }
         Paint(first,new Vector2(-3,0));var firstMask=Mask(first);
         Paint(second,new Vector2(3,0));var secondMask=Mask(second);
         Check(firstMask.Max()>.99&&secondMask.Max()>.99&&Mask(first).SequenceEqual(firstMask)&&terrain._base.SequenceEqual(original),"Two material masks paint independently without changing geometry");
@@ -38,7 +42,7 @@ public partial class TerrainRuntimeTest
             var current=(KiwiEnvironmentTerrain)session.environment()!.terrain(id)!;
             var runtime=Install(view,session.environment()!);
             var chunk=Chunk(runtime,id);var mesh=chunk.Mesh;var collision=CollisionFaces(chunk);
-            var camera=Camera(view,new Vector3(0,12,0),new Vector3(0,0,-.001f));camera.Projection=Camera3D.ProjectionType.Orthogonal;camera.Size=16;
+            var camera=new Camera3D {Position=new Vector3(0,12,0),RotationDegrees=new Vector3(-90,0,0),Projection=Camera3D.ProjectionType.Orthogonal,Size=16,Current=true};view.AddChild(camera);
             await RenderFrames(5);
             var shader=chunk.GetActiveMaterial(0) as ShaderMaterial;
             Check(shader!=null,"Manual materials render through shared triplanar blending without requiring a biome");
@@ -54,6 +58,19 @@ public partial class TerrainRuntimeTest
             using var map=weights.GetImage();
             var overlap=map.GetPixel(10,16);
             Check(Math.Abs(overlap.B+overlap.A-1)<.02&&overlap.B>.4&&overlap.A>.4,"Overlapping manual weights normalize instead of exceeding total coverage");
+            var coverage=TerrainMaterialLayers.Coverage(current);
+            Check(coverage[10+16*33]>.99&&coverage[22+16*33]>.99&&coverage[16] == 0,"Both manual masks contribute to painted-ground scatter and puddle coverage");
+            using var job=new KiwiTerrainBake();
+            using var baked=await BakeResult(job,runtime,id);
+            Check(baked!=null&&baked.validate().Length==0,"Multi-material terrain bakes into an independent editable model");
+            if(baked!=null)
+            {
+                var bakedMaterial=baked.components[1].surface_materials[0].As<ShaderMaterial>();
+                using var bakedMap=bakedMaterial.GetShaderParameter("weights0").As<Texture2D>().GetImage();
+                Paint(second,new Vector2(-3,0),false,1);runtime.sync();
+                Check(bakedMap.GetPixel(10,16).IsEqualApprox(overlap)&&bakedMaterial.GetShaderParameter("weights0").As<Texture2D>()!=weights,
+                    "Baking freezes independent material weights even after the source is repainted");
+            }
             Check(ResourceSaver.Save(session.environment(),path)==Error.Ok,"Independent paint layers save in the environment document");
             using var loaded=ResourceLoader.Load<KiwiEnvironmentDocument>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
             var restored=(KiwiEnvironmentTerrain)loaded.terrain(id)!;

@@ -22,6 +22,7 @@ internal static class TerrainMaterialLayers
         if(terrain.paint_layers.Count>=MaxLayers)return "";
         string id=Guid.NewGuid().ToString("N");
         terrain.paint_layers.Add(new Settings {["id"]=id,["name"]=name,["source"]=source,["mask"]=Array.Empty<float>()});
+        terrain.revision++;
         terrain.EmitChanged();
         return id;
     }
@@ -59,6 +60,26 @@ internal static class TerrainMaterialLayers
             var copy=layer.Duplicate();copy["mask"]=resize(old,n);result[i]=copy;
         }
         return result??layers;
+    }
+    // Painted-ground scatter and puddle filters use the total visible
+    // manual/legacy coverage, not just the historical single paint channel.
+    internal static float[] Coverage(Resource source)
+    {
+        var legacy=TerrainErosionPaint.Mask(source);
+        if(source is not KiwiEnvironmentTerrain terrain||terrain.paint_layers.Count==0)return legacy;
+        int count=terrain.resolution*terrain.resolution;
+        float[]? result=null;
+        foreach(var entry in terrain.paint_layers)
+        {
+            if(entry.VariantType!=Variant.Type.Dictionary)continue;
+            using var layer=entry.AsGodotDictionary();
+            var mask=Mask(layer);if(mask.Length!=count)continue;
+            result??=new float[count];
+            for(int i=0;i<count;i++)if(float.IsFinite(mask[i]))result[i]=Math.Min(1,result[i]+Math.Clamp(mask[i],0,1));
+        }
+        if(result==null)return legacy;
+        if(legacy.Length==count)for(int i=0;i<count;i++)result[i]+=(1-result[i])*(float.IsFinite(legacy[i])?Math.Clamp(legacy[i],0,1):0);
+        return result;
     }
     internal static IEnumerable<string> Validate(GArray layers)
     {

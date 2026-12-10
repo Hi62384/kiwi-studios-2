@@ -31,7 +31,7 @@ public partial class EnvironmentScatterOperations
         int domain=owner.Get("surface_domain").AsInt32();var caves=new List<TerrainCaveField>();if(domain>0){using var operations=new TerrainCaveOperations();foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;operations.prepare(cave);caves.Add(new TerrainCaveField(cave));}if(caves.Count==0)return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Cave scatter requires an enabled cave."};}
         using var sampler=new EnvironmentTerrainSampler(terrain);var occupied=new Dictionary<(long X,long Y),Vector2>();var paint=owner.Get("paint_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var erase=owner.Get("erase_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var overrides=owner.Get("overrides").AsGodotDictionary();
         int groundFilter = domain == 0 ? scatter?.ground_filter ?? 0 : 0;
-        var ground = groundFilter == 0 ? Array.Empty<float>() : TerrainErosionPaint.Mask(terrain);
+        var ground = groundFilter == 0 ? Array.Empty<float>() : TerrainMaterialLayers.Coverage(terrain);
         float[] erosionField=Array.Empty<float>();
         int erosionFilter=domain==0?scatter?.terrain_erosion_filter??0:0;
         if(erosionFilter>0)

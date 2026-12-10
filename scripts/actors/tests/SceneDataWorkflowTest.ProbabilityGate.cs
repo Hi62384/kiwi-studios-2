@@ -151,8 +151,11 @@ public partial class SceneDataWorkflowTest
         Check(!ParticleCueGraph.HasCurrentBake(graph) && Mathf.IsEqualApprox(Amount(ParticleCueGraph.Compile(graph)), .5f),
             "Changing a tangent immediately replaces the baked response");
         remap["b"] = 0.0;
-        Check(Mathf.IsZeroApprox(Amount(ParticleCueGraph.Compile(graph))),
-            "A collapsed input range maps to the first output without dividing by zero");
+        var collapsed=ParticleCueGraph.CompileForMonitor(graph,inspectPorts:true);
+        var hasWindow=collapsed.TryWindow("color-test",.5,0,null,out double collapsedStart,out _,out _,out _);
+        Check(collapsed.InspectedPorts.Contains(new ParticleCueGraph.PortInspection("remap",0,false,0.0))&&
+            (!hasWindow||double.IsNegativeInfinity(collapsedStart)),
+            "A collapsed input range maps to the first output, with zero amount producing no active emission window");
 
         using var timing = ActorValueCurve.preset("Quadratic");
         nodes["source"] = new Settings { ["kind"] = 6 };

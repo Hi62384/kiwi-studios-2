@@ -82,8 +82,8 @@ public partial class EnvironmentWorkspaceOperations
                 var row=new HBoxContainer();parent.AddChild(row);
                 Button(row,name,()=>{var canvas=owner.Get("canvas").As<Control>();canvas.Set("material_brush_layer",layerId);canvas.Set("environment_tool","Paint material");refresh_context(owner);canvas.GrabFocus();});
                 Button(row,"Change…",()=>choose_file(owner,"terrain_layer",id,slot));
-                Button(row,"Clear",()=>EditTerrain(owner,id,terrain,"Clear terrain layer paint",()=>{using var target=TerrainMaterialLayers.Find(paletteTerrain,layerId);if(target!=null)target["mask"]=Array.Empty<float>();}));
-                Button(row,"×",()=>EditTerrain(owner,id,terrain,"Remove terrain paint layer",()=>paletteTerrain.paint_layers.RemoveAt(slot)));
+                Button(row,"Clear",()=>EditTerrain(owner,id,terrain,"Clear terrain layer paint",()=>{using var target=TerrainMaterialLayers.Find(paletteTerrain,layerId);if(target!=null){target["mask"]=Array.Empty<float>();paletteTerrain.revision++;}}));
+                Button(row,"×",()=>EditTerrain(owner,id,terrain,"Remove terrain paint layer",()=>{paletteTerrain.paint_layers.RemoveAt(slot);paletteTerrain.revision++;}));
             }
             var hint=new Label {Text="Four extra masks maximum. Manual layers share the renderer's finite material palette with biomes. Overlapping masks blend; erase reveals underlying materials."};hint.AutowrapMode=TextServer.AutowrapMode.WordSmart;parent.AddChild(hint);
         }
