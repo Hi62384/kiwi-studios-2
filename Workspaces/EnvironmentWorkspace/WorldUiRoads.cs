@@ -85,7 +85,7 @@ public partial class WorldUiOperations
         {
             var interchange=new MenuButton {Text="Build diamond interchange…"};fitting.AddChild(interchange);
             for(int other=0;other<roads.Count;other++)
-                if(other!=index&&Get(roads[other].AsGodotDictionary(),"mode","Ground").AsString()=="Ground")
+                if(other!=index&&Get(roads[other].AsGodotDictionary(),"mode","Ground").AsString() is ("Ground" or "Bridge"))
                     interchange.GetPopup().AddItem(Get(roads[other].AsGodotDictionary(),"name","Road").AsString(),other);
             interchange.Disabled=interchange.GetPopup().ItemCount==0;
             interchange.GetPopup().IdPressed+=other=>

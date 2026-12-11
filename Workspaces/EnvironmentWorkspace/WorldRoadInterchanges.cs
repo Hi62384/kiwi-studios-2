@@ -29,145 +29,233 @@ public partial class WorldTerrainOperations
             return Failure("Choose two distinct roads.");
         if(roads.Count>2040)return Failure("The interchange would exceed the road budget.");
         var upper=roads[upperIndex].AsGodotDictionary();var lower=roads[lowerIndex].AsGodotDictionary();
-        if(Get(upper,"mode","Ground").AsString()!="Bridge"||Get(lower,"mode","Ground").AsString()!="Ground"||
+        bool lowerElevated=Get(lower,"mode","Ground").AsString()=="Bridge";
+        if(Get(upper,"mode","Ground").AsString()!="Bridge"||(!lowerElevated&&Get(lower,"mode","Ground").AsString()!="Ground")||
             !Get(upper,"enabled",true).AsBool()||!Get(lower,"enabled",true).AsBool())
-            return Failure("Choose an enabled bridge crossing an enabled ground road.");
+            return Failure("Choose a higher bridge and a lower enabled ground road or bridge.");
         if(Get(upper,"locked",false).AsBool()||Get(lower,"locked",false).AsBool())return Failure("Unlock both roads before building an interchange.");
-        if(Get(upper,"one_way",false).AsBool()||Get(lower,"one_way",false).AsBool())
-            return Failure("This interchange requires two bidirectional main roads.");
-        var a=upper["points"].AsVector3Array();var b=lower["points"].AsVector3Array();
-        if(a.Length!=2||b.Length!=2)return Failure("Use two straight, two-control-point roads for a diamond interchange.");
-        Vector2 Xz(Vector3 v)=>new(v.X,v.Z);
-        var axisA=Xz(a[1]-a[0]);var axisB=Xz(b[1]-b[0]);float lenA=axisA.Length(),lenB=axisB.Length();
-        if(lenA<1||lenB<1)return Failure("The main roads are too short.");
-        axisA/=lenA;axisB/=lenB;
-        if(Math.Abs(axisA.Cross(axisB))<.85f)return Failure("The main roads must cross close to a right angle.");
-        var crossing=Geometry2D.SegmentIntersectsSegment(Xz(a[0]),Xz(a[1]),Xz(b[0]),Xz(b[1]));
-        if(crossing.VariantType!=Variant.Type.Vector2)return Failure("The two main roads do not cross.");
-        var center=crossing.AsVector2();float atA=(center-Xz(a[0])).Dot(axisA),atB=(center-Xz(b[0])).Dot(axisB);
-        float heightA=a[0].Lerp(a[1],atA/lenA).Y,heightB=b[0].Lerp(b[1],atB/lenB).Y;
-        if(heightA-heightB<5.2f)return Failure("The bridge needs at least 5.2 meters of vertical road clearance.");
+        if(Get(upper,"one_way",false).AsBool()||Get(lower,"one_way",false).AsBool())return Failure("This interchange requires two bidirectional main roads.");
+        var a=RoadInterchangePath.Create(upper,_geometry);var b=RoadInterchangePath.Create(lower,_geometry);
+        if(a==null||b==null)return Failure("The main roads exceed the bounded path budget or contain invalid vertical segments. Split or simplify them.");
+        Vector2 Xz(Vector3 point)=>RoadInterchangePath.Xz(point);
+        if(!RoadInterchangePath.SingleCrossing(a,b,out float atA,out float atB,out var center))
+            return Failure("The two main roads must have exactly one non-collinear crossing.");
+        var axisA=a.Tangent(atA);var axisB=b.Tangent(atB);
+        float sine=Math.Abs(axisA.Cross(axisB));
+        if(sine<.7f)return Failure("The local road directions must cross at a suitable angle.");
+        float heightA=a.At(atA).Y,heightB=b.At(atB).Y;
+        if(heightA-heightB<WorldRoadOverpasses.DeckClearance)return Failure("The higher deck needs at least 5.2 meters of vertical road clearance.");
         float halfA=(float)_sections.outer_half(upper),halfB=(float)_sections.outer_half(lower);
         float distance=Math.Max(24,Math.Max(halfA,halfB)*4+12);
         distance=Math.Max(distance,(heightA-heightB)/.12f+8);
         float spareA=halfA*2+4,spareB=halfB*2+4;
-        if(atA<distance+spareA||lenA-atA<distance+spareA||atB<distance+spareB||lenB-atB<distance+spareB)
-            return Failure("Extend both ends of both roads to leave room for grade-limited ramps and junctions.");
-        // Ground-road elevation is frozen by the explicit split. Only allow an existing
-        // ground road that already follows a usable straight grade.
-        for(int k=0;k<=Mathf.CeilToInt(lenB/2);k++)
+        if(atA<distance+spareA||a.Length-atA<distance+spareA||atB<distance+spareB||b.Length-atB<distance+spareB)
+            return Failure("Extend the main roads to leave room for grade-limited ramps and junctions.");
+        // Check the actual retained road surface. Existing grade and curvature
+        // are retained exactly as a sampled editable linear profile.
+        string ValidatePath(RoadInterchangePath path,Settings road,bool elevated)
         {
-            if(lenB>1024)return Failure("Split long main roads before building the interchange.");
-            var point=b[0].Lerp(b[1],Math.Min(1,k*2/lenB));using var surface=terrain(Xz(point));
-            if(surface.Count==0||Math.Abs(point.Y-surface["height"].AsSingle())>.25f||Get(surface,"water",false).AsBool())
-                return Failure("Fit the lower main road to a straight dry terrain grade first.");
+            float half=(float)_sections.outer_half(road);
+            float grade=Get(road,"max_grade",.12).AsSingle();
+            if(!float.IsFinite(grade)||grade<=0)return "Main-road grade limits must be positive.";
+            for(int i=0;i<path.Points.Length;i++)
+            {
+                var point=path.Points[i];var normal=path.Tangent(path.Arc[i]).Orthogonal();
+                if(i>0&&Math.Abs(point.Y-path.Points[i-1].Y)>grade*(path.Arc[i]-path.Arc[i-1])+.01f)
+                    return "A retained main-road section exceeds its maximum grade.";
+                foreach(float offset in new[]{-half,0,half})
+                {
+                    using var surface=terrain(Xz(point)+normal*offset);
+                    if(surface.Count==0)return "The main road leaves the terrain boundary.";
+                    float ground=surface["height"].AsSingle();
+                    bool water=Get(surface,"water",false).AsBool();
+                    if(!elevated&&(Math.Abs(point.Y-ground)>.35f||water))
+                        return "Fit the lower ground road to a dry terrain grade first.";
+                    if(elevated&&(point.Y<ground-.15f||water&&point.Y<Get(surface,"water_level",ground).AsSingle()+.5f))
+                        return "A main-road bridge intersects terrain or water.";
+                }
+            }
+            return "";
         }
-        var anchorsA=new[]{a[0].Lerp(a[1],(atA-distance)/lenA),a[0].Lerp(a[1],(atA+distance)/lenA)};
-        var anchorsB=new[]{b[0].Lerp(b[1],(atB-distance)/lenB),b[0].Lerp(b[1],(atB+distance)/lenB)};
-        // Do not replace streets generated by a settlement recipe implicitly.
-        var interchangeBounds=new Rect2(center-Vector2.One*(distance+Math.Max(halfA,halfB)),Vector2.One*(distance+Math.Max(halfA,halfB))*2);
+        string error=ValidatePath(a,upper,true);if(error.Length>0)return Failure(error);
+        error=ValidatePath(b,lower,lowerElevated);if(error.Length>0)return Failure(error);
+        var anchorsA=new[]{a.At(atA-distance),a.At(atA+distance)};
+        var anchorsB=new[]{b.At(atB-distance),b.At(atB+distance)};
+        var bounds=new Rect2(center,Vector2.Zero);
+        foreach(var point in anchorsA.Concat(anchorsB))bounds=bounds.Expand(Xz(point));
+        bounds=bounds.Grow(Math.Max(halfA,halfB)+4);
+        if(!new Rect2(-source.Get("dimensions").AsVector2()*.5f,source.Get("dimensions").AsVector2()).Encloses(bounds))
+            return Failure("The interchange would leave the world bounds.");
         foreach(var entry in source.Get("settlements").AsGodotArray())
         {
             var town=entry.AsGodotDictionary();if(!Get(town,"enabled",true).AsBool())continue;
             var townCenter=Xz(town["center"].AsVector3());float radius=town["radius"].AsSingle();
-            if(interchangeBounds.Intersects(new Rect2(townCenter-Vector2.One*radius,Vector2.One*radius*2),true))
+            if(bounds.Intersects(new Rect2(townCenter-Vector2.One*radius,Vector2.One*radius*2),true))
                 return Failure("Reserve the interchange outside existing procedural settlement bounds.");
         }
-        var paths=new List<Vector3[]>();
+        using var placement=new WorldSettlementOperations();
+        var masks=new List<Vector2[]>();
+        foreach(string key in new[]{"exclusions","occupied"})foreach(var value in source.Get(key).AsGodotArray())
+        {
+            var mask=value.AsGodotDictionary();if(key=="exclusions"&&!Get(mask,"protected",true).AsBool())continue;
+            var polygon=Get(mask,"polygon",Array.Empty<Vector2>()).AsVector2Array();
+            if(polygon.Length<3)continue;
+            var box=new Rect2(polygon[0],Vector2.Zero);foreach(var point in polygon)box=box.Expand(point);
+            if(box.Intersects(bounds,true))masks.Add(polygon);
+        }
         var rampSettings=_sections.defaults("Rural Road");rampSettings["width"]=5.0;rampSettings["shoulder"]=.25;
         float rampHalf=(float)_sections.outer_half(rampSettings);
-        using var placements=new WorldSettlementOperations();
-        var masks=new List<Vector2[]>();
-        foreach(string key in new[]{"exclusions","occupied"})
-            foreach(var value in source.Get(key).AsGodotArray())
-            {
-                var mask=value.AsGodotDictionary();
-                if(key=="exclusions"&&!Get(mask,"protected",true).AsBool())continue;
-                var polygon=Get(mask,"polygon",Array.Empty<Vector2>()).AsVector2Array();if(polygon.Length>=3)masks.Add(polygon);
-            }
-        // Include the actual swept source paths of unrelated roads in the clearance test.
-        var otherPaths=new List<(Vector3[] Points,float Half)>();int samples=0;
-        for(int k=0;k<roads.Count;k++)
+        var paths=new List<Vector3[]>();var clearances=new List<Rect2>[6];for(int i=0;i<clearances.Length;i++)clearances[i]=new();
+        var surfaces=new List<(Vector3[] Points,float Half,bool Elevated)>{(a.Points,halfA,true),(b.Points,halfB,lowerElevated)};
+        float junctionRadius=Math.Max(halfA,halfB)*2+5;
+        void AddClear(int index,Rect2 rect)
         {
-            if(k==upperIndex||k==lowerIndex)continue;
-            var other=roads[k].AsGodotDictionary();if(!Get(other,"enabled",true).AsBool())continue;
-            var controls=other["points"].AsVector3Array();
-            var points=Get(other,"linear_profile",false).AsBool()?controls:_geometry.sample(controls,2);
-            samples+=points.Length;if(samples>65536)return Failure("The surrounding road network exceeds the interchange scan budget.");
-            otherPaths.Add((points,(float)_sections.outer_half(other)));
+            // Merge adjacent pier-exclusion strips; cap the authored list size.
+            for(int i=0;i<clearances[index].Count;i++)
+                if(clearances[index][i].Grow(.1f).Intersects(rect,true)){clearances[index][i]=clearances[index][i].Merge(rect);return;}
+            if(clearances[index].Count>=256)throw new InvalidOperationException("Interchange exceeds the support-clearance budget.");
+            clearances[index].Add(rect);
         }
-        for(int i=0;i<2;i++)for(int j=0;j<2;j++)
+        bool NearJunction(RoadSweptClearance.Contact contact,Vector3[] joints)=>
+            joints.Any(joint=>Xz(joint).DistanceTo(contact.OnA)<=junctionRadius&&Xz(joint).DistanceTo(contact.OnB)<=junctionRadius);
+        string CheckPair(int one,int two,Vector3[] joints)
         {
-            var from=anchorsA[i];var to=anchorsB[j];var delta=Xz(to-from);float run=delta.Length();
-            if(Math.Abs(to.Y-from.Y)/run>.12f)return Failure("One ramp exceeds the 12% grade limit.");
-            var side=new Vector2(-delta.Y,delta.X).Normalized()*rampHalf;
-            int divisions=Math.Max(2,Mathf.CeilToInt(run/2));
-            if(divisions>=512)return Failure("The interchange ramps exceed the control-point budget.");
-            var points=new Vector3[divisions+1];
-            for(int n=0;n<=divisions;n++)
+            var first=surfaces[one];var second=surfaces[two];
+            foreach(var contact in RoadSweptClearance.Contacts(first.Points,second.Points,first.Half+second.Half))
             {
-                var point=from.Lerp(to,n/(float)divisions);points[n]=point;
-                foreach(var offset in new[]{Vector2.Zero,side,-side})
+                if(NearJunction(contact,joints))continue;
+                if(first.Elevated&&contact.Above>=WorldRoadOverpasses.DeckClearance-.01f)
+                {AddClear(one,RoadSweptClearance.Bounds(second.Points[contact.B-1],second.Points[contact.B]).Grow(second.Half+1));continue;}
+                if(second.Elevated&&contact.Below>=WorldRoadOverpasses.DeckClearance-.01f)
+                {AddClear(two,RoadSweptClearance.Bounds(first.Points[contact.A-1],first.Points[contact.A]).Grow(first.Half+1));continue;}
+                return "Road surfaces overlap without a shared junction or sufficient vertical clearance.";
+            }
+            return "";
+        }
+        try
+        {
+            error=CheckPair(0,1,Array.Empty<Vector3>());if(error.Length>0)return Failure(error);
+            for(int i=0;i<2;i++)for(int j=0;j<2;j++)
+            {
+                var from=anchorsA[i];var to=anchorsB[j];var chord=Xz(to-from);float run=chord.Length();
+                if(run<12)return Failure("The selected anchors leave too little room for an interchange ramp.");
+                // Cubic controls introduce gentle curvature while retaining a
+                // non-tangent departure angle at the native junction.
+                var heading=chord/run;
+                var inDirection=(heading*.8f+a.Tangent(atA+(i==0?-distance:distance))*(i==0?.2f:-.2f)).Normalized();
+                var outDirection=(heading*.8f+b.Tangent(atB+(j==0?-distance:distance))*(j==0?-.2f:.2f)).Normalized();
+                Vector2 u=Xz(from),v=Xz(to),c1=u+inDirection*run*.32f,c2=v-outDirection*run*.32f;
+                int count=Math.Max(4,Mathf.CeilToInt(run/1.8f));if(count>=512)return Failure("The ramp exceeds the control-point budget.");
+                var horizontal=new Vector2[count+1];var arc=new float[count+1];
+                for(int k=0;k<=count;k++)
                 {
-                    using var surface=terrain(Xz(point)+offset);
-                    if(surface.Count==0||point.Y<surface["height"].AsSingle()-.15f||
-                        Get(surface,"water",false).AsBool()&&point.Y<Get(surface,"water_level",0.0).AsSingle()+.5f)
-                        return Failure("A ramp intersects terrain, water or the terrain boundary.");
+                    float t=k/(float)count,s=1-t;
+                    horizontal[k]=u*s*s*s+3*c1*s*s*t+3*c2*s*t*t+v*t*t*t;
+                    if(k>0)arc[k]=arc[k-1]+horizontal[k-1].DistanceTo(horizontal[k]);
+                }
+                if(Math.Abs(to.Y-from.Y)/arc[^1]>.12f)return Failure("One ramp exceeds the 12% grade limit.");
+                var points=new Vector3[count+1];
+                for(int k=0;k<=count;k++)
+                {
+                    var point=new Vector3(horizontal[k].X,Mathf.Lerp(from.Y,to.Y,arc[k]/arc[^1]),horizontal[k].Y);
+                    if(k==0)point=from;else if(k==count)point=to;
+                    points[k]=point;
+                    var side=(horizontal[Math.Min(k+1,count)]-horizontal[Math.Max(0,k-1)]).Normalized().Orthogonal()*rampHalf;
+                    foreach(var offset in new[]{Vector2.Zero,side,-side})
+                    {
+                        using var sample=terrain(Xz(point)+offset);
+                        if(sample.Count==0||point.Y<sample["height"].AsSingle()-.15f||
+                            Get(sample,"water",false).AsBool()&&point.Y<Get(sample,"water_level",0.0).AsSingle()+.5f)
+                            return Failure("A ramp intersects terrain, water or the terrain boundary.");
+                    }
+                }
+                if(masks.Any(mask=>placement.overlaps_road(mask,rampSettings,points)))
+                    return Failure("A ramp would occupy a protected or existing-object footprint.");
+                int index=surfaces.Count;surfaces.Add((points,rampHalf,true));
+                error=CheckPair(index,0,new[]{from});if(error.Length>0)return Failure(error);
+                error=CheckPair(index,1,new[]{to});if(error.Length>0)return Failure(error);
+                for(int prior=0;prior<paths.Count;prior++)
+                {
+                    var joints=new List<Vector3>();
+                    if(prior/2==i)joints.Add(from);if(prior%2==j)joints.Add(to);
+                    error=CheckPair(index,prior+2,joints.ToArray());if(error.Length>0)return Failure(error);
+                }
+                foreach(var anchor in new[]{from,to})AddClear(index,new Rect2(Xz(anchor)-Vector2.One*junctionRadius,Vector2.One*junctionRadius*2));
+                // Both main bridges need their own support masks at ramp junctions.
+                AddClear(0,new Rect2(Xz(from)-Vector2.One*junctionRadius,Vector2.One*junctionRadius*2));
+                if(lowerElevated)AddClear(1,new Rect2(Xz(to)-Vector2.One*junctionRadius,Vector2.One*junctionRadius*2));
+                paths.Add(points);
+            }
+            int sampled=0;
+            for(int roadIndex=0;roadIndex<roads.Count;roadIndex++)
+            {
+                if(roadIndex==upperIndex||roadIndex==lowerIndex)continue;
+                var road=roads[roadIndex].AsGodotDictionary();if(!Get(road,"enabled",true).AsBool()||Get(road,"mode","Ground").AsString()=="Tunnel")continue;
+                var controls=road["points"].AsVector3Array();
+                var otherBounds=new Rect2(Xz(controls[0]),Vector2.Zero);
+                foreach(var point in controls)otherBounds=otherBounds.Expand(Xz(point));
+                float half=(float)_sections.outer_half(road);
+                if(!otherBounds.Grow(half+8).Intersects(bounds,true))continue;
+                var other=RoadInterchangePath.Create(road,_geometry);
+                if(other==null)return Failure("Simplify nearby road paths before planning an interchange.");
+                sampled+=other.Points.Length;if(sampled>16384)return Failure("The surrounding road network exceeds the interchange scan budget.");
+                for(int ramp=0;ramp<paths.Count;ramp++)
+                    foreach(var contact in RoadSweptClearance.Contacts(paths[ramp],other.Points,rampHalf+half))
+                    {
+                        if(contact.Above<WorldRoadOverpasses.DeckClearance-.01f)
+                            return Failure("A ramp overlaps another authored road or its possible support columns.");
+                        AddClear(ramp+2,RoadSweptClearance.Bounds(other.Points[contact.B-1],other.Points[contact.B]).Grow(half+1));
+                    }
+                for(int main=0;main<2;main++)
+                {
+                    if(!surfaces[main].Elevated)continue;
+                    var path=surfaces[main].Points;
+                    foreach(var contact in RoadSweptClearance.Contacts(path,other.Points,surfaces[main].Half+half))
+                        if(contact.Above>=WorldRoadOverpasses.DeckClearance-.01f)
+                            AddClear(main,RoadSweptClearance.Bounds(other.Points[contact.B-1],other.Points[contact.B]).Grow(half+1));
                 }
             }
-            if(masks.Any(mask=>placements.overlaps_road(mask,rampSettings,points)))
-                return Failure("A ramp would occupy a protected or existing object footprint.");
-            foreach(var other in otherPaths)for(int n=1;n<other.Points.Length;n++)
-            {
-                var u=Xz(other.Points[n-1]);var v=Xz(other.Points[n]);var f=Xz(from);var t=Xz(to);
-                if(u.DistanceSquaredTo(v)<.000001f)continue;
-                float gap=Math.Min(Math.Min(f.DistanceTo(Geometry2D.GetClosestPointToSegment(f,u,v)),t.DistanceTo(Geometry2D.GetClosestPointToSegment(t,u,v))),
-                    Math.Min(u.DistanceTo(Geometry2D.GetClosestPointToSegment(u,f,t)),v.DistanceTo(Geometry2D.GetClosestPointToSegment(v,f,t))));
-                if(gap<rampHalf+other.Half||Geometry2D.SegmentIntersectsSegment(f,t,u,v).VariantType==Variant.Type.Vector2)
-                    return Failure("A ramp overlaps another authored road.");
-            }
-            paths.Add(points);
         }
-
+        catch(InvalidOperationException ex){return Failure(ex.Message);}
         var next=_sources.copy(source);var result=next.Get("roads").AsGodotArray();var nodes=next.Get("nodes").AsGodotDictionary();
-        string NewId()=>Guid.NewGuid().ToString("N");
-        string[] Split(Settings original,Vector3[] endpoints,Vector3[] anchors,int index,bool elevated)
+        string group=Guid.NewGuid().ToString("N");
+        string[]? Split(Settings original,RoadInterchangePath path,float at,int index,int maskIndex,bool elevated)
         {
-            var ids=new[]{NewId(),NewId()};nodes[ids[0]]=anchors[0];nodes[ids[1]]=anchors[1];
+            float[] distances={0,at-distance,at+distance,path.Length};
+            var parts=new Vector3[3][];
+            for(int k=0;k<3;k++){parts[k]=path.Slice(distances[k],distances[k+1]);if(parts[k].Length>512)return null;}
+            var ids=new[]{group+":main:"+maskIndex+":0",group+":main:"+maskIndex+":1"};
+            nodes[ids[0]]=parts[0][^1];nodes[ids[1]]=parts[1][^1];
             string[] junctions={original["from"].AsString(),ids[0],ids[1],original["to"].AsString()};
-            Vector3[] points={endpoints[0],anchors[0],anchors[1],endpoints[1]};
             double offset=Get(original,"distance_start",0.0).AsDouble();
             for(int k=0;k<3;k++)
             {
-                var part=original.Duplicate(true);if(k>0)part["id"]=NewId();
-                part["source_family"]=Get(original,"source_family",original["id"]);
-                part["from"]=junctions[k];part["to"]=junctions[k+1];part["points"]=new[]{points[k],points[k+1]};
-                part["linear_profile"]=true;part["distance_start"]=offset;offset+=points[k].DistanceTo(points[k+1]);
-                part["follow_terrain"]=false;
+                var part=original.Duplicate(true);if(k>0)part["id"]=group+":road:"+maskIndex+":"+k;
+                part["source_family"]=Get(original,"source_family",original["id"]);part["interchange_group"]=group;
+                part["from"]=junctions[k];part["to"]=junctions[k+1];part["points"]=parts[k];
+                part["linear_profile"]=true;part["distance_start"]=offset;offset+=RoadInterchangePath.Distance3D(parts[k]);part["follow_terrain"]=false;
                 if(elevated)
                 {
                     part["auto_piers"]=true;
-                    var clearances=Get(part,"pier_clearances",new GArray()).AsGodotArray().Duplicate();
-                    float clearance=(halfB+2)/Math.Abs(axisA.Cross(axisB));clearances.Add(new Rect2(center-Vector2.One*clearance,Vector2.One*clearance*2));
-                    part["pier_clearances"]=clearances;
+                    var masks=Get(part,"pier_clearances",new GArray()).AsGodotArray().Duplicate();
+                    foreach(var rect in clearances[maskIndex])masks.Add(rect);
+                    part["pier_clearances"]=masks;
                 }
                 if(k==0)result[index]=part;else result.Add(part);
             }
             return ids;
         }
-        var idsA=Split(upper,a,anchorsA,upperIndex,true);var idsB=Split(lower,b,anchorsB,lowerIndex,false);
-        string interchange=NewId();
+        var idsA=Split(upper,a,atA,upperIndex,0,true);var idsB=Split(lower,b,atB,lowerIndex,1,lowerElevated);
+        if(idsA==null||idsB==null)return Failure("A split section exceeds 512 editable points. Simplify the main roads.");
         for(int i=0;i<2;i++)for(int j=0;j<2;j++)
         {
-            var ramp=rampSettings.Duplicate(true);
-            ramp["id"]=NewId();ramp["name"]="Interchange ramp "+(i*2+j+1);ramp["interchange_id"]=interchange;
-            ramp["from"]=idsA[i];ramp["to"]=idsB[j];ramp["points"]=paths[i*2+j];
+            int index=i*2+j;var ramp=rampSettings.Duplicate(true);
+            ramp["id"]=group+":ramp:"+index;ramp["name"]="Interchange ramp "+(index+1);ramp["interchange_id"]=group;
+            ramp["from"]=idsA[i];ramp["to"]=idsB[j];ramp["points"]=paths[index];
             ramp["mode"]="Bridge";ramp["linear_profile"]=true;ramp["auto_piers"]=true;ramp["pier_spacing"]=8.0;
             ramp["max_grade"]=.12;ramp["enabled"]=true;ramp["follow_terrain"]=false;
-            var clearances=new GArray();
-            foreach(var anchor in new[]{anchorsA[i],anchorsB[j]})
-            {float radius=Math.Max(halfA,halfB)*2+2;clearances.Add(new Rect2(Xz(anchor)-Vector2.One*radius,Vector2.One*radius*2));}
-            ramp["pier_clearances"]=clearances;result.Add(ramp);
+            var masks=new GArray();foreach(var rect in clearances[index+2])masks.Add(rect);
+            ramp["pier_clearances"]=masks;result.Add(ramp);
         }
         var errors=_sources.validate(next);
         return errors.Length==0?new Settings {["source"]=next,["error"]=""}:Failure(errors[0]);

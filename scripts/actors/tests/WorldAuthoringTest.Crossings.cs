@@ -222,6 +222,20 @@ public partial class WorldAuthoringTest
             "The two grade-separated main roads become one connected graph through the ramps");
         session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"One undo restores the original crossing");
         session.redo();Check(Source(session.document.component(world.id)!).roads.Count==10,"Redo restores the editable interchange");
+        using var curved=source.copy();
+        curved.roads[0]["points"]=new[]{new Vector3(-110,12.03f,0),new Vector3(-65,12.03f,-5),new Vector3(0,12.03f,0),new Vector3(65,12.03f,5),new Vector3(110,12.03f,0)};
+        curved.roads[1]["points"]=new[]{new Vector3(0,6.03f,-110),new Vector3(5,6.03f,-65),new Vector3(0,6.03f,0),new Vector3(-5,6.03f,65),new Vector3(0,6.03f,110)};
+        foreach(var main in curved.roads){main["mode"]="Bridge";main["linear_profile"]=true;main["follow_terrain"]=false;var controls=Points(main);curved.nodes[main["from"]]=controls[0];curved.nodes[main["to"]]=controls[^1];}
+        using var multi=operations.PlanDiamond(curved,0,1,point=>new Settings {["height"]=.03f});
+        var stacked=multi.TryGetValue("source",out var stackedValue)?stackedValue.As<WorldSource>():null;
+        Check(stacked?.roads.Count==10&&stacked.roads.Where(road=>road.ContainsKey("interchange_group")).Any(road=>Points(road).Length>2),
+            "Curved, stacked bridge roads retain their original bends when split into editable sections");
+        if(stacked!=null)
+        {
+            using var meshResult=KiwiRoadNetwork.generate(stacked);
+            Check(ErrorsEmpty(meshResult)&&Connected(meshResult["document"].As<KiwiModelDocument>().component(world.id)!.parameters["world_graph"].AsGodotDictionary(),
+                curved.roads[0]["from"].AsString(),curved.roads[1]["to"].AsString()),"Stacked interchange generates a connected native graph with collision-ready decks");
+        }
         using var protectedSource=source.copy();protectedSource.exclusions.Add(new Settings {["id"]="protected-ramp",["protected"]=true,
             ["polygon"]=new Vector2[]{new(-40,-40),new(40,-40),new(40,40),new(-40,40)}});
         Check(operations.PlanDiamond(protectedSource,0,1,point=>new Settings {["height"]=.03f})["error"].AsString().Length>0,
