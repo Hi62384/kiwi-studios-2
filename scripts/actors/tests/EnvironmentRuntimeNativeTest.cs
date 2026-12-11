@@ -493,6 +493,12 @@ public partial class EnvironmentRuntimeNativeTest : Node
                 !visual.GetChildren().OfType<MeshInstance3D>().Any(), "Roof accumulation replays and disabling it removes the overlay");
             using var slate = NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("stone/slate"));
             visual.SetSurfaceOverrideMaterial(0, slate);
+            // Two roofs with the same source and weather must share a single
+            // variant, without mutating the authored slate or its shader.
+            var peer = new MeshInstance3D { Mesh = visual.Mesh, Position = Vector3.Right * 8 };
+            peer.SetSurfaceOverrideMaterial(0, slate);
+            visual.GetParent().AddChild(peer);
+            using var authoredWetness = slate.GetShaderParameter("kiwi_wet_surface");
             climate.weather = 2;
             climate.roof_wetness_enabled = true;
             climate.ground_wetness_enabled = true;
@@ -500,10 +506,16 @@ public partial class EnvironmentRuntimeNativeTest : Node
             climate.ground_wet_darkening = .8;
             var dry = await Sample(0);
             var wet = await Sample(1);
-            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f && visual.GetActiveMaterial(0) == slate,
-                $"Rain darkens the actual procedural slate while keeping its shader material ({dry} to {wet})");
+            var wetSlate = visual.GetActiveMaterial(0) as ShaderMaterial;
+            using var unchangedWetness = slate.GetShaderParameter("kiwi_wet_surface");
+            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f &&
+                wetSlate != null && wetSlate != slate && wetSlate.Shader == slate.Shader &&
+                peer.GetActiveMaterial(0) == wetSlate && authoredWetness.Equals(unchangedWetness) &&
+                wetSlate.GetShaderParameter("kiwi_wet_surface").AsVector3().X > .9f,
+                $"Rain darkens procedural slate using one shared shader variant while preserving its authored material ({dry} to {wet})");
             climate.roof_wetness_enabled = false;
-            Check((await Sample(1)).IsEqualApprox(dry), "Disabling rain on generated roofs restores the exact slate preview");
+            Check((await Sample(1)).IsEqualApprox(dry) && visual.GetActiveMaterial(0) == slate &&
+                peer.GetActiveMaterial(0) == slate, "Disabling rain on generated roofs restores the exact slate preview and authored materials");
         }
         finally { viewport.QueueFree(); }
     }

@@ -7,6 +7,9 @@ using GArray=Godot.Collections.Array;
 
 public partial class EnvironmentRuntimeOperations
 {
+    // Reuse the native rendering helpers rather than allocate a new RefCounted
+    // operation graph for each of thousands of streamed road parts.
+    private readonly ModelComponentOperations _roadComponentRender=new();
     public long native_asset_key(Resource item)
     {var mesh=item.Get("mesh").As<Resource>();return Hash(new GArray {mesh.Get("vertices"),mesh.Get("faces"),mesh.Get("uv"),mesh.Get("materials"),mesh.Get("smooth"),item.Get("modifiers"),item.Get("surface_materials")});}
     public void asset(Node3D owner,Resource item,Node3D node,Settings metadata)
@@ -24,8 +27,7 @@ public partial class EnvironmentRuntimeOperations
                 // Generated road parts have no evaluated modifier stack. Rendering
                 // the immutable native topology directly avoids a second complete
                 // mesh copy per streamed road; the editable mesh is never mutated.
-                using var operations=new ModelComponentOperations();
-                rendered=operations.RenderEvaluated(native,State(owner,"_material_scope"),native.mesh);
+                rendered=_roadComponentRender.RenderEvaluated(native,State(owner,"_material_scope"),native.mesh);
             }
             rendered??=item.Call("render_mesh",State(owner,"_material_scope")).As<Mesh>();
             loaded["parts"]=new GArray {new Settings {["mesh"]=rendered,["transform"]=Transform3D.Identity,["name"]=item.Get("title")}};

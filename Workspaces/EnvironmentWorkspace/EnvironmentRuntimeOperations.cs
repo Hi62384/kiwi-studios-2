@@ -128,7 +128,7 @@ public partial class EnvironmentRuntimeOperations : RefCounted
         var pending=State(owner,"pending_assets");while(pending.Count>0&&(!processed||Time.GetTicksUsec()-started<(ulong)Math.Max(0,budget)))
         {
             Variant id=owner is KiwiEnvironmentRuntime queued?Variant.From(queued.NextAssetUpload()):pending.Keys.First();if(!pending.TryGetValue(id,out var entry))break;var task=entry.AsGodotDictionary();pending.Remove(id);var document=Document(owner);var node=task["node"].As<Node3D>();var item=task["item"].As<Resource>();if(document==null||!Live(node)||Get(nodes,id).As<Node3D>()!=node||Get(State(owner,"component_index"),id).As<Resource>()!=item)continue;
-            var metadata=Get(document.Get("component_settings").AsGodotDictionary(),id,new Settings {["kind"]="asset"}).AsGodotDictionary();if(Get(metadata,"kind","asset").AsString()!="asset")continue;asset(owner,item,node,metadata);world_render(owner,item,node);if(owner is KiwiEnvironmentRuntime native)native.Foliage.Invalidate();processed=true;
+            var metadata=Get(document.Get("component_settings").AsGodotDictionary(),id,new Settings {["kind"]="asset"}).AsGodotDictionary();if(Get(metadata,"kind","asset").AsString()!="asset")continue;asset(owner,item,node,metadata);world_render(owner,item,node);if(owner is KiwiEnvironmentRuntime native&&(!native.RoadAssets.Contains(id.AsString())||EnvironmentFoliageRuntime.HasFoliage(node)))native.Foliage.Invalidate();processed=true;
         }
     }
     public string next_chunk(Node3D owner)

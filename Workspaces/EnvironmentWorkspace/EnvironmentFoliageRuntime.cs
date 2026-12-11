@@ -20,6 +20,18 @@ internal sealed class EnvironmentFoliageRuntime
 
     internal void Invalidate() => _dirty = true;
 
+    // A native road upload cannot change existing plant targets unless the
+    // road itself was deliberately given a foliage shader. Avoid repeatedly
+    // rebuilding/resetting every forest batch as static road tiles arrive.
+    internal static bool HasFoliage(Node3D node)
+    {
+        foreach(var child in node.GetChildren())
+            if(child is MeshInstance3D {Mesh:{ } mesh} visual)
+                for(int surface=0;surface<mesh.GetSurfaceCount();surface++)
+                    if(FoliageMaterial(visual.GetActiveMaterial(surface)))return true;
+        return false;
+    }
+
     private void Refresh(KiwiEnvironmentRuntime owner)
     {
         Reset();

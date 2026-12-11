@@ -72,3 +72,11 @@ Run 48724133303 compiled and imported successfully. 62/64 scenes passed; both fa
 ## Upload scheduling follow-up
 
 Preserve the already-published scatter climate and road streaming changes. Large-world native upload budgets adapt to slow frames (at most four times the requested baseline, normally capped at 16 ms); strict small-scene and explicit sub-millisecond budgets are unchanged. Avoid copying an entire static generated road mesh through an empty modifier stack, traversing static standard-material road nodes for timeline uniforms, and building unused fallback collision face arrays. Detailed building uploads share a bounded fraction of the frame budget. No reduction to benchmark population, readiness deadline, collision scope, or shader-buffer size. Native verification required.
+
+## December 11 regression repair
+
+Run 48840620502 at 06e595706b3eea8301a5b817daf168d43662a16a built/imported successfully; 62/66 regression executions passed. Both renderers failed mixed-world readiness (1,001–1,177 pending assets after the 45-second readiness window) and the procedural slate assertion, which expected the original material identity even while correctly rendering a shared wet shader variant. The subsequent upload optimization checkpoint was not tested by that run.
+
+- Large progressive-world native upload budgets now use measured wall-clock frame intervals as well as engine delta, allowing bounded batches up to 192 ms only on severely slow large-world frames. Normal 60 Hz and explicitly tiny/manual budgets are unchanged. Building detail gets a bounded separate share; static road uploads reuse native render helpers and no longer reset unrelated forest climate targets.
+- The slate regression now verifies real pixel darkening, one shared variant for two roofs, unchanged authored shader/parameters, and exact restoration of both authored material references and dry appearance.
+- No change to the mixed-world population, render distance, 45-second readiness limit, collision requirements or cache cap. Native CI is required to confirm the throughput fix and shared material regression.
