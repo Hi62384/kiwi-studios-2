@@ -51,6 +51,7 @@ public partial class ActorProjectFilePickerOperations:RefCounted
     }
     internal static bool Matches(Resource? resource,string type)
     {
+        if(type==nameof(EnvironmentClimate))return resource is EnvironmentClimate;
         if(type==nameof(ParticleEventGraphAsset))return resource is ParticleEventGraphAsset;
         if(type==nameof(KiwiRigRetargetMap))return resource is KiwiRigRetargetMap;
         if (type == nameof(KiwiFootageDepthMap)) return resource is KiwiFootageDepthMap;

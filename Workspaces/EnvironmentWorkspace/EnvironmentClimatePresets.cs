@@ -7,6 +7,16 @@ internal static class EnvironmentClimatePresets
     internal static readonly string[] SkyNames={"Choose sky preset…","Bright day","Sunrise","Sunset","Twilight","Starry night","Moonlit night","Fantasy sky"};
     internal static readonly string[] SeasonNames={"Choose season preset…","Spring","Summer","Autumn","Winter","Dry season","Wet season"};
 
+    // Surface bakes describe a particular environment's sampled geometry and
+    // must not be attached to a portable climate configuration.
+    internal static EnvironmentClimate Snapshot(EnvironmentClimate source)
+    {
+        var copy=source.copy_climate();
+        copy.surface_bake=null;
+        copy.ResourcePath="";
+        return copy;
+    }
+
     internal static void Weather(EnvironmentClimate c,int preset)
     {
         if(preset<1||preset>=WeatherNames.Length)return;

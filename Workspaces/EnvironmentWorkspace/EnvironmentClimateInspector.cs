@@ -17,7 +17,15 @@ public partial class EnvironmentClimateInspector : RefCounted
         if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree())return;
         var session=owner.Get("session").As<RefCounted>();
         if(session.Get("document").As<Resource>()!=document)return;
-        var next=_climate.copy_climate(Source(document));edit(next);var errors=_climate.validate(next);
+        var next=_climate.copy_climate(Source(document));edit(next);
+        CommitClimate(owner,document,label,next);
+    }
+    private void CommitClimate(Control owner,Resource document,string label,Resource next)
+    {
+        if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree())return;
+        var session=owner.Get("session").As<RefCounted>();
+        if(session.Get("document").As<Resource>()!=document)return;
+        var errors=_climate.validate(next);
         if(errors.Length>0){owner.Get("status").As<Label>().Text=errors[0];return;}
         session.Call("begin");document.Set("climate",next);session.Call("commit",label);owner.Get("canvas").As<Control>().Call("request_sync");
     }
@@ -44,6 +52,7 @@ public partial class EnvironmentClimateInspector : RefCounted
         Choice(parent, EnvironmentClimatePresets.WeatherNames, 0, index => { if(index>0)Edit(owner,document,"Apply weather preset",next=>EnvironmentClimatePresets.Weather((EnvironmentClimate)next,index)); });
         Choice(parent, EnvironmentClimatePresets.SkyNames, 0, index => { if(index>0)Edit(owner,document,"Apply sky preset",next=>EnvironmentClimatePresets.Sky((EnvironmentClimate)next,index)); });
         Choice(parent, EnvironmentClimatePresets.SeasonNames, 0, index => { if(index>0)Edit(owner,document,"Apply seasonal preset",next=>EnvironmentClimatePresets.Season((EnvironmentClimate)next,index)); });
+        PresetLibrary(owner,document,parent);
         Heading(parent,"Climate and time");Choice(parent,new[]{"Manual time","Follow scene timeline","Automatic day cycle"},source.Get("time_mode").AsInt32(),value=>Edit(owner,document,"Change environment clock",next=>next.Set("time_mode",value)));
         Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Time speed","time_speed",0.0,100.0,.01),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
         Fields(owner,document,source,parent,new[]{("Geographic north azimuth","north_orientation",-180.0,180.0,.1),
@@ -90,6 +99,21 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner,document,source,parent,new[]{("Terrain season strength","terrain_season_strength",0.0,1.0,.01)});
         Toggle(parent, "Foliage follows seasons", source.Get("foliage_follows_seasons").AsBool(),
             value => Edit(owner, document, "Change foliage seasons", next => next.Set("foliage_follows_seasons", value)));
+        Heading(parent,"Sky control");
+        Choice(parent,new[]{"Automatic (protect custom sky)","Dynamic procedural sky","Preserve authored sky","Compatible custom shader"},
+            source.Get("sky_control_mode").AsInt32(),value=>Edit(owner,document,"Change sky control mode",next=>next.Set("sky_control_mode",value)));
+        if(source.Get("sky_control_mode").AsInt32()==3)
+        {
+            parent.AddChild(new Label{Text="Compatible custom sky: only declared kiwi_env_* uniforms are driven. Other parameters and shader code are preserved.",
+                AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        }
+        Toggle(parent,"Custom procedural sky palette",source.Get("sky_palette_enabled").AsBool(),value=>Edit(owner,document,"Change sky palette",next=>next.Set("sky_palette_enabled",value)));
+        if(source.Get("sky_palette_enabled").AsBool())
+        {
+            ColorField("Sky zenith","sky_zenith");ColorField("Sky horizon","sky_horizon");
+            ColorField("Sky ground","sky_ground");ColorField("Ground horizon","sky_ground_horizon");
+        }
+        Fields(owner,document,source,parent,new[]{("Sky brightness","sky_brightness",0.0,4.0,.01)});
         Toggle(parent, "Stars and moon", source.Get("night_sky_enabled").AsBool(),
             value => Edit(owner, document, "Toggle stars and moon", next => next.Set("night_sky_enabled", value)));
         if (source.Get("night_sky_enabled").AsBool())
@@ -111,7 +135,12 @@ public partial class EnvironmentClimateInspector : RefCounted
         void ColorField(string title,string key)
         {
             var picker=new ColorPickerButton{Text=title,Color=source.Get(key).AsColor()};parent.AddChild(picker);
-            picker.ColorChanged+=color=>Edit(owner,document,"Change "+title.ToLowerInvariant(),next=>next.Set(key,color));
+            picker.PopupClosed+=()=>
+            {
+                if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree())return;
+                if(picker.Color!=Source(document).Get(key).AsColor())
+                    Edit(owner,document,"Change "+title.ToLowerInvariant(),next=>next.Set(key,picker.Color));
+            };
         }
         Heading(parent,"Weather and atmosphere");Choice(parent,Weather,source.Get("weather").AsInt32(),value=>Edit(owner,document,"Change global weather",next=>next.Set("weather",value)));
         Fields(owner,document,source,parent,new[]{("Temperature (°C)","temperature",-100.0,100.0,.1),("Humidity","humidity",0.0,1.0,.01),("Cloud coverage","cloud_coverage",0.0,1.0,.01),("Weather intensity","weather_intensity",0.0,1.0,.01),("Visibility (m)","visibility",1.0,100000.0,10.0)});
@@ -280,6 +309,55 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] { ("Foliage sway", "foliage_wind_strength", 0.0, 4.0, .01) });
         local_properties(owner,source);
     }
+    private void PresetLibrary(Control owner,Resource document,Node parent)
+    {
+        var row=new HBoxContainer();parent.AddChild(row);
+        var save=new Button{Text="Save climate preset…"};row.AddChild(save);
+        save.Pressed+=()=>
+        {
+            var library=KiwiSuperClipboardService.active();
+            if(library==null||library.store==null||library.store.read_only)
+            {owner.Get("status").As<Label>().Text="Super Clipboard is unavailable or read-only.";return;}
+            var dialog=new ConfirmationDialog{Title="Save reusable climate preset",OkButtonText="Save"};owner.AddChild(dialog);
+            var name=new LineEdit{Text="Climate preset",CustomMinimumSize=new Vector2(300,0)};dialog.AddChild(name);
+            dialog.Confirmed+=()=>
+            {
+                if(Source(document) is not EnvironmentClimate current)return;
+                string title=name.Text.Trim();if(title.Length==0)title="Climate preset";
+                using var snapshot=EnvironmentClimatePresets.Snapshot(current);
+                string id=library.quick_save(snapshot,title,"default");
+                owner.Get("status").As<Label>().Text=id.Length>0?"Saved climate preset to Super Clipboard.":library.store?.error??"Unable to save preset.";
+                dialog.QueueFree();
+            };
+            dialog.Canceled+=dialog.QueueFree;dialog.CloseRequested+=dialog.QueueFree;dialog.PopupCentered();
+        };
+        var load=new Button{Text="Apply saved preset…"};row.AddChild(load);
+        load.Pressed+=()=>
+        {
+            using var property=ActorProperty.create("climate_preset","Climate preset","");
+            property.options["extensions"]=new[]{"tres","res"};
+            property.options["native_resource_types"]=new Godot.Collections.Array{"EnvironmentClimate"};
+            var picker=ActorProjectFilePicker.open(owner,property,"Apply climate preset",KiwiSuperClipboardService.active()!=null);
+            picker.Connect(ActorProjectFilePicker.SignalName.finished,Callable.From<string>(path=>
+            {
+                if(path.Length==0||path==ActorProjectFilePicker.EMPTY_RESOURCE)return;
+                using var loaded=ResourceLoader.Load<EnvironmentClimate>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+                if(loaded==null){owner.Get("status").As<Label>().Text="The selected asset is not a climate preset.";return;}
+                CommitClimate(owner,document,"Apply saved climate preset",EnvironmentClimatePresets.Snapshot(loaded));
+            }),(uint)GodotObject.ConnectFlags.OneShot);
+        };
+        var manage=new Button{Text="Manage presets in Super Clipboard"};parent.AddChild(manage);
+        manage.Pressed+=()=>KiwiSuperClipboardService.active()?.toggle();
+        var reset=new Button{Text="Restore default climate settings"};parent.AddChild(reset);
+        reset.Pressed+=()=>
+        {
+            var dialog=new ConfirmationDialog{Title="Restore default climate?",DialogText="This replaces climate settings, regions and schedule. The environment geometry and linked world remain unchanged. You can undo this action."};
+            owner.AddChild(dialog);
+            dialog.Confirmed+=()=>{CommitClimate(owner,document,"Restore default climate",new EnvironmentClimate());dialog.QueueFree();};
+            dialog.Canceled+=dialog.QueueFree;dialog.CloseRequested+=dialog.QueueFree;dialog.PopupCentered();
+        };
+    }
+
     private void ScheduleControls(Control owner,Resource document,Resource source,Node parent)
     {
         Heading(parent,"Weather schedule");

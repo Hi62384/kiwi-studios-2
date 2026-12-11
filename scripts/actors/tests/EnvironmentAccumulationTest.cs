@@ -119,11 +119,71 @@ public partial class EnvironmentAccumulationTest : Node
             PaintedWeatherRegions();
             CelestialAndInheritedWeather();
             SeasonalProfilesAndVariableWeather();
+            CustomSkyAndPortableClimate();
             FieldDiagnostics();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void CustomSkyAndPortableClimate()
+    {
+        using var shader=new Shader{Code="shader_type sky; uniform float kiwi_env_time=7.0; uniform float kiwi_env_cloud_coverage=0.25; uniform vec3 kiwi_env_sun_direction=vec3(0.0,1.0,0.0); uniform float untouched=0.2; void sky(){ COLOR=vec3(kiwi_env_cloud_coverage,abs(kiwi_env_sun_direction.y),fract(kiwi_env_time+untouched)); }"};
+        using var original=new ShaderMaterial{Shader=shader};
+        original.SetShaderParameter("untouched",.37f);
+        original.SetShaderParameter("kiwi_env_time",7f);
+        using var originalSky=new Sky{SkyMaterial=original};
+        using var world=new Godot.Environment{BackgroundMode=Godot.Environment.BGMode.Sky,Sky=originalSky};
+        using var climate=new EnvironmentClimate{weather=2,weather_intensity=1,cloud_coverage=.8,sky_control_mode=3,night_sky_enabled=true};
+        using var state=climate.apply_environment(world,2,Vector3.Zero);
+        var compatible=world.Sky?.SkyMaterial as ShaderMaterial;
+        Check(compatible!=null&&compatible!=original&&compatible.Shader==shader&&
+            Math.Abs(compatible.GetShaderParameter("kiwi_env_time").AsDouble()-2)<.001&&
+            Math.Abs(compatible.GetShaderParameter("kiwi_env_cloud_coverage").AsDouble()-.8)<.001&&
+            Math.Abs(compatible.GetShaderParameter("untouched").AsDouble()-.37)<.001,
+            "Compatible custom sky drives only declared environment parameters on a private material");
+        Check(Math.Abs(original.GetShaderParameter("kiwi_env_time").AsDouble()-7)<.001,
+            "Compatible sky leaves the authored shader material untouched");
+        using var rewind=climate.apply_environment(world,1,Vector3.Zero);
+        Check(compatible==world.Sky?.SkyMaterial&&Math.Abs(compatible!.GetShaderParameter("kiwi_env_time").AsDouble()-1)<.001,
+            "Compatible sky reuses the same private material while seeking");
+        climate.sky_control_mode=2;
+        using var preserved=climate.apply_environment(world,3,Vector3.Zero);
+        Check(world.Sky==originalSky&&world.Sky.SkyMaterial==original,"Preserve mode restores the exact authored sky");
+        climate.sky_control_mode=1;climate.sky_palette_enabled=true;climate.sky_zenith=Colors.Purple;
+        using var dynamicState=climate.apply_environment(world,4,Vector3.Zero);
+        Check(world.Sky!=originalSky&&EnvironmentCelestialSky.Procedural(world)!=null,"Dynamic mode explicitly substitutes a procedural sky");
+        climate.sky_control_mode=0;
+        using var automatic=climate.apply_environment(world,5,Vector3.Zero);
+        Check(world.Sky==originalSky&&world.Sky.SkyMaterial==original,"Automatic mode restores and protects a custom sky");
+
+        using var region=new Settings{["id"]="portable",["shape"]="Sphere",["size"]=Vector3.One*20,
+            ["overrides"]=new Settings{["weather"]="Rain",["weather_intensity"]=.4}};
+        climate.regions.Add(region);
+        using var bake=EnvironmentSurfaceBake.Create(climate.signature(),new[]{new EnvironmentSurfaceBake.SampleKey(Vector3.Zero,Vector3.Zero,100)},new[]{0});
+        climate.surface_bake=bake;
+        using var preset=EnvironmentClimatePresets.Snapshot(climate);
+        Check(preset.surface_bake==null&&preset.regions.Count==1&&preset.sky_zenith==Colors.Purple,
+            "Reusable climate snapshot retains authored regions and appearance but excludes geometry-specific bake");
+        preset.regions[0]["name"]="Different name";
+        Check(!climate.regions[0].ContainsKey("name"),"Preset edits do not modify the original region");
+        using var store=KiwiClipboardStore.open_store("user://weather_presets_"+ActorData.new_id());
+        try
+        {
+            string id=store.save(preset,"Weather preset");
+            Check(id.Length>0,"Climate preset is captured by the existing Super Clipboard");
+            if(id.Length>0)
+            {
+                using var loaded=ResourceLoader.Load<EnvironmentClimate>(store.entry_path(id),cacheMode:ResourceLoader.CacheMode.Ignore);
+                Check(loaded!=null&&ActorProjectFilePickerOperations.Matches(loaded,"EnvironmentClimate")&&
+                    loaded.surface_bake==null&&loaded.regions.Count==1&&loaded.sky_zenith==Colors.Purple,
+                    "Portable climate reloads as a compatible project-picker resource");
+                Check(store.rename(id,"Renamed weather preset")&&store.move(new[]{id},"default",true)&&store.delete(new[]{id}),
+                    "Existing clipboard operations rename, duplicate and delete custom climate presets");
+            }
+        }
+        finally{store.close();}
     }
 
     private void SeasonalProfilesAndVariableWeather()

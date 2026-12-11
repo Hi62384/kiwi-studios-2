@@ -11,6 +11,7 @@ internal static class EnvironmentCelestialSky
 
     internal static void OrientSceneLights(Godot.Environment environment, Settings state, Basis environmentBasis)
     {
+        EnvironmentSkyModes.OrientCustom(environment,state,environmentBasis);
         if (environment.Sky?.SkyMaterial is not ShaderMaterial program || !program.HasMeta(CelestialMaterial)) return;
         if (!environmentBasis.IsFinite() || Math.Abs(environmentBasis.Determinant()) < 1e-8f) return;
         var basis = environmentBasis.Orthonormalized();
@@ -137,7 +138,7 @@ internal static class EnvironmentCelestialSky
     {
         bool customSun = source.sun_disk_diameter > 0 || source.sun_disk_brightness != 1 ||
             source.sun_disk_color != new Color(1f,.89f,.7f);
-        if (!source.night_sky_enabled && !source.cloud_sky_enabled && !customSun) return;
+        if (!source.night_sky_enabled && !source.cloud_sky_enabled && !customSun && source.sky_control_mode!=3) return;
         double dusk = state["sun_elevation"].AsDouble();
         float night = 1 - Mathf.SmoothStep(-.22f, -.04f, (float)dusk);
         float clouds = state.GetValueOrDefault("cloud_coverage", 0f).AsSingle();
@@ -166,16 +167,19 @@ internal static class EnvironmentCelestialSky
         return null;
     }
 
+    internal static void Restore(Godot.Environment environment)
+    {
+        if (!environment.HasMeta(OriginalSky)) return;
+        if (environment.Sky?.SkyMaterial is ShaderMaterial current && current.HasMeta(CelestialMaterial))
+            environment.Sky = environment.GetMeta(OriginalSky).As<Sky>();
+        environment.RemoveMeta(OriginalSky);
+    }
+
     internal static void Apply(EnvironmentClimate source, Godot.Environment environment, ProceduralSkyMaterial? colors, Settings state)
     {
         if (colors == null || !state.ContainsKey("celestial_night") || environment.BackgroundMode != Godot.Environment.BGMode.Sky)
         {
-            if (environment.HasMeta(OriginalSky))
-            {
-                if (environment.Sky?.SkyMaterial is ShaderMaterial current && current.HasMeta(CelestialMaterial))
-                    environment.Sky = environment.GetMeta(OriginalSky).As<Sky>();
-                environment.RemoveMeta(OriginalSky);
-            }
+            Restore(environment);
             return;
         }
         var program = environment.Sky?.SkyMaterial as ShaderMaterial;

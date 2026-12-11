@@ -32,6 +32,14 @@ public partial class EnvironmentClimate : Resource
     [Export] public double temperature { get; set; } = 18.0;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double humidity { get; set; } = .45;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double cloud_coverage { get; set; } = .15;
+    // Automatic is the legacy mode: drive procedural skies and protect custom shaders.
+    [Export(PropertyHint.Enum,"Automatic,Dynamic procedural,Preserve authored,Compatible custom")] public int sky_control_mode { get; set; }
+    [Export] public bool sky_palette_enabled { get; set; }
+    [Export] public Color sky_zenith { get; set; } = new(.12f,.2f,.38f);
+    [Export] public Color sky_horizon { get; set; } = new(.55f,.68f,.8f);
+    [Export] public Color sky_ground { get; set; } = new(.08f,.1f,.14f);
+    [Export] public Color sky_ground_horizon { get; set; } = new(.35f,.38f,.4f);
+    [Export(PropertyHint.Range,"0,4,.01")] public double sky_brightness { get; set; } = 1;
     [Export] public bool cloud_sky_enabled { get; set; }
     [Export(PropertyHint.Range, ".1,8,.01")] public double cloud_sky_scale { get; set; } = 1;
     [Export(PropertyHint.Range, "0,8,.01")] public double cloud_sky_drift { get; set; } = 1;
