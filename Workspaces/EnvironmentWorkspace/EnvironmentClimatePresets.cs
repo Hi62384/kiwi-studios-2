@@ -48,7 +48,7 @@ internal static class EnvironmentClimatePresets
     internal static void Season(EnvironmentClimate c,int preset)
     {
         if(preset<1||preset>=SeasonNames.Length)return;
-        c.seasons_follow_calendar=false;c.foliage_follows_seasons=true;c.terrain_follows_seasons=true;
+        c.seasons_follow_calendar=false;c.season_progress=0;c.season_year_length_seconds=0;c.foliage_follows_seasons=true;c.terrain_follows_seasons=true;
         c.season=Math.Min(3,preset-1);
         if(preset==5){c.season=1;c.humidity=.12;c.temperature=25;}
         if(preset==6){c.season=0;c.humidity=.9;c.temperature=20;}

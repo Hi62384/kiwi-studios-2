@@ -118,11 +118,70 @@ public partial class EnvironmentAccumulationTest : Node
             MovingWeatherAndTransport();
             PaintedWeatherRegions();
             CelestialAndInheritedWeather();
+            SeasonalProfilesAndVariableWeather();
             FieldDiagnostics();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void SeasonalProfilesAndVariableWeather()
+    {
+        using var climate=new EnvironmentClimate {weather=2,weather_intensity=1,temperature=10,humidity=.5,
+            season=0,season_progress=.5,season_temperature_profile=new Vector4(0,20,0,-20),
+            season_humidity_profile=new Vector4(0,.2f,0,-.2f),season_precipitation_profile=new Vector4(.2f,.8f,1,1),
+            ground_wetness_enabled=true,ground_wetting_rate=.5,ground_drying_rate=0};
+        using var mid=climate.evaluate(Vector3.Zero,0);
+        Check(Math.Abs(mid["temperature"].AsDouble()-20)<.001&&Math.Abs(mid["humidity"].AsDouble()-.6)<.001&&
+            Math.Abs(mid["rain"].AsDouble()-.5)<.001,"Seasonal profiles interpolate temperature, humidity and real precipitation");
+        using var empty=new Settings();var history=new EnvironmentAccumulationHistory();history.Prepare(climate,2,empty);
+        Check(Math.Abs(history.Sample(climate,Vector3.Zero,1).X-(1-Math.Exp(-.5)))<.001,
+            "Seasonal precipitation profile changes historical wetness");
+        climate.season_year_length_seconds=8;
+        using var summer=climate.evaluate(Vector3.Zero,1);
+        using var repeat=climate.evaluate(Vector3.Zero,9);
+        Check(Math.Abs(summer["season_phase"].AsDouble()-1)<.001&&
+            summer["season_phase"].AsDouble()==repeat["season_phase"].AsDouble(),
+            "Season cycle repeats on the authored timeline rather than real time");
+        climate.time_paused=true;
+        using var paused=climate.evaluate(Vector3.Zero,5);
+        Check(Math.Abs(paused["season_phase"].AsDouble()-.5)<.001,"Pausing the environmental clock holds the seasonal cycle");
+        using var directed=new Settings{["climate_season_phase"]=3.5,["climate_wind_direction"]=Vector3.Forward,
+            ["climate_wind_speed"]=8.0,["climate_gust"]=0.0,["climate_fog"]=.8,["climate_intensity"]=.7};
+        using var keyed=climate.evaluate(Vector3.Zero,2,double.NaN,directed);
+        Check(Math.Abs(keyed["season_phase"].AsDouble()-3.5)<.001&&
+            keyed["wind_velocity"].AsVector3().IsEqualApprox(Vector3.Forward*8)&&
+            Math.Abs(keyed["fog"].AsDouble()-.8)<.001&&Math.Abs(keyed["rain"].AsDouble()-.7)<.001,
+            "Directed seasonal phase, wind direction, fog and weather intensity override automatic profiles");
+        climate.atmospheric_extinction=.1;
+        using var hazy=climate.evaluate(Vector3.Zero,2,double.NaN,directed);
+        Check(hazy["weather_fog_density"].AsDouble()>keyed["weather_fog_density"].AsDouble()&&
+            hazy["direct_sun_transmission"].AsDouble()<keyed["direct_sun_transmission"].AsDouble(),
+            "Atmospheric extinction drives visibility and light transmission");
+        climate.weather_interval=5;climate.weather_max_interval=15;climate.weather_transition=1;
+        climate.procedural_weather=true;climate.time_paused=false;
+        bool varied=false,valid=true,seekable=true;
+        for(long slot=-20;slot<40;slot++)
+        {
+            double start=EnvironmentClimateOperations.ProceduralBoundary(climate,slot);
+            double duration=EnvironmentClimateOperations.ProceduralBoundary(climate,slot+1)-start;
+            valid&=duration>=5-1e-8&&duration<=15+1e-8;
+            varied|=Math.Abs(duration-10)>.01;
+            seekable&=EnvironmentClimateOperations.ProceduralSlot(climate,start+duration*.5)==slot;
+        }
+        Check(valid&&varied&&seekable,"Variable procedural duration is bounded and random-access deterministic");
+        double time=EnvironmentClimateOperations.ProceduralBoundary(climate,8)+.5;
+        using var first=climate._procedural_state(time);using var elsewhere=climate._procedural_state(1);
+        using var again=climate._procedural_state(time);
+        Check(first["rain"].AsDouble()==again["rain"].AsDouble()&&first["weather"].AsString()==again["weather"].AsString(),
+            "Procedural transitions reproduce after arbitrary backward seeks");
+        var boundaries=EnvironmentAccumulationHistory.Boundaries(climate,0,time+2);
+        Check(Array.Exists(boundaries,b=>Math.Abs(b-EnvironmentClimateOperations.ProceduralBoundary(climate,8))<.00001),
+            "Surface history uses the exact same variable weather transition boundaries");
+        Check(climate.validate().Length==0,"Season profiles and variable weather duration settings validate");
+        climate.weather_max_interval=2;
+        Check(climate.validate().Length>0,"Invalid procedural duration bounds are rejected");
     }
 
     private void CelestialAndInheritedWeather()

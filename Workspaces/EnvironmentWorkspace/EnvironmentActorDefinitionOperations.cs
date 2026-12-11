@@ -12,9 +12,13 @@ public partial class EnvironmentActorDefinitionOperations : RefCounted
             ("climate_gust","Gust strength override",-1.0,-1.0,1.0),
             ("climate_humidity","Humidity override",-1.0,-1.0,1.0),
             ("climate_haze","Additional atmospheric haze",0.0,0.0,1.0),
+            ("climate_fog","Fog influence override",-1.0,-1.0,1.0),
+            ("climate_season_phase","Season phase (0 spring, 1 summer, 2 autumn, 3 winter)",-1.0,-1.0,4.0),
             ("climate_sun_energy","Sunlight multiplier",1.0,0.0,8.0),
             ("climate_moon_energy","Moonlight multiplier",1.0,0.0,8.0) })
             properties.Add(Property(field.Item1, field.Item2, field.Item3, new Settings { ["group"]="Climate override", ["min"]=field.Item4, ["max"]=field.Item5, ["step"]=.01 }, true));
+        properties.Add(Property("climate_wind_direction","Wind direction override (zero = inherit)",Vector3.Zero,
+            new Settings { ["group"]="Climate override",["min"]=-1.0,["max"]=1.0,["step"]=.01 },true));
         properties.Add(Property("climate_sun_tint","Sunlight tint",Colors.White,new Settings { ["group"]="Climate override" },true));
         return definition;
     }

@@ -14,7 +14,7 @@ internal sealed class EnvironmentAccumulationHistory
     {
         "include_atmosphere", "climate_weather", "climate_intensity",
         "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add", "climate_wind_speed", "climate_gust", "climate_humidity",
-        "climate_time", "climate_clouds", "climate_sun_energy"
+        "climate_time", "climate_clouds", "climate_sun_energy", "climate_season_phase", "climate_wind_direction", "climate_fog"
     };
 
     private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, float Humidity, float Solar, Vector3 Atmosphere, bool Enabled, bool DefaultOverrides);
@@ -121,7 +121,10 @@ internal sealed class EnvironmentAccumulationHistory
         values.GetValueOrDefault("climate_humidity", -1.0).AsDouble() < 0 &&
         values.GetValueOrDefault("climate_time", -1.0).AsDouble() < 0 &&
         values.GetValueOrDefault("climate_clouds", -1.0).AsDouble() < 0 &&
-        values.GetValueOrDefault("climate_sun_energy", 1.0).AsDouble() == 1;
+        values.GetValueOrDefault("climate_sun_energy", 1.0).AsDouble() == 1 &&
+        values.GetValueOrDefault("climate_season_phase",-1.0).AsDouble()<0 &&
+        values.GetValueOrDefault("climate_wind_direction",Vector3.Zero).AsVector3()==Vector3.Zero &&
+        values.GetValueOrDefault("climate_fog",-1.0).AsDouble()<0;
 
     internal static bool HasTransientOverrides(ActorData actor, Settings? external)
     {
@@ -171,6 +174,7 @@ internal sealed class EnvironmentAccumulationHistory
         if (!(end > start)) return new[] { start, end };
         var cuts = new SortedSet<double> { start, end };
         bool animated = climate.calendar_advances_with_time || climate.surface_evaporation_influence>0 && (climate.wind_turbulence>0 || climate.gust_strength>0 || climate.regions.Any(region=>region.GetValueOrDefault("wind_field_mode",0).AsInt32() is 5 or 6));
+        animated |= !climate.seasons_follow_calendar && climate.season_year_length_seconds>0 && !climate.time_paused;
         animated |= climate.surface_solar_melt_influence > 0 && climate.time_mode != 0 && !climate.time_paused && !climate.manual_sun_enabled;
         // Reserve space for uniform samples and keep recent event boundaries.
         var events = new SortedSet<double>();
@@ -183,13 +187,13 @@ internal sealed class EnvironmentAccumulationHistory
         if (climate.procedural_weather)
         {
             animated = true;
-            double interval = Math.Max(1, climate.weather_interval);
-            long last = (long)Math.Floor(end / interval);
-            long first = Math.Max((long)Math.Floor(start / interval), last - 31);
+            long last=EnvironmentClimateOperations.ProceduralSlot(climate,end);
+            long first=Math.Max(EnvironmentClimateOperations.ProceduralSlot(climate,start),last-31);
             for (long slot = first; slot <= last; slot++)
             {
-                double at = slot * interval;
-                double transition = Math.Clamp(climate.weather_transition, 0, interval);
+                double at=EnvironmentClimateOperations.ProceduralBoundary(climate,slot);
+                double duration=EnvironmentClimateOperations.ProceduralBoundary(climate,slot+1)-at;
+                double transition=Math.Clamp(climate.weather_transition,0,duration);
                 Event(at); Event(at + transition * .5); Event(at + transition);
             }
         }

@@ -18,6 +18,13 @@ public partial class EnvironmentClimate : Resource
     [Export] public int date_day { get; set; } = 172;
     [Export(PropertyHint.Enum, "Spring,Summer,Autumn,Winter")] public int season { get; set; } = 1;
     [Export] public bool seasons_follow_calendar { get; set; }
+    [Export(PropertyHint.Range,"0,1,.001")] public double season_progress { get; set; }
+    // Zero preserves the authored/static or calendar-linked behavior.
+    [Export(PropertyHint.Range,"0,1000000,.1")] public double season_year_length_seconds { get; set; }
+    [Export(PropertyHint.Range,".01,1,.01")] public double season_transition_fraction { get; set; } = 1;
+    [Export] public Vector4 season_temperature_profile { get; set; } = new(4,10,-1,-12);
+    [Export] public Vector4 season_humidity_profile { get; set; } = Vector4.Zero;
+    [Export] public Vector4 season_precipitation_profile { get; set; } = Vector4.One;
     [Export] public bool calendar_advances_with_time { get; set; }
     [Export] public bool manual_sun_enabled { get; set; }
     [Export(PropertyHint.Range, "-180,180,.1")] public double sun_azimuth { get; set; }
@@ -40,6 +47,9 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "0,50,.1")] public double wind_turbulence { get; set; }
     [Export(PropertyHint.Range, ".1,10000,.1")] public double wind_turbulence_scale { get; set; } = 15;
     [Export] public double visibility { get; set; } = 10000.0;
+    [Export(PropertyHint.Range,"0,1,.0001")] public double atmospheric_extinction { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double atmospheric_tint_strength { get; set; }
+    [Export] public Color atmospheric_tint { get; set; } = Colors.White;
     [Export] public double altitude_temperature_lapse { get; set; } = .0065;
     [Export] public bool custom_weather_enabled { get; set; }
     [Export] public Vector3 custom_precipitation { get; set; }
@@ -50,6 +60,9 @@ public partial class EnvironmentClimate : Resource
     [Export] public bool procedural_weather { get; set; } = false;
     [Export] public int weather_seed { get; set; } = 1;
     [Export(PropertyHint.Range, "1.,86400.,1.")] public double weather_interval { get; set; } = 900.0;
+    // Zero means fixed duration. Otherwise these two bounds constrain a
+    // deterministic, random-access sequence of weather interval lengths.
+    [Export(PropertyHint.Range,"0,86400,1")] public double weather_max_interval { get; set; }
     [Export(PropertyHint.Range, "0.,3600.,.1")] public double weather_transition { get; set; } = 120.0;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double storm_probability { get; set; } = .08;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double rain_probability { get; set; } = .3;

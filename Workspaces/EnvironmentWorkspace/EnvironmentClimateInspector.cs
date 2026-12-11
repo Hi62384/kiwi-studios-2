@@ -61,7 +61,29 @@ public partial class EnvironmentClimateInspector : RefCounted
         Toggle(parent, "Seasons follow the calendar", calendar,
             value => Edit(owner, document, "Change season calendar", next => next.Set("seasons_follow_calendar", value)));
         if (!calendar)
+        {
             Choice(parent,Seasons,source.Get("season").AsInt32(),value=>Edit(owner,document,"Change season",next=>next.Set("season",value)));
+            Fields(owner,document,source,parent,new[]{("Season progress","season_progress",0.0,1.0,.01),
+                ("Year length (s; 0 = static)","season_year_length_seconds",0.0,1000000.0,.1)});
+        }
+        Fields(owner,document,source,parent,new[]{("Season transition fraction","season_transition_fraction",.01,1.0,.01)});
+        var profiles=new Button{Text="Edit seasonal climate profiles…"};parent.AddChild(profiles);
+        profiles.Pressed+=()=>
+        {
+            var dialog=new AcceptDialog{Title="Seasonal climate profiles",OkButtonText="Close"};owner.AddChild(dialog);
+            var panel=new VBoxContainer{CustomMinimumSize=new Vector2(420,0)};dialog.AddChild(panel);
+            for(int index=0;index<4;index++)
+            {
+                int axis=index;
+                Heading(panel,Seasons[index]);
+                foreach(var (key,label,min,max) in new[]{("season_temperature_profile","Temperature offset (°C)",-100.0,100.0),
+                    ("season_humidity_profile","Humidity offset",-1.0,1.0),("season_precipitation_profile","Precipitation multiplier",0.0,4.0)})
+                    Number(panel,label,Source(document).Get(key).AsVector4()[axis],min,max,.01,
+                        value=>Edit(owner,document,"Change "+Seasons[axis].ToLowerInvariant()+" "+label.ToLowerInvariant(),next=>
+                        {var profile=next.Get(key).AsVector4();profile[axis]=(float)value;next.Set(key,profile);}));
+            }
+            dialog.Confirmed+=dialog.QueueFree;dialog.CloseRequested+=dialog.QueueFree;dialog.PopupCentered();
+        };
         Toggle(parent,"Terrain follows seasons",source.Get("terrain_follows_seasons").AsBool(),
             value=>Edit(owner,document,"Change seasonal terrain",next=>next.Set("terrain_follows_seasons",value)));
         if(source.Get("terrain_follows_seasons").AsBool())
@@ -106,6 +128,9 @@ public partial class EnvironmentClimateInspector : RefCounted
             }
             Fields(owner,document,source,parent,new[]{("Custom fog","custom_fog",0.0,1.0,.01),("Custom dust","custom_dust",0.0,1.0,.01),("Custom thunderstorm","custom_storm",0.0,1.0,.01)});
         }
+        Fields(owner,document,source,parent,new[]{("Atmospheric extinction","atmospheric_extinction",0.0,1.0,.0001),
+            ("Atmospheric tint strength","atmospheric_tint_strength",0.0,1.0,.01)});
+        ColorField("Atmospheric tint","atmospheric_tint");
         Toggle(parent, "Procedural sky clouds", source.Get("cloud_sky_enabled").AsBool(),
             value => Edit(owner, document, "Toggle procedural sky clouds", next => next.Set("cloud_sky_enabled", value)));
         if (source.Get("cloud_sky_enabled").AsBool())
@@ -196,7 +221,7 @@ public partial class EnvironmentClimateInspector : RefCounted
         if(source.Get("ground_wetness_enabled").AsBool())
             Fields(owner,document,source,parent,new[]{("Material wetness variation","material_weather_influence",0.0,1.0,.01)});
         Toggle(parent,"Deterministic procedural weather",source.Get("procedural_weather").AsBool(),value=>Edit(owner,document,"Toggle procedural weather",next=>next.Set("procedural_weather",value)));
-        Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather interval (s)","weather_interval",1.0,86400.0,10.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01),("Hail probability","hail_probability",0.0,1.0,.01)});
+        Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather minimum / fixed duration (s)","weather_interval",1.0,86400.0,1.0),("Weather maximum duration (0 = fixed)","weather_max_interval",0.0,86400.0,1.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01),("Hail probability","hail_probability",0.0,1.0,.01)});
         ScheduleControls(owner,document,source,parent);
         Heading(parent, "Lightning");
         Toggle(parent, "Storm flashes", source.Get("lightning_enabled").AsBool(),

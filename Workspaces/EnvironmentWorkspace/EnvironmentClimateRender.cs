@@ -28,8 +28,9 @@ public partial class EnvironmentClimateOperations
         var baseFogColor = Get(authored,"fog_light_color",Colors.White).AsColor();
         var weatherColor = new Color(.48f,.54f,.62f).Lerp(new Color(.65f,.49f,.30f), state["dust"].AsSingle()).Lerp(new Color(.26f,.3f,.36f),night);
         float weatherBlend = fog <= 0 ? 0 : (float)(fog / Math.Max(1e-8, fog + (baselineFog ? baselineDensity : 0)));
-        environment.FogLightColor = baseFogColor.Lerp(weatherColor, weatherBlend);
-        environment.AmbientLightColor = Get(authored,"ambient_light_color",Colors.White).AsColor().Lerp(new Color(.2f,.27f,.4f),night*.65f).Lerp(new Color(.48f,.51f,.54f),clouds*.35f);
+        float tint=(float)Math.Clamp(source.atmospheric_tint_strength,0,1);
+        environment.FogLightColor = baseFogColor.Lerp(weatherColor, weatherBlend).Lerp(source.atmospheric_tint,tint);
+        environment.AmbientLightColor = Get(authored,"ambient_light_color",Colors.White).AsColor().Lerp(new Color(.2f,.27f,.4f),night*.65f).Lerp(new Color(.48f,.51f,.54f),clouds*.35f).Lerp(source.atmospheric_tint,tint*.5f);
         double daylight = Math.Clamp(Math.Sin(elevation), 0, 1);
         environment.AmbientLightEnergy = (float)(Get(authored,"ambient_light_energy",1.0).AsDouble() * Mathf.Lerp(.32,1.0,daylight) * (1 - .30 * clouds));
     }
