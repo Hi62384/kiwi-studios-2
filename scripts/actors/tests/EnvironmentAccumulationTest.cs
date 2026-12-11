@@ -75,6 +75,7 @@ public partial class EnvironmentAccumulationTest : Node
             MovingShelter();
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
+            RoadDrainage();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -151,6 +152,9 @@ public partial class EnvironmentAccumulationTest : Node
                 bake.samples[frame * keys.Length + index] = history.Sample(climate, keys[index].Position, keys[index].Exposure / 100f);
         }
         var expected = bake.samples[2 * keys.Length];
+        bake.version = 1;
+        Check(!bake.Valid(climate.signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
+        bake.version = 2;
         climate.surface_bake = bake;
         history.Prepare(climate, 2, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
@@ -197,6 +201,49 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void RoadDrainage()
+    {
+        using var depressed = RoadMesh(true);
+        using var graded = RoadMesh(false);
+        var basins = TerrainPuddleBasins.CaptureRoad(new[] {
+            new TerrainPuddleBasins.RoadPart(depressed, Transform3D.Identity, false) });
+        var empty = TerrainPuddleBasins.CaptureRoad(new[] {
+            new TerrainPuddleBasins.RoadPart(graded, Transform3D.Identity, false) });
+        Check(basins.Regions.Length == 1 && basins.Regions[0].Floor.DistanceTo(new Vector3(0, -.5f, 0)) < .001f &&
+            Math.Abs(basins.Regions[0].Spill - .2f) < .001f, "Road drainage identifies the depression and its lowest spill height");
+        var footprint = new System.Collections.Generic.List<Vector3>();
+        if (basins.Regions.Length > 0) basins.Append(basins.Regions[0], -.2f, footprint);
+        Check(footprint.Count > 0 && footprint.TrueForAll(vertex => Math.Abs(vertex.Y + .2f) < .01f &&
+            Math.Abs(vertex.X) < 2 && Math.Abs(vertex.Z) < 2), "Road puddle mesh remains horizontal inside the depression");
+        Check(empty.Regions.Length == 0, "A continuously graded road drains through open edges without false puddles");
+
+        static ArrayMesh RoadMesh(bool depression)
+        {
+            var positions = new Vector3[25];
+            var indices = new System.Collections.Generic.List<int>(96);
+            for (int z = 0; z < 5; z++)
+            for (int x = 0; x < 5; x++)
+            {
+                int i = z * 5 + x;
+                bool border = x == 0 || x == 4 || z == 0 || z == 4;
+                float height = depression ? (border ? .2f : x == 2 && z == 2 ? -.5f : 0) : x * .2f;
+                positions[i] = new Vector3(x - 2, height, z - 2);
+                if (x < 4 && z < 4)
+                {
+                    indices.Add(i); indices.Add(i + 1); indices.Add(i + 5);
+                    indices.Add(i + 1); indices.Add(i + 6); indices.Add(i + 5);
+                }
+            }
+            using var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = positions;
+            arrays[(int)Mesh.ArrayType.Index] = indices.ToArray();
+            var mesh = new ArrayMesh();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            return mesh;
+        }
     }
 
     private void MovingShelter()
@@ -320,6 +367,20 @@ public partial class EnvironmentAccumulationTest : Node
             runtime.GroundWetness.Reset();
             Check(mesh.MaterialOverride == authored && Math.Abs(authored.Roughness - .8f) < .001,
                 "Reset restores the original authored material without mutating it");
+
+            using var shader = new Shader { Code = "shader_type spatial; instance uniform vec3 kiwi_wet_surface = vec3(0.0); void fragment() { ALBEDO = vec3(1.0 - kiwi_wet_surface.x); }" };
+            using var custom = new ShaderMaterial { Shader = shader };
+            mesh.MaterialOverride = custom;
+            var authoredWet = new Vector3(.1f, .2f, .3f);
+            mesh.SetInstanceShaderParameter("kiwi_wet_surface", authoredWet);
+            runtime.GroundWetness.Update(runtime, state, Transform3D.Identity,
+                Array.Empty<EnvironmentPrecipitationShelters.Shelter>(), null, null, null);
+            Check(mesh.MaterialOverride == custom && mesh.GetInstanceShaderParameter("kiwi_wet_surface").AsVector3().X > .9f,
+                "Custom material declares an opt-in weather uniform without requiring shader rewriting");
+            runtime.GroundWetness.Reset();
+            Check(mesh.GetInstanceShaderParameter("kiwi_wet_surface").AsVector3().IsEqualApprox(authoredWet),
+                "Weather reset restores the custom material's previous instance value");
+            mesh.MaterialOverride = null;
         }
         finally
         {

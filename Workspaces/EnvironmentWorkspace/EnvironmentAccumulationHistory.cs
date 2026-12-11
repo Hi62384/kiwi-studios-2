@@ -51,8 +51,11 @@ internal sealed class EnvironmentAccumulationHistory
         _animatedOcclusion = animatedOcclusion;
         _thermal = EnvironmentPrecipitationField.Thermal(climate);
         _humidity = (float)climate.humidity;
-        using (var regions = new Godot.Collections.Array(climate.regions))
+        using (var regions = new Godot.Collections.Array())
+        {
+            foreach (var region in climate.regions) regions.Add(region);
             EnvironmentPrecipitationField.ReadRegions(regions, _regions, true);
+        }
         foreach (var region in climate.regions)
             if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
         double start = keyed ? Math.Clamp(clip!.start_time, 0, end) : 0;

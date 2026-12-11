@@ -65,17 +65,21 @@ internal sealed class EnvironmentAnimatedOcclusion
         var hash = new HashCode();
         hash.Add(relativeEnvironment); hash.Add(holder.GlobalTransform);
         hash.Add(editor.physics.signature);
-        foreach (var body in bodies.Where(body => GodotObject.IsInstanceValid(body) && body.IsInsideTree())
-            .OrderBy(body => body.GetPath().ToString(), StringComparer.Ordinal))
+        // Do not allocate/sort thousands of generated terrain body paths.
+        // Only scene-actor collider candidates can supply authored history.
+        var authoredBodies = bodies.Where(body => GodotObject.IsInstanceValid(body) && body.IsInsideTree() &&
+                body is StaticBody3D && (body.CollisionLayer & EnvironmentPrecipitationSurfaces.CollisionMask) != 0)
+            .Select(body => (Body: body, Actor: FindActor(body)))
+            .Where(candidate => candidate.Actor != null && candidate.Actor is not EnvironmentActorRuntime)
+            .OrderBy(candidate => candidate.Body.GetPath().ToString(), StringComparer.Ordinal);
+        foreach (var candidateBody in authoredBodies)
         {
             // A supported collider is an authored rigid box (or several
             // boxes) on a scene actor. Do not reinterpret simulated rigid
             // bodies, arbitrary meshes, deformers, or mixed shape owners.
-            if (body is not StaticBody3D || (body.CollisionLayer & EnvironmentPrecipitationSurfaces.CollisionMask) == 0 ||
-                body.ProcessMode == Node.ProcessModeEnum.Disabled || !body.CanProcess()) continue;
-            ActorRuntime? actor = null;
-            for (Node? parent = body.GetParent(); parent != null; parent = parent.GetParent())
-                if (parent is ActorRuntime found) { actor = found; break; }
+            var body = candidateBody.Body;
+            if (body.ProcessMode == Node.ProcessModeEnum.Disabled || !body.CanProcess()) continue;
+            var actor = candidateBody.Actor;
             if (actor is null || actor is EnvironmentActorRuntime || actor.actor is not { } data ||
                 !Valid(actor.GlobalTransform) || editor.model.clip_for_actor_id(data.id) is not { } clip ||
                 !double.IsFinite(clip.start_time) || !double.IsFinite(clip.duration) || clip.duration <= 0) continue;
@@ -161,6 +165,13 @@ internal sealed class EnvironmentAnimatedOcclusion
             }
             return boxes.ToArray();
         }
+    }
+
+    private static ActorRuntime? FindActor(PhysicsBody3D body)
+    {
+        for (Node? parent = body.GetParent(); parent != null; parent = parent.GetParent())
+            if (parent is ActorRuntime actor) return actor;
+        return null;
     }
 
     private static bool Valid(Transform3D pose) => pose.IsFinite() && Math.Abs(pose.Basis.Determinant()) > 1e-8f;

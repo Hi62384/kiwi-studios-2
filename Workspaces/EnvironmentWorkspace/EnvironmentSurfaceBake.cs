@@ -12,7 +12,10 @@ public partial class EnvironmentSurfaceBake : Resource
     internal const int MaximumFrames = 241;
     internal readonly record struct SampleKey(Vector3 Position, Vector3 ShelterPosition, int Exposure);
 
+    // Keep the legacy default so older serialized resources without a version
+    // are rejected instead of silently replaying outdated accumulation.
     [Export] public int version { get; set; } = 1;
+    private const int CurrentVersion = 2;
     [Export] public long climate_signature { get; set; }
     [Export] public Vector3[] positions { get; set; } = Array.Empty<Vector3>();
     [Export] public Vector3[] shelter_positions { get; set; } = Array.Empty<Vector3>();
@@ -24,7 +27,7 @@ public partial class EnvironmentSurfaceBake : Resource
     internal bool Valid(long signature)
     {
         int count = positions.Length;
-        return version == 1 && climate_signature == signature && count is > 0 and <= MaximumPositions &&
+        return version == CurrentVersion && climate_signature == signature && count is > 0 and <= MaximumPositions &&
             shelter_positions.Length == count && exposures.Length == count &&
             clocks.Length is > 0 and <= MaximumFrames && samples.Length == count * clocks.Length;
     }
@@ -58,6 +61,7 @@ public partial class EnvironmentSurfaceBake : Resource
             throw new ArgumentException("Surface bake exceeds its position/frame budget or has invalid sample times.");
         return new EnvironmentSurfaceBake
         {
+            version = CurrentVersion,
             climate_signature = signature,
             positions = keys.Select(key => key.Position).ToArray(),
             shelter_positions = keys.Select(key => key.ShelterPosition).ToArray(),

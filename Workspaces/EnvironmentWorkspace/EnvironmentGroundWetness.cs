@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Settings = Godot.Collections.Dictionary;
 
 internal sealed class EnvironmentGroundWetness
@@ -17,9 +18,16 @@ internal sealed class EnvironmentGroundWetness
     private readonly EnvironmentRoofSnow _roofs = new();
     private readonly EnvironmentRoofSnow _objectSnow = new();
     private const int ObjectMeshBudget = 256;
-    private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response)> _wetShaderMeshes = new();
+    private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response, Variant Original)> _wetShaderMeshes = new();
+    private sealed record ShaderContract(Shader Shader, Action Invalidate, bool Wet, bool Snow);
+    private const int ShaderContractBudget = 128;
+    private readonly Dictionary<ulong, ShaderContract> _shaderContracts = new();
+    private static readonly Regex ShaderComments = new(@"/\*[\s\S]*?\*/|//[^\r\n]*", RegexOptions.CultureInvariant);
+    private static readonly Regex WetUniform = new(@"\binstance\s+uniform\s+vec3\s+kiwi_wet_surface\b", RegexOptions.CultureInvariant);
+    private static readonly Regex SnowUniform = new(@"\binstance\s+uniform\s+vec4\s+kiwi_snow_surface\b", RegexOptions.CultureInvariant);
+    private static readonly Regex SnowRoughnessUniform = new(@"\binstance\s+uniform\s+float\s+kiwi_snow_roughness\b", RegexOptions.CultureInvariant);
     private readonly HashSet<ulong> _wetShaderMeshesActive = new();
-    private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector4 Response, float Roughness)> _snowShaderMeshes = new();
+    private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector4 Response, float Roughness, Variant Original, Variant OriginalRoughness)> _snowShaderMeshes = new();
     private readonly HashSet<ulong> _snowShaderMeshesActive = new();
     internal void Update(KiwiEnvironmentRuntime runtime, Settings state, Transform3D worldToLocal,
         IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, EnvironmentPrecipitationSurfaces? surfaces,
@@ -32,8 +40,8 @@ internal sealed class EnvironmentGroundWetness
             return;
         }
         var history = runtime.AccumulationHistory;
-        bool regional = climate.temperature_precipitation || climate.ground_snow_enabled && climate.altitude_temperature_lapse > 0 ||
-            climate.regions.Any(HasLocalPrecipitation);
+        bool regional = climate.temperature_precipitation || climate.surface_evaporation_influence > 0 ||
+            climate.altitude_temperature_lapse > 0 || climate.regions.Any(HasLocalPrecipitation);
 
         _active.Clear();
         _wetShaderMeshesActive.Clear();
@@ -63,7 +71,9 @@ internal sealed class EnvironmentGroundWetness
                 float exposure = 1;
                 var probe = roof || asset ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
                 if (space != null && query != null && surfaces!.IsCovered(probe, space, query)) exposure = 0;
-                var cell = regional ? localCenter.Snapped(Vector3.One * 8) : Vector3.Zero;
+                // Use the real chunk/mesh location: narrow weather regions must not vanish
+                // when their center lies between the old eight-metre cache cells.
+                var cell = regional ? localCenter : Vector3.Zero;
                 var weather = history.Sample(climate, cell, exposure, localCenter, worldToLocal * probe);
                 var amount = new Vector2I(Mathf.RoundToInt(weather.X * 100), Mathf.RoundToInt(weather.Y * 100));
                 if (roof)
@@ -87,10 +97,12 @@ internal sealed class EnvironmentGroundWetness
                 {
                     if ((chunk.MaterialOverride ?? chunk.GetActiveMaterial(surface)) is ShaderMaterial material && material.Shader is { } shader)
                     {
-                        if (amount.X > 0 && shader.GetMeta("kiwi_weather_wetting", false).AsBool())
-                            ApplyShaderWetness(chunk, amount.X, climate);
-                        if (amount.Y > 0 && shader.GetMeta("kiwi_weather_snow", false).AsBool())
-                            ApplyShaderSnow(chunk, amount.Y, climate);
+                        if (amount != Vector2I.Zero)
+                        {
+                            var contract = Contract(shader);
+                            if (amount.X > 0 && contract.Wet) ApplyShaderWetness(chunk, amount.X, climate);
+                            if (amount.Y > 0 && contract.Snow) ApplyShaderSnow(chunk, amount.Y, climate);
+                        }
                     }
                     if (amount == Vector2I.Zero || !Apply(chunk, surface, amount, climate, history.ClimateSignature)) continue;
                     _active.Add((chunk.GetInstanceId(), surface));
@@ -125,15 +137,48 @@ internal sealed class EnvironmentGroundWetness
         }
     }
 
+    private (bool Wet, bool Snow) Contract(Shader shader)
+    {
+        bool wet = shader.GetMeta("kiwi_weather_wetting", false).AsBool();
+        bool snow = shader.GetMeta("kiwi_weather_snow", false).AsBool();
+        if (wet && snow) return (true, true);
+        ulong id = shader.GetInstanceId();
+        if (_shaderContracts.TryGetValue(id, out var cached))
+            return (wet || cached.Wet, snow || cached.Snow);
+        // Custom shaders opt in by declaring the instance uniforms; do not
+        // rewrite arbitrary shader code or duplicate shared material resources.
+        string source = shader.Code;
+        if (source.Length <= 262144)
+        {
+            source = ShaderComments.Replace(source, " ");
+            wet |= WetUniform.IsMatch(source);
+            snow |= SnowUniform.IsMatch(source) && SnowRoughnessUniform.IsMatch(source);
+        }
+        if (_shaderContracts.Count >= ShaderContractBudget)
+            ForgetContract(_shaderContracts.Keys.First());
+        Action invalidate = () => ForgetContract(id);
+        _shaderContracts[id] = new ShaderContract(shader, invalidate, wet, snow);
+        shader.Changed += invalidate;
+        return (wet, snow);
+    }
+
+    private void ForgetContract(ulong id)
+    {
+        if (_shaderContracts.Remove(id, out var contract) && GodotObject.IsInstanceValid(contract.Shader))
+            contract.Shader.Changed -= contract.Invalidate;
+    }
+
     private void ApplyShaderWetness(MeshInstance3D mesh, int amount, EnvironmentClimate climate)
     {
         ulong id = mesh.GetInstanceId();
         if (!_wetShaderMeshesActive.Add(id)) return;
         var response = new Vector3(amount / 100f, (float)Math.Clamp(climate.ground_wet_darkening, 0, 1),
             (float)Math.Clamp(climate.ground_wet_roughness, 0, 1));
-        if (_wetShaderMeshes.TryGetValue(id, out var previous) && previous.Response == response) return;
+        bool existing = _wetShaderMeshes.TryGetValue(id, out var previous);
+        if (existing && previous.Response == response) return;
+        var original = existing ? previous.Original : mesh.GetInstanceShaderParameter("kiwi_wet_surface");
         mesh.SetInstanceShaderParameter("kiwi_wet_surface", response);
-        _wetShaderMeshes[id] = (mesh, response);
+        _wetShaderMeshes[id] = (mesh, response, original);
     }
 
     private void TrimShaderWetness()
@@ -141,7 +186,8 @@ internal sealed class EnvironmentGroundWetness
         foreach (ulong id in _wetShaderMeshes.Keys.Where(id => !_wetShaderMeshesActive.Contains(id)).ToArray())
         {
             var mesh = _wetShaderMeshes[id].Mesh;
-            if (GodotObject.IsInstanceValid(mesh)) mesh.SetInstanceShaderParameter("kiwi_wet_surface", default);
+            if (GodotObject.IsInstanceValid(mesh))
+                mesh.SetInstanceShaderParameter("kiwi_wet_surface", _wetShaderMeshes[id].Original);
             _wetShaderMeshes.Remove(id);
         }
     }
@@ -153,10 +199,13 @@ internal sealed class EnvironmentGroundWetness
         var color = climate.ground_snow_color;
         var response = new Vector4(color.R, color.G, color.B, amount / 100f);
         float roughness = (float)Math.Clamp(climate.ground_snow_roughness, 0, 1);
-        if (_snowShaderMeshes.TryGetValue(id, out var old) && old.Response == response && old.Roughness == roughness) return;
+        bool existing = _snowShaderMeshes.TryGetValue(id, out var old);
+        if (existing && old.Response == response && old.Roughness == roughness) return;
+        var original = existing ? old.Original : mesh.GetInstanceShaderParameter("kiwi_snow_surface");
+        var originalRoughness = existing ? old.OriginalRoughness : mesh.GetInstanceShaderParameter("kiwi_snow_roughness");
         mesh.SetInstanceShaderParameter("kiwi_snow_surface", new Color(response.X, response.Y, response.Z, response.W));
         mesh.SetInstanceShaderParameter("kiwi_snow_roughness", roughness);
-        _snowShaderMeshes[id] = (mesh, response, roughness);
+        _snowShaderMeshes[id] = (mesh, response, roughness, original, originalRoughness);
     }
 
     private void TrimShaderSnow()
@@ -166,8 +215,8 @@ internal sealed class EnvironmentGroundWetness
             var mesh = _snowShaderMeshes[id].Mesh;
             if (GodotObject.IsInstanceValid(mesh))
             {
-                mesh.SetInstanceShaderParameter("kiwi_snow_surface", default);
-                mesh.SetInstanceShaderParameter("kiwi_snow_roughness", default);
+                mesh.SetInstanceShaderParameter("kiwi_snow_surface", _snowShaderMeshes[id].Original);
+                mesh.SetInstanceShaderParameter("kiwi_snow_roughness", _snowShaderMeshes[id].OriginalRoughness);
             }
             _snowShaderMeshes.Remove(id);
         }
@@ -234,6 +283,7 @@ internal sealed class EnvironmentGroundWetness
         _snowShaderMeshesActive.Clear();
         TrimShaderWetness();
         TrimShaderSnow();
+        foreach (ulong id in _shaderContracts.Keys.ToArray()) ForgetContract(id);
         _roofs.Reset();
         _objectSnow.Reset();
     }
