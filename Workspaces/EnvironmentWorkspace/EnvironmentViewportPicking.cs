@@ -16,6 +16,20 @@ public partial class EnvironmentViewportRuntime
         }
         return true;
     }
+    private string PickScatter(Control canvas,Vector2 point,string layer)
+    {
+        if(layer.Length==0)return "";
+        if(canvas.Get("_pending_sync").AsBool())sync(canvas);
+        using var nodes=Dict(Renderer(canvas),"nodes");
+        if(!nodes.TryGetValue(layer,out var value)||value.As<Node3D>() is not { } node)return "";
+        using var ray=_picking.ray(canvas,point);
+        var origin=ray["origin"].AsVector3();var direction=ray["direction"].AsVector3();
+        var camera=canvas.Get("camera").As<Camera3D>();
+        float limit=camera.Far;
+        using var obstruction=pick(canvas,point,false,new[]{layer});
+        if(obstruction.Count>0)limit=Math.Min(limit,origin.DistanceTo(obstruction["point"].AsVector3())+.005f);
+        return ScatterViewportPicker.Pick(node,origin,direction,camera.GlobalPosition,limit);
+    }
     public Settings pick(Control canvas, Vector2 point, bool terrainOnly, string[] excluded)
     {
         if (canvas.Get("_pending_sync").AsBool()) sync(canvas); var ray = _picking.ray(canvas, point); Vector3 rayOrigin = ray["origin"].AsVector3(), rayDirection = ray["direction"].AsVector3(); var camera = canvas.Get("camera").As<Camera3D>(); float best = camera.Far; var result = new Settings();

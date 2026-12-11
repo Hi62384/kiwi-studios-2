@@ -7,7 +7,7 @@ using GArray = Godot.Collections.Array;
 
 public partial class NaturalEnvironmentTest : Node
 {
-    [Export(PropertyHint.Enum, "Cave Scatter,Stability,Vines,Workspace,Spatial Index,Embedded Scatter,Background Scatter,Wind,Tree Showcase,Collision LOD,Population,Natural Source Editing,Natural Generators,Scatter Rules,Mixed Forest")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Cave Scatter,Stability,Vines,Workspace,Spatial Index,Embedded Scatter,Background Scatter,Wind,Tree Showcase,Collision LOD,Population,Natural Source Editing,Natural Generators,Scatter Rules,Mixed Forest,Foliage Render LOD,Viewport Instance Picking")] public int Suite { get; set; }
 
     private int _checks;
     private int _failures;
@@ -42,6 +42,8 @@ public partial class NaturalEnvironmentTest : Node
                 case 12: NaturalGenerators(); break;
                 case 13: ScatterRules(); break;
                 case 14: await ForestPopulation(); break;
+                case 15: await FoliageRenderLod(); break;
+                case 16: await ScatterPicking(); break;
                 default: throw new InvalidOperationException("Unknown environment fixture.");
             }
         }

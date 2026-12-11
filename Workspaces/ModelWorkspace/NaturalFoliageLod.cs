@@ -31,7 +31,7 @@ internal static class NaturalFoliageLod
         int[] indices=arrays[(int)Mesh.ArrayType.Index].VariantType==Variant.Type.Nil
             ? Array.Empty<int>() : arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
         // This runs on the indexed source produced by the native importer.
-        if (indices.Length<36 || indices.Length%3!=0 || vertices.Length==0 || vertices.Length>600000) return lods;
+        if (indices.Length<384 || indices.Length%3!=0 || vertices.Length==0 || vertices.Length>600000) return lods;
         var parents=new int[vertices.Length];var ranks=new byte[vertices.Length];
         for(int i=0;i<parents.Length;i++)parents[i]=i;
         int Find(int i)
@@ -60,7 +60,7 @@ internal static class NaturalFoliageLod
             island.Add(vertices[a],vertices[b],vertices[c],i);
             bounds=bounds.Expand(vertices[a]).Expand(vertices[b]).Expand(vertices[c]);
         }
-        if(islands.Count<4)return lods; // a single continuous leaf/card is preserved
+        if(islands.Count<12)return lods; // a single continuous leaf/card is preserved
         var ordered=islands.Values.OrderByDescending(island=>island.Area).ThenBy(island=>island.Triangles[0]).ToArray();
         // Include extremal islands to preserve the actual source bounds and silhouette.
         var keep=new HashSet<Island>();

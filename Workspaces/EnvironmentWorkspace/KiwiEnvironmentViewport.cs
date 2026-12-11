@@ -11,6 +11,7 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     private readonly EnvironmentViewportRuntime _environment = new();
 
     [Signal] public delegate void brush_settings_changedEventHandler();
+    [Signal] public delegate void scatter_instance_pickedEventHandler(string layer,string identity);
     [Signal] public delegate void asset_placedEventHandler(string path, Vector3 point, Vector3 normal);
     [Signal] public delegate void cave_replacedEventHandler(string terrain_id, KiwiTerrainCave cave);
     [Signal] public delegate void water_replacedEventHandler(string terrain_id, Resource source);

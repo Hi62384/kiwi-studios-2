@@ -23,6 +23,8 @@ public partial class EnvironmentViewportRuntime
         string mode = Mode(canvas); var session = environment_session(canvas)!;
         if (input is InputEventKey { Pressed: true } keyboard)
         {
+            if(keyboard.Keycode==Key.Escape&&mode=="Pick scatter instance")
+            {canvas.Set("environment_tool","Select");canvas.EmitSignal("brush_settings_changed");canvas.AcceptEvent();return;}
             if (keyboard.Keycode == Key.Escape && canvas.Get("_painting").AsBool()) { finish_brush(canvas, true); canvas.Call("request_sync"); canvas.AcceptEvent(); return; }
             if (keyboard.Keycode is Key.Tab or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4) { canvas.AcceptEvent(); return; }
             if (keyboard.Keycode is Key.W or Key.E or Key.R or Key.G or Key.S && !canvas.Get("_navigating").AsBool() && !keyboard.CtrlPressed) { mode = "Select"; canvas.Set("environment_tool", mode); }
@@ -66,6 +68,22 @@ public partial class EnvironmentViewportRuntime
                 else if (canvas.Get("_painting").AsBool()) { finish_brush(canvas, false); canvas.EmitSignal("gesture_finished"); }
                 canvas.AcceptEvent(); return;
             }
+        }
+        if(mode=="Pick scatter instance"&&input is InputEventMouseButton {ButtonIndex:MouseButton.Left} click&&
+            !canvas.Get("_navigating").AsBool()&&!canvas.Get("_panning").AsBool()&&!canvas.Get("_orbiting").AsBool())
+        {
+            if(click.Pressed)
+            {
+                string layer=session.primary()?.id??"";
+                string identity=PickScatter(canvas,click.Position,layer);
+                if(identity.Length>0)
+                {
+                    canvas.Set("environment_tool","Select");canvas.EmitSignal("brush_settings_changed");
+                    canvas.EmitSignal("scatter_instance_picked",layer,identity);
+                }
+                else canvas.EmitSignal("notice","Click a visible object in the selected scatter layer.");
+            }
+            canvas.AcceptEvent();return;
         }
         if (mode == "Place" && input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } place)
         {

@@ -62,18 +62,19 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report vegetation_ci_targeted \
             natural_generator_test natural_source_ui_test natural_scatter_stability_test environment_scatter_test \
-            environment_inline_scatter_test natural_cave_scatter_test environment_scatter_async_test environment_scatter_inspector_test
+            environment_inline_scatter_test natural_cave_scatter_test environment_scatter_async_test environment_scatter_inspector_test \
+            natural_lod_collision_test natural_population_test terrain_lod_test natural_foliage_lod_test natural_scatter_picking_test
       - name: Comprehensive natural object and environment regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
           xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report vegetation_ci_full \
-            natural_async_test natural_cache_test natural_cluster_test natural_lod_collision_test natural_material_browser_test \
-            natural_material_scene_render_test natural_material_test natural_population_test natural_forest_test natural_render_test natural_vine_test \
+            natural_async_test natural_cache_test natural_cluster_test natural_material_browser_test \
+            natural_material_scene_render_test natural_material_test natural_forest_test natural_render_test natural_vine_test \
             natural_wind_test natural_workspace_test world_forests_test world_forest_workspace_test environment_climate_test \
             environment_document_test environment_generation_test environment_workspace_test environment_runtime_test \
             environment_scene_integration_test environment_save_workflow_test environment_portability_test \
-            terrain_generation_test terrain_large_world_test terrain_lod_test terrain_cave_biomes_test model_scene_integration_test super_clipboard_resources_test
+            terrain_generation_test terrain_large_world_test terrain_cave_biomes_test model_scene_integration_test super_clipboard_resources_test
       - name: Forward+ Vulkan foliage, scatter and renderer regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         shell: bash
@@ -91,7 +92,8 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report vegetation_ci_forward \
             natural_source_ui_test natural_generator_test natural_render_test natural_wind_test natural_forest_test \
-            environment_inline_scatter_test environment_scatter_async_test natural_cave_scatter_test natural_lod_collision_test
+            environment_inline_scatter_test environment_scatter_async_test natural_cave_scatter_test natural_lod_collision_test \
+            natural_foliage_lod_test natural_population_test natural_scatter_picking_test terrain_lod_test
           status=$?
           set -e
           for log in .godot/verification/vegetation_ci_forward*.log; do

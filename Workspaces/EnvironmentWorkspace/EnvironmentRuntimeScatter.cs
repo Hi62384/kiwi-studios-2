@@ -91,13 +91,17 @@ public partial class EnvironmentRuntimeOperations
         foreach(var entry in Get(result,"batches",new Settings()).AsGodotDictionary())
         {
             int index=entry.Key.AsInt32();var asset=Assets().Call("load_scatter_parts",Get(source.Get("palette").AsGodotArray()[index].AsGodotDictionary(),"source", "")).AsGodotDictionary();string error=asset["error"].AsString();if(error.Length>0){Error(owner,error);continue;}
+            using var sourcePoses=entry.Value.AsGodotArray();
+            var clusters=ScatterRenderCells.Group(result,index,sourcePoses,clusterSize);
             foreach(var partEntry in asset["parts"].AsGodotArray())
             {
-                var part=partEntry.AsGodotDictionary();var clusters=new Dictionary<Vector2I,List<Transform3D>>();foreach(var poseEntry in entry.Value.AsGodotArray()){var pose=poseEntry.AsTransform3D();var cell=clusterSize>0?new Vector2I((int)Math.Floor(pose.Origin.X/clusterSize),(int)Math.Floor(pose.Origin.Z/clusterSize)):Vector2I.Zero;if(!clusters.TryGetValue(cell,out var poses))clusters[cell]=poses=new();poses.Add(pose);}
+                var part=partEntry.AsGodotDictionary();
                 foreach(var cluster in clusters)
                 {
-                    var cell=cluster.Key;var poses=cluster.Value;var batch=new MultiMeshInstance3D();using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=scatter_mesh(owner,part["mesh"].As<Mesh>(),source.Get("lod_enabled").AsBool()),InstanceCount=poses.Count};var center=clusterSize>0?new Vector3((float)((cell.X+.5)*clusterSize),0,(float)((cell.Y+.5)*clusterSize)):Vector3.Zero;
-                    for(int i=0;i<poses.Count;i++){var pose=poses[i]*part["transform"].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(i,pose);}batch.Position=center;batch.Multimesh=mesh;batch.LodBias=source.Get("lod_bias").AsSingle();batch.VisibilityRangeEnd=(float)distance;batch.VisibilityRangeEndMargin=(float)(distance*.15);batch.VisibilityRangeFadeMode=distance>0?GeometryInstance3D.VisibilityRangeFadeModeEnum.Self:GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;node.AddChild(batch);
+                    var cell=cluster.Key;var poses=cluster.Value;var batch=new MultiMeshInstance3D();using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=scatter_mesh(owner,part["mesh"].As<Mesh>(),source.Get("lod_enabled").AsBool()),InstanceCount=poses.Count};var center=ScatterRenderCells.Center(cell,clusterSize);
+                    var identities=new string[poses.Count];
+                    for(int i=0;i<poses.Count;i++){var pose=poses[i].Pose*part["transform"].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(i,pose);identities[i]=poses[i].Id;}
+                    batch.SetMeta("kiwi_scatter_ids",identities);batch.Position=center;batch.Multimesh=mesh;batch.LodBias=source.Get("lod_bias").AsSingle();batch.VisibilityRangeEnd=(float)distance;batch.VisibilityRangeEndMargin=(float)(distance*.15);batch.VisibilityRangeFadeMode=distance>0?GeometryInstance3D.VisibilityRangeFadeModeEnum.Self:GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;node.AddChild(batch);
                 }
             }
         }

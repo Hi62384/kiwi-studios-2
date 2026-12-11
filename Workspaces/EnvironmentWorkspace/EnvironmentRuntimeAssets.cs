@@ -48,10 +48,28 @@ public partial class EnvironmentRuntimeOperations
         for(int surface=0;surface<source.GetSurfaceCount();surface++){if(mesh.SurfaceGetPrimitiveType(surface)!=Mesh.PrimitiveType.Triangles)return source;int length=mesh.SurfaceGetArrayIndexLen(surface);indices+=length>0?length:mesh.SurfaceGetArrayLen(surface);}if(indices<768)return source;
         var result=_lod.prepare(mesh)??mesh;if(cache.Count>=256)cache.Clear();cache[key]=result;return result;
     }
+    private static Mesh FullScatterMesh(Mesh source)
+    {
+        if(source is not ArrayMesh mesh||!source.GetMeta("kiwi_natural_lods",false).AsBool())
+            return (Mesh)source.Duplicate(false);
+        using var levels=source.GetMeta("environment_lods",new GArray()).AsGodotArray();
+        bool any=false;
+        foreach(var value in levels){using var level=value.AsGodotDictionary();if(level.Count>0){any=true;break;}}
+        if(!any)return (Mesh)source.Duplicate(false);
+        var result=new ArrayMesh();var emptyLevels=new GArray();
+        for(int i=0;i<mesh.GetSurfaceCount();i++)
+        {
+            using var arrays=mesh.SurfaceGetArrays(i);
+            result.AddSurfaceFromArrays(mesh.SurfaceGetPrimitiveType(i),arrays);
+            result.SurfaceSetMaterial(i,mesh.SurfaceGetMaterial(i));emptyLevels.Add(new Settings());
+        }
+        foreach(StringName name in mesh.GetMetaList())result.SetMeta(name,mesh.GetMeta(name));
+        result.SetMeta("environment_lods",emptyLevels);return result;
+    }
     public Mesh scatter_mesh(Node3D owner,Mesh source,bool lod)
     {
         string key=unchecked((long)source.GetInstanceId()).ToString(CultureInfo.InvariantCulture)+":"+(lod?"true":"false");var meshes=State(owner,"_scatter_mesh_scope");if(meshes.TryGetValue(key,out var cached))return cached.As<Mesh>();if(meshes.Count>=128)meshes.Clear();
-        var result=(Mesh)(lod?lod_mesh(source,State(owner,"_asset_lod_scope")):source).Duplicate(false);var scope=State(owner,"_material_scope");for(int surface=0;surface<result.GetSurfaceCount();surface++)
+        var result=lod?(Mesh)lod_mesh(source,State(owner,"_asset_lod_scope")).Duplicate(false):FullScatterMesh(source);var scope=State(owner,"_material_scope");for(int surface=0;surface<result.GetSurfaceCount();surface++)
         {
             if(source.SurfaceGetMaterial(surface) is not ShaderMaterial authored)continue;ulong identity=authored.GetInstanceId();if(!scope.TryGetValue(identity,out var material)){material=Assets().Call("timeline_material",authored,true);scope[identity]=material;}result.SurfaceSetMaterial(surface,material.As<Material>());
         }

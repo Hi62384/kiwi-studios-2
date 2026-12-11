@@ -277,6 +277,11 @@ public partial class EnvironmentScatterInspector : RefCounted
         if(warning.Length>0) parent.AddChild(new Label {Text=warning,AutowrapMode=TextServer.AutowrapMode.WordSmart});
         if(placements.Count==0) return;
         Heading(parent,"Individual instances");
+        Button(parent,"Pick / edit in viewport",()=>
+        {
+            var canvas=owner.Get("canvas").As<Control>();canvas.Set("environment_tool","Pick scatter instance");
+            owner.Call("_refresh_context");canvas.GrabFocus();
+        });
         var picker = new OptionButton {Name="ScatterInstancePicker", FitToLongestItem=false,TooltipText="Stable candidate identities; up to the first 1000 instances."};
         parent.AddChild(picker);
         var identities=placements.Keys.Take(1000).Select(id=>id.AsString()).ToArray();
@@ -291,7 +296,7 @@ public partial class EnvironmentScatterInspector : RefCounted
         var row = new HBoxContainer();
         parent.AddChild(row);
         if(scatter is KiwiEnvironmentScatter native)
-            Button(row,"Edit / lock…",() => EditInstance(owner,native,Selected(),placements[Selected()].AsGodotDictionary()));
+            Button(row,"Edit / lock…",() => OpenPickedInstance(owner,itemId,Selected()));
         Button(row,"Remove",()=>Edit(owner,scatter,"Remove scatter instance",()=>
             scatter.Get("overrides").AsGodotDictionary()[Selected()]=new Settings {["deleted"]=true}));
         Button(row,"Make editable",()=>{string id=Selected();owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",itemId,id,placements[id]).AsString();});
@@ -300,7 +305,24 @@ public partial class EnvironmentScatterInspector : RefCounted
         Button(parent,"Reset instance overrides",()=>Edit(owner,scatter,"Reset scatter overrides",()=>ResetOverrides(owner,scatter)));
     }
 
-    private static void EditInstance(Control owner, KiwiEnvironmentScatter scatter, string identity, Settings placement)
+    internal static void OpenPickedInstance(Control owner,string layer,string identity)
+    {
+        var document=Session(owner).Get("document").As<Resource>();
+        using var settings=document.Get("component_settings").AsGodotDictionary();
+        if(!settings.TryGetValue(layer,out var metadata))return;
+        using var data=metadata.AsGodotDictionary();
+        if(Get(data,"scatter").AsGodotObject() is not KiwiEnvironmentScatter scatter)return;
+        using var nodes=owner.Get("canvas").As<Control>().Get("renderer").As<Node3D>().Get("nodes").AsGodotDictionary();
+        if(!nodes.TryGetValue(layer,out var value)||value.As<Node3D>() is not { } node)return;
+        if(node.GetMeta("scatter_result_rules_key",-1L).AsInt64()!=scatter.signature())
+        {owner.Get("status").As<Label>().Text="Wait for the current scatter preview before editing an instance.";return;}
+        using var result=node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();
+        using var placements=Get(result,"placements",new Settings()).AsGodotDictionary();
+        if(placements.TryGetValue(identity,out var placement))
+            EditInstance(owner,scatter,layer,identity,placement.AsGodotDictionary().Duplicate());
+    }
+
+    private static void EditInstance(Control owner, KiwiEnvironmentScatter scatter,string layer, string identity, Settings placement)
     {
         var original = placement["transform"].AsTransform3D();
         var dialog = new ConfirmationDialog {Title="Edit and lock scatter instance", OkButtonText="Apply"};
@@ -333,7 +355,19 @@ public partial class EnvironmentScatterInspector : RefCounted
             string name=source.VariantType is Variant.Type.String or Variant.Type.StringName ? source.AsString().GetFile() : $"Embedded model {i+1}";
             choice.AddItem(name);
         }
+        if(choice.ItemCount==0){dialog.QueueFree();return;}
         choice.Select(Math.Clamp(placement["palette"].AsInt32(),0,choice.ItemCount-1));
+        var actions=new HBoxContainer();panel.AddChild(actions);
+        Button(actions,"Remove instance",()=>
+        {
+            Edit(owner,scatter,"Remove scatter instance",()=>scatter.overrides[identity]=new Settings{["deleted"]=true,["reserve_slot"]=true});
+            dialog.QueueFree();
+        });
+        Button(actions,"Make editable",()=>
+        {
+            owner.Get("status").As<Label>().Text=Session(owner).Call("promote_scatter",layer,identity,placement).AsString();
+            dialog.QueueFree();
+        });
         dialog.Canceled += dialog.QueueFree;
         dialog.Confirmed += () =>
         {

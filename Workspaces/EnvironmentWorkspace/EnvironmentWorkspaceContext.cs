@@ -51,6 +51,7 @@ public partial class EnvironmentWorkspaceOperations
         else if(tool is "Cave dig" or "Cave fill" or "Cave smooth")
         {parent.AddChild(new Label {Text=tool});Number(parent,"Radius",canvas.Get("brush_radius").AsDouble(),.1,100,.1,value=>canvas.Set("brush_radius",value));var editor=canvas.Get("cave_tool").As<RefCounted>();Number(parent,"Strength",editor.Get("strength").AsDouble(),.05,1,.05,value=>editor.Set("strength",value));}
         else if(tool is "Cave path" or "Water paths")parent.AddChild(new Label {Text="Drag a point · Shift-click inserts · Right-click removes · Esc cancels"});
+        else if(tool=="Pick scatter instance")parent.AddChild(new Label{Text="Click visible scatter geometry to edit or lock an instance · Esc cancels"});
         else if(tool=="Place"){string asset=canvas.Get("placement_asset").AsString();Button(parent,asset.Length>0?asset.GetFile():"Choose a model…",()=>owner.Call("choose_asset"));}
         parent.Visible=parent.GetChildCount()>0;
     }

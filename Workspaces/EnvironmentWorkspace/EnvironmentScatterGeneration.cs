@@ -68,7 +68,6 @@ public partial class EnvironmentScatterOperations
         if(!double.IsFinite(totalWeight))return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite total."};
         bool speciesHabitat=species.Any(profile=>profile!=null);
         bool speciesWater=species.Any(profile=>profile?.NeedsWater==true);
-        bool speciesClimate=species.Any(profile=>profile?.NeedsClimate==true);
         bool speciesBiomes=species.Any(profile=>profile?.Biomes.Length>0);
         var eligibleWeights=new double[palette.Count];
         int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
@@ -231,7 +230,7 @@ public partial class EnvironmentScatterOperations
             }
             float alignment=profile is {Alignment:>=0}?profile.Alignment:align?1:0;
             var rotation=new Quaternion(Vector3.Up,normal);
-            var basis=new Basis(Quaternion.Identity.Slerp(rotation,alignment));
+            var basis=alignment<=0?Basis.Identity:alignment>=1?new Basis(rotation):new Basis(Quaternion.Identity.Slerp(rotation,alignment));
             if(useAnchors)basis*=anchors[attempts-1].Basis;
             basis*=new Basis(Vector3.Up,(float)Mathf.DegToRad((double)rng.RandfRange(yaw.X,yaw.Y)));
             float scale=rng.RandfRange((float)Math.Max(.001,Math.Min(scales.X,scales.Y)),(float)Math.Max(.001,Math.Max(scales.X,scales.Y)));

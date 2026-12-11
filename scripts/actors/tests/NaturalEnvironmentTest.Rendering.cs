@@ -291,6 +291,86 @@ public partial class NaturalEnvironmentTest
         }
     }
 
+    private async Task FoliageRenderLod()
+    {
+        using var session=new KiwiModelSession();
+        var tree=session.add("Tree / Oak",new Settings{["levels"]=1})!;
+        var native=tree.render_mesh();
+        int surface=-1;
+        for(int i=0;i<native.GetSurfaceCount();i++)
+            if(native.SurfaceGetMaterial(i)?.GetMeta("kiwi_natural_foliage",false).AsBool()==true){surface=i;break;}
+        Check(surface>=0,"Native tree has a foliage surface");
+        if(surface<0)return;
+        using var sourceArrays=native.SurfaceGetArrays(surface);
+        using var levels=native.GetMeta("environment_lods").AsGodotArray();
+        using var lod=levels[surface].AsGodotDictionary();
+        Check(lod.Count>0,"Tree foliage contains native density LOD levels");
+        if(lod.Count==0)return;
+        using var mesh=new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,sourceArrays,new Godot.Collections.Array<GArray>(),lod);
+        mesh.SurfaceSetMaterial(0,native.SurfaceGetMaterial(surface));
+        var view=WorldView(new Vector2I(360,360),Colors.Black,1);
+        try
+        {
+            view.AddChild(new MeshInstance3D{Mesh=mesh});
+            Look(view,new Vector3(0,5,18),new Vector3(0,4,0),12);
+            if(DisplayServer.GetName()=="headless")return;
+            int Green(Image image)
+            {
+                int total=0;
+                for(int y=0;y<image.GetHeight();y+=2)for(int x=0;x<image.GetWidth();x+=2)
+                {
+                    var pixel=image.GetPixel(x,y);
+                    if(pixel.G>.03f&&pixel.G>pixel.R*1.08f&&pixel.G>pixel.B*1.08f)total++;
+                }
+                return total;
+            }
+            view.MeshLodThreshold=0;
+            using var near=await Capture(view,6);
+            int full=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+            view.MeshLodThreshold=1000;
+            using var far=await Capture(view,6);
+            int reduced=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+            int fullPixels=Green(near),farPixels=Green(far);
+            GD.Print($"Foliage LOD primitives={full}/{reduced} visible_green_samples={fullPixels}/{farPixels}");
+            Check(full>0&&reduced>0&&reduced<full&&fullPixels>20&&farPixels>5,
+                "Native renderer reduces foliage triangles without losing the entire canopy");
+        }
+        finally{view.QueueFree();await Frames();}
+    }
+
+    private async Task ScatterPicking()
+    {
+        var layer=new Node3D();AddChild(layer);
+        try
+        {
+            using var source=new BoxMesh();
+            using var instances=new MultiMesh{TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=source,InstanceCount=3};
+            instances.SetInstanceTransform(0,new Transform3D(Basis.Identity,new Vector3(0,0,0)));
+            instances.SetInstanceTransform(1,new Transform3D(Basis.Identity,new Vector3(0,0,-4)));
+            instances.SetInstanceTransform(2,new Transform3D(Basis.Identity,new Vector3(4,0,0)));
+            var batch=new MultiMeshInstance3D{Multimesh=instances};
+            batch.SetMeta("kiwi_scatter_ids",new[]{"front","back","side"});layer.AddChild(batch);
+            Vector3 origin=new(0,0,8);
+            Check(ScatterViewportPicker.Pick(layer,origin,Vector3.Forward,origin,100)=="front",
+                "Viewport ray selects the closest actual instance triangle");
+            Check(ScatterViewportPicker.Pick(layer,origin,Vector3.Forward,origin,3)=="",
+                "Terrain or other nearer geometry prevents picking occluded instances");
+            instances.VisibleInstanceCount=2;
+            Check(ScatterViewportPicker.Pick(layer,new Vector3(4,0,8),Vector3.Forward,origin,100)=="",
+                "Hidden MultiMesh entries cannot be picked");
+            layer.Position=Vector3.Right*10;
+            Check(ScatterViewportPicker.Pick(layer,new Vector3(10,0,8),Vector3.Forward,origin,100)=="front",
+                "Instance picking respects the composed layer transform");
+            layer.Hide();
+            Check(ScatterViewportPicker.Pick(layer,new Vector3(10,0,8),Vector3.Forward,origin,100)=="",
+                "Invisible layers do not participate in picking");
+            Check(ScatterRenderCells.TryCell(new Vector3(3e9f,0,-3e9f),1,out var cell)&&cell.X==3000000000L&&cell.Z==-3000000000L,
+                "Render clusters retain 64-bit coordinates beyond the signed 32-bit range");
+        }
+        finally{layer.QueueFree();await Frames();}
+    }
+
     private async Task Population()
     {
         using var model = new KiwiModelSession();
