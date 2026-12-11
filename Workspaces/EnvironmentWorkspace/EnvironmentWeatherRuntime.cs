@@ -102,7 +102,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         }
         else environment.AccumulationHistory.Reset();
         surfaces?.SetHistoricalMode(animatedOcclusion?.Signature ?? 0);
-        using var excluded = animatedOcclusion != null ? new Godot.Collections.Array<Rid>(animatedOcclusion.Exclusions) : null;
+        var excluded = animatedOcclusion != null ? new Godot.Collections.Array<Rid>(animatedOcclusion.Exclusions) : null;
         using var historyQuery = excluded != null ? new PhysicsRayQueryParameters3D
         {
             CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false, Exclude = excluded
