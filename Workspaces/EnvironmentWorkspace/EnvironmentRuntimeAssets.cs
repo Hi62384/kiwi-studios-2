@@ -44,7 +44,7 @@ public partial class EnvironmentRuntimeOperations
     }
     public Mesh lod_mesh(Mesh source,Settings cache)
     {
-        if(source is not ArrayMesh mesh||mesh.GetSurfaceCount()==0)return source;ulong key=source.GetInstanceId();if(cache.TryGetValue(key,out var cached))return cached.As<Mesh>();int indices=0;
+        if(source is not ArrayMesh mesh||mesh.GetSurfaceCount()==0||source.GetMeta("kiwi_natural_lods",false).AsBool())return source;ulong key=source.GetInstanceId();if(cache.TryGetValue(key,out var cached))return cached.As<Mesh>();int indices=0;
         for(int surface=0;surface<source.GetSurfaceCount();surface++){if(mesh.SurfaceGetPrimitiveType(surface)!=Mesh.PrimitiveType.Triangles)return source;int length=mesh.SurfaceGetArrayIndexLen(surface);indices+=length>0?length:mesh.SurfaceGetArrayLen(surface);}if(indices<768)return source;
         var result=_lod.prepare(mesh)??mesh;if(cache.Count>=256)cache.Clear();cache[key]=result;return result;
     }

@@ -21,10 +21,13 @@ public partial class ModelNaturalRender : RefCounted
         var optimized=_lod.prepare(source)!;var levels=optimized.GetMeta("environment_lods",new GArray()).AsGodotArray();var result=new ArrayMesh();
         for(int surface=0;surface<optimized.GetSurfaceCount();surface++)
         {
-            var material=optimized.SurfaceGetMaterial(surface);if(material!=null&&material.GetMeta("kiwi_natural_foliage",false).AsBool()) levels[surface]=new Settings();
-            result.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,optimized.SurfaceGetArrays(surface),new Godot.Collections.Array<GArray>(),levels[surface].AsGodotDictionary());result.SurfaceSetMaterial(surface,material);
+            var material=optimized.SurfaceGetMaterial(surface);
+            using var arrays=optimized.SurfaceGetArrays(surface);
+            if(material!=null&&material.GetMeta("kiwi_natural_foliage",false).AsBool())
+                levels[surface]=NaturalFoliageLod.Build(arrays);
+            result.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays,new Godot.Collections.Array<GArray>(),levels[surface].AsGodotDictionary());result.SurfaceSetMaterial(surface,material);
         }
-        foreach(StringName name in optimized.GetMetaList()) result.SetMeta(name,optimized.GetMeta(name));result.SetMeta("environment_lods",levels);return result;
+        foreach(StringName name in optimized.GetMetaList()) result.SetMeta(name,optimized.GetMeta(name));result.SetMeta("environment_lods",levels);result.SetMeta("kiwi_natural_lods",true);return result;
     }
     public void time(Node root,double value,Settings visited)
     {

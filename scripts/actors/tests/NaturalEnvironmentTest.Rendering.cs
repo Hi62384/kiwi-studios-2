@@ -130,16 +130,38 @@ public partial class NaturalEnvironmentTest
         var tree = session.add("Tree / Oak", new Settings { ["levels"] = 1 });
         var native = tree.render_mesh();
         var levels = native.GetMeta("environment_lods", new GArray()).AsGodotArray();
-        bool reduced = false;
+        bool reduced = false, foliageReduced = false;
         for (int surface = 0; surface < levels.Count; surface++)
         {
             var arrays = native.SurfaceGetArrays(surface);
             var indices = arrays[(int)Mesh.ArrayType.Index];
             int original = indices.VariantType == Variant.Type.Nil ?
                 arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length : indices.AsInt32Array().Length;
-            reduced |= levels[surface].AsGodotDictionary().Values.Any(level => level.AsInt32Array().Length < original);
+            using var lod = levels[surface].AsGodotDictionary();
+            reduced |= lod.Values.Any(level => level.AsInt32Array().Length < original);
+            if(native.SurfaceGetMaterial(surface)?.GetMeta("kiwi_natural_foliage",false).AsBool()==true)
+            {
+                var sourceIndices=indices.AsInt32Array();
+                var baseTriangles=new HashSet<(int,int,int)>();
+                for(int i=0;i<sourceIndices.Length;i+=3)baseTriangles.Add((sourceIndices[i],sourceIndices[i+1],sourceIndices[i+2]));
+                var previous=baseTriangles;
+                bool intact=lod.Count>0;
+                foreach(var key in lod.Keys.OrderBy(key=>key.AsDouble()))
+                {
+                    var coarse=lod[key].AsInt32Array();
+                    var triangles=new HashSet<(int,int,int)>();
+                    for(int i=0;i<coarse.Length;i+=3)triangles.Add((coarse[i],coarse[i+1],coarse[i+2]));
+                    intact &= triangles.Count>0 && triangles.Count<previous.Count && triangles.IsSubsetOf(previous);
+                    previous=triangles;
+                }
+                foliageReduced |= intact;
+            }
         }
         Check(reduced, "Natural models publish real reduced-index LOD geometry");
+        Check(foliageReduced, "Foliage publishes nested nonempty LODs using source triangles");
+        using var lodOperations=new EnvironmentRuntimeOperations();
+        using var lodCache=new Settings();
+        Check(lodOperations.lod_mesh(native,lodCache)==native,"Scatter preserves the foliage-specific LODs instead of reoptimizing them");
         var wood = native.GetMeta("kiwi_collision_faces").AsVector3Array();
         Check(wood.Length > 0 && wood.Length < native.GetFaces().Length, "Tree collision keeps wood and excludes leaves");
         using var registry = new ActorRegistry();
@@ -165,6 +187,7 @@ public partial class NaturalEnvironmentTest
             using var shape = collision["shape"];
             using var collider = shape.AsGodotObject() as ConcavePolygonShape3D;
             Check(collider != null && collider.GetFaces().Length == wood.Length, "Offline collider uses the wood-only triangles");
+            collision.Clear();
             if (ResourceSaver.Save(session.document, path) != Error.Ok) throw new InvalidOperationException("Could not save the tree fixture.");
             using var environment = new KiwiEnvironmentSession();
             var terrain = environment.add_terrain()!;
@@ -188,6 +211,7 @@ public partial class NaturalEnvironmentTest
                 "Promotion and scatter removal undo as one edit");
             environment.redo();
             Check(environment.document.component(groupId) != null, "Redo restores the same hierarchy");
+            environment._undo.Clear();environment._redo.Clear();
         }
         finally
         {

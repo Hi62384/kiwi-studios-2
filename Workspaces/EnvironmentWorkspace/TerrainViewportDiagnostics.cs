@@ -114,14 +114,24 @@ internal sealed class TerrainViewportDiagnostics
     private void Drop(ulong id)
     {
         if(!_entries.Remove(id,out var entry))return;
-        if(GodotObject.IsInstanceValid(entry.Visual)){entry.Visual.Hide();entry.Visual.Mesh=null;entry.Visual.QueueFree();}
+        if(GodotObject.IsInstanceValid(entry.Visual))
+        {
+            entry.Visual.Hide();entry.Visual.Mesh=null;entry.Visual.MaterialOverride=null;
+            entry.Visual.GetParent()?.RemoveChild(entry.Visual);entry.Visual.QueueFree();
+        }
     }
 
     internal void ClearCollision()
     {
         foreach(var id in _entries.Keys.ToArray())Drop(id);
         _oversized.Clear();CollisionTriangles=0;
-        if(_root!=null&&GodotObject.IsInstanceValid(_root)){_root.Hide();_root.QueueFree();}
+        if(_root!=null&&GodotObject.IsInstanceValid(_root))
+        {
+            // Remove from the world immediately. QueueFree alone leaves the old
+            // named node discoverable until the end of the frame and conflicts
+            // with re-opening collision diagnostics in the same frame.
+            _root.Hide();_root.GetParent()?.RemoveChild(_root);_root.QueueFree();
+        }
         _root=null;_material?.Dispose();_material=null;
     }
     internal void Reset(SubViewport view)

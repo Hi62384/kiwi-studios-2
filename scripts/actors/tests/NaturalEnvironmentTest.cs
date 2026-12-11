@@ -50,7 +50,7 @@ public partial class NaturalEnvironmentTest : Node
             _failures++;
             GD.PushError(error.ToString());
         }
-        if (Suite >= 11)
+        if (Suite == 9 || Suite >= 11)
         {
             for (int frame = 0; frame < 3; frame++)
             {
