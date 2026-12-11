@@ -53,7 +53,7 @@ internal sealed class EnvironmentFoliageRuntime
         double time = state.GetValueOrDefault("precipitation_time", 0.0).AsDouble();
         var basis = owner.GlobalBasis.Orthonormalized();
         var wind = state.GetValueOrDefault("wind_velocity", Vector3.Zero).AsVector3();
-        bool regional = climate.foliage_follows_wind && (climate.terrain_wind_influence > 0 || climate.building_wind_influence > 0 ||
+        bool regional = climate.foliage_follows_wind && (climate.wind_turbulence > 0 || climate.terrain_wind_influence > 0 || climate.building_wind_influence > 0 ||
             climate.forest_wind_influence > 0 || climate.regions.Any(HasWind));
         using var overrides = regional && state.TryGetValue("climate_overrides", out var authored)
             ? authored.AsGodotDictionary() : new Settings();
@@ -87,7 +87,7 @@ internal sealed class EnvironmentFoliageRuntime
     private static bool HasWind(Settings region)
     {
         if (!region.GetValueOrDefault("enabled", true).AsBool()) return false;
-        if (region.GetValueOrDefault("wind_block", 0f).AsSingle() > 0) return true;
+        if (region.GetValueOrDefault("wind_block", 0f).AsSingle() > 0 || region.GetValueOrDefault("wind_field_mode", 0).AsInt32() > 0) return true;
         if (!region.TryGetValue("overrides", out var data)) return false;
         using var settings = data.AsGodotDictionary();
         return settings.ContainsKey("wind_velocity");

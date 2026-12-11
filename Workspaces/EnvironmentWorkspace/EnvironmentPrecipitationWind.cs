@@ -14,11 +14,11 @@ internal sealed class EnvironmentPrecipitationWind
     private Vector3 _center;
     internal int Revision { get; private set; }
 
-    private readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id, Vector3 Wind);
+    private readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id, Vector3? Wind, EnvironmentWindField Field);
     private readonly record struct Block(Vector3 Center, Vector3 Half, float Strength, float Length);
 
     internal bool Prepare(KiwiEnvironmentRuntime owner, EnvironmentClimate climate, Vector3 center,
-        Vector3 globalWind, Transform3D worldToLocal)
+        Vector3 globalWind, Transform3D worldToLocal, double time = 0)
     {
         int hash = GD.Hash(climate.regions);
         if (_regionHash != hash)
@@ -30,13 +30,17 @@ internal sealed class EnvironmentPrecipitationWind
             {
                 if (!region.GetValueOrDefault("enabled", true).AsBool()) continue;
                 var shape = EnvironmentClimateRegion.Read(region);
+                Vector3? velocity = null;
                 if (region.TryGetValue("overrides", out var options))
                 {
                     using var local = options.AsGodotDictionary();
                     if (local.TryGetValue("wind_velocity", out var value) && value.AsVector3().IsFinite())
-                        _regions.Add(new Region(shape, region.GetValueOrDefault("priority", 0).AsInt32(),
-                            region.GetValueOrDefault("id", "").AsString(), value.AsVector3()));
+                        velocity = value.AsVector3();
                 }
+                var field = EnvironmentWindField.Read(region);
+                if (velocity != null || field.Mode > 0)
+                    _regions.Add(new Region(shape, region.GetValueOrDefault("priority", 0).AsInt32(),
+                        region.GetValueOrDefault("id", "").AsString(), velocity, field));
                 float strength = region.GetValueOrDefault("wind_block", 0f).AsSingle();
                 if (shape.Shape == "Box" && strength > 0)
                     _blocks.Add(new Block(shape.Center, shape.Size.Abs() * .5f, strength,
@@ -45,7 +49,7 @@ internal sealed class EnvironmentPrecipitationWind
             _regions.Sort((left, right) => left.Priority != right.Priority ? left.Priority.CompareTo(right.Priority)
                 : string.CompareOrdinal(left.Id, right.Id));
         }
-        if (_regions.Count == 0 && _blocks.Count == 0 && !(climate.terrain_wind_influence > 0 ||
+        if (_regions.Count == 0 && _blocks.Count == 0 && !(climate.wind_turbulence > 0 || climate.terrain_wind_influence > 0 ||
             climate.building_wind_influence > 0 || climate.forest_wind_influence > 0)) return false;
         var basis = owner.GlobalBasis.Orthonormalized();
         bool changed = center != _center;
@@ -56,11 +60,14 @@ internal sealed class EnvironmentPrecipitationWind
         {
             var world = center + new Vector3((x - 1) * Half.X, (y - 1) * Half.Y, (z - 1) * Half.Z);
             var local = worldToLocal * world;
-            var wind = globalWind;
+            var wind = globalWind + EnvironmentWindField.Turbulence(local, time, (float)climate.wind_turbulence,
+                (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity;
             foreach (var region in _regions)
             {
                 float weight = region.Shape.Weight(local);
-                if (weight > 0) wind = wind.Lerp(region.Wind, weight);
+                if (weight <= 0) continue;
+                if (region.Wind is { } velocity) wind = wind.Lerp(velocity, weight);
+                if (region.Field.Mode > 0) wind += region.Field.At(local, time).Velocity * weight;
             }
             var wake = new EnvironmentWindWake(wind);
             foreach (var block in _blocks)

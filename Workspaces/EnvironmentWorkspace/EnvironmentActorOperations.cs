@@ -22,7 +22,14 @@ public partial class EnvironmentActorOperations : RefCounted
         ["climate_intensity"] = Get(values, "climate_intensity", -1.0),
         ["climate_clouds"] = Get(values, "climate_clouds", -1.0),
         ["climate_temperature_offset"] = Get(values, "climate_temperature_offset", 0.0),
-        ["climate_wind_add"] = Get(values, "climate_wind_add", Vector3.Zero)
+        ["climate_wind_add"] = Get(values, "climate_wind_add", Vector3.Zero),
+        ["climate_wind_speed"] = Get(values, "climate_wind_speed", -1.0),
+        ["climate_gust"] = Get(values, "climate_gust", -1.0),
+        ["climate_humidity"] = Get(values, "climate_humidity", -1.0),
+        ["climate_haze"] = Get(values, "climate_haze", 0.0),
+        ["climate_sun_energy"] = Get(values, "climate_sun_energy", 1.0),
+        ["climate_sun_tint"] = Get(values, "climate_sun_tint", Colors.White),
+        ["climate_moon_energy"] = Get(values, "climate_moon_energy", 1.0)
     };
     private static Node3D? Content(Node3D owner)=>owner.Get("content").As<Node3D>();
     private static Resource? Document(Node3D owner)=>owner.Get("source_document").As<Resource>();

@@ -13,10 +13,10 @@ internal sealed class EnvironmentAccumulationHistory
     private static readonly string[] HistoryProperties =
     {
         "include_atmosphere", "climate_weather", "climate_intensity",
-        "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add"
+        "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add", "climate_wind_speed", "climate_gust", "climate_humidity"
     };
 
-    private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, bool Enabled, bool DefaultOverrides);
+    private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, float Humidity, bool Enabled, bool DefaultOverrides);
     private readonly List<EnvironmentPrecipitationField.Region> _regions = new();
     private Vector3 _thermal;
     private float _humidity;
@@ -85,7 +85,7 @@ internal sealed class EnvironmentAccumulationHistory
             using var weather = climate.evaluate(Vector3.Zero, at, 0, overrides);
             _intervals.Add(new Interval(at, length, weather["precipitation_base"].AsVector4(),
                 weather.GetValueOrDefault("precipitation_global_wind", Vector3.Zero).AsVector3(),
-                enabled, DefaultOverrides(overrides)));
+                weather.GetValueOrDefault("precipitation_global_humidity", climate.humidity).AsSingle(), enabled, DefaultOverrides(overrides)));
         }
     }
 
@@ -95,7 +95,10 @@ internal sealed class EnvironmentAccumulationHistory
         values.GetValueOrDefault("climate_temperature_offset", 0.0).AsDouble() == 0 &&
         values.GetValueOrDefault("climate_season", 0).AsInt32() == 0 &&
         values.GetValueOrDefault("climate_date", 0.0).AsDouble() <= 0 &&
-        values.GetValueOrDefault("climate_wind_add", Vector3.Zero).AsVector3() == Vector3.Zero;
+        values.GetValueOrDefault("climate_wind_add", Vector3.Zero).AsVector3() == Vector3.Zero &&
+        values.GetValueOrDefault("climate_wind_speed", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_gust", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_humidity", -1.0).AsDouble() < 0;
 
     private static int AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
     {
@@ -234,7 +237,9 @@ internal sealed class EnvironmentAccumulationHistory
             var interval = _intervals[intervalIndex];
             double shelter = _animatedOcclusion?.Covers(intervalIndex, probe) == true ? 0 : geometryExposure;
             foreach (var track in _shelters) shelter = Math.Min(shelter, 1 - track.At(interval.Time).Weight(shelterPosition));
-            var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, _humidity, interval.Wind);
+            var wind = interval.Wind + EnvironmentWindField.Turbulence(position, interval.Time, (float)climate.wind_turbulence,
+                (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity;
+            var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, interval.Humidity, wind, interval.Time);
             double temperature = weather.Temperature;
             double hailMelt = float.IsFinite(weather.Temperature) ? Mathf.SmoothStep(-1f, 2f, weather.Temperature) : 0;
             double rain = interval.Enabled ? Unit(weather.Amount.X + .5 * weather.Amount.Z * hailMelt) * shelter : 0;

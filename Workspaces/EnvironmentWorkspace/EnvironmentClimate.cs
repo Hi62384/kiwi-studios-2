@@ -33,6 +33,8 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "0,1,.01")] public double forest_wind_influence { get; set; }
     [Export(PropertyHint.Range, "0.,1.,.001")] public double gust_strength { get; set; } = .15;
     [Export(PropertyHint.Range, ".05,3600.,.05")] public double gust_period { get; set; } = 7.0;
+    [Export(PropertyHint.Range, "0,50,.1")] public double wind_turbulence { get; set; }
+    [Export(PropertyHint.Range, ".1,10000,.1")] public double wind_turbulence_scale { get; set; } = 15;
     [Export] public double visibility { get; set; } = 10000.0;
     [Export] public double altitude_temperature_lapse { get; set; } = .0065;
     [Export] public bool procedural_weather { get; set; } = false;

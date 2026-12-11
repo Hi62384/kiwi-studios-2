@@ -33,7 +33,7 @@ public partial class EnvironmentClimateOperations : RefCounted
     public Resource copy_climate(Resource source)
     {var result=source.Duplicate(false);foreach(string key in new[]{"schedule","regions"})result.Set(key,source.Get(key).AsGodotArray().Duplicate(true));return result;}
     public long signature(Resource source)
-    {using var values=new GArray();foreach(string field in new[]{"version","time_mode","time_of_day","day_length_seconds","time_speed","start_time","time_paused","latitude","date_day","season","seasons_follow_calendar","temperature","humidity","cloud_coverage","cloud_sky_enabled","cloud_sky_scale","cloud_sky_drift","weather","weather_intensity","wind_direction","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","procedural_weather","weather_seed","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_enabled","lightning_interval","lightning_duration","lightning_intensity","lightning_color","lightning_bolt","lightning_height","lightning_spread","thunder_audio","thunder_delay","thunder_gain","temperature_precipitation","precipitation_geometry_occlusion","rain_splash_strength","ground_wetness_enabled","roof_wetness_enabled","ground_initial_wetness","ground_wetting_rate","ground_drying_rate","ground_wet_darkening","ground_wet_roughness","puddles_enabled","puddle_fill_rate","puddle_drain_rate","puddle_maximum_depth","ground_snow_enabled","roof_snow_enabled","ground_initial_snow","ground_snowfall_rate","ground_melt_rate","ground_snow_color","ground_snow_roughness","night_sky_enabled","star_brightness","star_density","moon_azimuth","moon_elevation","moon_phase","moon_size","moonlight_energy","foliage_follows_seasons","foliage_follows_wind","foliage_wind_strength","snow_line_temperature","sleet_range","schedule","regions"})values.Add(source.Get(field));double terrainWind=D(source,"terrain_wind_influence");if(terrainWind!=0)values.Add(terrainWind);double buildingWind=D(source,"building_wind_influence");if(buildingWind!=0){values.Add("building_wind_influence");values.Add(buildingWind);}double forestWind=D(source,"forest_wind_influence");if(forestWind!=0){values.Add("forest_wind_influence");values.Add(forestWind);}if(B(source,"road_puddles_enabled"))values.Add("road_puddles_enabled");if(D(source,"surface_evaporation_influence")!=0)values.Add(D(source,"surface_evaporation_influence"));if(D(source,"puddle_runoff_influence")!=0)values.Add(D(source,"puddle_runoff_influence"));if(D(source,"snow_shell_thickness")!=0)values.Add(D(source,"snow_shell_thickness"));foreach(string flag in new[]{"calendar_advances_with_time","asset_wetness_enabled","asset_snow_enabled"})if(B(source,flag))values.Add(flag);if(B(source,"manual_sun_enabled")){values.Add("manual_sun_enabled");values.Add(D(source,"sun_azimuth"));values.Add(D(source,"sun_elevation"));}return unchecked((uint)GD.Hash(values));}
+    {using var values=new GArray();foreach(string field in new[]{"version","time_mode","time_of_day","day_length_seconds","time_speed","start_time","time_paused","latitude","date_day","season","seasons_follow_calendar","temperature","humidity","cloud_coverage","cloud_sky_enabled","cloud_sky_scale","cloud_sky_drift","weather","weather_intensity","wind_direction","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","procedural_weather","weather_seed","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_enabled","lightning_interval","lightning_duration","lightning_intensity","lightning_color","lightning_bolt","lightning_height","lightning_spread","thunder_audio","thunder_delay","thunder_gain","temperature_precipitation","precipitation_geometry_occlusion","rain_splash_strength","ground_wetness_enabled","roof_wetness_enabled","ground_initial_wetness","ground_wetting_rate","ground_drying_rate","ground_wet_darkening","ground_wet_roughness","puddles_enabled","puddle_fill_rate","puddle_drain_rate","puddle_maximum_depth","ground_snow_enabled","roof_snow_enabled","ground_initial_snow","ground_snowfall_rate","ground_melt_rate","ground_snow_color","ground_snow_roughness","night_sky_enabled","star_brightness","star_density","moon_azimuth","moon_elevation","moon_phase","moon_size","moonlight_energy","foliage_follows_seasons","foliage_follows_wind","foliage_wind_strength","snow_line_temperature","sleet_range","schedule","regions"})values.Add(source.Get(field));double terrainWind=D(source,"terrain_wind_influence");if(terrainWind!=0)values.Add(terrainWind);double buildingWind=D(source,"building_wind_influence");if(buildingWind!=0){values.Add("building_wind_influence");values.Add(buildingWind);}double forestWind=D(source,"forest_wind_influence");if(forestWind!=0){values.Add("forest_wind_influence");values.Add(forestWind);}if(B(source,"road_puddles_enabled"))values.Add("road_puddles_enabled");if(D(source,"wind_turbulence")!=0){values.Add("wind_turbulence");values.Add(D(source,"wind_turbulence"));values.Add(D(source,"wind_turbulence_scale"));}if(D(source,"surface_evaporation_influence")!=0)values.Add(D(source,"surface_evaporation_influence"));if(D(source,"puddle_runoff_influence")!=0)values.Add(D(source,"puddle_runoff_influence"));if(D(source,"snow_shell_thickness")!=0)values.Add(D(source,"snow_shell_thickness"));foreach(string flag in new[]{"calendar_advances_with_time","asset_wetness_enabled","asset_snow_enabled"})if(B(source,flag))values.Add(flag);if(B(source,"manual_sun_enabled")){values.Add("manual_sun_enabled");values.Add(D(source,"sun_azimuth"));values.Add(D(source,"sun_elevation"));}return unchecked((uint)GD.Hash(values));}
     public string[] validate(Resource source)
     {
         var errors=new List<string>();if(B(source,"manual_sun_enabled")&&(!double.IsFinite(D(source,"sun_azimuth"))||!double.IsFinite(D(source,"sun_elevation"))||Math.Abs(D(source,"sun_azimuth"))>180||Math.Abs(D(source,"sun_elevation"))>90))errors.Add("Manual sun angles are outside their valid range.");if(I(source,"version")!=1)errors.Add("Unsupported climate resource version.");foreach(string field in new[]{"time_of_day","day_length_seconds","time_speed","start_time","latitude","temperature","humidity","cloud_coverage","cloud_sky_scale","cloud_sky_drift","weather_intensity","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_interval","lightning_duration","lightning_intensity"})if(!double.IsFinite(D(source,field))){errors.Add("Climate values must be finite.");break;}
@@ -61,6 +61,30 @@ public partial class EnvironmentClimateOperations : RefCounted
             if (!double.IsFinite(windBlock) || windBlock is < 0 or > 1 || windBlock > 0 &&
                 (Get(region, "shape", "Sphere").AsString() != "Box" || !double.IsFinite(wake) || wake is < .1 or > 1000))
                 errors.Add("Wind shelter requires a box region, strength from 0 to 1, and a wake length from 0.1 to 1,000 m.");
+        }
+        if (!double.IsFinite(D(source,"wind_turbulence")) || D(source,"wind_turbulence") is < 0 or > 50 ||
+            !double.IsFinite(D(source,"wind_turbulence_scale")) || D(source,"wind_turbulence_scale") is < .1 or > 10000)
+            errors.Add("Global turbulence strength or scale is outside its supported range.");
+        foreach (var value in regions)
+        {
+            using var region = value.AsGodotDictionary();
+            int mode = Get(region,"wind_field_mode",0).AsInt32();
+            if (mode == 0) continue;
+            double speed = Get(region,"wind_field_speed",10.0).AsDouble();
+            double period = Get(region,"wind_field_period",5.0).AsDouble();
+            double scale = Get(region,"wind_field_scale",10.0).AsDouble();
+            if (mode is < 1 or > 7 || !double.IsFinite(speed) || speed is < 0 or > 250 ||
+                !double.IsFinite(period) || period is < .05 or > 3600 ||
+                !double.IsFinite(scale) || scale is < .1 or > 10000 ||
+                !Get(region,"wind_field_direction",Vector3.Right).AsVector3().IsFinite())
+                errors.Add("A local wind field has invalid mode, strength, direction, period or scale.");
+            if (mode == 7)
+            {
+                int side = Get(region,"wind_field_grid_side",3).AsInt32();
+                var paint = Get(region,"wind_field_grid",Array.Empty<Vector3>()).AsVector3Array();
+                if (side is < 2 or > 16 || paint.Length != side * side || paint.Any(v => !v.IsFinite() || v.Length() > 1.001f))
+                    errors.Add("Painted wind fields require a finite 2–16 square vector grid with normalized values.");
+            }
         }
         Color flash = source.Get("lightning_color").AsColor();
         double thunderDelay = D(source, "thunder_delay"), thunderGain = D(source, "thunder_gain");
@@ -151,7 +175,14 @@ public partial class EnvironmentClimateOperations : RefCounted
         double intensity = intensityOverride >= 0 ? intensityOverride : source.weather_intensity;
         using var rain = ScaledWeather(source, selected, intensity);
         var wind = source.wind_direction.Normalized();
-        double speed = source.wind_speed, gust = source.gust_strength;
+        double speed = Override("climate_wind_speed", source.wind_speed, 250);
+        double gust = Override("climate_gust", source.gust_strength, 1);
+        double humidity = Override("climate_humidity", source.humidity, 1);
+        double Override(string key, double fallback, double maximum)
+        {
+            double value = Get(overrides, key, -1.0).AsDouble();
+            return double.IsFinite(value) && value >= 0 ? Math.Clamp(value, 0, maximum) : fallback;
+        }
         var windAdd = Get(overrides, "climate_wind_add", Vector3.Zero).AsVector3();
         var state = new Settings
         {
@@ -165,7 +196,7 @@ public partial class EnvironmentClimateOperations : RefCounted
             ["season"] = Seasons[season],
             ["season_index"] = season,
             ["season_phase"] = seasonPhase,
-            ["humidity"] = source.humidity,
+            ["humidity"] = humidity,
             ["cloud_coverage"] = rain["cloud_coverage"],
             ["weather"] = rain["weather"],
             ["weather_intensity"] = rain["weather_intensity"],
@@ -202,7 +233,13 @@ public partial class EnvironmentClimateOperations : RefCounted
         double travel = speed * ((1 + gust * .5) * sceneTime + gust * .5 * (Math.Cos(offset) - Math.Cos(phase)) / frequency);
         state["precipitation_wind_travel"] = wind * (float)travel + windAdd * (float)sceneTime;
         state["precipitation_global_wind"] = state["wind_velocity"];
+        state["precipitation_global_humidity"] = humidity;
+        state["precipitation_gust_period"] = source.gust_period;
         state["precipitation_global_travel"] = state["precipitation_wind_travel"];
+        var turbulence = EnvironmentWindField.Turbulence(position, sceneTime, (float)source.wind_turbulence,
+            (float)source.gust_period, (float)source.wind_turbulence_scale, source.weather_seed);
+        state["wind_velocity"] = state["wind_velocity"].AsVector3() + turbulence.Velocity;
+        state["precipitation_wind_travel"] = state["precipitation_wind_travel"].AsVector3() + turbulence.Travel;
         if (intensityOverride >= 0 && weatherOverride < 0)
         {
             // Scale the blended state, not the dominant discrete weather label.
@@ -225,7 +262,14 @@ public partial class EnvironmentClimateOperations : RefCounted
                 var localWind = velocity.AsVector3();
                 state["wind_velocity"] = state["wind_velocity"].AsVector3().Lerp(localWind, (float)weight);
                 state["precipitation_wind_travel"] = state["precipitation_wind_travel"].AsVector3().Lerp(localWind * (float)sceneTime, (float)weight);
-            }if(local.TryGetValue("weather",out var weather)){int index=Array.IndexOf(Weather,weather.AsString());if(index>=0)
+            }
+            if (Get(region,"wind_field_mode",0).AsInt32() > 0)
+            {
+                var field = EnvironmentWindField.Read(region).At(position, sceneTime);
+                state["wind_velocity"] = state["wind_velocity"].AsVector3() + field.Velocity * (float)weight;
+                state["precipitation_wind_travel"] = state["precipitation_wind_travel"].AsVector3() + field.Travel * (float)weight;
+            }
+            if(local.TryGetValue("weather",out var weather)){int index=Array.IndexOf(Weather,weather.AsString());if(index>=0)
             {
                 using var target = ScaledWeather(source, index, Get(local, "weather_intensity", 1.0).AsDouble());
                 BlendAtmosphere(state, target, weight);
@@ -240,8 +284,11 @@ public partial class EnvironmentClimateOperations : RefCounted
         double haze = Math.Max(0, Math.Log(50) / visibility - Math.Log(50) / 10000);
         double transmission = Math.Clamp((1 - .78 * cloud * cloud) * (1 - .65 * dust) * (1 - .35 * fog), 0, 1);
         state["direct_sun_transmission"] = transmission;
-        state["sunlight_energy"] = state["sunlight_energy"].AsDouble() * transmission;
-        state["weather_fog_density"] = Math.Clamp(haze + .035 * (fog + .12 * state["rain"].AsDouble() + .65 * dust), 0, 1);
+        state["sunlight_energy"] = state["sunlight_energy"].AsDouble() * transmission * Override("climate_sun_energy", 1, 8);
+        state["sunlight_tint"] = Get(overrides, "climate_sun_tint", Colors.White).AsColor();
+        state["climate_moon_energy"] = Override("climate_moon_energy", 1, 8);
+        state["weather_fog_density"] = Math.Clamp(haze + .035 * (fog + .12 * state["rain"].AsDouble() + .65 * dust)
+            + Override("climate_haze", 0, 1), 0, 1);
         EnvironmentCelestialSky.Evaluate(source, state);
         EvaluateLightning(source, state, sceneTime);
         return state;

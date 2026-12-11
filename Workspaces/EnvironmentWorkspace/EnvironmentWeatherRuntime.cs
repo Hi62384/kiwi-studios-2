@@ -71,7 +71,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         if (precipitation && environment.document?.climate is { } windClimate &&
             state.TryGetValue("precipitation_global_wind", out var globalWind) && globalWind.AsVector3().IsFinite() &&
             state.TryGetValue("precipitation_global_travel", out var globalTravel) && globalTravel.AsVector3().IsFinite() &&
-            environment.PrecipitationWind.Prepare(environment, windClimate, camera.GlobalPosition, globalWind.AsVector3(), worldToLocal))
+            environment.PrecipitationWind.Prepare(environment, windClimate, camera.GlobalPosition, globalWind.AsVector3(), worldToLocal, time))
         {
             windField = environment.PrecipitationWind;
             // Anchor the analytic particle trajectories to the global field;

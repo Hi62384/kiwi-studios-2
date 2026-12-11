@@ -182,8 +182,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] {
                 ("Thunder delay (s)", "thunder_delay", 0.0, 30.0, .01), ("Thunder gain (dB)", "thunder_gain", -60.0, 12.0, .1)
             });
-        Heading(parent,"Wind");foreach(int axis in new[]{0,2})Number(parent,"Direction "+(axis==0?"X":"Z"),source.Get("wind_direction").AsVector3()[axis],-1,1,.01,value=>Edit(owner,document,"Change wind direction",next=>{var direction=next.Get("wind_direction").AsVector3();direction[axis]=(float)value;next.Set("wind_direction",direction);}));
-        Fields(owner,document,source,parent,new[]{("Wind speed (m/s)","wind_speed",0.0,250.0,.1),("Gust strength","gust_strength",0.0,1.0,.01)});
+        Heading(parent,"Wind");foreach(int axis in new[]{0,1,2})Number(parent,"Direction "+new[]{"X","Y","Z"}[axis],source.Get("wind_direction").AsVector3()[axis],-1,1,.01,value=>Edit(owner,document,"Change wind direction",next=>{var direction=next.Get("wind_direction").AsVector3();direction[axis]=(float)value;next.Set("wind_direction",direction);}));
+        Fields(owner,document,source,parent,new[]{("Wind speed (m/s)","wind_speed",0.0,250.0,.1),("Gust strength","gust_strength",0.0,1.0,.01),("Gust period (s)","gust_period",.05,3600.0,.05),("Turbulence (m/s)","wind_turbulence",0.0,50.0,.1),("Turbulence scale (m)","wind_turbulence_scale",.1,10000.0,.1)});
         Fields(owner, document, source, parent, new[] { ("Terrain influence", "terrain_wind_influence", 0.0, 1.0, .01),
             ("Building shelter", "building_wind_influence", 0.0, 1.0, .01),
             ("Forest shelter", "forest_wind_influence", 0.0, 1.0, .01) });
@@ -362,9 +362,84 @@ public partial class EnvironmentClimateInspector : RefCounted
                     else values["weather"] = Weather[which - 1];
                 }));
             Number(parent,"Local intensity",Get(overrides,"weather_intensity",1.0).AsDouble(),0,1,.01,value=>Edit(owner,document,"Change local weather intensity",next=>Overrides(next)["weather_intensity"]=value));
+            Number(parent, "Region priority", Get(region,"priority",0).AsInt32(), -1000, 1000, 1,
+                value => Edit(owner,document,"Change region priority",next=>Region(next)["priority"]=(int)value));
+            foreach (var spec in new[] { ("temperature","Local temperature (°C)",-100.0,100.0,source.Get("temperature").AsDouble()),
+                ("humidity","Local humidity",0.0,1.0,source.Get("humidity").AsDouble()),
+                ("cloud_coverage","Local cloud coverage",0.0,1.0,source.Get("cloud_coverage").AsDouble()),
+                ("visibility","Local visibility (m)",1.0,100000.0,source.Get("visibility").AsDouble()) })
+            {
+                Toggle(parent, "Override " + spec.Item1.Replace("_"," "), overrides.ContainsKey(spec.Item1),
+                    enabled => Edit(owner, document, "Toggle local " + spec.Item1, next =>
+                    {
+                        var data = Overrides(next);
+                        if (enabled) data[spec.Item1] = spec.Item5; else data.Remove(spec.Item1);
+                    }));
+                if (overrides.ContainsKey(spec.Item1))
+                    Number(parent,spec.Item2,overrides[spec.Item1].AsDouble(),spec.Item3,spec.Item4,.1,
+                        value=>Edit(owner,document,"Change "+spec.Item1,next=>Overrides(next)[spec.Item1]=value));
+            }
+            Toggle(parent,"Override local wind vector",overrides.ContainsKey("wind_velocity"),enabled=>Edit(owner,document,"Toggle local wind",next=>
+            {
+                var data=Overrides(next);if(enabled)data["wind_velocity"]=Vector3.Zero;else data.Remove("wind_velocity");
+            }));
+            int fieldMode = Get(region,"wind_field_mode",0).AsInt32();
+            Choice(parent, EnvironmentWindField.Modes, Math.Clamp(fieldMode,0,7), mode =>
+                Edit(owner,document,"Change wind field",next=>
+                {
+                    var target=Region(next);target["wind_field_mode"]=mode;
+                    if(mode==7&&!target.ContainsKey("wind_field_grid"))
+                    { target["wind_field_grid_side"]=3;target["wind_field_grid"]=new Vector3[9]; }
+                }));
+            if (fieldMode > 0)
+            {
+                Number(parent,"Field speed (m/s)",Get(region,"wind_field_speed",10.0).AsDouble(),0,250,.1,
+                    value=>Edit(owner,document,"Change field speed",next=>Region(next)["wind_field_speed"]=value));
+                if (fieldMode is 1 or 5)
+                    for (int axis=0;axis<3;axis++)
+                    {
+                        int component=axis;
+                        Number(parent,"Field direction "+new[]{"X","Y","Z"}[axis],Get(region,"wind_field_direction",Vector3.Right).AsVector3()[axis],-1,1,.05,
+                            value=>Edit(owner,document,"Change field direction",next=>
+                            {var data=Region(next);var direction=Get(data,"wind_field_direction",Vector3.Right).AsVector3();direction[component]=(float)value;data["wind_field_direction"]=direction;}));
+                    }
+                if (fieldMode is 5 or 6)
+                {
+                    Number(parent,"Field period (s)",Get(region,"wind_field_period",5.0).AsDouble(),.05,3600,.05,
+                        value=>Edit(owner,document,"Change field period",next=>Region(next)["wind_field_period"]=value));
+                    Number(parent,"Field seed",Get(region,"wind_field_seed",1).AsInt32(),0,2147483647,1,
+                        value=>Edit(owner,document,"Change field seed",next=>Region(next)["wind_field_seed"]=(int)value));
+                }
+                if(fieldMode==6)Number(parent,"Field turbulence scale (m)",Get(region,"wind_field_scale",10.0).AsDouble(),.1,10000,.1,
+                    value=>Edit(owner,document,"Change field scale",next=>Region(next)["wind_field_scale"]=value));
+                if(fieldMode==7)
+                {
+                    int side=Math.Clamp(Get(region,"wind_field_grid_side",3).AsInt32(),2,16);
+                    var grid=Get(region,"wind_field_grid",new Vector3[side*side]).AsVector3Array();
+                    // The author can paint directional vectors on a compact grid;
+                    // each click cycles through the compass plus calm.
+                    var panel=new GridContainer{Columns=side};parent.AddChild(panel);
+                    Vector3[] compass={Vector3.Zero,Vector3.Right,Vector3.Back,Vector3.Left,Vector3.Forward};
+                    string[] symbols={"·","→","↓","←","↑"};
+                    for(int n=0;n<side*side;n++)
+                    {
+                        int point=n;var vector=n<grid.Length?grid[n]:Vector3.Zero;
+                        int direction=Array.FindIndex(compass,v=>v.IsEqualApprox(vector));if(direction<0)direction=0;
+                        var paint=new Button{Text=symbols[direction],TooltipText="Cycle local wind vector"};panel.AddChild(paint);
+                        paint.Pressed+=()=>Edit(owner,document,"Paint wind vector",next=>
+                        {
+                            var data=Region(next);var values=Get(data,"wind_field_grid",new Vector3[side*side]).AsVector3Array();
+                            if(values.Length!=side*side)values=new Vector3[side*side];
+                            int previous=Array.FindIndex(compass,v=>v.IsEqualApprox(values[point]));
+                            int choice=(previous+1)%compass.Length;values[point]=compass[choice];data["wind_field_grid"]=values;
+                            if(GodotObject.IsInstanceValid(paint))paint.Text=symbols[choice];
+                        });
+                    }
+                }
+            }
             if (overrides.ContainsKey("wind_velocity"))
-                foreach (int axis in new[] { 0, 2 })
-                    Number(parent, axis == 0 ? "Local wind X" : "Local wind Z",
+                foreach (int axis in new[] { 0, 1, 2 })
+                    Number(parent, "Local wind " + new[] {"X","Y","Z"}[axis],
                         overrides["wind_velocity"].AsVector3()[axis], -250, 250, .1,
                         value => Edit(owner, document, "Change local wind", next =>
                         {

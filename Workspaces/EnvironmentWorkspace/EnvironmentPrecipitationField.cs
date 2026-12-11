@@ -9,7 +9,7 @@ internal enum EnvironmentPrecipitationKind { Rain, Snow, Hail }
 internal sealed class EnvironmentPrecipitationField
 {
     internal readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id,
-        Vector3? Amount, float? Temperature, float? Humidity, Vector3? Wind);
+        Vector3? Amount, float? Temperature, float? Humidity, Vector3? Wind, EnvironmentWindField Field);
     internal readonly record struct SurfaceSample(Vector3 Amount, float Temperature, float Humidity, Vector3 Wind);
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
@@ -43,9 +43,10 @@ internal sealed class EnvironmentPrecipitationField
             float? temperature = local.TryGetValue("temperature", out var configured) ? configured.AsSingle() : null;
             float? humidity = surface && local.TryGetValue("humidity", out var wet) ? wet.AsSingle() : null;
             Vector3? wind = surface && local.TryGetValue("wind_velocity", out var velocity) ? velocity.AsVector3() : null;
-            if (amount != null || temperature != null || humidity != null || wind != null)
+            var field = surface ? EnvironmentWindField.Read(region) : default;
+            if (amount != null || temperature != null || humidity != null || wind != null || field.Mode > 0)
                 output.Add(new Region(EnvironmentClimateRegion.Read(region), region.GetValueOrDefault("priority", 0).AsInt32(),
-                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind));
+                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind, field));
         }
         output.Sort((left, right) => left.Priority != right.Priority
             ? left.Priority.CompareTo(right.Priority) : string.CompareOrdinal(left.Id, right.Id));
@@ -90,7 +91,7 @@ internal sealed class EnvironmentPrecipitationField
     internal float Maximum(EnvironmentPrecipitationKind kind) => _maximum[(int)kind];
 
     internal static SurfaceSample Sample(Vector4 global, Vector3 thermal, IReadOnlyList<Region> regions, Vector3 point,
-        float humidity = 0, Vector3 wind = default)
+        float humidity = 0, Vector3 wind = default, double time = 0)
     {
         var amount = new Vector3(global.X, global.Y, global.Z);
         float temperature = global.W - thermal.X * point.Y;
@@ -103,6 +104,7 @@ internal sealed class EnvironmentPrecipitationField
             if (region.Temperature is { } overrideTemperature) temperature = Mathf.Lerp(temperature, overrideTemperature, strength);
             if (region.Humidity is { } overrideHumidity) humidity = Mathf.Lerp(humidity, overrideHumidity, strength);
             if (region.Wind is { } overrideWind) wind = wind.Lerp(overrideWind, strength);
+            if (region.Field.Mode > 0) wind += region.Field.At(point, time).Velocity * strength;
         }
         if (thermal.Z > 0)
         {

@@ -130,7 +130,7 @@ internal static class EnvironmentCelestialSky
         state["celestial_transmission"] = transmission;
         state["moon_direction"] = direction;
         if (source.night_sky_enabled)
-            state["moon_energy"] = (float)source.moonlight_energy * night * phase * transmission *
+            state["moon_energy"] = (float)source.moonlight_energy * night * phase * transmission * state.GetValueOrDefault("climate_moon_energy",1f).AsSingle() *
                 Mathf.SmoothStep(0, .15f, direction.Y);
     }
 

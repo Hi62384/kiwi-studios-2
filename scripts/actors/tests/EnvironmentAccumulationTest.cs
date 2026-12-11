@@ -76,6 +76,7 @@ public partial class EnvironmentAccumulationTest : Node
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
             RoadDrainage();
+            WindFieldsAndDirectedClimate();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -154,7 +155,7 @@ public partial class EnvironmentAccumulationTest : Node
         var expected = bake.samples[2 * keys.Length];
         bake.version = 1;
         Check(!bake.Valid(climate.signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
-        bake.version = 2;
+        bake.version = 3;
         climate.surface_bake = bake;
         history.Prepare(climate, 2, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
@@ -201,6 +202,40 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void WindFieldsAndDirectedClimate()
+    {
+        using var climate = new EnvironmentClimate { wind_speed = 0, gust_strength = 0 };
+        var region = new Settings { ["id"]="wind-test", ["shape"]="Box", ["center"]=Vector3.Zero,
+            ["size"]=Vector3.One*40, ["wind_field_mode"]=2, ["wind_field_speed"]=8.0 };
+        climate.regions.Add(region);
+        using var outward=climate.evaluate(Vector3.Right*5,2);
+        Check(outward["wind_velocity"].AsVector3().IsEqualApprox(Vector3.Right*8), "Radial wind pushes outward");
+        region["wind_field_mode"]=3;
+        using var inward=climate.evaluate(Vector3.Right*5,2);
+        Check(inward["wind_velocity"].AsVector3().IsEqualApprox(Vector3.Left*8), "Radial wind pulls inward");
+        region["wind_field_mode"]=4;
+        using var vortex=climate.evaluate(Vector3.Right*5,2);
+        Check(vortex["wind_velocity"].AsVector3().IsEqualApprox(Vector3.Forward*8), "Vortex wind is tangential");
+        region["wind_field_mode"]=7;region["wind_field_grid_side"]=2;
+        region["wind_field_grid"]=new[] {Vector3.Right,Vector3.Right,Vector3.Left,Vector3.Left};
+        using var painted=climate.evaluate(Vector3.Zero,2);
+        Check(painted["wind_velocity"].AsVector3().IsZeroApprox() && climate.validate().Length==0,
+            "Painted wind grid interpolates vectors");
+        climate.regions.Clear();climate.wind_turbulence=4;
+        using var first=climate.evaluate(Vector3.One*7,2);
+        using var second=climate.evaluate(Vector3.One*7,3);
+        using var rewind=climate.evaluate(Vector3.One*7,2);
+        Check(first["wind_velocity"].AsVector3()!=second["wind_velocity"].AsVector3() &&
+            first["wind_velocity"].AsVector3()==rewind["wind_velocity"].AsVector3(), "Global turbulence is animated and seek deterministic");
+        climate.wind_turbulence=0;
+        using var overrides=new Settings {["climate_wind_speed"]=12.0,["climate_gust"]=0.0,
+            ["climate_humidity"]=.8,["climate_haze"]=.1,["climate_sun_energy"]=0.0};
+        using var directed=climate.evaluate(Vector3.Zero,2,double.NaN,overrides);
+        Check(Math.Abs(directed["wind_velocity"].AsVector3().Length()-12)<.001 &&
+            Math.Abs(directed["humidity"].AsDouble()-.8)<.001 && directed["weather_fog_density"].AsDouble()>=.1 &&
+            directed["sunlight_energy"].AsDouble()==0, "Scene climate overrides direct wind, humidity, haze and sunlight");
     }
 
     private void RoadDrainage()
