@@ -140,7 +140,6 @@ internal sealed class EnvironmentRainPuddles
                 var world = pose * basins[index].Floor;
                 var local = worldToLocal * world;
                 float exposure = 1;
-                foreach (var shelter in shelters) exposure = Math.Min(exposure, 1 - shelter.Weight(local));
                 if (space != null && query != null && surfaces!.IsCovered(world + Vector3.Up * .25f, space, query)) exposure = 0;
                 fractions[index] = Mathf.RoundToInt(history.Sample(climate, local, exposure).Z * 128);
             }

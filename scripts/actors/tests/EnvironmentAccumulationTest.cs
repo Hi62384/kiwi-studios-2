@@ -72,10 +72,47 @@ public partial class EnvironmentAccumulationTest : Node
             Check(history.IntervalCount <= EnvironmentAccumulationHistory.MaximumIntervals, "Long procedural history retains a bounded interval budget");
             history.Reset();
             await AtmosphereAndSurfaces();
+            MovingShelter();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void MovingShelter()
+    {
+        using var climate = new EnvironmentClimate
+        {
+            weather = 2, weather_intensity = 1, ground_wetness_enabled = true,
+            ground_wetting_rate = .5, ground_drying_rate = 0, puddles_enabled = true,
+            puddle_fill_rate = .5, puddle_drain_rate = 0
+        };
+        climate.regions.Add(new Settings
+        {
+            ["id"] = "moving-roof", ["shape"] = "Box", ["center"] = Vector3.Zero,
+            ["size"] = Vector3.One * 4, ["precipitation_shelter"] = 1.0,
+            ["shelter_motion_enabled"] = true, ["shelter_motion_offset"] = Vector3.Right * 8,
+            ["shelter_motion_start"] = 1.0, ["shelter_motion_end"] = 3.0
+        });
+        using var overrides = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        var shelters = new EnvironmentPrecipitationShelters();
+        using var regions = new Godot.Collections.Array { climate.regions[0] };
+        var bounds = new Aabb(-Vector3.One * 20, Vector3.One * 40);
+        Check(shelters.Near(regions, bounds, 0)[0].Weight(Vector3.Zero) == 1 &&
+            shelters.Near(regions, bounds, 4)[0].Weight(Vector3.Zero) == 0, "Authored shelter position follows scene time");
+        history.Prepare(climate, 4, overrides);
+        var coveredThenOpen = history.Sample(climate, Vector3.Zero, 1);
+        var openThenCovered = history.Sample(climate, Vector3.Right * 8, 1);
+        var alwaysOpen = history.Sample(climate, Vector3.Left * 8, 1);
+        Check(coveredThenOpen.X > 0 && coveredThenOpen.X < openThenCovered.X &&
+            openThenCovered.X < alwaysOpen.X && alwaysOpen.Z > coveredThenOpen.Z,
+            "Moving shelters preserve past exposure for wetness and puddles");
+        history.Prepare(climate, 0, overrides);
+        history.Prepare(climate, 4, overrides);
+        Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(coveredThenOpen),
+            "Moving shelter accumulation survives rewind independently of playback order");
+        history.Reset();
     }
 
     private async System.Threading.Tasks.Task AtmosphereAndSurfaces()

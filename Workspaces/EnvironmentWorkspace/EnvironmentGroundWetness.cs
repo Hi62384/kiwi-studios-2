@@ -19,6 +19,8 @@ internal sealed class EnvironmentGroundWetness
     private const int ObjectMeshBudget = 256;
     private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response)> _wetShaderMeshes = new();
     private readonly HashSet<ulong> _wetShaderMeshesActive = new();
+    private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector4 Response, float Roughness)> _snowShaderMeshes = new();
+    private readonly HashSet<ulong> _snowShaderMeshesActive = new();
     internal void Update(KiwiEnvironmentRuntime runtime, Settings state, Transform3D worldToLocal,
         IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, EnvironmentPrecipitationSurfaces? surfaces,
         PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query)
@@ -35,6 +37,7 @@ internal sealed class EnvironmentGroundWetness
 
         _active.Clear();
         _wetShaderMeshesActive.Clear();
+        _snowShaderMeshesActive.Clear();
         _roofs.Begin();
         _objectSnow.Begin();
         int objectMeshes = 0;
@@ -58,11 +61,10 @@ internal sealed class EnvironmentGroundWetness
                 var center = chunk.GlobalTransform * chunk.GetAabb().GetCenter();
                 var localCenter = worldToLocal * center;
                 float exposure = 1;
-                foreach (var shelter in shelters) exposure = Math.Min(exposure, 1 - shelter.Weight(localCenter));
                 var probe = roof || asset ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
                 if (space != null && query != null && surfaces!.IsCovered(probe, space, query)) exposure = 0;
                 var cell = regional ? localCenter.Snapped(Vector3.One * 8) : Vector3.Zero;
-                var weather = history.Sample(climate, cell, exposure);
+                var weather = history.Sample(climate, cell, exposure, localCenter);
                 var amount = new Vector2I(Mathf.RoundToInt(weather.X * 100), Mathf.RoundToInt(weather.Y * 100));
                 if (roof)
                 {
@@ -83,9 +85,13 @@ internal sealed class EnvironmentGroundWetness
                 }
                 for (int surface = 0; surface < mesh.GetSurfaceCount(); surface++)
                 {
-                    if (amount.X > 0 && chunk.GetActiveMaterial(surface) is ShaderMaterial material &&
-                        material.Shader?.GetMeta("kiwi_weather_wetting", false).AsBool() == true)
-                        ApplyShaderWetness(chunk, amount.X, climate);
+                    if ((chunk.MaterialOverride ?? chunk.GetActiveMaterial(surface)) is ShaderMaterial material && material.Shader is { } shader)
+                    {
+                        if (amount.X > 0 && shader.GetMeta("kiwi_weather_wetting", false).AsBool())
+                            ApplyShaderWetness(chunk, amount.X, climate);
+                        if (amount.Y > 0 && shader.GetMeta("kiwi_weather_snow", false).AsBool())
+                            ApplyShaderSnow(chunk, amount.Y, climate);
+                    }
                     if (amount == Vector2I.Zero || !Apply(chunk, surface, amount, climate, history.ClimateSignature)) continue;
                     _active.Add((chunk.GetInstanceId(), surface));
                 }
@@ -94,6 +100,7 @@ internal sealed class EnvironmentGroundWetness
         _roofs.Trim();
         _objectSnow.Trim();
         TrimShaderWetness();
+        TrimShaderSnow();
         foreach (var key in _slots.Keys.Where(key => !_active.Contains(key)).ToArray())
         {
             Release(_slots[key]);
@@ -136,6 +143,33 @@ internal sealed class EnvironmentGroundWetness
             var mesh = _wetShaderMeshes[id].Mesh;
             if (GodotObject.IsInstanceValid(mesh)) mesh.SetInstanceShaderParameter("kiwi_wet_surface", default);
             _wetShaderMeshes.Remove(id);
+        }
+    }
+
+    private void ApplyShaderSnow(MeshInstance3D mesh, int amount, EnvironmentClimate climate)
+    {
+        ulong id = mesh.GetInstanceId();
+        if (!_snowShaderMeshesActive.Add(id)) return;
+        var color = climate.ground_snow_color;
+        var response = new Vector4(color.R, color.G, color.B, amount / 100f);
+        float roughness = (float)Math.Clamp(climate.ground_snow_roughness, 0, 1);
+        if (_snowShaderMeshes.TryGetValue(id, out var old) && old.Response == response && old.Roughness == roughness) return;
+        mesh.SetInstanceShaderParameter("kiwi_snow_surface", new Color(response.X, response.Y, response.Z, response.W));
+        mesh.SetInstanceShaderParameter("kiwi_snow_roughness", roughness);
+        _snowShaderMeshes[id] = (mesh, response, roughness);
+    }
+
+    private void TrimShaderSnow()
+    {
+        foreach (ulong id in _snowShaderMeshes.Keys.Where(id => !_snowShaderMeshesActive.Contains(id)).ToArray())
+        {
+            var mesh = _snowShaderMeshes[id].Mesh;
+            if (GodotObject.IsInstanceValid(mesh))
+            {
+                mesh.SetInstanceShaderParameter("kiwi_snow_surface", default);
+                mesh.SetInstanceShaderParameter("kiwi_snow_roughness", default);
+            }
+            _snowShaderMeshes.Remove(id);
         }
     }
 
@@ -197,7 +231,9 @@ internal sealed class EnvironmentGroundWetness
         _slots.Clear();
         _active.Clear();
         _wetShaderMeshesActive.Clear();
+        _snowShaderMeshesActive.Clear();
         TrimShaderWetness();
+        TrimShaderSnow();
         _roofs.Reset();
         _objectSnow.Reset();
     }

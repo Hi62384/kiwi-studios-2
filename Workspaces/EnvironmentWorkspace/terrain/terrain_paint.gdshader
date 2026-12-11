@@ -1,4 +1,7 @@
 shader_type spatial;
+instance uniform vec3 kiwi_wet_surface = vec3(0.0);
+instance uniform vec4 kiwi_snow_surface : source_color = vec4(0.92,0.96,1.0,0.0);
+instance uniform float kiwi_snow_roughness = 0.85;
 uniform vec2 terrain_size = vec2(32.0);
 uniform sampler2D paint_mask : filter_linear_mipmap, repeat_disable;
 uniform sampler2D ground_texture : source_color, hint_default_white, filter_linear_mipmap, repeat_enable;
@@ -52,4 +55,11 @@ void fragment() {
  vec3 base_normal=normalize(mix(normal,triplanar_normal(ground_normal,ground_uv,weights,signs),ground_normal_strength));
  vec3 painted_normal=normalize(mix(normal,triplanar_normal(paint_normal,paint_uv,weights,signs),paint_normal_strength));
  NORMAL=normalize(normal_to_view*normalize(mix(base_normal,painted_normal,amount)));
+ float wet = clamp(kiwi_wet_surface.x,0.0,1.0);
+ float snow = clamp(kiwi_snow_surface.a,0.0,1.0)*smoothstep(0.30,0.85,normalize(local_normal).y);
+ ALBEDO *= 1.0-wet*clamp(kiwi_wet_surface.y,0.0,1.0);
+ ROUGHNESS = mix(ROUGHNESS,kiwi_wet_surface.z,wet);
+ ALBEDO = mix(ALBEDO,kiwi_snow_surface.rgb,snow);
+ ROUGHNESS = mix(ROUGHNESS,kiwi_snow_roughness,snow);
+ METALLIC *= 1.0-snow;
 }

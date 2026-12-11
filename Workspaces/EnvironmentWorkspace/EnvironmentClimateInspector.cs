@@ -112,7 +112,8 @@ public partial class EnvironmentClimateInspector : RefCounted
                 value => Edit(owner, document, "Change roof snow cover", next => next.Set("roof_snow_enabled", value)));
             Fields(owner, document, source, parent, new[] {
                 ("Initial snow cover", "ground_initial_snow", 0.0, 1.0, .01), ("Accumulation rate", "ground_snowfall_rate", 0.0, 5.0, .01),
-                ("Melt rate", "ground_melt_rate", 0.0, 5.0, .01), ("Snow roughness", "ground_snow_roughness", 0.0, 1.0, .01)
+                ("Melt rate", "ground_melt_rate", 0.0, 5.0, .01), ("Snow roughness", "ground_snow_roughness", 0.0, 1.0, .01),
+                ("Snow shell thickness (m)", "snow_shell_thickness", 0.0, .5, .005)
             });
             var snowColor = new ColorPickerButton { Text = "Snow color", Color = source.Get("ground_snow_color").AsColor() };
             parent.AddChild(snowColor);
@@ -232,6 +233,30 @@ public partial class EnvironmentClimateInspector : RefCounted
                 }
                 Number(parent, "Block precipitation", Get(region, "precipitation_shelter", 0.0).AsDouble(), 0, 1, .01,
                     value => Edit(owner, document, "Change precipitation shelter", next => Region(next)["precipitation_shelter"] = value));
+                if (Get(region, "precipitation_shelter", 0.0).AsDouble() > 0)
+                {
+                    Toggle(parent, "Animate precipitation shelter", Get(region, "shelter_motion_enabled", false).AsBool(),
+                        value => Edit(owner, document, "Animate precipitation shelter", next => Region(next)["shelter_motion_enabled"] = value));
+                    if (Get(region, "shelter_motion_enabled", false).AsBool())
+                    {
+                        Number(parent, "Shelter motion start (s)", Get(region, "shelter_motion_start", 0.0).AsDouble(), 0, 100000, .1,
+                            value => Edit(owner, document, "Change shelter motion start", next => Region(next)["shelter_motion_start"] = value));
+                        Number(parent, "Shelter motion end (s)", Get(region, "shelter_motion_end", 1.0).AsDouble(), .01, 100000, .1,
+                            value => Edit(owner, document, "Change shelter motion end", next => Region(next)["shelter_motion_end"] = value));
+                        for (int axis = 0; axis < 3; axis++)
+                        {
+                            int component = axis;
+                            Number(parent, "Shelter travel " + new[] {"X","Y","Z"}[axis], Get(region, "shelter_motion_offset", Vector3.Zero).AsVector3()[axis], -100000, 100000, .1,
+                                value => Edit(owner, document, "Change shelter motion travel", next =>
+                                {
+                                    var target = Region(next);
+                                    var offset = Get(target, "shelter_motion_offset", Vector3.Zero).AsVector3();
+                                    offset[component] = (float)value;
+                                    target["shelter_motion_offset"] = offset;
+                                }));
+                        }
+                    }
+                }
                 Number(parent, "Block wind", Get(region, "wind_block", 0.0).AsDouble(), 0, 1, .01,
                     value => Edit(owner, document, "Change wind shelter", next => Region(next)["wind_block"] = value));
                 if (Get(region, "wind_block", 0.0).AsDouble() > 0)

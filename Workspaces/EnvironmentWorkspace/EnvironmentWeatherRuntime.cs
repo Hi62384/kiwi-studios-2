@@ -53,7 +53,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         using var regions = state.GetValueOrDefault("precipitation_regions", new Godot.Collections.Array()).AsGodotArray();
         var weatherBounds = new Aabb(camera.GlobalPosition - EnvironmentWeatherBatch.Extent / 2, EnvironmentWeatherBatch.Extent);
         var localBounds = worldToLocal * weatherBounds;
-        var shelters = environment.PrecipitationShelters.Near(regions, localBounds);
+        var shelters = environment.PrecipitationShelters.Near(regions, localBounds, time);
         EnvironmentPrecipitationField? field = null;
         if (environment.document?.climate is { } climate && state.TryGetValue("precipitation_base", out var global))
         {

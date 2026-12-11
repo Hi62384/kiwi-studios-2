@@ -17,7 +17,9 @@ internal sealed class EnvironmentAccumulationHistory
 
     private readonly record struct Interval(double Time, double Length, Settings Overrides, bool Enabled);
     private readonly List<Interval> _intervals = new();
-    private readonly Dictionary<(Vector3 Position, int Exposure), Vector3> _cache = new();
+    private readonly Dictionary<(Vector3 Position, Vector3 ExposurePosition, int Exposure), Vector3> _cache = new();
+    private readonly List<EnvironmentPrecipitationShelters.Track> _shelters = new();
+    internal int CachedPositionCount => _cache.Count;
     private (long Clock, long Climate, int Authored)? _sample;
     internal int Revision { get; private set; }
     internal long ClimateSignature => _sample?.Climate ?? 0;
@@ -36,6 +38,8 @@ internal sealed class EnvironmentAccumulationHistory
         if (_sample == sample) return;
         Reset();
         _sample = sample;
+        foreach (var region in climate.regions)
+            if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
         double start = keyed ? Math.Clamp(clip!.start_time, 0, end) : 0;
         var boundaries = Boundaries(climate, start, end, keyed ? actor : null, keyed ? clip : null);
         for (int i = 1; i < boundaries.Length; i++)
@@ -120,6 +124,22 @@ internal sealed class EnvironmentAccumulationHistory
                 Event(at + duration * .75); Event(at + duration);
             }
         }
+        foreach (var region in climate.regions)
+        {
+            if (!EnvironmentPrecipitationShelters.TryRead(region, out var shelter) || !shelter.Moving) continue;
+            animated = true;
+            Event(shelter.Start); Event(shelter.End);
+            // Thin moving roofs can cross a sample between coarse uniform time steps.
+            // Keep a bounded set of motion-specific subdivision boundaries as well.
+            double first = Math.Max(start, shelter.Start), last = Math.Min(end, shelter.End);
+            if (last > first)
+            {
+                float minimum = Math.Min(shelter.Initial.Bounds.Size.X, Math.Min(shelter.Initial.Bounds.Size.Y, shelter.Initial.Bounds.Size.Z));
+                double travel = shelter.Offset.Length() * (last - first) / (shelter.End - shelter.Start);
+                int steps = (int)Math.Clamp(Math.Ceiling(travel / Math.Max(.05, minimum * .25)), 1, 32);
+                for (int step = 1; step < steps; step++) Event(first + (last - first) * step / steps);
+            }
+        }
         if (actor != null && clip != null)
         {
             foreach (var track in actor.animation_tracks)
@@ -143,18 +163,23 @@ internal sealed class EnvironmentAccumulationHistory
     }
 
     // X = material wetness, Y = snow coverage, Z = puddle fill fraction.
-    internal Vector3 Sample(EnvironmentClimate climate, Vector3 position, float exposure)
+    internal Vector3 Sample(EnvironmentClimate climate, Vector3 position, float exposure, Vector3? exposurePosition = null)
     {
         if (!position.IsFinite()) return Vector3.Zero;
         int exposed = Mathf.RoundToInt((float)Unit(exposure) * 100);
-        var cacheKey = (position, exposed);
+        var shelterPosition = exposurePosition ?? position;
+        // Static world-wide weather can share one cache entry even when many
+        // meshes have different positions, provided no authored shelters exist.
+        var cacheKey = (position, _shelters.Count > 0 ? shelterPosition : Vector3.Zero, exposed);
         if (_cache.TryGetValue(cacheKey, out var result)) return result;
-        double shelter = exposed / 100.0;
+        double geometryExposure = exposed / 100.0;
         double wet = climate.ground_wetness_enabled ? Unit(climate.ground_initial_wetness) : 0;
         double snow = climate.ground_snow_enabled ? Unit(climate.ground_initial_snow) : 0;
         double puddle = 0;
         foreach (var interval in _intervals)
         {
+            double shelter = geometryExposure;
+            foreach (var track in _shelters) shelter = Math.Min(shelter, 1 - track.At(interval.Time).Weight(shelterPosition));
             using var weather = climate.evaluate(position, interval.Time, double.NaN, interval.Overrides);
             double rain = interval.Enabled ? Unit(weather["rain"].AsDouble()) * shelter : 0;
             double gain = climate.ground_snow_enabled && interval.Enabled ? Unit(weather["snow"].AsDouble()) * shelter * Rate(climate.ground_snowfall_rate) : 0;
@@ -201,6 +226,7 @@ internal sealed class EnvironmentAccumulationHistory
         if (_sample == null) return;
         foreach (var interval in _intervals) interval.Overrides.Dispose();
         _intervals.Clear();
+        _shelters.Clear();
         _cache.Clear();
         _sample = null;
         Revision++;

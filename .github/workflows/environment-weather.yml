@@ -81,7 +81,7 @@ jobs:
           set +e
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report weather_ci_forward \
-            environment_accumulation_test environment_climate_test environment_climate_inspector_test environment_scene_integration_test terrain_water_runtime_test
+            environment_accumulation_test environment_climate_test environment_climate_inspector_test environment_runtime_test environment_scene_integration_test terrain_water_runtime_test
           result=$?
           set -e
           # Fail instead of silently accepting a GL compatibility fallback.

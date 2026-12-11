@@ -78,6 +78,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_melt_rate { get; set; } = .15;
     [Export] public Color ground_snow_color { get; set; } = new(.92f, .96f, 1);
     [Export] public double ground_snow_roughness { get; set; } = .85;
+    [Export(PropertyHint.Range, "0,.5,.005")] public double snow_shell_thickness { get; set; }
     [Export] public bool night_sky_enabled { get; set; }
     [Export(PropertyHint.Range, "0,4,.01")] public double star_brightness { get; set; } = 1;
     [Export(PropertyHint.Range, "0,1,.01")] public double star_density { get; set; } = .5;

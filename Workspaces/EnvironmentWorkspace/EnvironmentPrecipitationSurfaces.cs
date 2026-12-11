@@ -56,8 +56,14 @@ internal sealed class EnvironmentPrecipitationSurfaces
                 {
                     signature.Add(shape.Transform);
                     signature.Add(shape.Disabled);
-                    signature.Add(shape.Shape?.GetInstanceId() ?? 0UL);
-                    switch (shape.Shape)
+                    if (shape.HasMeta("terrain_collision_triangles"))
+                    {
+                        signature.Add(shape.GetMeta("terrain_collision_triangles").AsInt32());
+                        continue;
+                    }
+                    var resource = shape.Shape;
+                    signature.Add(resource?.GetInstanceId() ?? 0UL);
+                    switch (resource)
                     {
                         case BoxShape3D box: signature.Add(box.Size); break;
                         case SphereShape3D sphere: signature.Add(sphere.Radius); break;
