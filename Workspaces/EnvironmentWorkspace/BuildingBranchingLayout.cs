@@ -17,14 +17,6 @@ public partial class BuildingLayoutOperations
     private bool BranchingLayout(Resource source,Settings floor,Vector2[] footprint,int roomCount,float corridorWidth,
         string[] types,float[] weights,List<Settings> exterior,List<float> axes,Vector2 center,float wallThickness)
     {
-        double minimumDoor=Math.Max(1.05,.85+wallThickness);
-        bool Usable(Vector2[] polygon,Vector2[] hall)
-        {
-            if(polygon.Length<3||polygon.Length>256||PlanArea(polygon)<2.25)return false;
-            var size=PlanBounds(polygon).Size;
-            return size.X>=1.5f&&size.Y>=1.5f&&Geometry2D.TriangulatePolygon(polygon).Length>0&&
-                SharedPlanEdges(polygon,hall).Any(edge=>edge.Length>=minimumDoor);
-        }
         foreach(float angle in axes)
         {
             var outline=footprint.Select(point=>(point-center).Rotated(-angle)).ToArray();
@@ -119,48 +111,7 @@ public partial class BuildingLayoutOperations
                         {joined=false;break;}
                     }
                 }
-                if(!joined||hall.Length<3||Geometry2D.TriangulatePolygon(hall).Length==0)continue;
-                double total=PlanArea(outline),hallArea=PlanArea(hall);
-                if(hallArea>total*.65||total-hallArea<roomCount*2.25)continue;
-                double inside=Geometry2D.IntersectPolygons(outline,hall).Sum(part=>PlanArea(part));
-                if(Math.Abs(inside-hallArea)>Math.Max(.01,hallArea*.0001))continue;
-                var remaining=Geometry2D.ClipPolygons(outline,hall).Where(part=>part.Length>=3&&PlanArea(part)>.001)
-                    .OrderBy(part=>PlanBounds(part).Position.Y).ThenBy(part=>PlanBounds(part).Position.X).ToList();
-                // Hole contours are not independent rooms. Their unsigned area
-                // would exceed the true remainder, so reject those candidates.
-                if(remaining.Count==0||remaining.Count>roomCount||Math.Abs(remaining.Sum(part=>PlanArea(part))+hallArea-total)>Math.Max(.01,total*.0001)||
-                    remaining.Any(part=>!Usable(part,hall)))continue;
-                while(remaining.Count<roomCount)
-                {
-                    int chosen=-1;Vector2[]? one=null,two=null;double best=double.NegativeInfinity;
-                    for(int index=0;index<remaining.Count;index++)
-                    {
-                        var part=remaining[index];var box=PlanBounds(part);double area=PlanArea(part);
-                        for(int axis=0;axis<2;axis++)
-                        foreach(float cut in new[]{.5f,.35f,.65f,.25f,.75f})
-                        {
-                            var low=box;var high=box;
-                            var lowSize=box.Size;lowSize[axis]*=cut;low.Size=lowSize;
-                            var highPosition=box.Position;highPosition[axis]+=lowSize[axis];high.Position=highPosition;
-                            var highSize=box.Size;highSize[axis]-=lowSize[axis];high.Size=highSize;
-                            if(lowSize[axis]<1.5f||highSize[axis]<1.5f)continue;
-                            var a=ClipPlan(part,low);var b=ClipPlan(part,high);
-                            if(a==null||b==null||!Usable(a,hall)||!Usable(b,hall))continue;
-                            double aa=PlanArea(a),bb=PlanArea(b);
-                            if(Math.Abs(aa+bb-area)>Math.Max(.01,area*.0001))continue;
-                            double desired=remaining.Count<weights.Length?Math.Max(.1,weights[remaining.Count]):1;
-                            double balance=Math.Min(aa,bb)/Math.Max(aa,bb);
-                            double score=area*(.75+.25*balance)-Math.Abs(aa/(aa+bb)-desired/(desired+1))*.1+rng.Randf()*.0001;
-                            if(score>best){best=score;chosen=index;one=a;two=b;}
-                        }
-                    }
-                    if(chosen<0||one==null||two==null)break;
-                    remaining[chosen]=one;remaining.Insert(chosen+1,two);
-                }
-                if(remaining.Count!=roomCount)continue;
-                var rooms=new List<PlanRoom>{new(-1,-1,hall)};
-                for(int i=0;i<remaining.Count;i++)rooms.Add(new PlanRoom(i,i,remaining[i]));
-                if(InstallPolygonRooms(source,floor,exterior,rooms,angle,center,wallThickness,types))return true;
+                if(joined&&PartitionHall(source,floor,outline,hall,roomCount,types,weights,exterior,angle,center,wallThickness,rng))return true;
             }
         }
         return false;

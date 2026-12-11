@@ -151,6 +151,7 @@ public partial class ArchitectureAuthoringTest
             new Vector2[] { new(-6,-6), new(6,-6), new(6,2), new(2,2), new(2,6), new(-6,6) },
             new Vector2[] {new(-8,-8),new(8,-8),new(8,8),new(3,8),new(3,-3),new(-3,-3),new(-3,8),new(-8,8)},
             new Vector2[] {new(-8,-8),new(-3,-8),new(-3,-2.5f),new(3,-2.5f),new(3,-8),new(8,-8),new(8,8),new(3,8),new(3,2.5f),new(-3,2.5f),new(-3,8),new(-8,8)},
+            new Vector2[] {new(-8,-8),new(8,-8),new(8,8),new(3,8),new(3,-3),new(-3,-3),new(-3,8),new(-8,8)}.Select(p=>new Vector2(p.X+p.Y*.12f,p.Y)).ToArray(),
             new Vector2[] { new(-5,-6), new(5,-6), new(5,6), new(-5,6) }.Select(p => p.Rotated(.43f)).ToArray()
         })
         {

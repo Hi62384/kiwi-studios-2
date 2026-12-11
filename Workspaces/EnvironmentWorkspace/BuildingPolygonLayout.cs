@@ -192,6 +192,7 @@ public partial class BuildingLayoutOperations
             }
         }
         if(BranchingLayout(source,floor,footprint,roomCount,corridorWidth,types,weights,exterior,axes,center,wallThickness))return "";
+        if(FlexibleLayout(source,floor,footprint,roomCount,corridorWidth,types,weights,exterior,axes,center,wallThickness))return "";
         return "No connected corridor layout fits this outline and room count. Widen the footprint, reduce rooms, or edit the plan manually.";
     }
 
@@ -202,6 +203,8 @@ public partial class BuildingLayoutOperations
     {
         bool complete=true;
         var hall=rooms[0].Points;
+        for(int i=0;i<rooms.Count;i++)for(int j=0;j<i;j++)
+            if(Geometry2D.IntersectPolygons(rooms[i].Points,rooms[j].Points).Any(part=>PlanArea(part)>.002))return false;
         var roomRows = new GArray();
         var walls = new GArray();
         foreach (var wall in exterior) walls.Add(wall.Duplicate(true));
@@ -363,6 +366,14 @@ public partial class BuildingLayoutOperations
                 break;
             }
         }
+        // Keep the authored footprint and source intact unless the complete candidate validates.
+        using var probe=_source.copy(source);
+        foreach(var row in probe.Get("floors").AsGodotArray())
+        {
+            var target=row.AsGodotDictionary();if(target["id"].AsString()!=floor["id"].AsString())continue;
+            target["rooms"]=roomRows;target["walls"]=walls;break;
+        }
+        if(_source.validate(probe).Length>0)return false;
         floor["rooms"] = roomRows;
         floor["walls"] = walls;
         return true;
