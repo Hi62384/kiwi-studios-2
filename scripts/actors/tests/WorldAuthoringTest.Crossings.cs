@@ -127,6 +127,14 @@ public partial class WorldAuthoringTest
         foreach (var portal in portals)
             Check(portal.mesh?.faces.Count > 0, "Tunnel portal has native open architectural geometry");
         Check(portals.Length > 0, "Portals are generated at actual road ends");
+        var lining=session.document.components.SingleOrDefault(part=>part.title=="Tunnel lining");
+        Check(lining?.mesh!=null&&lining.mesh.validate().Length==0&&KiwiDestructionGeometry.closed(lining.mesh),
+            "Excavation includes a closed editable tunnel wall and ceiling lining");
+        if(lining?.mesh!=null)
+        {
+            var bounds=lining.mesh.bounds();
+            Check(bounds.Size.Y>3&&bounds.Size.X>0&&bounds.Size.Z>4,"Lining encloses the usable road passage");
+        }
 
         WorldSource CurrentSource() => Source(session.document.component(id)!);
         session.undo();

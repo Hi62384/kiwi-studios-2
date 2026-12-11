@@ -43,6 +43,14 @@ public partial class WorldAuthoringTest
         Check(generated["errors"].AsStringArray().Length == 0 && graph["edges"].AsGodotArray().Count == 4 && junctions == 1,
             "Crossing roads form a connected four-way junction");
         Check(graph.RecursiveEqual(Graph(regenerated["document"].As<KiwiModelDocument>())), "Road generation is deterministic");
+        using var laneGraph=graph["lane_graph"].AsGodotDictionary();
+        var laneRows=laneGraph["lanes"].AsGodotArray().Select(value=>value.AsGodotDictionary()).ToArray();
+        var laneLinks=laneGraph["connections"].AsGodotArray().Select(value=>value.AsGodotDictionary()).ToArray();
+        var byLane=laneRows.ToDictionary(lane=>lane["id"].AsString());
+        Check(laneRows.Length==8&&laneLinks.Length>0&&laneLinks.All(link=>
+            byLane[link["from"].AsString()]["to"].AsString()==link["node"].AsString()&&
+            byLane[link["to"].AsString()]["from"].AsString()==link["node"].AsString()),
+            "Lane metadata is directed, references real graph edges and connects only matching junctions");
         var meshes = document.components.Select(item => item.mesh).OfType<KiwiModelMesh>().ToArray();
         Check(meshes.Length > 0 && meshes.All(mesh => mesh.validate().Length == 0 &&
             Enumerable.Range(0, mesh.faces.Count).All(face =>
