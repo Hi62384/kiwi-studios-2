@@ -214,6 +214,45 @@ public partial class NaturalEnvironmentTest
         Check(wood.edges().All(edge => edge["faces"].AsInt32Array().Length == 2), "Wood joints remain closed and manifold");
     }
 
+    private void SpeciesHabitatRules(KiwiEnvironmentTerrain terrain)
+    {
+        using var first=new Settings {["enabled"]=true,["elevation"]=new Vector2(-1,1),["biome_ids"]=new[]{"forest"}};
+        using var second=new Settings {["enabled"]=true,["elevation"]=new Vector2(4,6),["offset"]=-.25f,["alignment"]=0f};
+        var profile=new ScatterSpeciesHabitat(first);
+        var mixed=new System.Collections.Generic.Dictionary<string,double>{{"forest",.4},{"desert",.6}};
+        var sample=new ScatterHabitatSample(20,.8f,10,0,0,0,mixed);
+        Check(Math.Abs(profile.Score(sample)-.4)<1e-6,"Species scores follow blended biome weights");
+        first["biome_ids"]=Array.Empty<string>();first["feather"]=.2f;first["growth"]=1f;
+        profile=new ScatterSpeciesHabitat(first);
+        Check(profile.Score(sample with {Elevation=6})>0&&profile.Score(sample with {Elevation=6})<1&&
+            profile.Score(sample with {Elevation=20})==0,"Species range feathering creates a finite smooth habitat transition");
+        Check(profile.GrowthScale(sample with {Humidity=.9f}).Y>profile.GrowthScale(sample with {Humidity=.1f}).Y,
+            "Growth response produces environmentally different proportions");
+        first["feather"]=0f;first["growth"]=0f;
+        terrain.edits=Enumerable.Range(0,17*17).Select(i=>i%17>=8?5f:0f).ToArray();terrain.revision++;
+        using var species=new KiwiEnvironmentScatter
+        {
+            palette=new GArray {new Settings {["source"]="lowland.tres",["habitat"]=first},new Settings {["source"]="alpine.tres",["habitat"]=second}},
+            use_anchors=true,anchor_points=new GArray {new Transform3D(Basis.Identity,Vector3.Left*4),new Transform3D(Basis.Identity,Vector3.Right*4)},
+            scale_range=Vector2.One,slope_range=new Vector2(0,90)
+        };
+        using var result=species.generate(terrain);
+        using var batches=result["batches"].AsGodotDictionary();
+        bool valid=batches.Count==2&&batches.TryGetValue(0,out var low)&&batches.TryGetValue(1,out var high);
+        Check(valid&&Math.Abs(batches[0].AsGodotArray()[0].AsTransform3D().Origin.Y)<.001f&&
+            Math.Abs(batches[1].AsGodotArray()[0].AsTransform3D().Origin.Y-4.75f)<.001f,
+            "Mixed species select correct elevation habitats and apply per-asset burial");
+        const string path="user://species_habitat.res";
+        try
+        {
+            var saved=ResourceSaver.Save(species,path);
+            using var reopened=ResourceLoader.Load<KiwiEnvironmentScatter>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(saved==Error.Ok&&reopened.generate(terrain)["batches"].AsGodotDictionary().RecursiveEqual(batches),
+                "Per-species habitat, asset choice and placement survive resource reopen");
+        }
+        finally{DirAccess.RemoveAbsolute(path);}
+    }
+
     private void ScatterRules()
     {
         using var terrain = new KiwiEnvironmentTerrain { amplitude = 3 };
@@ -281,6 +320,7 @@ public partial class NaturalEnvironmentTest
             Batches(unpainted).Values.SelectMany(Transforms).Single().Origin.X == -4,
             "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
 
+        SpeciesHabitatRules(ground);
         using var session = new KiwiEnvironmentSession();
         var item = session.add_terrain()!;
         var document = session.environment()!;

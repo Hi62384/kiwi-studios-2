@@ -101,7 +101,17 @@ public partial class EnvironmentScatterOperations : RefCounted
         {
             var source=Get(value.AsGodotDictionary(),"source", "");bool path=source.VariantType is Variant.Type.String or Variant.Type.StringName&&source.AsString().Length>0;var resource=source.VariantType==Variant.Type.Object?source.AsGodotObject() as Resource:null;
             if(resource!=null&&ScriptType(resource,"res://Workspaces/EnvironmentWorkspace/environment_document.gd")||!(resource!=null&&ScriptType(resource,"res://Workspaces/ModelWorkspace/model_document.gd")||path))errors.Add("Scatter palette contains an empty or unsupported source.");
-            var weight = Get(value.AsGodotDictionary(), "weight", 1.0);
+            using var paletteEntry=value.AsGodotDictionary();
+            if(paletteEntry.TryGetValue("habitat",out var profile))
+            {
+                if(profile.VariantType!=Variant.Type.Dictionary)errors.Add("Species habitat settings must be a dictionary.");
+                else
+                {
+                    using var data=profile.AsGodotDictionary();
+                    if(!new ScatterSpeciesHabitat(data).Valid)errors.Add("Species habitat ranges, growth and placement values are invalid.");
+                }
+            }
+            var weight = Get(paletteEntry, "weight", 1.0);
             if (weight.VariantType is not (Variant.Type.Int or Variant.Type.Float) ||
                 !double.IsFinite(weight.AsDouble()) || weight.AsDouble() < 0)
                 errors.Add("Scatter palette weights must be finite and nonnegative.");

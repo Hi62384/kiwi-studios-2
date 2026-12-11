@@ -94,6 +94,7 @@ public partial class EnvironmentScatterInspector : RefCounted
             EnvironmentWorkspaceOperations.LinkedAssetLabel(row, title.Length > 0 ? title : "Model", external ? path : title, missing);
             if (owner is KiwiEnvironmentWorkspace workspace && source.VariantType != Variant.Type.Nil)
                 Button(row, missing ? "Locate…" : "Change…", () => workspace.RelinkPaletteModel(id, slot));
+            Button(parent,"Species habitat…",()=>EditSpeciesHabitat(owner,scatter,slot,title));
             Number(parent, "Weight", Get(entry, "weight", 1.0).AsDouble(), 0, 100, .1, value =>
                 Edit(owner, scatter, "Change scatter weight", () => scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"] = value));
             Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () =>
@@ -112,6 +113,81 @@ public partial class EnvironmentScatterInspector : RefCounted
             }));
         }
         Button(parent,"Add palette model…",()=>owner.Call("_add_palette_asset",id));
+    }
+
+    private static void EditSpeciesHabitat(Control owner,Resource scatter,int slot,string title)
+    {
+        using var palette=scatter.Get("palette").AsGodotArray();
+        if(slot<0||slot>=palette.Count)return;
+        using var entry=palette[slot].AsGodotDictionary();
+        var original=entry.GetValueOrDefault("habitat",new Settings()).AsGodotDictionary();
+        var settings=original.Duplicate(true);
+        var dialog=new ConfirmationDialog {Title="Species habitat · "+title,OkButtonText="Apply"};
+        owner.AddChild(dialog);
+        var scroll=new ScrollContainer {CustomMinimumSize=new Vector2(440,440),HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled};
+        dialog.AddChild(scroll);
+        var body=new VBoxContainer {SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};scroll.AddChild(body);
+        var enabled=new CheckButton {Text="Use species-specific habitat",ButtonPressed=Get(settings,"enabled",original.Count>0).AsBool()};body.AddChild(enabled);
+        body.AddChild(new Label{Text="Within the layer's rules, unsuitable species are excluded and biome weights blend their selection. Missing restricted climate data excludes that species.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        var inputs=new System.Collections.Generic.Dictionary<string,(SpinBox Low,SpinBox High)>();
+        SpinBox Spin(Node parent,float value,float min,float max,float step)
+        {
+            var input=new SpinBox{MinValue=min,MaxValue=max,Step=step,CustomMinimumSize=new Vector2(95,0)};
+            parent.AddChild(input);input.SetValueNoSignal(value);return input;
+        }
+        foreach(var field in ScatterSpeciesHabitat.Fields)
+        {
+            var row=new HBoxContainer();body.AddChild(row);
+            row.AddChild(new Label{Text=field.Label,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var range=Get(settings,field.Key,field.Full).AsVector2();
+            inputs[field.Key]=(Spin(row,range.X,field.Full.X,field.Full.Y,field.Step),Spin(row,range.Y,field.Full.X,field.Full.Y,field.Step));
+        }
+        SpinBox Scalar(string key,string label,float fallback,float min,float max,float step)
+        {
+            var row=new HBoxContainer();body.AddChild(row);row.AddChild(new Label{Text=label,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            return Spin(row,Get(settings,key,fallback).AsSingle(),min,max,step);
+        }
+        var feather=Scalar("feather","Soft habitat boundary",0,0,1,.01f);
+        var growth=Scalar("growth","Moisture/slope growth response",0,0,1,.01f);
+        var offset=Scalar("offset","Surface offset / burial (m)",0,-100,100,.05f);
+        var alignment=Scalar("alignment","Surface alignment (-1 = layer)",-1,-1,1,.01f);
+        Heading(body,"Suitable biomes (none = any)");
+        var selected=Get(settings,"biome_ids",Array.Empty<string>()).AsStringArray().ToHashSet(StringComparer.Ordinal);
+        var biomeInputs=new System.Collections.Generic.Dictionary<string,CheckBox>(StringComparer.Ordinal);
+        var document=Session(owner).Get("document").As<Resource>();
+        var terrain=document.Call("terrain",scatter.Get("terrain_id")).As<Resource>();
+        var definitions=terrain?.Get("biomes").As<Resource>()?.Get("definitions").AsGodotArray();
+        if(definitions!=null)
+            foreach(var value in definitions)
+            {
+                using var data=value.AsGodotDictionary();string id=Get(data,"id","").AsString();
+                if(id.Length==0||biomeInputs.ContainsKey(id))continue;
+                var box=new CheckBox{Text=Get(data,"name",id).AsString(),ButtonPressed=selected.Contains(id)};
+                body.AddChild(box);biomeInputs[id]=box;
+            }
+        foreach(string id in selected.Where(id=>!biomeInputs.ContainsKey(id)))
+        {var box=new CheckBox{Text=id+" (unavailable)",ButtonPressed=true};body.AddChild(box);biomeInputs[id]=box;}
+        dialog.Canceled+=dialog.QueueFree;
+        dialog.Confirmed+=()=>
+        {
+            settings["enabled"]=enabled.ButtonPressed;
+            foreach(var pair in inputs)
+            {
+                float a=(float)pair.Value.Low.Value,b=(float)pair.Value.High.Value;
+                settings[pair.Key]=new Vector2(Math.Min(a,b),Math.Max(a,b));
+            }
+            settings["feather"]=feather.Value;settings["growth"]=growth.Value;settings["offset"]=offset.Value;settings["alignment"]=alignment.Value;
+            settings["biome_ids"]=biomeInputs.Where(pair=>pair.Value.ButtonPressed).Select(pair=>pair.Key).ToArray();
+            Edit(owner,scatter,"Change species habitat",()=>
+            {
+                using var current=scatter.Get("palette").AsGodotArray();
+                if(slot>=current.Count)return;
+                using var copy=current[slot].AsGodotDictionary().Duplicate();
+                copy["habitat"]=settings;current[slot]=copy;
+            });
+            dialog.QueueFree();
+        };
+        dialog.PopupCentered();
     }
 
     private static void Ecology(Control owner, Resource item, Resource resource, VBoxContainer parent)

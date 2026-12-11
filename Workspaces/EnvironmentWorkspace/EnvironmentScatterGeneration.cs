@@ -56,7 +56,21 @@ public partial class EnvironmentScatterOperations
             return false;
         }
         terrain.Call("prepare");long seed=owner.Get("seed").AsInt64();using var rng=new RandomNumberGenerator {Seed=unchecked((ulong)seed)};var bounds=owner.Get("region").AsRect2().Abs();var palette=owner.Get("palette").AsGodotArray();double totalWeight=0;var weights=new double[palette.Count];var masks=new Masks(owner);double patchScale=owner.Get("patch_scale").AsDouble(),patchStrength=owner.Get("patch_strength").AsDouble();using var noise=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)(1/Math.Max(.01,patchScale)),FractalOctaves=2};
-        for(int index=0;index<palette.Count;index++){totalWeight+=Math.Max(0,Get(palette[index].AsGodotDictionary(),"weight",1.0).AsDouble());weights[index]=totalWeight;}if(!double.IsFinite(totalWeight))return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite total."};
+        var species=new ScatterSpeciesHabitat?[palette.Count];
+        var baseWeights=new double[palette.Count];
+        for(int index=0;index<palette.Count;index++)
+        {
+            using var entry=palette[index].AsGodotDictionary();
+            baseWeights[index]=Math.Max(0,Get(entry,"weight",1.0).AsDouble());
+            totalWeight+=baseWeights[index];weights[index]=totalWeight;
+            species[index]=ScatterSpeciesHabitat.Read(entry);
+        }
+        if(!double.IsFinite(totalWeight))return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite total."};
+        bool speciesHabitat=species.Any(profile=>profile!=null);
+        bool speciesWater=species.Any(profile=>profile?.NeedsWater==true);
+        bool speciesClimate=species.Any(profile=>profile?.NeedsClimate==true);
+        bool speciesBiomes=species.Any(profile=>profile?.Biomes.Length>0);
+        var eligibleWeights=new double[palette.Count];
         int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
         bool useAnchors=owner.Get("use_anchors").AsBool(),align=owner.Get("align_normal").AsBool();var anchors=owner.Get("anchor_points").AsGodotArray().Select(value=>value.AsTransform3D()).ToArray();var anchorIds=owner.Get("anchor_ids").AsStringArray();if(useAnchors){desired=Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),anchors.Length);maxAttempts=anchors.Length;}
         var clusters=new Vector2[Math.Clamp(owner.Get("cluster_count").AsInt32(),0,4096)];for(int index=0;index<clusters.Length;index++)clusters[index]=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
@@ -88,14 +102,12 @@ public partial class EnvironmentScatterOperations
         var sunlight = domain == 0 ? scatter?.sunlight_range ?? new Vector2(0, 1) : new Vector2(0, 1);
         bool filterLight = sunlight != new Vector2(0, 1);
         var temperatureRange=owner.Get("temperature_range").AsVector2();var humidityRange=owner.Get("humidity_range").AsVector2();var shoreRange=owner.Get("shore_range").AsVector2();var waterRange=owner.Get("water_depth_range").AsVector2();var heightRange=owner.Get("height_range").AsVector2();var slopeRange=owner.Get("slope_range").AsVector2();var biomeIds=owner.Get("biome_ids").AsStringArray();double minimumBiome=owner.Get("minimum_biome_weight").AsDouble(),clusterRadius=Math.Max(.001,owner.Get("cluster_radius").AsDouble());var yaw=owner.Get("yaw_range").AsVector2();var scales=owner.Get("scale_range").AsVector2();int heightMode=owner.Get("anchor_height_mode").AsInt32();bool canCancel=Get(cancellation,"enabled",false).AsBool();using var candidateHash=new GArray {seed,0};using var emptyOverride=new Settings();var batchLists=new Dictionary<int,GArray>();var idLists=new Dictionary<int,GArray>();
-        bool Outside(float[] field,int index,Vector2 point,Vector2 limits)
+        float Climate(float[] field,int index,Vector2 point)
         {
-            if(index>=field.Length)return false;
-            // Interpolate authored climate grids across terrain cells, while retaining
-            // the fallback for legacy partial fields and off-grid cave samples.
-            float value=field.Length==sampler.N*sampler.N&&sampler.Inside(point)?sampler.ScalarField(field,point):field[index];
-            return value<limits.X||value>limits.Y;
+            if(index>=field.Length)return float.NaN;
+            return field.Length==sampler.N*sampler.N&&sampler.Inside(point)?sampler.ScalarField(field,point):field[index];
         }
+        bool Outside(float value,Vector2 limits)=>float.IsFinite(value)&&(value<limits.X||value>limits.Y);
         void Publish(string identity, int selected, Transform3D pose)
         {
             if(!batchLists.TryGetValue(selected,out var batch))
@@ -162,8 +174,11 @@ public partial class EnvironmentScatterOperations
                     ?anchors[attempts-1].Origin.Y+(heightMode==1?(float)elevation:0):(float)elevation;
                 if(Rejected(new Vector3(point.X,surfaceY,point.Y),candidateSeed,true))continue;
             }
-            bool unsuitable=Outside(sampler.Temperature,sampleIndex,point,temperatureRange)||Outside(sampler.Humidity,sampleIndex,point,humidityRange)||Outside(sampler.Shore,sampleIndex,point,shoreRange);double waterDepth=0;
-            if(waterRange.X>0||waterRange.Y<1000000)
+            float temperature=Climate(sampler.Temperature,sampleIndex,point);
+            float humidity=Climate(sampler.Humidity,sampleIndex,point);
+            float shore=Climate(sampler.Shore,sampleIndex,point);
+            bool unsuitable=Outside(temperature,temperatureRange)||Outside(humidity,humidityRange)||Outside(shore,shoreRange);double waterDepth=0;
+            if(speciesWater||waterRange.X>0||waterRange.Y<1000000)
             {
                 bool nearby=domain>0;var position=(point/sampler.Dimensions+Vector2.One*.5f)*(sampler.N-1);var waterCell=(Vector2I)position.Floor();for(int z=0;z<2;z++)for(int x=0;x<2;x++){int index=Math.Clamp(waterCell.X+x,0,sampler.N-1)+Math.Clamp(waterCell.Y+z,0,sampler.N-1)*sampler.N;if(index<sampler.Depths.Length&&sampler.Depths[index]>0)nearby=true;}if(nearby)waterDepth=sampler.WaterDepth(new Vector3(point.X,(float)(elevation+.001),point.Y));
             }
@@ -173,11 +188,37 @@ public partial class EnvironmentScatterOperations
                 float exposure = sampler.DirectLight(point, elevation, normal, sun);
                 if (exposure < sunlight.X || exposure > sunlight.Y) continue;
             }
-            if(biomeIds.Length>0){double suitability=0;var biome=domain>0?sampler.CaveBiome(caveHit!.Value.Position):sampler.Biome(point);foreach(string id in biomeIds)if(biome.TryGetValue(id,out double value))suitability+=value;if(suitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(suitability,0,1))continue;}
+            Dictionary<string,double>? biome=null;
+            if(speciesBiomes||biomeIds.Length>0)
+                biome=domain>0?sampler.CaveBiome(caveHit!.Value.Position):sampler.Biome(point);
+            if(biomeIds.Length>0)
+            {
+                double suitability=0;foreach(string id in biomeIds)if(biome!.TryGetValue(id,out double value))suitability+=value;
+                if(suitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(suitability,0,1))continue;
+            }
+            var sample=new ScatterHabitatSample(temperature,humidity,shore,(float)waterDepth,(float)elevation,(float)slope,biome);
+            double localWeight=totalWeight;var localWeights=weights;
+            if(speciesHabitat&&!replacement.ContainsKey("palette"))
+            {
+                localWeight=0;double best=0;
+                for(int i=0;i<species.Length;i++)
+                {
+                    double suitability=species[i]?.Score(sample)??1;
+                    if(baseWeights[i]>0)best=Math.Max(best,suitability);
+                    localWeight+=baseWeights[i]*suitability;eligibleWeights[i]=localWeight;
+                }
+                if(localWeight<=0||FilterRoll(candidateSeed,6)>best)continue;
+                localWeights=eligibleWeights;
+            }
+            double choice=Math.Min(rng.Randf(),.99999994f)*localWeight;int selected=0;
+            while(selected<localWeights.Length-1&&choice>=localWeights[selected])selected++;
+            selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
+            var profile=species[selected];
             // Terrain uses planar spacing; caves use full 3D separation so wall
             // and multi-level cave decorations can coexist above each other.
             var surfacePosition = new Vector3(point.X, (float)elevation, point.Y);
             if(useAnchors&&heightMode!=0)surfacePosition.Y=anchors[attempts-1].Origin.Y+(heightMode==1?(float)elevation:0);
+            if(profile!=null)surfacePosition+=normal*profile.Offset;
             var spacingPosition = replacement.TryGetValue("transform", out var authoredPose)
                 ? authoredPose.AsTransform3D().Origin : surfacePosition;
             if (!occupied.CanPlace(spacingPosition)) continue;
@@ -188,8 +229,13 @@ public partial class EnvironmentScatterOperations
                 reservedIds.Add(identity);
                 continue;
             }
-            double choice=Math.Min(rng.Randf(),.99999994f)*totalWeight;int selected=0;while(selected<weights.Length-1&&choice>=weights[selected])selected++;selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
-            var basis=align?new Basis(new Quaternion(Vector3.Up,normal)):Basis.Identity;if(useAnchors)basis*=anchors[attempts-1].Basis;basis*=new Basis(Vector3.Up,(float)Mathf.DegToRad((double)rng.RandfRange(yaw.X,yaw.Y)));basis=basis.Scaled(Vector3.One*rng.RandfRange((float)Math.Max(.001,Math.Min(scales.X,scales.Y)),(float)Math.Max(.001,Math.Max(scales.X,scales.Y))));
+            float alignment=profile is {Alignment:>=0}?profile.Alignment:align?1:0;
+            var rotation=new Quaternion(Vector3.Up,normal);
+            var basis=new Basis(Quaternion.Identity.Slerp(rotation,alignment));
+            if(useAnchors)basis*=anchors[attempts-1].Basis;
+            basis*=new Basis(Vector3.Up,(float)Mathf.DegToRad((double)rng.RandfRange(yaw.X,yaw.Y)));
+            float scale=rng.RandfRange((float)Math.Max(.001,Math.Min(scales.X,scales.Y)),(float)Math.Max(.001,Math.Max(scales.X,scales.Y)));
+            basis*=Basis.FromScale((profile?.GrowthScale(sample)??Vector3.One)*scale);
             var pose=Get(replacement,"transform",new Transform3D(basis,surfacePosition)).AsTransform3D();
             Publish(identity,selected,pose);
         }
