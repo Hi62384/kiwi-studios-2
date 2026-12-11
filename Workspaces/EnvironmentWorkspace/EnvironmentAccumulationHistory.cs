@@ -155,7 +155,7 @@ internal sealed class EnvironmentAccumulationHistory
                 Event(at); Event(at + transition * .5); Event(at + transition);
             }
         }
-        else
+        else if (climate.schedule_enabled)
         {
             foreach (var entry in climate.schedule)
             {

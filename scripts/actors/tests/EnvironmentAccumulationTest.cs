@@ -77,6 +77,7 @@ public partial class EnvironmentAccumulationTest : Node
             HistoricalBoxesAndEvaporation();
             RoadDrainage();
             WindFieldsAndDirectedClimate();
+            PresetsSeasonsAndWater();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -202,6 +203,35 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void PresetsSeasonsAndWater()
+    {
+        using var climate=new EnvironmentClimate();
+        climate.schedule.Add(new Settings{["time"]=0.0,["duration"]=1.0,["weather"]="Clear"});
+        EnvironmentClimatePresets.Weather(climate,8);
+        using var blizzard=climate.evaluate(Vector3.Zero,4);
+        Check(climate.schedule.Count==1&&!climate.schedule_enabled&&blizzard["snow"].AsDouble()>.99&&
+            blizzard["wind_velocity"].AsVector3().Length()>20&&blizzard["visibility"].AsDouble()<=80,"Blizzard preset is a coordinated storm without deleting authored cues");
+        EnvironmentClimatePresets.Sky(climate,6);
+        using var night=climate.evaluate(Vector3.Zero,4);
+        Check(climate.night_sky_enabled&&climate.moon_phase==1&&night["celestial_night"].AsSingle()>.5,"Moonlit night preset controls real sky parameters");
+        EnvironmentClimatePresets.Season(climate,3);
+        var tint=EnvironmentSeasonTerrain.Sample(climate,2);
+        var green=new Color(.25f,.6f,.22f);
+        var autumn=EnvironmentSeasonTerrain.Apply(green,tint);
+        Check(autumn.R>green.R&&autumn.G<green.G&&autumn.B<green.B,"Autumn responds to the underlying terrain material color");
+        climate.custom_weather_enabled=true;climate.custom_precipitation=new Vector3(.4f,.6f,0);climate.custom_fog=.2;climate.weather_intensity=1;
+        using var mixed=climate.evaluate(Vector3.Zero,4);
+        Check(Math.Abs(mixed["rain"].AsDouble()-.4)<.001&&Math.Abs(mixed["snow"].AsDouble()-.6)<.001&&Math.Abs(mixed["fog"].AsDouble()-.2)<.001,
+            "Custom rain, snow and fog can coexist");
+        climate.schedule_enabled=true;
+        using var scheduled=climate.evaluate(Vector3.Zero,4);
+        Check(scheduled["rain"].AsDouble()==0&&scheduled["snow"].AsDouble()==0,"Authored schedule takes precedence over custom base weather");
+        climate.water_follows_weather=true;
+        Check(EnvironmentWaterWeather.Ice(climate,-10)>.99f&&EnvironmentWaterWeather.Ice(climate,10)==0,
+            "Water freezing response varies with temperature without changing liquid simulation state");
+        Check(climate.validate().Length==0,"New coordinated climate settings validate");
     }
 
     private void WindFieldsAndDirectedClimate()

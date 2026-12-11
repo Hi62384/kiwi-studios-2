@@ -25,8 +25,8 @@ internal sealed class EnvironmentPrecipitationField
         foreach (var value in regions)
         {
             using var region = value.AsGodotDictionary();
-            if (!region.GetValueOrDefault("enabled", true).AsBool() || !region.TryGetValue("overrides", out var options)) continue;
-            using var local = options.AsGodotDictionary();
+            if (!region.GetValueOrDefault("enabled", true).AsBool()) continue;
+            using var local = region.TryGetValue("overrides", out var options) ? options.AsGodotDictionary() : new Settings();
             Vector3? amount = null;
             if (local.TryGetValue("weather", out var kind))
             {

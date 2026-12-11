@@ -105,7 +105,18 @@ public partial class EnvironmentActorOperations : RefCounted
     public void evaluate_transform(Node3D owner,Settings values)
     {owner.Position=Get(values,new StringName("position"),Vector3.Zero).AsVector3();owner.RotationDegrees=Get(values,new StringName("rotation"),Vector3.Zero).AsVector3();owner.Scale=Get(values,new StringName("scale"),Vector3.One).AsVector3();}
     public void set_active(Node3D owner,bool active){owner.Set("active",active);if(Content(owner) is Node3D content)content.Visible=active;}
-    public Settings water_at(Node3D owner,Vector3 point)=>owner.Get("active").AsBool()&&Document(owner)!=null?_documents.water_at(Document(owner)!,point,owner.GlobalTransform):new Settings();
+    public Settings water_at(Node3D owner,Vector3 point)
+    {
+        if(!owner.Get("active").AsBool()||Document(owner)==null)return new Settings();
+        var result=_documents.water_at(Document(owner)!,point,owner.GlobalTransform);
+        if(result.Count>0 && Document(owner)?.Get("climate").As<Resource>() is EnvironmentClimate {water_follows_weather:true} climate)
+        {
+            using var overrides=new Settings();
+            using var state=environment_at(owner,point,owner.Get("shader_time").AsDouble(),overrides);
+            result["ice_fraction"]=EnvironmentWaterWeather.Ice(climate,state["temperature"].AsDouble());
+        }
+        return result;
+    }
     public void apply_remote_transform(Node3D owner,Transform3D source,bool move,bool rotate,bool resize)
     {var next=owner.GlobalTransform;if(move)next.Origin=source.Origin;var orientation=rotate?source.Basis.Orthonormalized():next.Basis.Orthonormalized();next.Basis=orientation*Basis.FromScale(resize?source.Basis.Scale:next.Basis.Scale);owner.GlobalTransform=next;}
     public void evaluate(Node3D owner,Settings values)

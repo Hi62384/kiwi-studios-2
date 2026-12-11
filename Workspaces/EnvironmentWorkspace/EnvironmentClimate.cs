@@ -37,6 +37,12 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, ".1,10000,.1")] public double wind_turbulence_scale { get; set; } = 15;
     [Export] public double visibility { get; set; } = 10000.0;
     [Export] public double altitude_temperature_lapse { get; set; } = .0065;
+    [Export] public bool custom_weather_enabled { get; set; }
+    [Export] public Vector3 custom_precipitation { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double custom_fog { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double custom_dust { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double custom_storm { get; set; }
+    [Export] public bool schedule_enabled { get; set; } = true;
     [Export] public bool procedural_weather { get; set; } = false;
     [Export] public int weather_seed { get; set; } = 1;
     [Export(PropertyHint.Range, "1.,86400.,1.")] public double weather_interval { get; set; } = 900.0;
@@ -91,6 +97,12 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "0,1,.01")] public double moon_phase { get; set; } = .75;
     [Export(PropertyHint.Range, ".1,12,.01")] public double moon_size { get; set; } = 2.2;
     [Export(PropertyHint.Range, "0,1,.01")] public double moonlight_energy { get; set; } = .12;
+    [Export] public bool terrain_follows_seasons { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double terrain_season_strength { get; set; } = .7;
+    [Export(PropertyHint.Range,"0,1,.01")] public double material_weather_influence { get; set; }
+    [Export] public bool water_follows_weather { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double water_weather_strength { get; set; } = 1;
+    [Export(PropertyHint.Range,"-20,10,.1")] public double water_freezing_temperature { get; set; }
     [Export] public bool foliage_follows_seasons { get; set; }
     [Export] public bool foliage_follows_wind { get; set; }
     [Export(PropertyHint.Range, "0,4,.01")] public double foliage_wind_strength { get; set; } = 1;

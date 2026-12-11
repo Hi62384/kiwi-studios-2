@@ -36,6 +36,10 @@ public partial class EnvironmentClimateInspector : RefCounted
     public void properties(Control owner)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var source=Source(document);var parent=owner.Get("properties").As<VBoxContainer>();
+        Heading(parent,"Presets");
+        Choice(parent, EnvironmentClimatePresets.WeatherNames, 0, index => { if(index>0)Edit(owner,document,"Apply weather preset",next=>EnvironmentClimatePresets.Weather((EnvironmentClimate)next,index)); });
+        Choice(parent, EnvironmentClimatePresets.SkyNames, 0, index => { if(index>0)Edit(owner,document,"Apply sky preset",next=>EnvironmentClimatePresets.Sky((EnvironmentClimate)next,index)); });
+        Choice(parent, EnvironmentClimatePresets.SeasonNames, 0, index => { if(index>0)Edit(owner,document,"Apply seasonal preset",next=>EnvironmentClimatePresets.Season((EnvironmentClimate)next,index)); });
         Heading(parent,"Climate and time");Choice(parent,new[]{"Manual time","Follow scene timeline","Automatic day cycle"},source.Get("time_mode").AsInt32(),value=>Edit(owner,document,"Change environment clock",next=>next.Set("time_mode",value)));
         Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Time speed","time_speed",0.0,100.0,.01),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
         Toggle(parent,"Pause time",source.Get("time_paused").AsBool(),value=>Edit(owner,document,"Pause environment time",next=>next.Set("time_paused",value)));
@@ -50,6 +54,10 @@ public partial class EnvironmentClimateInspector : RefCounted
             value => Edit(owner, document, "Change season calendar", next => next.Set("seasons_follow_calendar", value)));
         if (!calendar)
             Choice(parent,Seasons,source.Get("season").AsInt32(),value=>Edit(owner,document,"Change season",next=>next.Set("season",value)));
+        Toggle(parent,"Terrain follows seasons",source.Get("terrain_follows_seasons").AsBool(),
+            value=>Edit(owner,document,"Change seasonal terrain",next=>next.Set("terrain_follows_seasons",value)));
+        if(source.Get("terrain_follows_seasons").AsBool())
+            Fields(owner,document,source,parent,new[]{("Terrain season strength","terrain_season_strength",0.0,1.0,.01)});
         Toggle(parent, "Foliage follows seasons", source.Get("foliage_follows_seasons").AsBool(),
             value => Edit(owner, document, "Change foliage seasons", next => next.Set("foliage_follows_seasons", value)));
         Toggle(parent, "Stars and moon", source.Get("night_sky_enabled").AsBool(),
@@ -63,6 +71,19 @@ public partial class EnvironmentClimateInspector : RefCounted
             });
         Heading(parent,"Weather and atmosphere");Choice(parent,Weather,source.Get("weather").AsInt32(),value=>Edit(owner,document,"Change global weather",next=>next.Set("weather",value)));
         Fields(owner,document,source,parent,new[]{("Temperature (°C)","temperature",-100.0,100.0,.1),("Humidity","humidity",0.0,1.0,.01),("Cloud coverage","cloud_coverage",0.0,1.0,.01),("Weather intensity","weather_intensity",0.0,1.0,.01),("Visibility (m)","visibility",1.0,100000.0,10.0)});
+        Toggle(parent,"Custom weather blend",source.Get("custom_weather_enabled").AsBool(),
+            value=>Edit(owner,document,"Change custom weather",next=>next.Set("custom_weather_enabled",value)));
+        if(source.Get("custom_weather_enabled").AsBool())
+        {
+            for(int axis=0;axis<3;axis++)
+            {
+                int component=axis;
+                Number(parent,"Custom "+new[]{"rain","snow","hail"}[axis],source.Get("custom_precipitation").AsVector3()[axis],0,1,.01,
+                    value=>Edit(owner,document,"Change custom precipitation",next=>
+                    {var v=next.Get("custom_precipitation").AsVector3();v[component]=(float)value;next.Set("custom_precipitation",v);}));
+            }
+            Fields(owner,document,source,parent,new[]{("Custom fog","custom_fog",0.0,1.0,.01),("Custom dust","custom_dust",0.0,1.0,.01),("Custom thunderstorm","custom_storm",0.0,1.0,.01)});
+        }
         Toggle(parent, "Procedural sky clouds", source.Get("cloud_sky_enabled").AsBool(),
             value => Edit(owner, document, "Toggle procedural sky clouds", next => next.Set("cloud_sky_enabled", value)));
         if (source.Get("cloud_sky_enabled").AsBool())
@@ -134,8 +155,15 @@ public partial class EnvironmentClimateInspector : RefCounted
                 ("Sleet range (°C)", "sleet_range", .1, 12.0, .1),
                 ("Altitude cooling (°C/m)", "altitude_temperature_lapse", 0.0, .5, .0001)
             });
+        Toggle(parent,"Water follows weather",source.Get("water_follows_weather").AsBool(),
+            value=>Edit(owner,document,"Change water weather",next=>next.Set("water_follows_weather",value)));
+        if(source.Get("water_follows_weather").AsBool())
+            Fields(owner,document,source,parent,new[]{("Water weather strength","water_weather_strength",0.0,1.0,.01),("Water freezing point (°C)","water_freezing_temperature",-20.0,10.0,.1)});
+        if(source.Get("ground_wetness_enabled").AsBool())
+            Fields(owner,document,source,parent,new[]{("Material wetness variation","material_weather_influence",0.0,1.0,.01)});
         Toggle(parent,"Deterministic procedural weather",source.Get("procedural_weather").AsBool(),value=>Edit(owner,document,"Toggle procedural weather",next=>next.Set("procedural_weather",value)));
         Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather interval (s)","weather_interval",1.0,86400.0,10.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01),("Hail probability","hail_probability",0.0,1.0,.01)});
+        ScheduleControls(owner,document,source,parent);
         Heading(parent, "Lightning");
         Toggle(parent, "Storm flashes", source.Get("lightning_enabled").AsBool(),
             value => Edit(owner, document, "Toggle lightning", next => next.Set("lightning_enabled", value)));
@@ -193,6 +221,38 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] { ("Foliage sway", "foliage_wind_strength", 0.0, 4.0, .01) });
         local_properties(owner,source);
     }
+    private void ScheduleControls(Control owner,Resource document,Resource source,Node parent)
+    {
+        Heading(parent,"Weather schedule");
+        Toggle(parent,"Play authored schedule",source.Get("schedule_enabled").AsBool(),
+            value=>Edit(owner,document,"Toggle schedule",next=>{next.Set("schedule_enabled",value);if(value)next.Set("procedural_weather",false);}));
+        var add=new Button{Text="＋ Add weather cue"};parent.AddChild(add);
+        add.Pressed+=()=>Edit(owner,document,"Add weather cue",next=>
+        {
+            var schedule=next.Get("schedule").AsGodotArray();
+            double at=0;foreach(var value in schedule){using var cue=value.AsGodotDictionary();at=Math.Max(at,Get(cue,"time",0.0).AsDouble()+Get(cue,"duration",1.0).AsDouble());}
+            schedule.Add(new Settings{["time"]=at,["duration"]=2.0,["weather"]="Rain",["intensity"]=.7});
+            next.Set("schedule_enabled",true);next.Set("procedural_weather",false);
+        });
+        var entries=source.Get("schedule").AsGodotArray();
+        for(int i=0;i<entries.Count;i++)
+        {
+            int index=i;var cue=entries[index].AsGodotDictionary();
+            Settings Cue(Resource next)=>next.Get("schedule").AsGodotArray()[index].AsGodotDictionary();
+            var row=new HBoxContainer();parent.AddChild(row);row.AddChild(new Label{Text=$"Cue {i+1}",SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var remove=new Button{Text="×"};row.AddChild(remove);
+            remove.Pressed+=()=>Edit(owner,document,"Remove weather cue",next=>next.Get("schedule").AsGodotArray().RemoveAt(index));
+            Number(parent,"Cue time (s)",Get(cue,"time",0.0).AsDouble(),0,100000,.1,
+                value=>Edit(owner,document,"Change weather cue time",next=>Cue(next)["time"]=value));
+            Number(parent,"Cue transition (s)",Get(cue,"duration",2.0).AsDouble(),.01,100000,.1,
+                value=>Edit(owner,document,"Change weather cue transition",next=>Cue(next)["duration"]=value));
+            Choice(parent,Weather,Math.Max(0,Array.IndexOf(Weather,Get(cue,"weather","Clear").AsString())),
+                value=>Edit(owner,document,"Change cue weather",next=>Cue(next)["weather"]=Weather[value]));
+            Number(parent,"Cue intensity",Get(cue,"intensity",1.0).AsDouble(),0,1,.01,
+                value=>Edit(owner,document,"Change cue intensity",next=>Cue(next)["intensity"]=value));
+        }
+    }
+
     private void SurfaceBakeControls(Control owner, Resource document, EnvironmentClimate source, Node parent)
     {
         Heading(parent, "Surface accumulation bake");

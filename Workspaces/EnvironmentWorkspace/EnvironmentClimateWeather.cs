@@ -60,7 +60,7 @@ public partial class EnvironmentClimateOperations
 
     private Settings ScheduledState(EnvironmentClimate climate, double time)
     {
-        var weather = ScaledWeather(climate, climate.weather, climate.weather_intensity);
+        var weather = BaseWeather(climate, climate.weather_intensity);
         foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
         {
             double start = entry["time"].AsDouble();
@@ -77,6 +77,17 @@ public partial class EnvironmentClimateOperations
             BlendAtmosphere(weather, target, 1);
         }
         return weather;
+    }
+
+    private static Settings BaseWeather(EnvironmentClimate climate, double intensity)
+    {
+        if (!climate.custom_weather_enabled) return ScaledWeather(climate, climate.weather, intensity);
+        var amount=climate.custom_precipitation.Clamp(Vector3.Zero,Vector3.One)*(float)Math.Clamp(intensity,0,1);
+        return new Settings { ["weather"]="Custom", ["weather_intensity"]=intensity,
+            ["rain"]=amount.X,["snow"]=amount.Y,["hail"]=amount.Z,
+            ["precipitation"]=Math.Clamp(amount.X+amount.Y+amount.Z,0,1),
+            ["storm"]=Math.Clamp(climate.custom_storm*intensity,0,1),["fog"]=Math.Clamp(climate.custom_fog*intensity,0,1),
+            ["dust"]=Math.Clamp(climate.custom_dust*intensity,0,1),["cloud_coverage"]=climate.cloud_coverage };
     }
 
     private static readonly string[] WeatherAmounts = { "precipitation", "rain", "snow", "hail", "storm", "fog", "dust" };

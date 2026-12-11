@@ -161,6 +161,18 @@ internal sealed class EnvironmentRainPuddles
                 }
                 fractions[index] = Mathf.RoundToInt((float)Math.Clamp(fill, 0, 1) * 128);
             }
+            if(patch.Node.MaterialOverride is StandardMaterial3D water)
+            {
+                float ice=0;
+                if(climate.water_follows_weather)
+                {
+                    using var overrides=state.TryGetValue("climate_overrides",out var raw)?raw.AsGodotDictionary():new Settings();
+                    using var local=climate.evaluate(worldToLocal*(pose*basins[0].Floor),timestamp.AsDouble(),double.NaN,overrides);
+                    ice=EnvironmentWaterWeather.Ice(climate,local["temperature"].AsDouble());
+                }
+                water.AlbedoColor=new Color(.24f,.34f,.41f,.53f).Lerp(new Color(.64f,.82f,.91f,.92f),ice);
+                water.Roughness=Mathf.Lerp(.09f,.29f,ice);
+            }
             double depthLimit = climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length());
             if (patch.PreviousDepth == depthLimit && patch.PreviousLevels != null &&
                 fractions.SequenceEqual(patch.PreviousLevels))

@@ -28,6 +28,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             environment.MoonLight?.Hide();
             environment.Thunder?.Stop();
             environment.Foliage.Reset();
+            environment.WaterWeather.Reset();
             environment.GroundWetness.Reset();
             environment.AccumulationHistory.Reset();
             environment.RainPuddles.Hide();
@@ -50,6 +51,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         wind = environment.TerrainWind.Sample(environment, camera.GlobalPosition, wind, wakeDirection);
         travel = environment.TerrainWind.Sample(environment, camera.GlobalPosition, travel, wakeDirection);
         environment.Foliage.Update(environment, state, worldToLocal);
+        environment.WaterWeather.Update(environment,state,worldToLocal);
         using var regions = state.GetValueOrDefault("precipitation_regions", new Godot.Collections.Array()).AsGodotArray();
         var weatherBounds = new Aabb(camera.GlobalPosition - EnvironmentWeatherBatch.Extent / 2, EnvironmentWeatherBatch.Extent);
         var localBounds = worldToLocal * weatherBounds;
@@ -234,6 +236,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         environment.Thunder?.Release();
         environment.Thunder = null;
         environment.Foliage.Reset();
+        environment.WaterWeather.Reset();
         foreach (var batch in environment.WeatherBatches.Values)
         {
             batch.Node.Hide();

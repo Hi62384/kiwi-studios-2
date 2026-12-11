@@ -1,4 +1,5 @@
 shader_type spatial;
+instance uniform vec4 kiwi_terrain_season = vec4(1.0,1.0,1.0,0.0);
 instance uniform vec3 kiwi_wet_surface = vec3(0.0);
 instance uniform vec4 kiwi_snow_surface : source_color = vec4(0.92,0.96,1.0,0.0);
 instance uniform float kiwi_snow_roughness = 0.85;
@@ -57,6 +58,8 @@ void fragment() {
  NORMAL=normalize(normal_to_view*normalize(mix(base_normal,painted_normal,amount)));
  float wet = clamp(kiwi_wet_surface.x,0.0,1.0);
  float snow = clamp(kiwi_snow_surface.a,0.0,1.0)*smoothstep(0.30,0.85,normalize(local_normal).y);
+ float seasonal_green = smoothstep(0.0,0.18,ALBEDO.g-max(ALBEDO.r,ALBEDO.b));
+ ALBEDO *= mix(vec3(1.0),kiwi_terrain_season.rgb,kiwi_terrain_season.a*(0.12+0.88*seasonal_green));
  ALBEDO *= 1.0-wet*clamp(kiwi_wet_surface.y,0.0,1.0);
  ROUGHNESS = mix(ROUGHNESS,kiwi_wet_surface.z,wet);
  ALBEDO = mix(ALBEDO,kiwi_snow_surface.rgb,snow);
