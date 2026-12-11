@@ -150,6 +150,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] {
                 ("Initial snow cover", "ground_initial_snow", 0.0, 1.0, .01), ("Accumulation rate", "ground_snowfall_rate", 0.0, 5.0, .01),
                 ("Melt rate", "ground_melt_rate", 0.0, 5.0, .01), ("Snow roughness", "ground_snow_roughness", 0.0, 1.0, .01),
+                ("Solar snowmelt influence", "surface_solar_melt_influence", 0.0, 1.0, .01),
+                ("Warm rain snowmelt influence", "surface_rain_melt_influence", 0.0, 1.0, .01),
                 ("Snow shell thickness (m)", "snow_shell_thickness", 0.0, .5, .005)
             });
             var snowColor = new ColorPickerButton { Text = "Snow color", Color = source.Get("ground_snow_color").AsColor() };

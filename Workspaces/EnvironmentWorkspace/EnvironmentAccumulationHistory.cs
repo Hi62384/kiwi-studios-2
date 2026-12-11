@@ -13,10 +13,11 @@ internal sealed class EnvironmentAccumulationHistory
     private static readonly string[] HistoryProperties =
     {
         "include_atmosphere", "climate_weather", "climate_intensity",
-        "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add", "climate_wind_speed", "climate_gust", "climate_humidity"
+        "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add", "climate_wind_speed", "climate_gust", "climate_humidity",
+        "climate_time", "climate_clouds", "climate_sun_energy"
     };
 
-    private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, float Humidity, bool Enabled, bool DefaultOverrides);
+    private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, float Humidity, float Solar, Vector3 Atmosphere, bool Enabled, bool DefaultOverrides);
     private readonly List<EnvironmentPrecipitationField.Region> _regions = new();
     private Vector3 _thermal;
     private float _humidity;
@@ -62,7 +63,7 @@ internal sealed class EnvironmentAccumulationHistory
         using (var regions = new Godot.Collections.Array())
         {
             foreach (var region in climate.regions) regions.Add(region);
-            EnvironmentPrecipitationField.ReadRegions(regions, _regions, true);
+            EnvironmentPrecipitationField.ReadRegions(regions, _regions, true, climate.surface_solar_melt_influence > 0 ? climate : null);
         }
         foreach (var region in climate.regions)
             if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
@@ -102,7 +103,9 @@ internal sealed class EnvironmentAccumulationHistory
             using var weather = climate.evaluate(Vector3.Zero, at, 0, overrides);
             _intervals.Add(new Interval(at, length, weather["precipitation_base"].AsVector4(),
                 weather.GetValueOrDefault("precipitation_global_wind", Vector3.Zero).AsVector3(),
-                weather.GetValueOrDefault("precipitation_global_humidity", climate.humidity).AsSingle(), enabled, DefaultOverrides(overrides)));
+                weather.GetValueOrDefault("precipitation_global_humidity", climate.humidity).AsSingle(),
+                weather.GetValueOrDefault("precipitation_global_solar", 0f).AsSingle(),
+                weather.GetValueOrDefault("precipitation_global_atmosphere", Vector3.Zero).AsVector3(), enabled, DefaultOverrides(overrides)));
         }
     }
 
@@ -115,7 +118,10 @@ internal sealed class EnvironmentAccumulationHistory
         values.GetValueOrDefault("climate_wind_add", Vector3.Zero).AsVector3() == Vector3.Zero &&
         values.GetValueOrDefault("climate_wind_speed", -1.0).AsDouble() < 0 &&
         values.GetValueOrDefault("climate_gust", -1.0).AsDouble() < 0 &&
-        values.GetValueOrDefault("climate_humidity", -1.0).AsDouble() < 0;
+        values.GetValueOrDefault("climate_humidity", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_time", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_clouds", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_sun_energy", 1.0).AsDouble() == 1;
 
     internal static bool HasTransientOverrides(ActorData actor, Settings? external)
     {
@@ -165,6 +171,7 @@ internal sealed class EnvironmentAccumulationHistory
         if (!(end > start)) return new[] { start, end };
         var cuts = new SortedSet<double> { start, end };
         bool animated = climate.calendar_advances_with_time || climate.surface_evaporation_influence>0 && (climate.wind_turbulence>0 || climate.gust_strength>0 || climate.regions.Any(region=>region.GetValueOrDefault("wind_field_mode",0).AsInt32() is 5 or 6));
+        animated |= climate.surface_solar_melt_influence > 0 && climate.time_mode != 0 && !climate.time_paused && !climate.manual_sun_enabled;
         // Reserve space for uniform samples and keep recent event boundaries.
         var events = new SortedSet<double>();
         void Event(double value)
@@ -284,7 +291,7 @@ internal sealed class EnvironmentAccumulationHistory
             foreach (var track in _shelters) shelter = Math.Min(shelter, 1 - track.At(interval.Time).Weight(shelterPosition));
             var wind = interval.Wind + EnvironmentWindField.Turbulence(position, interval.Time, (float)climate.wind_turbulence,
                 (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity;
-            var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, interval.Humidity, wind, interval.Time);
+            var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, interval.Humidity, wind, interval.Time, interval.Atmosphere);
             double temperature = weather.Temperature;
             double hailMelt = float.IsFinite(weather.Temperature) ? Mathf.SmoothStep(-1f, 2f, weather.Temperature) : 0;
             double rain = interval.Enabled ? Unit(weather.Amount.X + .5 * weather.Amount.Z * hailMelt) * shelter : 0;
@@ -298,8 +305,16 @@ internal sealed class EnvironmentAccumulationHistory
                 double drying = Math.Clamp((1 - Unit(weather.Humidity)) * (.35 + thermal + airflow), .05, 3);
                 evaporation = Mathf.Lerp(1, drying, Unit(climate.surface_evaporation_influence));
             }
+            // Optional solar heating and warm-rain enhancement are evaluated at
+            // the historical scene time, with the same regional cloud blending
+            // as the atmosphere. Shelter approximates exposure; no per-sample
+            // directional shadow rays or new thermal simulation are required.
+            double solar = interval.Enabled && climate.surface_solar_melt_influence > 0
+                ? 6 * Unit(climate.surface_solar_melt_influence) * shelter * Unit(interval.Solar) *
+                    Unit(EnvironmentClimateOperations.DirectTransmission(weather.Atmosphere.X, weather.Atmosphere.Y, weather.Atmosphere.Z)) : 0;
+            double rainHeating = 1 + Unit(climate.surface_rain_melt_influence) * rain * Unit(temperature / 5);
             double loss = climate.ground_snow_enabled && double.IsFinite(temperature)
-                ? Math.Clamp(temperature, 0, 20) * Rate(climate.ground_melt_rate) : 0;
+                ? Math.Clamp(temperature + solar, 0, 20) * Rate(climate.ground_melt_rate) * rainHeating : 0;
             double rate = gain + loss;
             // Resolve the transient melt pulse near the start, then integrate
             // the remainder once snow is essentially at equilibrium.

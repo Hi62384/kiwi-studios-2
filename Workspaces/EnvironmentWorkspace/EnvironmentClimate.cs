@@ -99,6 +99,8 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_initial_snow { get; set; }
     [Export] public double ground_snowfall_rate { get; set; } = .4;
     [Export] public double ground_melt_rate { get; set; } = .15;
+    [Export(PropertyHint.Range, "0,1,.01")] public double surface_solar_melt_influence { get; set; }
+    [Export(PropertyHint.Range, "0,1,.01")] public double surface_rain_melt_influence { get; set; }
     [Export] public Color ground_snow_color { get; set; } = new(.92f, .96f, 1);
     [Export] public double ground_snow_roughness { get; set; } = .85;
     [Export(PropertyHint.Range, "0,.5,.005")] public double snow_shell_thickness { get; set; }

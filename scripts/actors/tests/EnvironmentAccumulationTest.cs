@@ -110,6 +110,7 @@ public partial class EnvironmentAccumulationTest : Node
             MovingShelter();
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
+            SolarAndRainMelt();
             RoadDrainage();
             WindFieldsAndDirectedClimate();
             PresetsSeasonsAndWater();
@@ -168,6 +169,49 @@ public partial class EnvironmentAccumulationTest : Node
         history.Prepare(climate, 2, overrides);
         var meltedHail = history.Sample(climate, Vector3.Zero, 1);
         Check(meltedHail.X > .1f && meltedHail.Y < .001f && meltedHail.Z > .1f, "Warm hail contributes liquid accumulation");
+        history.Reset();
+    }
+
+    private void SolarAndRainMelt()
+    {
+        using var climate = new EnvironmentClimate { ground_snow_enabled = true, ground_initial_snow = 1,
+            ground_melt_rate = .2, temperature = -9, season = 1, cloud_coverage = 0,
+            manual_sun_enabled = true, sun_elevation = 90, ground_wetness_enabled = true,
+            ground_wetting_rate = 0, ground_drying_rate = 0, puddles_enabled = true, puddle_drain_rate = 0 };
+        using var overrides = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        Vector3 At(Vector3 point, float exposure = 1, double time = 1)
+        {
+            history.Prepare(climate, time, overrides);
+            return history.Sample(climate, point, exposure);
+        }
+        var original = At(Vector3.Zero);
+        long signature = climate.signature();
+        climate.surface_solar_melt_influence = 1;
+        var sunny = At(Vector3.Zero);
+        Check(climate.signature() != signature && sunny.Y < original.Y * .5f && sunny.X > original.X && sunny.Z > original.Z,
+            "Optional solar heating accelerates snowmelt and contributes meltwater, invalidating old bakes");
+        Check(At(Vector3.Zero, 0).IsEqualApprox(original), "Sheltered snow receives ambient but not direct solar melting");
+        climate.sun_elevation = -90;
+        Check(At(Vector3.Zero).IsEqualApprox(original), "Nighttime sunlight cannot melt snow");
+        climate.sun_elevation = 90;
+        climate.regions.Add(new Settings { ["id"] = "shade-cloud", ["shape"] = "Box", ["center"] = Vector3.Zero,
+            ["size"] = Vector3.One * 4, ["overrides"] = new Settings { ["cloud_coverage"] = 1.0 } });
+        var cloudy = At(Vector3.Zero);
+        Check(cloudy.Y > sunny.Y && cloudy.Y < original.Y && At(Vector3.Right * 8).Y < cloudy.Y,
+            "Local cloud cover reduces solar melting without shading unrelated regions");
+        Check(At(Vector3.Zero, time: .5).Y > cloudy.Y && At(Vector3.Zero).IsEqualApprox(cloudy),
+            "Solar snowmelt reconstructs historical state after seeking backward and forward");
+        climate.regions.Clear(); climate.surface_solar_melt_influence = 0; climate.temperature = -5;
+        climate.weather = 2; climate.weather_intensity = 1;
+        var unheatedRain = At(Vector3.Zero);
+        climate.surface_rain_melt_influence = 1;
+        var warmRain = At(Vector3.Zero);
+        Check(warmRain.Y < unheatedRain.Y * .5f && warmRain.X > unheatedRain.X,
+            "Warm rain accelerates snowmelt independently of direct sunlight");
+        climate.temperature = -15;
+        Check(Math.Abs(At(Vector3.Zero).Y - 1) < .001f, "Cold rain adds no warm-rain melting below freezing");
+        Check(climate.validate().Length == 0, "Solar and warm-rain snowmelt settings validate");
         history.Reset();
     }
 
