@@ -45,7 +45,7 @@ public partial class BuildingLayoutOperations
                 {
                     if(part.Length<3||PlanArea(part)<.01)continue;
                     var box=PlanBounds(part);
-                    if(Math.Abs(PlanArea(part)-box.GetArea())>Math.Max(.01,box.GetArea()*.0001)||
+                    if(Math.Abs(PlanArea(part)-(box.Size.X*box.Size.Y))>Math.Max(.01,(box.Size.X*box.Size.Y)*.0001)||
                         box.Size.X<corridorWidth+.02f||box.Size.Y<corridorWidth+.02f){complete=false;break;}
                     cells.Add(new PlanCell(box,band-1));
                 }
@@ -65,7 +65,7 @@ public partial class BuildingLayoutOperations
                 neighbors[i].Add(portal);neighbors[j].Add(portal);
             }
             int root=Enumerable.Range(0,cells.Count).OrderByDescending(index=>neighbors[index].Count)
-                .ThenByDescending(index=>cells[index].Bounds.GetArea()).ThenBy(index=>index).First();
+                .ThenByDescending(index=>(cells[index].Bounds.Size.X*cells[index].Bounds.Size.Y)).ThenBy(index=>index).First();
             var visited=new HashSet<int>{root};var queue=new Queue<int>();queue.Enqueue(root);
             var edges=new List<(int Parent,int Child,float X)>();
             var localPortals=Enumerable.Range(0,cells.Count).Select(_=>new List<float>()).ToArray();
