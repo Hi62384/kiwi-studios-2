@@ -55,14 +55,14 @@ jobs:
       - name: Import project
         id: import
         run: timeout 600 "$GODOT" --headless --editor --path . --rendering-method gl_compatibility --import
-      - name: Targeted weather regression scenes (no application export)
+      - name: Targeted weather and repaired dependency scenes (no application export)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
-          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 180 --report weather_ci_targeted environment_accumulation_test environment_climate_test environment_climate_inspector_test
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_targeted environment_accumulation_test environment_climate_test environment_climate_inspector_test fog_motion_timeline_test particle_waves_test
       - name: Environment and timeline regression scenes
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
-          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_integration environment_document_test environment_runtime_test environment_scene_integration_test environment_world_test terrain_acceptance_test terrain_biomes_test terrain_water_runtime_test world_settlement_terrain_test actor_keyframes_test timeline_physics_test natural_wind_test terrain_paint_render_test terrain_multi_material_test world_roads_test fluid_physics_test powder_fluid_test groom_advanced_test fog_motion_timeline_test particle_waves_test
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_integration environment_document_test environment_runtime_test environment_scene_integration_test environment_world_test terrain_acceptance_test terrain_biomes_test terrain_water_runtime_test world_settlement_terrain_test actor_keyframes_test timeline_physics_test natural_wind_test terrain_paint_render_test terrain_multi_material_test world_roads_test fluid_physics_test powder_fluid_test groom_advanced_test
       - name: Forward+ Vulkan software renderer regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         env:
@@ -81,7 +81,7 @@ jobs:
           set +e
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report weather_ci_forward \
-            environment_accumulation_test environment_climate_test environment_climate_inspector_test environment_runtime_test environment_scene_integration_test terrain_water_runtime_test
+            environment_accumulation_test environment_climate_test environment_climate_inspector_test environment_runtime_test environment_scene_integration_test terrain_water_runtime_test fog_motion_timeline_test
           result=$?
           set -e
           # Fail instead of silently accepting a GL compatibility fallback.
