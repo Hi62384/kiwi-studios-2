@@ -15,7 +15,7 @@ internal sealed class EnvironmentPrecipitationWind
     internal int Revision { get; private set; }
 
     private readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id, Vector3? Wind, EnvironmentWindField Field);
-    private readonly record struct Block(Vector3 Center, Vector3 Half, float Strength, float Length);
+    private readonly record struct Block(EnvironmentClimateRegion Shape, Vector3 Half, float Strength, float Length);
 
     internal bool Prepare(KiwiEnvironmentRuntime owner, EnvironmentClimate climate, Vector3 center,
         Vector3 globalWind, Transform3D worldToLocal, double time = 0)
@@ -43,7 +43,7 @@ internal sealed class EnvironmentPrecipitationWind
                         region.GetValueOrDefault("id", "").AsString(), velocity, field));
                 float strength = region.GetValueOrDefault("wind_block", 0f).AsSingle();
                 if (shape.Shape == "Box" && strength > 0)
-                    _blocks.Add(new Block(shape.Center, shape.Size.Abs() * .5f, strength,
+                    _blocks.Add(new Block(shape, shape.Size.Abs() * .5f, strength,
                         region.GetValueOrDefault("wind_wake_length", 30f).AsSingle()));
             }
             _regions.Sort((left, right) => left.Priority != right.Priority ? left.Priority.CompareTo(right.Priority)
@@ -64,14 +64,14 @@ internal sealed class EnvironmentPrecipitationWind
                 (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity;
             foreach (var region in _regions)
             {
-                float weight = region.Shape.Weight(local);
+                float weight = region.Shape.Weight(local,time);
                 if (weight <= 0) continue;
                 if (region.Wind is { } velocity) wind = wind.Lerp(velocity, weight);
                 if (region.Field.Mode > 0) wind += region.Field.At(local, time).Velocity * weight;
             }
             var wake = new EnvironmentWindWake(wind);
             foreach (var block in _blocks)
-                wake.Consider(local - block.Center, block.Half, block.Strength, block.Length);
+                wake.Consider(local - block.Shape.CenterAt(time), block.Half, block.Strength, block.Length);
             wind = wake.Shape(wind);
             wind = basis * owner.TerrainWind.Sample(owner, world, wind, wind);
             int index = x + y * 3 + z * 9;

@@ -38,11 +38,15 @@ internal sealed class EnvironmentPrecipitationShelters
         var size = region.GetValueOrDefault("size", Vector3.One).AsVector3();
         if (!center.IsFinite() || !size.IsFinite() || size.X <= 0 || size.Y <= 0 || size.Z <= 0) return false;
         float blend = region.GetValueOrDefault("blend_distance", 0f).AsSingle();
+        var motion=EnvironmentClimateRegion.Read(region);
         var offset = region.GetValueOrDefault("shelter_motion_offset", Vector3.Zero).AsVector3();
         double start = region.GetValueOrDefault("shelter_motion_start", 0.0).AsDouble();
         double end = region.GetValueOrDefault("shelter_motion_end", 1.0).AsDouble();
         if (!region.GetValueOrDefault("shelter_motion_enabled", false).AsBool() || !offset.IsFinite() || !double.IsFinite(start) || !double.IsFinite(end) || end <= start)
         { offset = Vector3.Zero; start = 0; end = 1; }
+        // General region animation also moves its shelter. The independent
+        // legacy shelter track remains available when region motion is off.
+        if(motion.Moving){offset=motion.Motion;start=motion.MotionStart;end=motion.MotionEnd;}
         track = new Track(new Shelter(new Aabb(center - size / 2, size), Math.Min(1, strength),
             float.IsFinite(blend) ? Math.Max(0, blend) : 0), offset, start, end);
         return true;

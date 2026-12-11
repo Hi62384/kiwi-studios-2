@@ -29,7 +29,7 @@ internal readonly record struct EnvironmentWindField(EnvironmentClimateRegion Sh
     internal (Vector3 Velocity, Vector3 Travel) At(Vector3 point, double time)
     {
         if (Mode == 0 || !point.IsFinite() || !double.IsFinite(time)) return default;
-        var offset = point - Shape.Center;
+        var offset = point - Shape.CenterAt(time);
         var radial = offset.Normalized();
         Vector3 vector = Mode switch
         {
@@ -37,10 +37,10 @@ internal readonly record struct EnvironmentWindField(EnvironmentClimateRegion Sh
             2 => radial,
             3 => -radial,
             4 => Vector3.Up.Cross(radial).Normalized(),
-            7 => Painted(point),
+            7 => Painted(point,time),
             _ => Vector3.Zero
         };
-        if (Mode == 6) return Turbulence(point, time, Speed, Period, Scale, Seed);
+        if (Mode == 6) return Turbulence(point-Shape.Offset(time), time, Speed, Period, Scale, Seed);
         if (Mode == 5)
         {
             double w = Math.Tau / Period, phase = Seed * .017;
@@ -52,10 +52,10 @@ internal readonly record struct EnvironmentWindField(EnvironmentClimateRegion Sh
         return (vector, vector * (float)time);
     }
 
-    private Vector3 Painted(Vector3 point)
+    private Vector3 Painted(Vector3 point,double time)
     {
         if (Paint.Length != Side * Side) return Vector3.Zero;
-        var relative = point - Shape.Center;
+        var relative = point - Shape.CenterAt(time);
         float x = Math.Clamp(relative.X / Math.Max(.001f, Shape.Size.X) + .5f, 0, 1) * (Side - 1);
         float z = Math.Clamp(relative.Z / Math.Max(.001f, Shape.Size.Z) + .5f, 0, 1) * (Side - 1);
         int ix = Math.Min((int)x, Side - 2), iz = Math.Min((int)z, Side - 2);

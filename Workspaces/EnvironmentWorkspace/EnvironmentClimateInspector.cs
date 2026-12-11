@@ -96,6 +96,16 @@ public partial class EnvironmentClimateInspector : RefCounted
             value => Edit(owner, document, "Change temperature-driven precipitation", next => next.Set("temperature_precipitation", value)));
         Toggle(parent, "Solid geometry blocks precipitation", source.Get("precipitation_geometry_occlusion").AsBool(),
             value => Edit(owner, document, "Change precipitation occlusion", next => next.Set("precipitation_geometry_occlusion", value)));
+        Heading(parent,"Precipitation appearance and quality");
+        Fields(owner,document,source,parent,new[]{
+            ("Rain drop size","rain_drop_size",.1,4.0,.05),("Rain fall speed","rain_fall_speed",.1,4.0,.05),("Rain wind influence","rain_wind_influence",0.0,2.0,.05),
+            ("Snow flake size","snow_flake_size",.1,4.0,.05),("Snow fall speed","snow_fall_speed",.1,4.0,.05),("Snow wind influence","snow_wind_influence",0.0,2.0,.05),
+            ("Snow flutter","snow_flutter",0.0,4.0,.05),("Hail pellet size","hail_pellet_size",.1,4.0,.05),("Hail fall speed","hail_fall_speed",.1,4.0,.05),("Hail wind influence","hail_wind_influence",0.0,2.0,.05),
+            ("Particle density budget","precipitation_density",.1,1.0,.05)});
+        Number(parent,"Precipitation path samples",source.Get("precipitation_path_samples").AsInt32(),1,4,1,
+            value=>Edit(owner,document,"Change precipitation quality",next=>next.Set("precipitation_path_samples",(int)value)));
+        Toggle(parent,"Precipitation impacts water",source.Get("precipitation_water_impacts").AsBool(),
+            value=>Edit(owner,document,"Change water precipitation",next=>next.Set("precipitation_water_impacts",value)));
         Number(parent, "Rain splash strength", source.Get("rain_splash_strength").AsDouble(), 0, 1, .01,
             value => Edit(owner, document, "Change rain splash strength", next => next.Set("rain_splash_strength", value)));
         Toggle(parent, "Wet ground", source.Get("ground_wetness_enabled").AsBool(),
@@ -334,7 +344,7 @@ public partial class EnvironmentClimateInspector : RefCounted
     public void local_properties(Control owner,Resource source)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var parent=owner.Get("properties").As<VBoxContainer>();Heading(parent,"Local weather regions");
-        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid","Precipitation shelter","Wind shelter"})add.GetPopup().AddItem(shape);
+        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid","Precipitation shelter","Wind shelter","Polygon"})add.GetPopup().AddItem(shape);
         add.GetPopup().IdPressed += index => Edit(owner, document, "Add weather region", next =>
         {
             bool shelter = index is 3 or 4;
@@ -345,11 +355,13 @@ public partial class EnvironmentClimateInspector : RefCounted
                 overrides["weather_intensity"] = .7;
                 overrides["wind_velocity"] = next.Get("wind_direction").AsVector3().Normalized() * next.Get("wind_speed").AsSingle();
             }
+            var center=owner.Get("canvas").As<Control>().Get("target").AsVector3();
             next.Get("regions").AsGodotArray().Add(new Settings
             {
                 ["id"] = Guid.NewGuid().ToString("N"), ["name"] = index == 3 ? "Precipitation shelter" : index == 4 ? "Wind shelter" : "Local weather",
-                ["enabled"] = true, ["shape"] = new[] { "Sphere", "Box", "Ellipsoid", "Box", "Box" }[index],
-                ["center"] = owner.Get("canvas").As<Control>().Get("target"),
+                ["enabled"] = true, ["shape"] = new[] { "Sphere", "Box", "Ellipsoid", "Box", "Box", "Polygon" }[index],
+                ["center"] = center,
+                ["polygon"] = index==5?new[]{new Vector2(center.X-20,center.Z-20),new Vector2(center.X+20,center.Z-20),new Vector2(center.X+20,center.Z+20),new Vector2(center.X-20,center.Z+20)}:Array.Empty<Vector2>(),
                 ["size"] = shelter ? new Vector3(12, 6, 12) : Vector3.One * 80,
                 ["blend_distance"] = shelter ? 0.0 : 15.0, ["priority"] = 0,
                 ["precipitation_shelter"] = index == 3 ? 1.0 : 0.0,
@@ -362,7 +374,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             var row=new HBoxContainer();parent.AddChild(row);Toggle(row,"",Get(region,"enabled",true).AsBool(),value=>Edit(owner,document,"Toggle local weather",next=>Region(next)["enabled"]=value));
             var name=new LineEdit {Text=Get(region,"name","Weather region").AsString(),SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};row.AddChild(name);name.TextSubmitted+=value=>Edit(owner,document,"Rename weather region",next=>Region(next)["name"]=value);
             var remove=new Button {Text="×"};row.AddChild(remove);remove.Pressed+=()=>Edit(owner,document,"Remove local weather",next=>next.Get("regions").AsGodotArray().RemoveAt(index));
-            for(int axis=0;axis<3;axis++){int component=axis;Number(parent,"Center "+new[]{"X","Y","Z"}[axis],Get(region,"center",Vector3.Zero).AsVector3()[axis],-100000,100000,.1,value=>Edit(owner,document,"Move weather region",next=>{var center=Get(Region(next),"center",Vector3.Zero).AsVector3();center[component]=(float)value;Region(next)["center"]=center;}));}
+            for(int axis=0;axis<3;axis++){int component=axis;Number(parent,"Center "+new[]{"X","Y","Z"}[axis],Get(region,"center",Vector3.Zero).AsVector3()[axis],-100000,100000,.1,value=>Edit(owner,document,"Move weather region",next=>{var target=Region(next);var center=Get(target,"center",Vector3.Zero).AsVector3();float shift=(float)value-center[component];center[component]=(float)value;target["center"]=center;
+                if(Get(target,"shape","").AsString()=="Polygon"&&component!=1){var polygon=Get(target,"polygon",Array.Empty<Vector2>()).AsVector2Array();for(int p=0;p<polygon.Length;p++)polygon[p]+=component==0?new Vector2(shift,0):new Vector2(0,shift);target["polygon"]=polygon;}}));}
             if (Get(region, "shape", "Sphere").AsString() == "Box")
             {
                 string[] labels = { "Width", "Height", "Depth" };
@@ -409,7 +422,45 @@ public partial class EnvironmentClimateInspector : RefCounted
                     Number(parent, "Downwind shelter length (m)", Get(region, "wind_wake_length", 30.0).AsDouble(), .1, 1000, .1,
                         value => Edit(owner, document, "Change wind shelter length", next => Region(next)["wind_wake_length"] = value));
             }
-            else Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
+            else if(Get(region,"shape","Sphere").AsString()!="Polygon")Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
+            if(Get(region,"shape","Sphere").AsString()=="Ellipsoid")
+                for(int axis=0;axis<3;axis++)
+                {
+                    int component=axis;
+                    Number(parent,"Ellipsoid diameter "+new[]{"X","Y","Z"}[axis],Get(region,"size",Vector3.One*80).AsVector3()[axis],.1,100000,.1,
+                        value=>Edit(owner,document,"Resize ellipsoid",next=>{var data=Region(next);var size=Get(data,"size",Vector3.One*80).AsVector3();size[component]=(float)value;data["size"]=size;}));
+                }
+            if(Get(region,"shape","Sphere").AsString()=="Polygon")
+            {
+                var polygon=Get(region,"polygon",Array.Empty<Vector2>()).AsVector2Array();
+                for(int point=0;point<polygon.Length;point++)
+                {
+                    int vertex=point;
+                    for(int axis=0;axis<2;axis++)
+                    {
+                        int component=axis;
+                        Number(parent,$"Polygon {point+1} "+(axis==0?"X":"Z"),polygon[point][axis],-100000,100000,.1,
+                            value=>Edit(owner,document,"Edit weather polygon",next=>{var data=Region(next);var vertices=Get(data,"polygon",Array.Empty<Vector2>()).AsVector2Array();vertices[vertex][component]=(float)value;data["polygon"]=vertices;}));
+                    }
+                    if(polygon.Length>3){var erase=new Button{Text=$"Remove vertex {point+1}"};parent.AddChild(erase);erase.Pressed+=()=>Edit(owner,document,"Remove weather vertex",next=>{var data=Region(next);data["polygon"]=Get(data,"polygon",Array.Empty<Vector2>()).AsVector2Array().Where((_,i)=>i!=vertex).ToArray();});}
+                }
+                if(polygon.Length>=3&&polygon.Length<32){var addVertex=new Button{Text="Subdivide last polygon edge"};parent.AddChild(addVertex);addVertex.Pressed+=()=>Edit(owner,document,"Add weather vertex",next=>{var data=Region(next);var vertices=Get(data,"polygon",Array.Empty<Vector2>()).AsVector2Array();data["polygon"]=vertices.Append(vertices[^1].Lerp(vertices[0],.5f)).ToArray();});}
+            }
+            Toggle(parent,"Animate weather region",Get(region,"region_motion_enabled",false).AsBool(),
+                value=>Edit(owner,document,"Animate weather region",next=>Region(next)["region_motion_enabled"]=value));
+            if(Get(region,"region_motion_enabled",false).AsBool())
+            {
+                Number(parent,"Region motion start (s)",Get(region,"region_motion_start",0.0).AsDouble(),0,100000,.1,
+                    value=>Edit(owner,document,"Change region motion start",next=>Region(next)["region_motion_start"]=value));
+                Number(parent,"Region motion end (s)",Get(region,"region_motion_end",1.0).AsDouble(),.01,100000,.1,
+                    value=>Edit(owner,document,"Change region motion end",next=>Region(next)["region_motion_end"]=value));
+                for(int axis=0;axis<3;axis++)
+                {
+                    int component=axis;
+                    Number(parent,"Region travel "+new[]{"X","Y","Z"}[axis],Get(region,"region_motion_offset",Vector3.Zero).AsVector3()[axis],-100000,100000,.1,
+                        value=>Edit(owner,document,"Change region travel",next=>{var data=Region(next);var offset=Get(data,"region_motion_offset",Vector3.Zero).AsVector3();offset[component]=(float)value;data["region_motion_offset"]=offset;}));
+                }
+            }
             Number(parent,"Blend distance",Get(region,"blend_distance",0.0).AsDouble(),0,100000,1,value=>Edit(owner,document,"Blend local weather",next=>Region(next)["blend_distance"]=value));
             var overrides=Get(region,"overrides",new Settings()).AsGodotDictionary();
             Settings Overrides(Resource next){var target=Region(next);if(!target.ContainsKey("overrides"))target["overrides"]=new Settings();return target["overrides"].AsGodotDictionary();}

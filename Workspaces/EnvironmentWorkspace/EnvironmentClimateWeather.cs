@@ -61,22 +61,29 @@ public partial class EnvironmentClimateOperations
     private Settings ScheduledState(EnvironmentClimate climate, double time)
     {
         var weather = BaseWeather(climate, climate.weather_intensity);
-        foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
+        Settings? target=null;
+        double activeStart=0,activeDuration=1;
+        try
         {
-            double start = entry["time"].AsDouble();
-            if (time < start) break;
-            int index = Array.IndexOf(Weather, Get(entry, "weather", "Clear").AsString());
-            if (index < 0) continue;
-            double duration = Get(entry, "duration", 1.0).AsDouble();
-            using var target = ScaledWeather(climate, index, Get(entry, "intensity", 1.0).AsDouble());
-            if (time < start + duration)
+            foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
             {
-                BlendAtmosphere(weather, target, Mathf.SmoothStep(0.0, 1.0, (time - start) / duration));
-                break;
+                double start = Get(entry,"time",0.0).AsDouble();
+                if (time < start) break;
+                int index = Array.IndexOf(Weather, Get(entry, "weather", "Clear").AsString());
+                if (index < 0 || !double.IsFinite(start)) continue;
+                if(target!=null)
+                {
+                    BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((start-activeStart)/activeDuration,0,1)));
+                    target.Dispose();
+                }
+                activeStart=start;activeDuration=Math.Max(.001,Get(entry,"duration",1.0).AsDouble());
+                if(!double.IsFinite(activeDuration))activeDuration=1;
+                target=ScaledWeather(climate,index,Get(entry,"intensity",1.0).AsDouble());
             }
-            BlendAtmosphere(weather, target, 1);
+            if(target!=null)BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((time-activeStart)/activeDuration,0,1)));
+            return weather;
         }
-        return weather;
+        finally {target?.Dispose();}
     }
 
     private static Settings BaseWeather(EnvironmentClimate climate, double intensity)

@@ -14,7 +14,8 @@ internal sealed class EnvironmentPrecipitationField
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
     private int? _regionsHash;
-    private (Vector4 Base, Vector3 Thermal, Aabb Bounds)? _sample;
+    private (Vector4 Base, Vector3 Thermal, Aabb Bounds, double Time)? _sample;
+    private bool _moving;
     private Vector3 _maximum;
     internal int Revision { get; private set; }
     internal bool Spatial => _sample is { } sample && (sample.Thermal.Z > 0 || _near.Count > 0);
@@ -55,7 +56,7 @@ internal sealed class EnvironmentPrecipitationField
     internal static Vector3 Thermal(EnvironmentClimate climate) => new((float)climate.altitude_temperature_lapse,
         (float)climate.snow_line_temperature, climate.temperature_precipitation ? Math.Max(.05f, (float)climate.sleet_range / 2) : 0);
 
-    internal void Prepare(Regions regions, Aabb bounds, Vector4 global, EnvironmentClimate climate)
+    internal void Prepare(Regions regions, Aabb bounds, Vector4 global, EnvironmentClimate climate,double time=0)
     {
         int regionHash = GD.Hash(regions);
         bool changed = regionHash != _regionsHash;
@@ -63,18 +64,20 @@ internal sealed class EnvironmentPrecipitationField
         {
             _regionsHash = regionHash;
             ReadRegions(regions, _regions);
+            _moving=_regions.Exists(region=>region.Shape.Moving);
         }
         var thermal = Thermal(climate);
-        var input = (global, thermal, bounds);
+        double sampleTime=_moving?time:0;
+        var input = (global, thermal, bounds,sampleTime);
         if (!changed && _sample == input) return;
         _sample = input;
         Revision++;
-        if (changed || bounds != _lastBounds)
+        if (changed || bounds != _lastBounds || _moving)
         {
             _lastBounds = bounds;
             _near.Clear();
             foreach (var region in _regions)
-                if (region.Shape.Intersects(bounds)) _near.Add(region);
+                if (region.Shape.Intersects(bounds,sampleTime)) _near.Add(region);
         }
         _maximum = new Vector3(global.X, global.Y, global.Z);
         float total = _maximum.X + _maximum.Y;
@@ -98,7 +101,7 @@ internal sealed class EnvironmentPrecipitationField
         for (int i = 0; i < regions.Count; i++)
         {
             var region = regions[i];
-            float strength = region.Shape.Weight(point);
+            float strength = region.Shape.Weight(point,time);
             if (strength <= 0) continue;
             if (region.Amount is { } overrideAmount) amount = amount.Lerp(overrideAmount, strength);
             if (region.Temperature is { } overrideTemperature) temperature = Mathf.Lerp(temperature, overrideTemperature, strength);
@@ -117,5 +120,5 @@ internal sealed class EnvironmentPrecipitationField
     }
 
     internal float Amount(Vector3 point, EnvironmentPrecipitationKind kind)
-        => _sample is { } sample ? Sample(sample.Base, sample.Thermal, _near, point).Amount[(int)kind] : 0;
+        => _sample is { } sample ? Sample(sample.Base, sample.Thermal, _near, point,time:sample.Time).Amount[(int)kind] : 0;
 }

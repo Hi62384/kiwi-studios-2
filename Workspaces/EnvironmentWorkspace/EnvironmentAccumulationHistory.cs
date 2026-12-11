@@ -133,7 +133,7 @@ internal sealed class EnvironmentAccumulationHistory
     {
         if (!(end > start)) return new[] { start, end };
         var cuts = new SortedSet<double> { start, end };
-        bool animated = climate.calendar_advances_with_time;
+        bool animated = climate.calendar_advances_with_time || climate.surface_evaporation_influence>0 && (climate.wind_turbulence>0 || climate.gust_strength>0 || climate.regions.Any(region=>region.GetValueOrDefault("wind_field_mode",0).AsInt32() is 5 or 6));
         // Reserve space for uniform samples and keep recent event boundaries.
         var events = new SortedSet<double>();
         void Event(double value)
@@ -168,6 +168,20 @@ internal sealed class EnvironmentAccumulationHistory
         }
         foreach (var region in climate.regions)
         {
+            if(!region.GetValueOrDefault("enabled",true).AsBool())continue;
+            var motion=EnvironmentClimateRegion.Read(region);
+            if(motion.Moving)
+            {
+                animated=true;Event(motion.MotionStart);Event(motion.MotionEnd);
+                double firstMotion=Math.Max(start,motion.MotionStart),lastMotion=Math.Min(end,motion.MotionEnd);
+                if(lastMotion>firstMotion)
+                {
+                    float width=Math.Min(motion.Size.X,Math.Min(motion.Size.Y,motion.Size.Z));
+                    double travelMotion=motion.Motion.Length()*(lastMotion-firstMotion)/(motion.MotionEnd-motion.MotionStart);
+                    int samples=(int)Math.Clamp(Math.Ceiling(travelMotion/Math.Max(.05,width*.25)),1,32);
+                    for(int i=1;i<samples;i++)Event(firstMotion+(lastMotion-firstMotion)*i/samples);
+                }
+            }
             if (!EnvironmentPrecipitationShelters.TryRead(region, out var shelter) || !shelter.Moving) continue;
             animated = true;
             Event(shelter.Start); Event(shelter.End);

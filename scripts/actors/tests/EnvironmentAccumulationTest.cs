@@ -78,6 +78,7 @@ public partial class EnvironmentAccumulationTest : Node
             RoadDrainage();
             WindFieldsAndDirectedClimate();
             PresetsSeasonsAndWater();
+            MovingWeatherAndTransport();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -156,7 +157,7 @@ public partial class EnvironmentAccumulationTest : Node
         var expected = bake.samples[2 * keys.Length];
         bake.version = 1;
         Check(!bake.Valid(climate.signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
-        bake.version = 3;
+        bake.version = 4;
         climate.surface_bake = bake;
         history.Prepare(climate, 2, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
@@ -203,6 +204,33 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void MovingWeatherAndTransport()
+    {
+        using var climate=new EnvironmentClimate {weather=0,weather_intensity=1,ground_wetness_enabled=true,
+            ground_wetting_rate=1,ground_drying_rate=0,altitude_temperature_lapse=0};
+        climate.regions.Add(new Settings{["id"]="traveling-rain",["shape"]="Box",["center"]=Vector3.Zero,
+            ["size"]=Vector3.One*4,["region_motion_enabled"]=true,["region_motion_offset"]=Vector3.Right*10,
+            ["region_motion_start"]=1.0,["region_motion_end"]=3.0,["overrides"]=new Settings{["weather"]="Rain",["weather_intensity"]=1.0}});
+        using var old=climate.evaluate(Vector3.Zero,0);
+        using var moved=climate.evaluate(Vector3.Right*10,4);
+        using var clear=climate.evaluate(Vector3.Zero,4);
+        Check(old["rain"].AsDouble()==1&&moved["rain"].AsDouble()==1&&clear["rain"].AsDouble()==0,"Moving weather region follows scene time");
+        var history=new EnvironmentAccumulationHistory();using var empty=new Settings();
+        history.Prepare(climate,4,empty);var wet=history.Sample(climate,Vector3.Zero,1);
+        Check(wet.X>.5&&history.Sample(climate,Vector3.Left*10,1).IsZeroApprox(),"A departed rain region leaves persistent wetness in its previous location");
+        history.Reset();climate.regions.Clear();
+        climate.schedule.Add(new Settings{["time"]=0.0,["duration"]=4.0,["weather"]="Rain",["intensity"]=1.0});
+        climate.schedule.Add(new Settings{["time"]=2.0,["duration"]=2.0,["weather"]="Snow",["intensity"]=1.0});
+        using var blend=climate.evaluate(Vector3.Zero,3);
+        Check(Math.Abs(blend["rain"].AsDouble()-.25)<.001&&Math.Abs(blend["snow"].AsDouble()-.5)<.001,
+            "An overlapping cue starts from the actual in-progress weather state");
+        var deflection=EnvironmentPrecipitationTransport.Deflect(Vector3.Zero,Vector3.Zero,10,1,1,4,_=>Vector3.Right*4);
+        Check(deflection.IsEqualApprox(Vector3.Right*4),"Bounded transport integrates wind over the particle flight");
+        bool hit=EnvironmentPrecipitationTransport.Impact(new Vector3(4,-1,0),new Vector3(4,-10,0),1,4,
+            p=>p.X<3&&p.X>1?5:float.NegativeInfinity,out var impact,out float age);
+        Check(hit&&impact.Y==5&&age>0,"Oblique precipitation detects an upstream obstacle before reaching its final point");
     }
 
     private void PresetsSeasonsAndWater()

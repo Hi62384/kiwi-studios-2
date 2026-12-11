@@ -10,6 +10,8 @@ internal sealed class EnvironmentPrecipitationSurfaces
     private readonly Dictionary<Vector3I, float> _height = new();
     private readonly Dictionary<Vector3, bool> _exposure = new();
     private readonly HashSet<PhysicsBody3D> _obstacles = new();
+    private readonly List<(KiwiEnvironmentTerrain Terrain,Transform3D Pose,Transform3D Inverse,Aabb Bounds)> _water=new();
+    private int _waterSignature;
     private SceneTree? _tree;
     private ulong _worldId;
     private int _obstacleSignature;
@@ -33,7 +35,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
         Revision++;
     }
 
-    internal void Prepare(KiwiEnvironmentRuntime runtime, Transform3D transform, Vector3 camera)
+    internal void Prepare(KiwiEnvironmentRuntime runtime, Transform3D transform, Vector3 camera,bool includeWater=false)
     {
         ulong worldId = runtime.GetWorld3D()?.GetInstanceId() ?? 0;
         if (_worldId != worldId)
@@ -87,6 +89,27 @@ internal sealed class EnvironmentPrecipitationSurfaces
                 }
             }
         }
+        var waterSignature=new HashCode();
+        _water.Clear();
+        if(includeWater && runtime.document!=null)
+        {
+            foreach(var entry in runtime.nodes)
+            {
+                if(entry.Value.AsGodotObject() is not Node3D owner || !owner.IsVisibleInTree() ||
+                    owner.GetNodeOrNull<MeshInstance3D>("Water") is not {Visible:true,Mesh:{}} visual ||
+                    runtime.document.terrain(entry.Key.AsString()) is not KiwiEnvironmentTerrain terrain)continue;
+                var pose=owner.GlobalTransform;
+                if(!pose.IsFinite()||Math.Abs(pose.Basis.Determinant())<1e-8f||pose.Basis.Y.Normalized().Dot(Vector3.Up)<.999f)continue;
+                var bounds=visual.GlobalTransform*visual.GetAabb();
+                var closest=camera.Clamp(bounds.Position,bounds.End);
+                if(camera.DistanceSquaredTo(closest)>150*150)continue;
+                _water.Add((terrain,pose,pose.AffineInverse(),bounds));
+                waterSignature.Add(terrain.GetInstanceId());waterSignature.Add(terrain.water_key);waterSignature.Add(pose);
+                if(_water.Count>=16)break;
+            }
+        }
+        int waterKey=waterSignature.ToHashCode();
+        if(waterKey!=_waterSignature){_waterSignature=waterKey;Invalidate();}
         int obstacles = signature.ToHashCode();
         int band = Mathf.FloorToInt(camera.Y / 64);
         if (_lastTransform == transform && _verticalBand == band && _obstacleSignature == obstacles &&
@@ -120,6 +143,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
         _tree = null;
         _worldId = 0;
         _obstacles.Clear();
+        _water.Clear();
         Invalidate();
     }
 
@@ -147,6 +171,12 @@ internal sealed class EnvironmentPrecipitationSurfaces
             query.To = new Vector3(x, elevation - 32, z);
             using var collision = space.IntersectRay(query);
             height = collision.TryGetValue("position", out var surface) ? surface.AsVector3().Y : float.NegativeInfinity;
+            foreach(var water in _water)
+            {
+                if(x<water.Bounds.Position.X||x>water.Bounds.End.X||z<water.Bounds.Position.Z||z>water.Bounds.End.Z)continue;
+                using var state=water.Terrain.water_at(water.Inverse*new Vector3(x,elevation+4096,z));
+                if(state.TryGetValue("surface",out var level))height=Math.Max(height,(water.Pose*level.AsVector3()).Y);
+            }
             if (_height.Count < MaximumCachedCells) _height.Add(cell, height);
         }
         return height;

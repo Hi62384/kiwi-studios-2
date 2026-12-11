@@ -62,7 +62,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             var candidate = environment.PrecipitationField;
             var amounts = global.VariantType == Variant.Type.Vector4 ? global.AsVector4()
                 : new Vector4(global.AsVector3().X, global.AsVector3().Y, 0, global.AsVector3().Z);
-            candidate.Prepare(regions, localBounds, amounts, climate);
+            candidate.Prepare(regions, localBounds, amounts, climate,time);
             if (candidate.Spatial) field = candidate;
         }
         var weatherBasis = localToWorld.Basis.Orthonormalized();
@@ -81,11 +81,12 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             wind = globalWind.AsVector3();
             travel = globalTravel.AsVector3();
         }
+        var profile=EnvironmentPrecipitationProfile.From(environment.document?.climate);
         bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
         var surfaces = occlude || splashStrength > .001f
             ? environment.PrecipitationSurfaces : null;
-        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition);
+        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition, profile.Water);
         else environment.PrecipitationSurfaces.Detach();
         var space = surfaces == null ? null : environment.GetWorld3D()?.DirectSpaceState;
         using var query = space != null ? new PhysicsRayQueryParameters3D
@@ -145,7 +146,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             bool traceSurface = occlude || splashes != null;
             batch.Update(time, camera.GlobalPosition, weatherBasis * wind, weatherBasis * travel, amount, seed,
                 worldToLocal, shelters, environment.PrecipitationShelters.Revision, field,
-                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength, windField);
+                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength, windField,profile);
         }
     }
 
@@ -254,7 +255,7 @@ internal sealed class EnvironmentWeatherBatch
     private readonly MultiMesh _mesh;
     private readonly float[] _buffer;
     private readonly Vector4[] _seeds;
-    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash, int WindField)? _previous;
+    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash, int WindField, EnvironmentPrecipitationProfile Profile)? _previous;
     private int? _previousSeed;
 
     public MultiMeshInstance3D Node { get; }
@@ -298,12 +299,13 @@ internal sealed class EnvironmentWeatherBatch
     public void Update(double time, Vector3 camera, Vector3 wind, Vector3 travel, double amount, int seed,
         Transform3D worldToLocal, IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, int shelterRevision,
         EnvironmentPrecipitationField? field, EnvironmentPrecipitationSurfaces? surfaces,
-        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength, EnvironmentPrecipitationWind? windField = null)
+        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength, EnvironmentPrecipitationWind? windField = null,EnvironmentPrecipitationProfile? configured=null)
     {
         Node.Show();
-        int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount), 1, _seeds.Length);
+        var profile=configured??EnvironmentPrecipitationProfile.From(null);
+        int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount * profile.Density), 1, _seeds.Length);
         var input = (time, camera, wind, travel, count, seed, worldToLocal, shelterRevision,
-            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0, windField?.Revision ?? -1);
+            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0, windField?.Revision ?? -1,profile);
         if (_previous == input)
         {
             splashes?.Finish();
@@ -323,7 +325,7 @@ internal sealed class EnvironmentWeatherBatch
         // The field is sampled from authored time and camera position. It can be
         // drawn immediately after a seek without advancing any GPU particle state.
         Node.GlobalPosition = camera;
-        float windFactor = rain ? .35f : hail ? .22f : .9f;
+        float windFactor = profile.Wind(_kind);
         var drift = wind * windFactor;
         var displacement = travel * windFactor;
         splashes?.Begin(camera);
@@ -331,8 +333,8 @@ internal sealed class EnvironmentWeatherBatch
         for (int i = 0; i < count; i++)
         {
             var sample = _seeds[i];
-            float speed = rain ? Mathf.Lerp(18, 27, sample.W) : hail ? Mathf.Lerp(12, 22, sample.W) : Mathf.Lerp(.5f, 2.2f, sample.W);
-            double flutter = rain || hail ? 0 : Math.Sin(time * (1 + sample.W) + sample.X * Math.Tau) * .8;
+            float speed = (rain ? Mathf.Lerp(18, 27, sample.W) : hail ? Mathf.Lerp(12, 22, sample.W) : Mathf.Lerp(.5f, 2.2f, sample.W))*profile.Speed(_kind);
+            double flutter = rain || hail ? 0 : Math.Sin(time * (1 + sample.W) + sample.X * Math.Tau) * .8*profile.SnowFlutter;
             var position = new Vector3(
                 Wrap((sample.X - .5) * Extent.X + displacement.X + flutter - camera.X, Extent.X),
                 Wrap((sample.Y - .5) * Extent.Y + displacement.Y - speed * time - camera.Y, Extent.Y),
@@ -342,9 +344,9 @@ internal sealed class EnvironmentWeatherBatch
             {
                 localDrift = windField.Sample(camera + position) * windFactor;
                 float age = Math.Clamp((Extent.Y * .5f - position.Y) / speed, 0, 4);
-                var offset = (localDrift - drift) * age;
+                var offset = profile.PathSamples>1?EnvironmentPrecipitationTransport.Deflect(camera+position,drift,speed,age,windFactor,profile.PathSamples,windField.Sample):(localDrift-drift)*age;
                 // This is a bounded visual deflection, not a fluid solver.
-                if (offset.LengthSquared() > 64) offset = offset.Normalized() * 8;
+                if (profile.PathSamples==1 && offset.LengthSquared() > 64) offset = offset.Normalized() * 8;
                 position = new Vector3(Wrap(position.X + offset.X, Extent.X),
                     Wrap(position.Y + offset.Y, Extent.Y), Wrap(position.Z + offset.Z, Extent.Z));
                 localDrift = windField.Sample(camera + position) * windFactor;
@@ -367,6 +369,14 @@ internal sealed class EnvironmentWeatherBatch
             }
             if (space != null && query != null)
             {
+                if(profile.PathSamples>1)
+                {
+                    var velocity=localDrift-Vector3.Up*speed;
+                    float age=Math.Clamp((Extent.Y*.5f-position.Y)/Math.Max(.1f,-velocity.Y),0,4);
+                    if(EnvironmentPrecipitationTransport.Impact(world,velocity,age,profile.PathSamples,
+                        point=>surfaces!.HeightAt(point,space,query),out var impact,out float sinceImpact))
+                    {splashes?.Add(impact,sinceImpact,sample.W,splashStrength);continue;}
+                }
                 float height = surfaces!.HeightAt(world, space, query);
                 if (world.Y < height)
                 {
@@ -383,6 +393,7 @@ internal sealed class EnvironmentWeatherBatch
                     basis = new Basis(new Quaternion(Vector3.Down, velocity.Normalized()));
             }
             else if (hail) basis = basis.Scaled(Vector3.One * Mathf.Lerp(.65f, 1.45f, sample.W));
+            if(profile.Size(_kind)!=1)basis=basis.Scaled(Vector3.One*profile.Size(_kind));
             SetTransform(visibleCount++ * 12, basis, position);
         }
         Array.Clear(_buffer, visibleCount * 12, _buffer.Length - visibleCount * 12);

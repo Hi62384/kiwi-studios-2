@@ -15,7 +15,7 @@ public partial class EnvironmentSurfaceBake : Resource
     // Keep the legacy default so older serialized resources without a version
     // are rejected instead of silently replaying outdated accumulation.
     [Export] public int version { get; set; } = 1;
-    private const int CurrentVersion = 3;
+    private const int CurrentVersion = 4;
     [Export] public long climate_signature { get; set; }
     [Export] public Vector3[] positions { get; set; } = Array.Empty<Vector3>();
     [Export] public Vector3[] shelter_positions { get; set; } = Array.Empty<Vector3>();

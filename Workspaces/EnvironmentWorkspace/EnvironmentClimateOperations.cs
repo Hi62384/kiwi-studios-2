@@ -33,7 +33,7 @@ public partial class EnvironmentClimateOperations : RefCounted
     public Resource copy_climate(Resource source)
     {var result=source.Duplicate(false);foreach(string key in new[]{"schedule","regions"})result.Set(key,source.Get(key).AsGodotArray().Duplicate(true));return result;}
     public long signature(Resource source)
-    {using var values=new GArray();foreach(string field in new[]{"version","time_mode","time_of_day","day_length_seconds","time_speed","start_time","time_paused","latitude","date_day","season","seasons_follow_calendar","temperature","humidity","cloud_coverage","cloud_sky_enabled","cloud_sky_scale","cloud_sky_drift","weather","weather_intensity","wind_direction","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","procedural_weather","weather_seed","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_enabled","lightning_interval","lightning_duration","lightning_intensity","lightning_color","lightning_bolt","lightning_height","lightning_spread","thunder_audio","thunder_delay","thunder_gain","temperature_precipitation","precipitation_geometry_occlusion","rain_splash_strength","ground_wetness_enabled","roof_wetness_enabled","ground_initial_wetness","ground_wetting_rate","ground_drying_rate","ground_wet_darkening","ground_wet_roughness","puddles_enabled","puddle_fill_rate","puddle_drain_rate","puddle_maximum_depth","ground_snow_enabled","roof_snow_enabled","ground_initial_snow","ground_snowfall_rate","ground_melt_rate","ground_snow_color","ground_snow_roughness","night_sky_enabled","star_brightness","star_density","moon_azimuth","moon_elevation","moon_phase","moon_size","moonlight_energy","foliage_follows_seasons","foliage_follows_wind","foliage_wind_strength","snow_line_temperature","sleet_range","schedule","regions"})values.Add(source.Get(field));double terrainWind=D(source,"terrain_wind_influence");if(terrainWind!=0)values.Add(terrainWind);double buildingWind=D(source,"building_wind_influence");if(buildingWind!=0){values.Add("building_wind_influence");values.Add(buildingWind);}double forestWind=D(source,"forest_wind_influence");if(forestWind!=0){values.Add("forest_wind_influence");values.Add(forestWind);}if(B(source,"road_puddles_enabled"))values.Add("road_puddles_enabled");if(!B(source,"schedule_enabled"))values.Add("schedule_disabled");if(B(source,"custom_weather_enabled")){values.Add("custom_weather");foreach(string field in new[]{"custom_precipitation","custom_fog","custom_dust","custom_storm"})values.Add(source.Get(field));}if(B(source,"terrain_follows_seasons")){values.Add("terrain_seasons");values.Add(D(source,"terrain_season_strength"));}if(B(source,"water_follows_weather")){values.Add("water_weather");values.Add(D(source,"water_weather_strength"));values.Add(D(source,"water_freezing_temperature"));}if(D(source,"material_weather_influence")!=0){values.Add("material_weather_influence");values.Add(D(source,"material_weather_influence"));}if(D(source,"wind_turbulence")!=0){values.Add("wind_turbulence");values.Add(D(source,"wind_turbulence"));values.Add(D(source,"wind_turbulence_scale"));}if(D(source,"surface_evaporation_influence")!=0)values.Add(D(source,"surface_evaporation_influence"));if(D(source,"puddle_runoff_influence")!=0)values.Add(D(source,"puddle_runoff_influence"));if(D(source,"snow_shell_thickness")!=0)values.Add(D(source,"snow_shell_thickness"));foreach(string flag in new[]{"calendar_advances_with_time","asset_wetness_enabled","asset_snow_enabled"})if(B(source,flag))values.Add(flag);if(B(source,"manual_sun_enabled")){values.Add("manual_sun_enabled");values.Add(D(source,"sun_azimuth"));values.Add(D(source,"sun_elevation"));}return unchecked((uint)GD.Hash(values));}
+    {using var values=new GArray();foreach(string field in new[]{"version","time_mode","time_of_day","day_length_seconds","time_speed","start_time","time_paused","latitude","date_day","season","seasons_follow_calendar","temperature","humidity","cloud_coverage","cloud_sky_enabled","cloud_sky_scale","cloud_sky_drift","weather","weather_intensity","wind_direction","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","procedural_weather","weather_seed","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_enabled","lightning_interval","lightning_duration","lightning_intensity","lightning_color","lightning_bolt","lightning_height","lightning_spread","thunder_audio","thunder_delay","thunder_gain","temperature_precipitation","precipitation_geometry_occlusion","rain_splash_strength","ground_wetness_enabled","roof_wetness_enabled","ground_initial_wetness","ground_wetting_rate","ground_drying_rate","ground_wet_darkening","ground_wet_roughness","puddles_enabled","puddle_fill_rate","puddle_drain_rate","puddle_maximum_depth","ground_snow_enabled","roof_snow_enabled","ground_initial_snow","ground_snowfall_rate","ground_melt_rate","ground_snow_color","ground_snow_roughness","night_sky_enabled","star_brightness","star_density","moon_azimuth","moon_elevation","moon_phase","moon_size","moonlight_energy","foliage_follows_seasons","foliage_follows_wind","foliage_wind_strength","snow_line_temperature","sleet_range","schedule","regions"})values.Add(source.Get(field));double terrainWind=D(source,"terrain_wind_influence");if(terrainWind!=0)values.Add(terrainWind);double buildingWind=D(source,"building_wind_influence");if(buildingWind!=0){values.Add("building_wind_influence");values.Add(buildingWind);}double forestWind=D(source,"forest_wind_influence");if(forestWind!=0){values.Add("forest_wind_influence");values.Add(forestWind);}if(B(source,"road_puddles_enabled"))values.Add("road_puddles_enabled");foreach(string field in new[]{"rain_drop_size","rain_fall_speed","rain_wind_influence","snow_flake_size","snow_fall_speed","snow_wind_influence","snow_flutter","hail_pellet_size","hail_fall_speed","hail_wind_influence","precipitation_density","precipitation_path_samples","precipitation_water_impacts"})values.Add(source.Get(field));if(!B(source,"schedule_enabled"))values.Add("schedule_disabled");if(B(source,"custom_weather_enabled")){values.Add("custom_weather");foreach(string field in new[]{"custom_precipitation","custom_fog","custom_dust","custom_storm"})values.Add(source.Get(field));}if(B(source,"terrain_follows_seasons")){values.Add("terrain_seasons");values.Add(D(source,"terrain_season_strength"));}if(B(source,"water_follows_weather")){values.Add("water_weather");values.Add(D(source,"water_weather_strength"));values.Add(D(source,"water_freezing_temperature"));}if(D(source,"material_weather_influence")!=0){values.Add("material_weather_influence");values.Add(D(source,"material_weather_influence"));}if(D(source,"wind_turbulence")!=0){values.Add("wind_turbulence");values.Add(D(source,"wind_turbulence"));values.Add(D(source,"wind_turbulence_scale"));}if(D(source,"surface_evaporation_influence")!=0)values.Add(D(source,"surface_evaporation_influence"));if(D(source,"puddle_runoff_influence")!=0)values.Add(D(source,"puddle_runoff_influence"));if(D(source,"snow_shell_thickness")!=0)values.Add(D(source,"snow_shell_thickness"));foreach(string flag in new[]{"calendar_advances_with_time","asset_wetness_enabled","asset_snow_enabled"})if(B(source,flag))values.Add(flag);if(B(source,"manual_sun_enabled")){values.Add("manual_sun_enabled");values.Add(D(source,"sun_azimuth"));values.Add(D(source,"sun_elevation"));}return unchecked((uint)GD.Hash(values));}
     public string[] validate(Resource source)
     {
         var errors=new List<string>();if(B(source,"manual_sun_enabled")&&(!double.IsFinite(D(source,"sun_azimuth"))||!double.IsFinite(D(source,"sun_elevation"))||Math.Abs(D(source,"sun_azimuth"))>180||Math.Abs(D(source,"sun_elevation"))>90))errors.Add("Manual sun angles are outside their valid range.");if(I(source,"version")!=1)errors.Add("Unsupported climate resource version.");foreach(string field in new[]{"time_of_day","day_length_seconds","time_speed","start_time","latitude","temperature","humidity","cloud_coverage","cloud_sky_scale","cloud_sky_drift","weather_intensity","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_interval","lightning_duration","lightning_intensity"})if(!double.IsFinite(D(source,field))){errors.Add("Climate values must be finite.");break;}
@@ -45,6 +45,13 @@ public partial class EnvironmentClimateOperations : RefCounted
         foreach (var value in regions)
         {
             using var region = value.AsGodotDictionary();
+            if(Get(region,"region_motion_enabled",false).AsBool())
+            {
+                var motion=Get(region,"region_motion_offset",Vector3.Zero).AsVector3();
+                double start=Get(region,"region_motion_start",0.0).AsDouble(),end=Get(region,"region_motion_end",1.0).AsDouble();
+                if(!motion.IsFinite()||!double.IsFinite(start)||!double.IsFinite(end)||start<0||end<=start||end>100000)
+                    errors.Add("Weather region motion requires finite travel and an increasing scene-time interval.");
+            }
             double shelter = Get(region, "precipitation_shelter", 0.0).AsDouble();
             if (!double.IsFinite(shelter) || shelter is < 0 or > 1 || shelter > 0 && Get(region, "shape", "Sphere").AsString() != "Box")
                 errors.Add("Precipitation shelter requires a box region and strength from 0 to 1.");
@@ -62,6 +69,13 @@ public partial class EnvironmentClimateOperations : RefCounted
                 (Get(region, "shape", "Sphere").AsString() != "Box" || !double.IsFinite(wake) || wake is < .1 or > 1000))
                 errors.Add("Wind shelter requires a box region, strength from 0 to 1, and a wake length from 0.1 to 1,000 m.");
         }
+        foreach(string field in new[]{"rain_drop_size","rain_fall_speed","snow_flake_size","snow_fall_speed","hail_pellet_size","hail_fall_speed"})
+            if(!double.IsFinite(D(source,field))||D(source,field) is < .1 or >4)errors.Add("Invalid precipitation size or speed: "+field);
+        foreach(string field in new[]{"rain_wind_influence","snow_wind_influence","hail_wind_influence"})
+            if(!double.IsFinite(D(source,field))||D(source,field) is < 0 or >2)errors.Add("Invalid precipitation wind influence: "+field);
+        if(!double.IsFinite(D(source,"snow_flutter"))||D(source,"snow_flutter") is <0 or >4 ||
+            !double.IsFinite(D(source,"precipitation_density"))||D(source,"precipitation_density") is <.1 or >1 ||
+            I(source,"precipitation_path_samples") is <1 or >4)errors.Add("Invalid precipitation quality settings.");
         var custom = source.Get("custom_precipitation").AsVector3();
         if (!custom.IsFinite() || custom.X is < 0 or > 1 || custom.Y is < 0 or > 1 || custom.Z is < 0 or > 1)
             errors.Add("Custom precipitation components must be between zero and one.");
@@ -264,7 +278,7 @@ public partial class EnvironmentClimateOperations : RefCounted
         state["precipitation_base"] = new Vector4(state["rain"].AsSingle(), state["snow"].AsSingle(), state["hail"].AsSingle(),
             (float)(state["temperature"].AsDouble() + height * source.altitude_temperature_lapse));
         foreach(var region in source.regions.OrderBy(region=>Get(region,"priority",0).AsInt32()).ThenBy(region=>Get(region,"id", "").AsString(),StringComparer.Ordinal))
-        {double weight=region_weight(region,position);if(weight<=0)continue;var local=Get(region,"overrides",new Settings()).AsGodotDictionary();foreach(string key in new[]{"temperature","humidity","cloud_coverage","weather_intensity","visibility","gust_strength"})if(local.TryGetValue(key,out var value))state[key]=Mathf.Lerp(state[key].AsDouble(),value.AsDouble(),weight);if(local.TryGetValue("wind_velocity",out var velocity))
+        {double weight=Get(region,"enabled",true).AsBool()?EnvironmentClimateRegion.Read(region).Weight(position,sceneTime):0;if(weight<=0)continue;var local=Get(region,"overrides",new Settings()).AsGodotDictionary();foreach(string key in new[]{"temperature","humidity","cloud_coverage","weather_intensity","visibility","gust_strength"})if(local.TryGetValue(key,out var value))state[key]=Mathf.Lerp(state[key].AsDouble(),value.AsDouble(),weight);if(local.TryGetValue("wind_velocity",out var velocity))
             {
                 var localWind = velocity.AsVector3();
                 state["wind_velocity"] = state["wind_velocity"].AsVector3().Lerp(localWind, (float)weight);
@@ -280,9 +294,9 @@ public partial class EnvironmentClimateOperations : RefCounted
             {
                 using var target = ScaledWeather(source, index, Get(local, "weather_intensity", 1.0).AsDouble());
                 BlendAtmosphere(state, target, weight);
-                if (weight > .01 && index == 3) state["storm_center"] = Get(region, "center", Vector3.Zero);
+                if (weight > .01 && index == 3) state["storm_center"] = EnvironmentClimateRegion.Read(region).CenterAt(sceneTime);
             }}}
-        ApplyWindShelters(source, position, state);
+        ApplyWindShelters(source, position, state, sceneTime);
         ApplyTemperaturePrecipitation(source, state);
         double cloud = Math.Clamp(state["cloud_coverage"].AsDouble(), 0, 1);
         double dust = Math.Clamp(state["dust"].AsDouble(), 0, 1);
@@ -301,7 +315,7 @@ public partial class EnvironmentClimateOperations : RefCounted
         return state;
     }
 
-    private static void ApplyWindShelters(EnvironmentClimate source, Vector3 position, Settings state)
+    private static void ApplyWindShelters(EnvironmentClimate source, Vector3 position, Settings state, double time)
     {
         if (source.regions.Count == 0 || !position.IsFinite()) return;
         var velocity = state["wind_velocity"].AsVector3();
@@ -313,7 +327,7 @@ public partial class EnvironmentClimateOperations : RefCounted
             float strength = Get(region, "wind_block", 0f).AsSingle();
             if (!(strength > 0)) continue;
             var half = Get(region, "size", Vector3.Zero).AsVector3().Abs() * .5f;
-            var offset = position - Get(region, "center", Vector3.Zero).AsVector3();
+            var offset = position - EnvironmentClimateRegion.Read(region).CenterAt(time);
             wake.Consider(offset, half, strength, Get(region, "wind_wake_length", 30f).AsSingle());
         }
         state["wind_velocity"] = wake.Shape(velocity);

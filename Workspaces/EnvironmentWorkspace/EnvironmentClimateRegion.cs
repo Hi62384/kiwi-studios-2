@@ -5,23 +5,37 @@ using Settings = Godot.Collections.Dictionary;
 
 internal readonly record struct EnvironmentClimateRegion(string Shape, Vector3 Center, Vector3 Size, float Blend, Vector2[] Polygon)
 {
+    internal Vector3 Motion { get; init; }
+    internal double MotionStart { get; init; }
+    internal double MotionEnd { get; init; }
+    internal bool Moving => Motion != Vector3.Zero && MotionEnd > MotionStart;
+    internal Vector3 Offset(double time) => Moving && double.IsFinite(time)
+        ? Motion * (float)Math.Clamp((time-MotionStart)/(MotionEnd-MotionStart),0,1) : Vector3.Zero;
+    internal Vector3 CenterAt(double time) => Center + Offset(time);
+
     internal static EnvironmentClimateRegion Read(Settings region)
     {
         string shape = region.GetValueOrDefault("shape", "Sphere").AsString();
+        var motion=region.GetValueOrDefault("region_motion_offset",Vector3.Zero).AsVector3();
+        double start=region.GetValueOrDefault("region_motion_start",0.0).AsDouble(),end=region.GetValueOrDefault("region_motion_end",1.0).AsDouble();
+        if(!region.GetValueOrDefault("region_motion_enabled",false).AsBool() || !motion.IsFinite() ||
+            !double.IsFinite(start)||!double.IsFinite(end)||end<=start)motion=Vector3.Zero;
         return new(shape, region.GetValueOrDefault("center", Vector3.Zero).AsVector3(),
             region.GetValueOrDefault("size", Vector3.One).AsVector3(), region.GetValueOrDefault("blend_distance", 0f).AsSingle(),
-            shape == "Polygon" ? region.GetValueOrDefault("polygon", Array.Empty<Vector2>()).AsVector2Array() : Array.Empty<Vector2>());
+            shape == "Polygon" ? region.GetValueOrDefault("polygon", Array.Empty<Vector2>()).AsVector2Array() : Array.Empty<Vector2>())
+            { Motion=motion, MotionStart=start, MotionEnd=end };
     }
 
-    internal bool Intersects(Aabb bounds)
+    internal bool Intersects(Aabb bounds, double time=0)
     {
         if (Shape == "Polygon") return true;
         var size = Shape == "Sphere" ? Vector3.One * Size.X : Size;
-        return new Aabb(Center - size / 2, size).Grow(.001f).Intersects(bounds);
+        return new Aabb(CenterAt(time) - size / 2, size).Grow(.001f).Intersects(bounds);
     }
 
-    internal float Weight(Vector3 point)
+    internal float Weight(Vector3 point,double time=0)
     {
+        point -= Offset(time);
         var delta = point - Center;
         float edge;
         switch (Shape)

@@ -64,6 +64,19 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range, "-60,12,.1")] public double thunder_gain { get; set; } = -12;
     [Export] public bool temperature_precipitation { get; set; }
     [Export] public bool precipitation_geometry_occlusion { get; set; }
+    [Export(PropertyHint.Range,".1,4,.05")] public double rain_drop_size { get; set; }=1;
+    [Export(PropertyHint.Range,".1,4,.05")] public double rain_fall_speed { get; set; }=1;
+    [Export(PropertyHint.Range,"0,2,.05")] public double rain_wind_influence { get; set; }=.35f;
+    [Export(PropertyHint.Range,".1,4,.05")] public double snow_flake_size { get; set; }=1;
+    [Export(PropertyHint.Range,".1,4,.05")] public double snow_fall_speed { get; set; }=1;
+    [Export(PropertyHint.Range,"0,2,.05")] public double snow_wind_influence { get; set; }=.9f;
+    [Export(PropertyHint.Range,"0,4,.05")] public double snow_flutter { get; set; }=1;
+    [Export(PropertyHint.Range,".1,4,.05")] public double hail_pellet_size { get; set; }=1;
+    [Export(PropertyHint.Range,".1,4,.05")] public double hail_fall_speed { get; set; }=1;
+    [Export(PropertyHint.Range,"0,2,.05")] public double hail_wind_influence { get; set; }=.22f;
+    [Export(PropertyHint.Range,".1,1,.05")] public double precipitation_density { get; set; }=1;
+    [Export(PropertyHint.Range,"1,4,1")] public int precipitation_path_samples { get; set; }=1;
+    [Export] public bool precipitation_water_impacts { get; set; }
     [Export(PropertyHint.Range, "0,1,.01")] public double rain_splash_strength { get; set; }
     [Export] public bool ground_wetness_enabled { get; set; }
     [Export] public bool roof_wetness_enabled { get; set; }
