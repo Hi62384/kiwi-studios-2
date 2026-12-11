@@ -21,7 +21,8 @@ public partial class EnvironmentRuntimeOperations
         foreach(var entry in loaded["parts"].AsGodotArray())
         {
             var part=entry.AsGodotDictionary();var visual=new MeshInstance3D {Name=part["name"].AsString().ValidateNodeName(),Mesh=part["mesh"].As<Mesh>(),Transform=part["transform"].AsTransform3D()};node.AddChild(visual);
-            if(item.Get("parameters").AsGodotDictionary().ContainsKey("world_owner"))visual.Mesh=lod_mesh(visual.Mesh,State(owner,"_asset_lod_scope"));
+            if(item.Get("parameters").AsGodotDictionary().ContainsKey("world_owner"))
+                visual.Mesh=lod_mesh(visual.Mesh,State(owner,"_asset_lod_scope"));
             if(path.Length>0)
             {
                 var scope=State(owner,"_material_scope");for(int surface=0;surface<visual.Mesh.GetSurfaceCount();surface++)

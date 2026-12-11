@@ -54,6 +54,20 @@ public partial class KiwiEnvironmentRuntime : Node3D
     internal DirectionalLight3D? MoonLight;
     internal EnvironmentThunderRuntime? Thunder;
     internal readonly EnvironmentFoliageRuntime Foliage = new();
+    internal readonly WorldRoadAssetStream RoadAssets = new();
+    internal readonly System.Collections.Generic.Queue<string> AssetUploadOrder = new();
+    internal void RebuildAssetUploadOrder()
+    {
+        AssetUploadOrder.Clear();
+        foreach(var key in pending_assets.Keys)AssetUploadOrder.Enqueue(key.AsString());
+    }
+    internal string NextAssetUpload()
+    {
+        while(AssetUploadOrder.TryDequeue(out string? key))if(pending_assets.ContainsKey(key))return key;
+        // External test/editor code can replace the pending dictionary directly.
+        RebuildAssetUploadOrder();
+        return AssetUploadOrder.TryDequeue(out var first)?first:"";
+    }
     internal readonly EnvironmentTerrainWind TerrainWind = new();
     internal readonly EnvironmentPrecipitationSurfaces PrecipitationSurfaces = new();
     internal readonly EnvironmentGroundWetness GroundWetness = new();
