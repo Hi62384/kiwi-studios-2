@@ -8,7 +8,9 @@ internal enum EnvironmentPrecipitationKind { Rain, Snow, Hail }
 
 internal sealed class EnvironmentPrecipitationField
 {
-    private readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id, Vector3? Amount, float? Temperature);
+    internal readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id,
+        Vector3? Amount, float? Temperature, float? Humidity, Vector3? Wind);
+    internal readonly record struct SurfaceSample(Vector3 Amount, float Temperature, float Humidity, Vector3 Wind);
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
     private int? _regionsHash;
@@ -17,6 +19,41 @@ internal sealed class EnvironmentPrecipitationField
     internal int Revision { get; private set; }
     internal bool Spatial => _sample is { } sample && (sample.Thermal.Z > 0 || _near.Count > 0);
 
+    internal static void ReadRegions(Regions regions, List<Region> output, bool surface = false)
+    {
+        output.Clear();
+        foreach (var value in regions)
+        {
+            using var region = value.AsGodotDictionary();
+            if (!region.GetValueOrDefault("enabled", true).AsBool() || !region.TryGetValue("overrides", out var options)) continue;
+            using var local = options.AsGodotDictionary();
+            Vector3? amount = null;
+            if (local.TryGetValue("weather", out var kind))
+            {
+                float strength = Math.Clamp(local.GetValueOrDefault("weather_intensity", 1f).AsSingle(), 0, 1);
+                amount = kind.AsString() switch
+                {
+                    "Rain" or "Storm" => new Vector3(strength, 0, 0),
+                    "Snow" => new Vector3(0, strength, 0),
+                    "Hail" => new Vector3(0, 0, strength),
+                    "Clear" or "Cloudy" or "Fog" or "Dust" => Vector3.Zero,
+                    _ => null
+                };
+            }
+            float? temperature = local.TryGetValue("temperature", out var configured) ? configured.AsSingle() : null;
+            float? humidity = surface && local.TryGetValue("humidity", out var wet) ? wet.AsSingle() : null;
+            Vector3? wind = surface && local.TryGetValue("wind_velocity", out var velocity) ? velocity.AsVector3() : null;
+            if (amount != null || temperature != null || humidity != null || wind != null)
+                output.Add(new Region(EnvironmentClimateRegion.Read(region), region.GetValueOrDefault("priority", 0).AsInt32(),
+                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind));
+        }
+        output.Sort((left, right) => left.Priority != right.Priority
+            ? left.Priority.CompareTo(right.Priority) : string.CompareOrdinal(left.Id, right.Id));
+    }
+
+    internal static Vector3 Thermal(EnvironmentClimate climate) => new((float)climate.altitude_temperature_lapse,
+        (float)climate.snow_line_temperature, climate.temperature_precipitation ? Math.Max(.05f, (float)climate.sleet_range / 2) : 0);
+
     internal void Prepare(Regions regions, Aabb bounds, Vector4 global, EnvironmentClimate climate)
     {
         int regionHash = GD.Hash(regions);
@@ -24,41 +61,14 @@ internal sealed class EnvironmentPrecipitationField
         if (changed)
         {
             _regionsHash = regionHash;
-            _regions.Clear();
-            foreach (var value in regions)
-            {
-                using var region = value.AsGodotDictionary();
-                if (!region.GetValueOrDefault("enabled", true).AsBool() || !region.TryGetValue("overrides", out var options)) continue;
-                using var local = options.AsGodotDictionary();
-                Vector3? amount = null;
-                if (local.TryGetValue("weather", out var kind))
-                {
-                    float strength = Math.Clamp(local.GetValueOrDefault("weather_intensity", 1f).AsSingle(), 0, 1);
-                    amount = kind.AsString() switch
-                    {
-                        "Rain" or "Storm" => new Vector3(strength, 0, 0),
-                        "Snow" => new Vector3(0, strength, 0),
-                        "Hail" => new Vector3(0, 0, strength),
-                        "Clear" or "Cloudy" or "Fog" or "Dust" => Vector3.Zero,
-                        _ => null
-                    };
-                }
-                float? temperature = local.TryGetValue("temperature", out var configured) ? configured.AsSingle() : null;
-                if (amount != null || temperature != null)
-                    _regions.Add(new Region(EnvironmentClimateRegion.Read(region), region.GetValueOrDefault("priority", 0).AsInt32(),
-                        region.GetValueOrDefault("id", "").AsString(), amount, temperature));
-            }
-            _regions.Sort((left, right) => left.Priority != right.Priority
-                ? left.Priority.CompareTo(right.Priority) : string.CompareOrdinal(left.Id, right.Id));
+            ReadRegions(regions, _regions);
         }
-
-        var thermal = new Vector3((float)climate.altitude_temperature_lapse, (float)climate.snow_line_temperature,
-            climate.temperature_precipitation ? Math.Max(.05f, (float)climate.sleet_range / 2) : 0);
+        var thermal = Thermal(climate);
         var input = (global, thermal, bounds);
         if (!changed && _sample == input) return;
         _sample = input;
         Revision++;
-        if (changed || _near.Count == 0 || bounds != _lastBounds)
+        if (changed || bounds != _lastBounds)
         {
             _lastBounds = bounds;
             _near.Clear();
@@ -79,20 +89,31 @@ internal sealed class EnvironmentPrecipitationField
     private Aabb _lastBounds;
     internal float Maximum(EnvironmentPrecipitationKind kind) => _maximum[(int)kind];
 
-    internal float Amount(Vector3 point, EnvironmentPrecipitationKind kind)
+    internal static SurfaceSample Sample(Vector4 global, Vector3 thermal, IReadOnlyList<Region> regions, Vector3 point,
+        float humidity = 0, Vector3 wind = default)
     {
-        if (_sample is not { } sample) return 0;
-        var amount = new Vector3(sample.Base.X, sample.Base.Y, sample.Base.Z);
-        float temperature = sample.Base.W - sample.Thermal.X * point.Y;
-        foreach (var region in _near)
+        var amount = new Vector3(global.X, global.Y, global.Z);
+        float temperature = global.W - thermal.X * point.Y;
+        for (int i = 0; i < regions.Count; i++)
         {
+            var region = regions[i];
             float strength = region.Shape.Weight(point);
             if (strength <= 0) continue;
             if (region.Amount is { } overrideAmount) amount = amount.Lerp(overrideAmount, strength);
             if (region.Temperature is { } overrideTemperature) temperature = Mathf.Lerp(temperature, overrideTemperature, strength);
+            if (region.Humidity is { } overrideHumidity) humidity = Mathf.Lerp(humidity, overrideHumidity, strength);
+            if (region.Wind is { } overrideWind) wind = wind.Lerp(overrideWind, strength);
         }
-        if (sample.Thermal.Z <= 0 || kind == EnvironmentPrecipitationKind.Hail) return amount[(int)kind];
-        float liquid = Mathf.SmoothStep(sample.Thermal.Y - sample.Thermal.Z, sample.Thermal.Y + sample.Thermal.Z, temperature);
-        return (amount.X + amount.Y) * (kind == EnvironmentPrecipitationKind.Rain ? liquid : 1 - liquid);
+        if (thermal.Z > 0)
+        {
+            float total = amount.X + amount.Y;
+            float liquid = Mathf.SmoothStep(thermal.Y - thermal.Z, thermal.Y + thermal.Z, temperature);
+            amount.X = total * liquid;
+            amount.Y = total * (1 - liquid);
+        }
+        return new SurfaceSample(amount, temperature, humidity, wind);
     }
+
+    internal float Amount(Vector3 point, EnvironmentPrecipitationKind kind)
+        => _sample is { } sample ? Sample(sample.Base, sample.Thermal, _near, point).Amount[(int)kind] : 0;
 }

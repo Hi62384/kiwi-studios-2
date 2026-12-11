@@ -13,6 +13,15 @@ internal sealed class EnvironmentPrecipitationSurfaces
     private SceneTree? _tree;
     private ulong _worldId;
     private int _obstacleSignature;
+    private int _historicalSignature;
+    internal EnvironmentAnimatedOcclusion? CaptureAnimated(KiwiEnvironmentRuntime runtime) => EnvironmentAnimatedOcclusion.Capture(runtime, _obstacles);
+    internal void SetHistoricalMode(int signature)
+    {
+        if (_historicalSignature == signature) return;
+        _historicalSignature = signature;
+        _exposure.Clear();
+        Revision++;
+    }
     private Transform3D? _lastTransform;
     private int? _verticalBand;
     internal int Revision { get; private set; }

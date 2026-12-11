@@ -141,7 +141,7 @@ internal sealed class EnvironmentRainPuddles
                 var local = worldToLocal * world;
                 float exposure = 1;
                 if (space != null && query != null && surfaces!.IsCovered(world + Vector3.Up * .25f, space, query)) exposure = 0;
-                double fill = history.Sample(climate, local, exposure).Z;
+                double fill = history.Sample(climate, local, exposure, collisionProbe: worldToLocal * (world + Vector3.Up * .25f)).Z;
                 var basin = basins[index];
                 if (climate.puddle_runoff_influence > 0 && basin.RunoffSources.Length > 0)
                 {
@@ -150,7 +150,8 @@ internal sealed class EnvironmentRainPuddles
                     {
                         var sourceWorld = pose * source;
                         float sourceExposure = space != null && query != null && surfaces!.IsCovered(sourceWorld + Vector3.Up * .25f, space, query) ? 0 : 1;
-                        upstream += history.Sample(climate, worldToLocal * sourceWorld, sourceExposure).Z;
+                        upstream += history.Sample(climate, worldToLocal * sourceWorld, sourceExposure,
+                            collisionProbe: worldToLocal * (sourceWorld + Vector3.Up * .25f)).Z;
                     }
                     upstream /= basin.RunoffSources.Length;
                     // Bounded catchment contribution; existing hydrology and

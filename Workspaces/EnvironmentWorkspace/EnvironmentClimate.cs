@@ -63,6 +63,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_initial_wetness { get; set; }
     [Export] public double ground_wetting_rate { get; set; } = .35;
     [Export] public double ground_drying_rate { get; set; } = .12;
+    [Export(PropertyHint.Range, "0,1,.01")] public double surface_evaporation_influence { get; set; }
     [Export] public double ground_wet_darkening { get; set; } = .35;
     [Export] public double ground_wet_roughness { get; set; } = .2;
     [Export] public bool puddles_enabled { get; set; }

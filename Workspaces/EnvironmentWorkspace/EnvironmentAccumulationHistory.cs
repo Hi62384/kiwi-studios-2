@@ -13,24 +13,30 @@ internal sealed class EnvironmentAccumulationHistory
     private static readonly string[] HistoryProperties =
     {
         "include_atmosphere", "climate_weather", "climate_intensity",
-        "climate_temperature_offset", "climate_season", "climate_date"
+        "climate_temperature_offset", "climate_season", "climate_date", "climate_wind_add"
     };
 
-    private readonly record struct Interval(double Time, double Length, Settings Overrides, bool Enabled);
+    private readonly record struct Interval(double Time, double Length, Vector4 Precipitation, Vector3 Wind, bool Enabled, bool DefaultOverrides);
+    private readonly List<EnvironmentPrecipitationField.Region> _regions = new();
+    private Vector3 _thermal;
+    private float _humidity;
     private readonly List<Interval> _intervals = new();
-    private readonly Dictionary<EnvironmentSurfaceBake.SampleKey, Vector3> _cache = new();
+    private readonly Dictionary<(EnvironmentSurfaceBake.SampleKey Sample, Vector3 Probe), Vector3> _cache = new();
+    private EnvironmentAnimatedOcclusion? _animatedOcclusion;
     private bool _bakeEligible;
     internal int BakedHits { get; private set; }
-    internal EnvironmentSurfaceBake.SampleKey[] CaptureKeys() => _cache.Keys.Take(EnvironmentSurfaceBake.MaximumPositions).ToArray();
+    internal EnvironmentSurfaceBake.SampleKey[] CaptureKeys() => _animatedOcclusion == null
+        ? _cache.Keys.Select(key => key.Sample).Take(EnvironmentSurfaceBake.MaximumPositions).ToArray()
+        : Array.Empty<EnvironmentSurfaceBake.SampleKey>();
     private readonly List<EnvironmentPrecipitationShelters.Track> _shelters = new();
     internal int CachedPositionCount => _cache.Count;
-    private (long Clock, long Climate, int Authored, ulong Bake)? _sample;
+    private (long Clock, long Climate, int Authored, ulong Bake, int Geometry)? _sample;
     internal int Revision { get; private set; }
     internal long ClimateSignature => _sample?.Climate ?? 0;
     internal int IntervalCount => _intervals.Count;
 
     internal void Prepare(EnvironmentClimate climate, double time, Settings current,
-        ActorData? actor = null, ActorClip? clip = null, Settings? external = null)
+        ActorData? actor = null, ActorClip? clip = null, Settings? external = null, EnvironmentAnimatedOcclusion? animatedOcclusion = null)
     {
         long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24) : 0;
         double end = clock / 24.0;
@@ -38,14 +44,19 @@ internal sealed class EnvironmentAccumulationHistory
             double.IsFinite(clip.start_time) && double.IsFinite(clip.source_offset) &&
             double.IsFinite(clip.playback_speed) && clip.playback_speed != 0;
         int authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
-        var sample = (clock, climate.signature(), authored, climate.surface_bake?.GetInstanceId() ?? 0UL);
+        var sample = (clock, climate.signature(), authored, climate.surface_bake?.GetInstanceId() ?? 0UL, animatedOcclusion?.Signature ?? 0);
         if (_sample == sample) return;
         Reset();
         _sample = sample;
+        _animatedOcclusion = animatedOcclusion;
+        _thermal = EnvironmentPrecipitationField.Thermal(climate);
+        _humidity = (float)climate.humidity;
+        using (var regions = new Godot.Collections.Array(climate.regions))
+            EnvironmentPrecipitationField.ReadRegions(regions, _regions, true);
         foreach (var region in climate.regions)
             if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
         double start = keyed ? Math.Clamp(clip!.start_time, 0, end) : 0;
-        var boundaries = Boundaries(climate, start, end, keyed ? actor : null, keyed ? clip : null);
+        var boundaries = Boundaries(climate, start, end, keyed ? actor : null, keyed ? clip : null, animatedOcclusion?.Events);
         for (int i = 1; i < boundaries.Length; i++)
         {
             double length = boundaries[i] - boundaries[i - 1];
@@ -55,12 +66,24 @@ internal sealed class EnvironmentAccumulationHistory
             {
                 using var values = ActorAnimation.sampled_values(actor!, clip!.local_time(at));
                 if (external != null) values.Merge(external, true);
-                _intervals.Add(new Interval(at, length, EnvironmentActorOperations.ClimateOverrides(values),
-                    values.GetValueOrDefault("include_atmosphere", false).AsBool()));
+                using var overrides = EnvironmentActorOperations.ClimateOverrides(values);
+                Add(at, length, overrides, values.GetValueOrDefault("include_atmosphere", false).AsBool());
             }
-            else _intervals.Add(new Interval(at, length, current.Duplicate(false), true));
+            else Add(at, length, current, true);
         }
-        _bakeEligible = start == 0 && _intervals.All(interval => interval.Enabled && DefaultOverrides(interval.Overrides));
+        animatedOcclusion?.Prepare(_intervals.Select(interval => interval.Time).ToArray());
+        _bakeEligible = animatedOcclusion == null && start == 0 && _intervals.All(interval => interval.Enabled && interval.DefaultOverrides);
+
+        void Add(double at, double length, Settings overrides, bool enabled)
+        {
+            // The expensive schedule, calendar, gust and authored-override
+            // evaluation is independent of each surface position. Reuse the
+            // same pre-region precipitation coefficients as the renderer.
+            using var weather = climate.evaluate(Vector3.Zero, at, 0, overrides);
+            _intervals.Add(new Interval(at, length, weather["precipitation_base"].AsVector4(),
+                weather.GetValueOrDefault("precipitation_global_wind", Vector3.Zero).AsVector3(),
+                enabled, DefaultOverrides(overrides)));
+        }
     }
 
     private static bool DefaultOverrides(Settings values) =>
@@ -68,7 +91,8 @@ internal sealed class EnvironmentAccumulationHistory
         values.GetValueOrDefault("climate_intensity", -1.0).AsDouble() < 0 &&
         values.GetValueOrDefault("climate_temperature_offset", 0.0).AsDouble() == 0 &&
         values.GetValueOrDefault("climate_season", 0).AsInt32() == 0 &&
-        values.GetValueOrDefault("climate_date", 0.0).AsDouble() <= 0;
+        values.GetValueOrDefault("climate_date", 0.0).AsDouble() <= 0 &&
+        values.GetValueOrDefault("climate_wind_add", Vector3.Zero).AsVector3() == Vector3.Zero;
 
     private static int AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
     {
@@ -99,7 +123,7 @@ internal sealed class EnvironmentAccumulationHistory
     }
 
     internal static double[] Boundaries(EnvironmentClimate climate, double start, double end,
-        ActorData? actor = null, ActorClip? clip = null)
+        ActorData? actor = null, ActorClip? clip = null, IReadOnlyList<double>? geometryEvents = null)
     {
         if (!(end > start)) return new[] { start, end };
         var cuts = new SortedSet<double> { start, end };
@@ -163,6 +187,11 @@ internal sealed class EnvironmentAccumulationHistory
                     Event(clip.start_time + (key.time - clip.source_offset) / clip.playback_speed);
             }
         }
+        if (geometryEvents != null)
+        {
+            animated = true;
+            foreach (double at in geometryEvents) Event(at);
+        }
         if (animated)
         {
             int count = (int)Math.Clamp(Math.Ceiling((end - start) * 4), 1, MaximumIntervals - 160);
@@ -175,17 +204,19 @@ internal sealed class EnvironmentAccumulationHistory
     }
 
     // X = material wetness, Y = snow coverage, Z = puddle fill fraction.
-    internal Vector3 Sample(EnvironmentClimate climate, Vector3 position, float exposure, Vector3? exposurePosition = null)
+    internal Vector3 Sample(EnvironmentClimate climate, Vector3 position, float exposure, Vector3? exposurePosition = null, Vector3? collisionProbe = null)
     {
         if (!position.IsFinite()) return Vector3.Zero;
         int exposed = Mathf.RoundToInt((float)Unit(exposure) * 100);
         var shelterPosition = exposurePosition ?? position;
         // Static world-wide weather can share one cache entry even when many
         // meshes have different positions, provided no authored shelters exist.
-        var cacheKey = new EnvironmentSurfaceBake.SampleKey(position, _shelters.Count > 0 ? shelterPosition : Vector3.Zero, exposed);
+        var sampleKey = new EnvironmentSurfaceBake.SampleKey(position, _shelters.Count > 0 ? shelterPosition : Vector3.Zero, exposed);
+        var probe = collisionProbe ?? shelterPosition;
+        var cacheKey = (sampleKey, _animatedOcclusion == null ? Vector3.Zero : probe);
         if (_cache.TryGetValue(cacheKey, out var result)) return result;
         if (_bakeEligible && _sample is { } sample && climate.surface_bake is { } bake &&
-            bake.TrySample(sample.Climate, (int)sample.Clock, cacheKey, out result))
+            bake.TrySample(sample.Climate, (int)sample.Clock, sampleKey, out result))
         {
             BakedHits++;
             if (_cache.Count < MaximumCachedPositions) _cache.Add(cacheKey, result);
@@ -195,14 +226,25 @@ internal sealed class EnvironmentAccumulationHistory
         double wet = climate.ground_wetness_enabled ? Unit(climate.ground_initial_wetness) : 0;
         double snow = climate.ground_snow_enabled ? Unit(climate.ground_initial_snow) : 0;
         double puddle = 0;
-        foreach (var interval in _intervals)
+        for (int intervalIndex = 0; intervalIndex < _intervals.Count; intervalIndex++)
         {
-            double shelter = geometryExposure;
+            var interval = _intervals[intervalIndex];
+            double shelter = _animatedOcclusion?.Covers(intervalIndex, probe) == true ? 0 : geometryExposure;
             foreach (var track in _shelters) shelter = Math.Min(shelter, 1 - track.At(interval.Time).Weight(shelterPosition));
-            using var weather = climate.evaluate(position, interval.Time, double.NaN, interval.Overrides);
-            double rain = interval.Enabled ? Unit(weather["rain"].AsDouble()) * shelter : 0;
-            double gain = climate.ground_snow_enabled && interval.Enabled ? Unit(weather["snow"].AsDouble()) * shelter * Rate(climate.ground_snowfall_rate) : 0;
-            double temperature = weather["temperature"].AsDouble();
+            var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, _humidity, interval.Wind);
+            double temperature = weather.Temperature;
+            double hailMelt = float.IsFinite(weather.Temperature) ? Mathf.SmoothStep(-1f, 2f, weather.Temperature) : 0;
+            double rain = interval.Enabled ? Unit(weather.Amount.X + .5 * weather.Amount.Z * hailMelt) * shelter : 0;
+            double gain = climate.ground_snow_enabled && interval.Enabled ?
+                Unit(weather.Amount.Y + .5 * weather.Amount.Z * (1 - hailMelt)) * shelter * Rate(climate.ground_snowfall_rate) : 0;
+            double evaporation = 1;
+            if (climate.surface_evaporation_influence > 0)
+            {
+                double thermal = double.IsFinite(temperature) ? Math.Clamp((temperature + 10) / 30, 0, 2) : 0;
+                double airflow = weather.Wind.IsFinite() ? Math.Clamp(weather.Wind.Length() / 12, 0, 2) : 0;
+                double drying = Math.Clamp((1 - Unit(weather.Humidity)) * (.35 + thermal + airflow), .05, 3);
+                evaporation = Mathf.Lerp(1, drying, Unit(climate.surface_evaporation_influence));
+            }
             double loss = climate.ground_snow_enabled && double.IsFinite(temperature)
                 ? Math.Clamp(temperature, 0, 20) * Rate(climate.ground_melt_rate) : 0;
             double rate = gain + loss;
@@ -226,10 +268,10 @@ internal sealed class EnvironmentAccumulationHistory
                 }
                 if (climate.ground_wetness_enabled)
                     wet = EnvironmentGroundWetness.Advance(wet, rain * Rate(climate.ground_wetting_rate) + melt,
-                        (1 - rain) * Rate(climate.ground_drying_rate), length);
+                        (1 - rain) * Rate(climate.ground_drying_rate) * evaporation, length);
                 if (climate.puddles_enabled)
                     puddle = EnvironmentGroundWetness.Advance(puddle, (rain + melt) * Rate(climate.puddle_fill_rate),
-                        (1 - rain) * Rate(climate.puddle_drain_rate), length);
+                        (1 - rain) * Rate(climate.puddle_drain_rate) * evaporation, length);
             }
         }
         result = new Vector3((float)Unit(wet), (float)Unit(snow), (float)Unit(puddle));
@@ -243,11 +285,12 @@ internal sealed class EnvironmentAccumulationHistory
     internal void Reset()
     {
         if (_sample == null) return;
-        foreach (var interval in _intervals) interval.Overrides.Dispose();
         _intervals.Clear();
+        _regions.Clear();
         _shelters.Clear();
         _cache.Clear();
         _sample = null;
+        _animatedOcclusion = null;
         _bakeEligible = false;
         BakedHits = 0;
         Revision++;

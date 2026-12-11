@@ -62,7 +62,7 @@ jobs:
       - name: Environment and timeline regression scenes
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
-          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_integration environment_document_test environment_runtime_test environment_scene_integration_test environment_world_test terrain_acceptance_test terrain_biomes_test terrain_water_runtime_test world_settlement_terrain_test actor_keyframes_test timeline_physics_test
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report weather_ci_integration environment_document_test environment_runtime_test environment_scene_integration_test environment_world_test terrain_acceptance_test terrain_biomes_test terrain_water_runtime_test world_settlement_terrain_test actor_keyframes_test timeline_physics_test natural_wind_test terrain_paint_render_test terrain_multi_material_test world_roads_test fluid_physics_test powder_fluid_test groom_advanced_test fog_motion_timeline_test particle_waves_test
       - name: Forward+ Vulkan software renderer regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         env:

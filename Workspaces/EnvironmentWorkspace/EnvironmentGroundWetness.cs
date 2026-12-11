@@ -64,7 +64,7 @@ internal sealed class EnvironmentGroundWetness
                 var probe = roof || asset ? EnvironmentRoofSnow.ExposureProbe(chunk, center) : center + Vector3.Up;
                 if (space != null && query != null && surfaces!.IsCovered(probe, space, query)) exposure = 0;
                 var cell = regional ? localCenter.Snapped(Vector3.One * 8) : Vector3.Zero;
-                var weather = history.Sample(climate, cell, exposure, localCenter);
+                var weather = history.Sample(climate, cell, exposure, localCenter, worldToLocal * probe);
                 var amount = new Vector2I(Mathf.RoundToInt(weather.X * 100), Mathf.RoundToInt(weather.Y * 100));
                 if (roof)
                 {

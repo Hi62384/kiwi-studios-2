@@ -122,7 +122,11 @@ public partial class EnvironmentClimateInspector : RefCounted
             snowColor.PopupClosed += () => Edit(owner, document, "Change snow color", next => next.Set("ground_snow_color", snowColor.Color));
         }
         if (source is EnvironmentClimate native && (native.ground_wetness_enabled || native.ground_snow_enabled || native.puddles_enabled))
+        {
+            Number(parent, "Weather-driven evaporation", native.surface_evaporation_influence, 0, 1, .01,
+                value => Edit(owner, document, "Change weather evaporation", next => next.Set("surface_evaporation_influence", value)));
             SurfaceBakeControls(owner, document, native, parent);
+        }
         if (source.Get("temperature_precipitation").AsBool())
             Fields(owner, document, source, parent, new[]
             {

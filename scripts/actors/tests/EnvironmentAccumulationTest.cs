@@ -74,10 +74,61 @@ public partial class EnvironmentAccumulationTest : Node
             await AtmosphereAndSurfaces();
             MovingShelter();
             BakeAndProfile();
+            HistoricalBoxesAndEvaporation();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void HistoricalBoxesAndEvaporation()
+    {
+        using var climate = new EnvironmentClimate
+        {
+            weather = 2, weather_intensity = 1, ground_wetness_enabled = true, ground_wetting_rate = .5,
+            ground_drying_rate = 0, puddles_enabled = true, puddle_fill_rate = .5, puddle_drain_rate = 0
+        };
+        using var overrides = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        var geometry = new EnvironmentAnimatedOcclusion(987, new[] { 2.0 }, time =>
+        {
+            var center = time < 2 ? new Vector3(0, 5, 0) : new Vector3(10, 5, 0);
+            var inverse = new Transform3D(Basis.Identity, center).AffineInverse();
+            return new[] { new EnvironmentAnimatedOcclusion.BoxFrame(inverse, Vector3.Up, new Vector3(2,.2f,2)) };
+        }, Array.Empty<Rid>());
+        history.Prepare(climate, 4, overrides, animatedOcclusion: geometry);
+        var formerlyCovered = history.Sample(climate, Vector3.Zero, 1);
+        var alwaysOpen = history.Sample(climate, Vector3.Left * 10, 1);
+        var newlyCovered = history.Sample(climate, Vector3.Right * 10, 1);
+        Check(Math.Abs(formerlyCovered.X - (1 - Math.Exp(-1))) < .001 &&
+            formerlyCovered.IsEqualApprox(newlyCovered) && alwaysOpen.X > formerlyCovered.X,
+            "Historical rigid collision boxes block only their actual interval of exposure");
+        history.Prepare(climate, 1, overrides, animatedOcclusion: geometry);
+        Check(history.Sample(climate, Vector3.Zero, 1).IsZeroApprox(), "Historical box replay is deterministic before motion");
+        history.Prepare(climate, 4, overrides, animatedOcclusion: geometry);
+        Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(formerlyCovered), "Historical box coverage survives a backward seek");
+        history.Reset();
+
+        climate.weather = 0; climate.ground_initial_wetness = 1; climate.ground_drying_rate = .5;
+        climate.surface_evaporation_influence = 1; climate.humidity = .95; climate.wind_speed = 0;
+        history.Prepare(climate, 2, overrides);
+        var humid = history.Sample(climate, Vector3.Zero, 1);
+        climate.humidity = .05; climate.wind_speed = 20;
+        history.Prepare(climate, 2, overrides);
+        var dry = history.Sample(climate, Vector3.Zero, 1);
+        Check(dry.X < humid.X * .5f, "Warm, dry wind increases surface evaporation compared with still humid air");
+        history.Reset();
+
+        climate.weather = 7; climate.weather_intensity = 1; climate.temperature = -20;
+        climate.ground_initial_wetness = 0; climate.ground_snow_enabled = true;
+        climate.ground_snowfall_rate = 1; climate.season = 3;
+        history.Prepare(climate, 2, overrides);
+        Check(history.Sample(climate, Vector3.Zero, 1).Y > .5f, "Cold hail contributes to frozen accumulation");
+        climate.temperature = 30; climate.season = 1;
+        history.Prepare(climate, 2, overrides);
+        var meltedHail = history.Sample(climate, Vector3.Zero, 1);
+        Check(meltedHail.X > .1f && meltedHail.Y < .001f && meltedHail.Z > .1f, "Warm hail contributes liquid accumulation");
+        history.Reset();
     }
 
     private void BakeAndProfile()

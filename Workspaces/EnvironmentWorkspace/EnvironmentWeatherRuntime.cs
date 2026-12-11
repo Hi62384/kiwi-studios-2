@@ -90,19 +90,28 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         {
             CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false
         } : null;
+        EnvironmentAnimatedOcclusion? animatedOcclusion = null;
         if (environment.document?.climate is { } accumulation &&
             (accumulation.ground_wetness_enabled || accumulation.ground_snow_enabled || accumulation.puddles_enabled))
         {
             using var authored = state.TryGetValue("climate_overrides", out var raw) ? raw.AsGodotDictionary() : new Settings();
             var actor = environment.GetParent() as EnvironmentActorRuntime;
+            if (occlude && surfaces != null) animatedOcclusion = surfaces.CaptureAnimated(environment);
             environment.AccumulationHistory.Prepare(accumulation, time, authored, actor?.actor,
-                actor?.ClimateHistoryClip, actor?.ClimateHistoryOverrides);
+                actor?.ClimateHistoryClip, actor?.ClimateHistoryOverrides, animatedOcclusion);
         }
         else environment.AccumulationHistory.Reset();
+        surfaces?.SetHistoricalMode(animatedOcclusion?.Signature ?? 0);
+        using var excluded = animatedOcclusion != null ? new Godot.Collections.Array<Rid>(animatedOcclusion.Exclusions) : null;
+        using var historyQuery = excluded != null ? new PhysicsRayQueryParameters3D
+        {
+            CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false, Exclude = excluded
+        } : null;
+        var accumulationQuery = historyQuery ?? query;
         environment.GroundWetness.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
-            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null);
+            occlude ? surfaces : null, occlude ? space : null, occlude ? accumulationQuery : null);
         environment.RainPuddles.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
-            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null, camera.GlobalPosition);
+            occlude ? surfaces : null, occlude ? space : null, occlude ? accumulationQuery : null, camera.GlobalPosition);
         foreach (var (key, kind) in PrecipitationKinds)
         {
             bool rain = kind == EnvironmentPrecipitationKind.Rain;
