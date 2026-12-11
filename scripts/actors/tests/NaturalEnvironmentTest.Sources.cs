@@ -321,6 +321,65 @@ public partial class NaturalEnvironmentTest
         Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)==0,"Palette removal remaps species density strokes");
     }
 
+    private void GridAndMeshScatter(KiwiEnvironmentTerrain ground)
+    {
+        using var scatter=new KiwiEnvironmentScatter
+        {
+            palette=new GArray{new Settings{["source"]="tree.tres"}},region=new Rect2(-8,-8,16,16),
+            distribution_mode=1,grid_spacing=2,grid_jitter=0,density=1,minimum_distance=.2,
+            yaw_range=Vector2.Zero,scale_range=Vector2.One,slope_range=new Vector2(0,90),budget=100
+        };
+        Transform3D[] Poses(Settings result)=>result["placements"].AsGodotDictionary().Values
+            .Select(value=>value.AsGodotDictionary()["transform"].AsTransform3D()).ToArray();
+        using var uniform=scatter.generate(ground);
+        using var repeat=scatter.generate(ground);
+        Check(uniform["count"].AsInt32()==64&&uniform["placements"].AsGodotDictionary().RecursiveEqual(repeat["placements"].AsGodotDictionary())&&
+            Poses(uniform).All(p=>Math.Abs((p.Origin.X+7)%2)<.001f&&Math.Abs((p.Origin.Z+7)%2)<.001f),
+            "Grid places exactly one deterministic candidate at each cell center");
+        scatter.grid_jitter=.8f;
+        using var jittered=scatter.generate(ground);
+        using var original=uniform["placements"].AsGodotDictionary();
+        using var changed=jittered["placements"].AsGodotDictionary();
+        Check(original.Count==changed.Count&&original.Keys.All(key=>changed.ContainsKey(key))&&
+            original.Keys.Any(key=>!original[key].Equals(changed[key])),
+            "Jitter changes positions without changing cell identities");
+        scatter.budget=16;
+        using var reduced=scatter.generate(ground);
+        Check(reduced["count"].AsInt32()==16&&reduced["placements"].AsGodotDictionary().All(pair=>changed[pair.Key].Equals(pair.Value)),
+            "Grid budget reduction retains the same seeded cells");
+        scatter.grid_spacing=double.NaN;
+        Check(scatter.validate().Length>0,"Invalid grid settings are rejected");
+        scatter.grid_spacing=2;
+        Check(ScatterCandidateGrid.TryCreate(new Rect2(-100000,-100000,200000,200000),1,42,out var huge)&&
+            Enumerable.Range(0,20000).Select(huge!.Cell).Distinct().Count()==20000,
+            "Large grid visits distinct cells without allocating the grid");
+
+        scatter.surface_domain=4;scatter.distribution_mode=0;scatter.budget=200;scatter.density=10;
+        scatter.mesh_surface_faces=new[]{new Vector3(-4,3,-4),new Vector3(4,3,-4),new Vector3(-4,3,4),
+            new Vector3(4,3,-4),new Vector3(4,3,4),new Vector3(-4,3,4)};
+        scatter.mesh_surface_name="Elevated platform";
+        using var surface=scatter.generate(ground);
+        var poses=Poses(surface);
+        Check(poses.Length>30&&poses.All(p=>Math.Abs(p.Origin.Y-3)<.001f&&Math.Abs(p.Origin.X)<=4&&Math.Abs(p.Origin.Z)<=4&&p.Basis.Y.Dot(Vector3.Up)>.999f),
+            "Mesh placement uses actual surface height, winding and triangle area");
+        using var surfaceAgain=scatter.generate(ground);
+        Check(surface["placements"].AsGodotDictionary().RecursiveEqual(surfaceAgain["placements"].AsGodotDictionary()),
+            "Mesh snapshot placement is reproducible");
+        const string path="user://scatter-grid-and-mesh.res";
+        try
+        {
+            Check(ResourceSaver.Save(scatter,path)==Error.Ok,"Mesh snapshot and grid settings save natively");
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentScatter>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            using var restored=loaded.generate(ground);
+            Check(loaded.grid_jitter==scatter.grid_jitter&&loaded.mesh_surface_name==scatter.mesh_surface_name&&
+                restored["placements"].AsGodotDictionary().RecursiveEqual(surface["placements"].AsGodotDictionary()),
+                "Reopened mesh placement reproduces the embedded geometry without its original source");
+        }
+        finally{DirAccess.RemoveAbsolute(path);}
+        scatter.mesh_surface_faces=new[]{Vector3.Zero,Vector3.Zero,Vector3.Zero};
+        Check(scatter.validate().Length>0,"Degenerate captured surfaces are rejected");
+    }
+
     private void ScatterRules()
     {
         using var terrain = new KiwiEnvironmentTerrain { amplitude = 3 };
@@ -388,6 +447,7 @@ public partial class NaturalEnvironmentTest
             Batches(unpainted).Values.SelectMany(Transforms).Single().Origin.X == -4,
             "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
 
+        GridAndMeshScatter(ground);
         SpeciesHabitatRules(ground);
         DensityBrushRules(ground);
         using var session = new KiwiEnvironmentSession();

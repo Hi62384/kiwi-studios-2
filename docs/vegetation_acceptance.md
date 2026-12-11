@@ -26,7 +26,7 @@ Scope: queued_requirements.json, specification source 8d0f837c-cd46-4bae-b1bd-cf
 
 ## Remaining limits
 
-The existing layer palette supports explicit reusable structural variants, not an automatic variant-pool authoring workflow for every asset. Terrain/cave, brush and explicit path anchors are supported; arbitrary mesh-surface scattering and jittered grid authoring are not claimed complete. LOD retains cheap grass geometry rather than guaranteeing continuous impostor transitions. Full soil biology, automated biome-specific structural growth beyond proportional scaling, exhaustive visual review of each species, every requested diagnostic overlay, and production-scale million-instance performance are not verified. Full A–AI coverage requires additional visual acceptance and the latest successful CI result.
+The existing layer palette supports explicit reusable structural variants, not an automatic variant-pool authoring workflow for every asset. Terrain/cave, brush and explicit path anchors are supported. The follow-up adds seeded jittered grids and area-weighted snapshots of compatible inline mesh components (within a terrain-backed layer); snapshots require explicit recapture when the original mesh changes. Native acceptance is pending for the new checkpoint. LOD retains cheap grass geometry rather than guaranteeing continuous impostor transitions. Full soil biology, automated biome-specific structural growth beyond proportional scaling, exhaustive visual review of each species, every requested diagnostic overlay, and production-scale million-instance performance are not verified. Full A–AI coverage requires additional visual acceptance and the latest successful CI result.
 
 ## Previous measured baseline
 

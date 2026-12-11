@@ -215,3 +215,7 @@ corrected in the following revision. No app export or main merge.
 
 The separate vegetation_acceptance.md maps A–AI to fixtures and distinguishes
 verified baseline coverage, new tests, and still-unverified visual/scale goals.
+
+Placement follow-up
+- Added bounded implicit seeded jittered grids (stable cell IDs, no full grid allocation) and area-weighted captured mesh surfaces, embedded in the editable scatter resource. Native terrain-backed layer inspector captures a selected inline mesh in layer-local space. Placement uses true surface position and face normal with volumetric spacing; climate is sampled from underlying terrain, and mesh snapshots require explicit recapture. Added deterministic grid/mesh, budget, large-grid, invalid-surface and save/reopen fixtures to environment_scatter_test. Await CI on this checkpoint.
+- Previous revision 8a9b4f0e passed all targeted, comprehensive and Forward+ workflow steps in run 48693682428. No export.

@@ -41,7 +41,24 @@ public partial class EnvironmentScatterInspector : RefCounted
         Fields(new[]{("Density / m²","density",0.0,100.0,.01),("Minimum spacing (m)","minimum_distance",.001,100.0,.05),("Seed","seed",-100000.0,100000.0,1.0),("Instance budget","budget",1.0,20000.0,1.0)},"Change scatter rules");
         Fields(new[]{("Render cluster size (0 = one batch)","render_cluster_size",0.0,4096.0,8.0),("Render distance (0 = all)","render_distance",0.0,100000.0,10.0),("Detail bias","lod_bias",.05,16.0,.05)},"Change scatter rendering");
         Toggle(parent,"Automatic mesh detail",scatter.Get("lod_enabled").AsBool(),value=>Edit(owner,scatter,"Change scatter mesh detail",()=>scatter.Set("lod_enabled",value)));Toggle(parent,"Stream nearby instance clusters",scatter.Get("stream_instances").AsBool(),value=>Edit(owner,scatter,"Change instance streaming",()=>scatter.Set("stream_instances",value)));
-        Button(parent,"Regenerate",()=>{canvas.Get("renderer").As<Node3D>().Get("signatures").AsGodotDictionary().Remove(id);canvas.Call("request_sync");});Choice(parent,new[]{"Terrain surface","Cave floors","Cave ceilings","Cave walls"},scatter.Get("surface_domain").AsInt32(),value=>Edit(owner,scatter,"Change scatter surface",()=>scatter.Set("surface_domain",value)));
+        Button(parent,"Regenerate",()=>{canvas.Get("renderer").As<Node3D>().Get("signatures").AsGodotDictionary().Remove(id);canvas.Call("request_sync");});Choice(parent,new[]{"Terrain surface","Cave floors","Cave ceilings","Cave walls","Captured mesh surface"},scatter.Get("surface_domain").AsInt32(),value=>Edit(owner,scatter,"Change scatter surface",()=>scatter.Set("surface_domain",value)));
+        if(scatter is KiwiEnvironmentScatter placement)
+        {
+            if(placement.surface_domain==0&&!placement.use_anchors)
+            {
+                Choice(parent,new[]{"Random / minimum spacing","Jittered grid"},placement.distribution_mode,
+                    value=>Edit(owner,placement,"Change scatter distribution",()=>placement.distribution_mode=value));
+                if(placement.distribution_mode==1)
+                {
+                    Number(parent,"Grid spacing (m)",placement.grid_spacing,.001,10000,.05,
+                        value=>Edit(owner,placement,"Change scatter grid spacing",()=>placement.grid_spacing=value));
+                    Number(parent,"Grid jitter",placement.grid_jitter,0,1,.01,
+                        value=>Edit(owner,placement,"Change scatter grid jitter",()=>placement.grid_jitter=(float)value));
+                    parent.AddChild(new Label{Text="Grid uses the density and budget limits; cluster centers are ignored.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+                }
+            }
+            if(placement.MeshSurface)MeshSurfaceControls(owner,item,placement,parent);
+        }
         if(scatter.Get("use_anchors").AsBool())Choice(parent,new[]{"Anchor on terrain","Anchor offset from terrain","Authored anchor elevation"},scatter.Get("anchor_height_mode").AsInt32(),value=>Edit(owner,scatter,"Change anchor height mode",()=>scatter.Set("anchor_height_mode",value)));
         Fields(new[]{("Cluster centers","cluster_count",0.0,4096.0,1.0),("Cluster radius (m)","cluster_radius",.01,1000.0,.1)},"Change scatter clusters");
         void Range(string title,string key,int axis,double low,double high,double step,string label)
@@ -127,6 +144,36 @@ public partial class EnvironmentScatterInspector : RefCounted
             }));
         }
         Button(parent,"Add palette model…",()=>owner.Call("_add_palette_asset",id));
+    }
+
+    private static void MeshSurfaceControls(Control owner,Resource item,KiwiEnvironmentScatter scatter,Node parent)
+    {
+        Heading(parent,"Mesh placement snapshot");
+        parent.AddChild(new Label{Text=scatter.mesh_surface_faces.Length>0?
+            $"{scatter.mesh_surface_name} · {scatter.mesh_surface_faces.Length/3:N0} triangles":
+            "Choose a mesh in this environment and capture its surface.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        parent.AddChild(new Label{Text="The captured surface is embedded in the layer. Re-capture after editing or moving its source. Terrain climate is sampled below the mesh; the region still bounds X/Z.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        if(Session(owner).Get("document").As<Resource>() is not KiwiEnvironmentDocument document||item is not KiwiModelComponent layer)return;
+        var sources=document.components.Where(candidate=>candidate.id!=layer.id&&candidate.mesh!=null&&document.visible_component(candidate)).ToArray();
+        var picker=new OptionButton{FitToLongestItem=false};parent.AddChild(picker);
+        foreach(var candidate in sources)picker.AddItem(candidate.title);
+        if(sources.Length>0)
+        {
+            picker.Select(0);
+            Button(parent,"Capture selected mesh",()=>
+            {
+                if(picker.Selected<0||picker.Selected>=sources.Length)return;
+                var source=sources[picker.Selected];
+                var layerPose=document.world_transform(layer);
+                if(!layerPose.IsFinite()||Math.Abs(layerPose.Basis.Determinant())<1e-8f)
+                {GD.PushWarning("Scatter layer transform is singular.");return;}
+                var pose=layerPose.AffineInverse()*document.world_transform(source);
+                var faces=ScatterMeshSurface.Capture(source,pose);
+                if(faces==null){GD.PushWarning("Could not capture a finite triangle mesh within the surface budget.");return;}
+                Edit(owner,scatter,"Capture scatter mesh surface",()=>{scatter.mesh_surface_faces=faces;scatter.mesh_surface_name=source.title;});
+            });
+        }
+        Button(parent,"Clear captured mesh",()=>Edit(owner,scatter,"Clear scatter mesh surface",()=>{scatter.mesh_surface_faces=Array.Empty<Vector3>();scatter.mesh_surface_name="";}));
     }
 
     private static void EditSpeciesHabitat(Control owner,Resource scatter,int slot,string title)

@@ -33,6 +33,11 @@ public partial class EnvironmentScatterOperations : RefCounted
         { values.Add(erosion.terrain_erosion_filter); values.Add(erosion.terrain_erosion_range); values.Add(erosion.terrain_erosion_falloff); }
         if(owner is KiwiEnvironmentScatter brush&&(brush.density_base_weight!=1||brush.density_strokes.Count>0))
         { values.Add(brush.density_base_weight); values.Add(brush.density_strokes); }
+        if(owner is KiwiEnvironmentScatter placement)
+        {
+            if(placement.GridActive){values.Add("grid");values.Add(placement.grid_spacing);values.Add(placement.grid_jitter);}
+            if(placement.MeshSurface)values.Add(placement.mesh_surface_faces);
+        }
         return Hash(values);}
     public long render_signature(Resource owner)=>Hash(new GArray {owner.Get("render_cluster_size"),owner.Get("render_distance"),owner.Get("lod_enabled"),owner.Get("lod_bias"),owner.Get("stream_instances")});
     public int unique_anchor_count(Resource owner)=>owner.Get("anchor_ids").AsStringArray().Distinct(StringComparer.Ordinal).Count();
@@ -92,6 +97,22 @@ public partial class EnvironmentScatterOperations : RefCounted
                 if(value.VariantType!=Variant.Type.Dictionary){errors.Add("Invalid density brush stroke.");break;}
                 using var row=value.AsGodotDictionary();
                 if(!ScatterDensityField.Stroke.Read(row).Valid(palette.Count)){errors.Add("Invalid density brush parameters.");break;}
+            }
+        }
+        if(owner is KiwiEnvironmentScatter placement)
+        {
+            if(placement.surface_domain is < 0 or > 4 || placement.distribution_mode is < 0 or > 1)
+                errors.Add("Choose a valid scatter surface and distribution.");
+            if(!double.IsFinite(placement.grid_spacing)||placement.grid_spacing<.001||
+                !float.IsFinite(placement.grid_jitter)||placement.grid_jitter is <0 or >1)
+                errors.Add("Grid spacing must be finite and positive; jitter must be between zero and one.");
+            else if(placement.GridActive&&!ScatterCandidateGrid.TryCreate(region.Abs(),placement.grid_spacing,placement.seed,out _))
+                errors.Add("The grid contains too many cells or has invalid dimensions.");
+            if(placement.MeshSurface)
+            {
+                if(placement.use_anchors)errors.Add("Mesh snapshot placement cannot also use path anchors.");
+                if(!ScatterMeshSurface.Valid(placement.mesh_surface_faces))
+                    errors.Add("Capture a nondegenerate mesh with no more than 100,000 triangles.");
             }
         }
         var anchors=owner.Get("anchor_points").AsGodotArray();var ids=owner.Get("anchor_ids").AsStringArray();if(anchors.Count>20000||(ids.Length>0&&ids.Length!=anchors.Count))errors.Add("Anchor placement needs matching IDs and no more than 20,000 points.");if(ids.Length>0&&unique_anchor_count(owner)!=ids.Length)errors.Add("Placement anchor IDs must be unique.");

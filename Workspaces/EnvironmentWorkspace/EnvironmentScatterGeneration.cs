@@ -73,8 +73,21 @@ public partial class EnvironmentScatterOperations
         var eligibleWeights=new double[palette.Count];
         int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
         bool useAnchors=owner.Get("use_anchors").AsBool(),align=owner.Get("align_normal").AsBool();var anchors=owner.Get("anchor_points").AsGodotArray().Select(value=>value.AsTransform3D()).ToArray();var anchorIds=owner.Get("anchor_ids").AsStringArray();if(useAnchors){desired=Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),anchors.Length);maxAttempts=anchors.Length;}
+        ScatterCandidateGrid? grid=null;
+        ScatterMeshSurface? mesh=null;
+        if(scatter?.GridActive==true)
+        {
+            ScatterCandidateGrid.TryCreate(bounds,scatter.grid_spacing,seed,out grid);
+            desired=(int)Math.Min(desired,grid!.Count);maxAttempts=(int)Math.Min(maxAttempts,grid.Count);
+        }
+        if(scatter?.MeshSurface==true)
+        {
+            mesh=new ScatterMeshSurface(scatter.mesh_surface_faces);
+            desired=(int)Math.Min(Math.Clamp(scatter.budget,1,20000),Math.Max(0,Math.Round(mesh.Area*scatter.density,MidpointRounding.AwayFromZero)));
+            maxAttempts=Math.Min(200000,Math.Max(100,desired*20));
+        }
         var clusters=new Vector2[Math.Clamp(owner.Get("cluster_count").AsInt32(),0,4096)];for(int index=0;index<clusters.Length;index++)clusters[index]=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
-        int domain=owner.Get("surface_domain").AsInt32();var caves=new List<TerrainCaveField>();if(domain>0){using var operations=new TerrainCaveOperations();foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;operations.prepare(cave);caves.Add(new TerrainCaveField(cave));}if(caves.Count==0)return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Cave scatter requires an enabled cave."};}
+        int domain=owner.Get("surface_domain").AsInt32();bool caveDomain=domain is >=1 and <=3;var caves=new List<TerrainCaveField>();if(caveDomain){using var operations=new TerrainCaveOperations();foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;operations.prepare(cave);caves.Add(new TerrainCaveField(cave));}if(caves.Count==0)return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Cave scatter requires an enabled cave."};}
         using var sampler=new EnvironmentTerrainSampler(terrain);var occupied=new ScatterPlacementGrid(spacing,domain>0);var paint=owner.Get("paint_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var erase=owner.Get("erase_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var overrides=owner.Get("overrides").AsGodotDictionary();
         int groundFilter = domain == 0 ? scatter?.ground_filter ?? 0 : 0;
         var ground = groundFilter == 0 ? Array.Empty<float>() : TerrainMaterialLayers.Coverage(terrain);
@@ -137,14 +150,22 @@ public partial class EnvironmentScatterOperations
         while(totalWeight>0&&count+reserved<desired&&attempts<maxAttempts)
         {
             if(attempts%(domain>0?8:128)==0&&canCancel&&WorldGenerationCallbacks.Cancelled(cancellation))return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Generation canceled."};
-            attempts++;string identity=useAnchors&&anchorIds.Length>0?anchorIds[attempts-1]:seed.ToString(CultureInfo.InvariantCulture)+":"+attempts.ToString(CultureInfo.InvariantCulture);candidateHash[1]=useAnchors?Variant.From(identity):Variant.From(attempts);ulong candidateSeed=unchecked((ulong)Hash(candidateHash));rng.Seed=candidateSeed;var replacement=overrides.TryGetValue(identity,out var overridden)?overridden.AsGodotDictionary():emptyOverride;
+            attempts++;
+            long cell=grid?.Cell(attempts-1)??-1;
+            string seedText=seed.ToString(CultureInfo.InvariantCulture);
+            string identity=useAnchors&&anchorIds.Length>0?anchorIds[attempts-1]:grid!=null?
+                seedText+":grid:"+cell.ToString(CultureInfo.InvariantCulture):mesh!=null?
+                seedText+":mesh:"+attempts.ToString(CultureInfo.InvariantCulture):seedText+":"+attempts.ToString(CultureInfo.InvariantCulture);
+            candidateHash[1]=useAnchors||grid!=null||mesh!=null?Variant.From(identity):Variant.From(attempts);ulong candidateSeed=unchecked((ulong)Hash(candidateHash));rng.Seed=candidateSeed;var replacement=overrides.TryGetValue(identity,out var overridden)?overridden.AsGodotDictionary():emptyOverride;
             if (placements.ContainsKey(identity)) continue;
             bool suppressed = Get(replacement, "deleted", false).AsBool();
             if (suppressed && !Get(replacement, "reserve_slot", false).AsBool()) continue;
             var point=bounds.Position+new Vector2(rng.Randf(),rng.Randf())*bounds.Size;
-            if(clusters.Length>0)point=clusters[rng.RandiRange(0,clusters.Length-1)]+Vector2.FromAngle((float)(rng.Randf()*Math.Tau))*(float)Math.Sqrt(rng.Randf())*(float)clusterRadius;
+            if(grid!=null)point=grid.Point(cell,scatter!.grid_jitter,rng);
+            else if(clusters.Length>0)point=clusters[rng.RandiRange(0,clusters.Length-1)]+Vector2.FromAngle((float)(rng.Randf()*Math.Tau))*(float)Math.Sqrt(rng.Randf())*(float)clusterRadius;
             if(useAnchors)point=new Vector2(anchors[attempts-1].Origin.X,anchors[attempts-1].Origin.Z);
-            var caveHit=domain>0?CaveSurface(sampler,rng,caves,domain):null;if(domain>0){if(caveHit==null)continue;point=new Vector2(caveHit.Value.Position.X,caveHit.Value.Position.Z);}
+            var surfaceHit=caveDomain?CaveSurface(sampler,rng,caves,domain):mesh!=null?mesh.Sample(rng):((Vector3 Position,Vector3 Normal)?)null;
+            if(domain>0){if(surfaceHit==null)continue;point=new Vector2(surfaceHit.Value.Position.X,surfaceHit.Value.Position.Z);}
             if(!bounds.HasPoint(point)||masks.Included.Length>0&&!masks.Included.Any(polygon=>Geometry2D.IsPointInPolygon(point,polygon))||masks.Excluded(point))continue;
             if (groundFilter != 0 && !replacement.ContainsKey("transform"))
             {
@@ -154,7 +175,7 @@ public partial class EnvironmentScatterOperations
             if(patchScale>0&&patchStrength>0){double coverage=Mathf.SmoothStep(-.35,.35,noise.GetNoise2Dv(point)),probability=Mathf.Lerp(1,coverage,patchStrength);if(FilterRoll(candidateSeed,1)>probability)continue;}
             bool permitted=paint.Length==0;foreach(var area in paint)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=true;break;}if(!permitted)continue;foreach(var area in erase)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=false;break;}if(!permitted)continue;
             if(ecology.Length>0&&!replacement.ContainsKey("transform")&&Rejected(new Vector3(point.X,0,point.Y),candidateSeed,false))continue;
-            if(domain==0&&!sampler.Inside(point))continue;double elevation=domain>0?caveHit!.Value.Position.Y:sampler.Height(point);var normal=domain>0?caveHit!.Value.Normal:sampler.Normal(point);int sampleIndex=sampler.Index(point);
+            if(!caveDomain&&!sampler.Inside(point))continue;double elevation=domain>0?surfaceHit!.Value.Position.Y:sampler.Height(point);var normal=domain>0?surfaceHit!.Value.Normal:sampler.Normal(point);int sampleIndex=sampler.Index(point);
             if(erosionFilter>0&&!replacement.ContainsKey("transform"))
             {
                 double amount=sampler.ScalarField(erosionField,point);
@@ -190,7 +211,7 @@ public partial class EnvironmentScatterOperations
             }
             Dictionary<string,double>? biome=null;
             if(speciesBiomes||biomeIds.Length>0)
-                biome=domain>0?sampler.CaveBiome(caveHit!.Value.Position):sampler.Biome(point);
+                biome=caveDomain?sampler.CaveBiome(surfaceHit!.Value.Position):sampler.Biome(point);
             if(biomeIds.Length>0)
             {
                 double suitability=0;foreach(string id in biomeIds)if(biome!.TryGetValue(id,out double value))suitability+=value;

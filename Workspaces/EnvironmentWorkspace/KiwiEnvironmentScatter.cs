@@ -96,7 +96,15 @@ public partial class KiwiEnvironmentScatter : Resource
         ecology_relations=next;
     }
     [Export] public Settings overrides { get; set; } = new();
-    [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall")] public int surface_domain { get; set; } = 0;
+    [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall,Mesh snapshot")] public int surface_domain { get; set; } = 0;
+    [Export(PropertyHint.Enum, "Random / spaced,Jittered grid")] public int distribution_mode { get; set; }
+    [Export] public double grid_spacing { get; set; } = 2;
+    [Export(PropertyHint.Range,"0,1,0.01")] public float grid_jitter { get; set; } = .35f;
+    // Captured in layer-local coordinates, not a reference to mutable editor nodes.
+    [Export] public Vector3[] mesh_surface_faces { get; set; } = System.Array.Empty<Vector3>();
+    [Export] public string mesh_surface_name { get; set; } = "";
+    internal bool GridActive => distribution_mode == 1 && surface_domain == 0 && !use_anchors;
+    internal bool MeshSurface => surface_domain == 4;
 
     // Called by the instance editor; the environment session owns undo history.
     public bool lock_instance(string identity, Transform3D pose, int paletteIndex)
