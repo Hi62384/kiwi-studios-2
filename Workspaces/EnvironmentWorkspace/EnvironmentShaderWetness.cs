@@ -19,8 +19,8 @@ internal sealed class EnvironmentShaderWetness
             Source=source;
             Material=(ShaderMaterial)source.Duplicate(false);
             // A duplicate must not inherit the source's weak timeline binding.
-            Material.RemoveMeta("kiwi_timeline_link");
-            Uniforms=source.Shader!.GetShaderUniformList().Select(value=>value["name"].AsString())
+            if(Material.HasMeta("kiwi_timeline_link"))Material.RemoveMeta("kiwi_timeline_link");
+            Uniforms=source.Shader!.GetShaderUniformList().Select(value=>value.AsGodotDictionary()["name"].AsString())
                 .Where(name=>name!="kiwi_wet_surface").ToArray();
             Material.SetShaderParameter("kiwi_wet_surface",response);
         }
@@ -64,7 +64,7 @@ internal sealed class EnvironmentShaderWetness
         if(entry.Material.Shader!=source.Shader)
         {
             entry.Material.Shader=source.Shader;
-            entry.Uniforms=source.Shader.GetShaderUniformList().Select(value=>value["name"].AsString()).Where(name=>name!="kiwi_wet_surface").ToArray();
+            entry.Uniforms=source.Shader.GetShaderUniformList().Select(value=>value.AsGodotDictionary()["name"].AsString()).Where(name=>name!="kiwi_wet_surface").ToArray();
             entry.Material.SetShaderParameter("kiwi_wet_surface",response);
             _synced.Remove(entry);
         }

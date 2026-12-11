@@ -171,8 +171,10 @@ public partial class WorldUiOperations
             if(captureError.Length>0){workspace.status.Text=captureError;return;}
             foreach(var entry in snapshot.occupied)occupied.Add(entry);
         }
-        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, occupied)
-            .Concat(WorldQualityReport.PlotFindings(plots,Get(root.parameters,"world_blocks",new Godot.Collections.Array()).AsGodotArray(),()=>false)).ToArray();
+        using var reservations=WorldVolumeDiagnostics.Reservations(workspace.session.document,id,occupied);
+        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, reservations)
+            .Concat(WorldQualityReport.PlotFindings(plots,Get(root.parameters,"world_blocks",new Godot.Collections.Array()).AsGodotArray(),()=>false))
+            .Concat(WorldVolumeDiagnostics.Inspect(workspace.session.document,id,reservations,()=>false)).ToArray();
         var dialog = new AcceptDialog { Title = "Road network", OkButtonText = "Done" };
         workspace.AddChild(dialog);
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(480, 260) };
@@ -194,6 +196,9 @@ public partial class WorldUiOperations
                 WorldRoadDiagnostics.Kind.Water => "Water crossing",
                 WorldRoadDiagnostics.Kind.Clearance => "Crossing clearance",
                 WorldRoadDiagnostics.Kind.RoadOverlap => "Road overlap",
+                WorldRoadDiagnostics.Kind.RoadEnvelopeOverlap => "Road width collision",
+                WorldRoadDiagnostics.Kind.StructureCollision => "Structure volume collision",
+                WorldRoadDiagnostics.Kind.SupportCollision => "Bridge support collision",
                 WorldRoadDiagnostics.Kind.PlotAccess => "Plot access",
                 WorldRoadDiagnostics.Kind.PlotOverlap => "Plot overlap",
                 WorldRoadDiagnostics.Kind.OccupiedOverlap => "Structure overlap",

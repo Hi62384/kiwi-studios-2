@@ -7,7 +7,7 @@ using GArray = Godot.Collections.Array;
 
 internal static class WorldRoadDiagnostics
 {
-    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap, BuildingOutsidePlot, PlotOutsideBlock }
+    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap, BuildingOutsidePlot, PlotOutsideBlock, RoadEnvelopeOverlap, StructureCollision, SupportCollision }
     internal readonly record struct Finding(Kind Type, string Message, Vector3 Position);
     private sealed record Road(string Id, string Name, string Start, string End, Vector3[] Points,
         float Grade, float HalfWidth, string Mode);
@@ -101,7 +101,7 @@ internal static class WorldRoadDiagnostics
             if (flooded is { } wet)
                 findings.Add(new(Kind.Water, $"{road.Name} enters water at ground level.", wet));
         }
-        if(detailed)InspectClearance(roads, findings);
+        if(detailed){InspectClearance(roads, findings);InspectEnvelopes(roads, nodes, findings);}
         if (detailed && (plots is { Count: > 0 } || protectedAreas is { Count: > 0 } || occupied is { Count: > 0 }))
             InspectFootprints(plots, protectedAreas, occupied, roads, component,
                 networks.OrderByDescending(network => network.Size).FirstOrDefault().Start, findings);
@@ -153,6 +153,57 @@ internal static class WorldRoadDiagnostics
         }
     }
 
+    // Unlike centerline intersections, this broad phase also detects roads
+    // whose shoulders or carriageways intrude into adjacent parallel roads.
+    // Report separately from crossing clearance, and exempt shared junctions.
+    private static void InspectEnvelopes(List<Road> roads,Settings nodes,List<Finding> findings)
+    {
+        using var index=new WorldSpatialIndex();index.cell_size=32;
+        var segments=new List<(int Road,int End)>();
+        var reported=new HashSet<(string,string)>();
+        int examined=0;
+        for(int r=0;r<roads.Count;r++)
+        {
+            var a=roads[r];
+            for(int i=1;i<a.Points.Length;i++)
+            {
+                var a0=a.Points[i-1];var a1=a.Points[i];
+                var bounds=RoadSweptClearance.Bounds(a0,a1).Grow(a.HalfWidth);
+                using var near=index.query(bounds);
+                foreach(var value in near)
+                {
+                    if(++examined>300000)
+                    {findings.Add(new(Kind.ScanLimit,"Road width collision scan reached its segment budget.",a0));return;}
+                    var prior=segments[value.AsInt32()];var b=roads[prior.Road];
+                    if(a.Id==b.Id)continue;
+                    var key=string.CompareOrdinal(a.Id,b.Id)<0?(a.Id,b.Id):(b.Id,a.Id);
+                    if(reported.Contains(key))continue;
+                    var b0=b.Points[prior.End-1];var b1=b.Points[prior.End];
+                    var contact=RoadSweptClearance.Closest(a0,a1,b0,b1,i,prior.End);
+                    if(contact.Gap>=a.HalfWidth+b.HalfWidth-.05f)continue;
+                    // The centerline diagnostic already handles exact crossing/collinear overlaps.
+                    if(contact.Gap<.01f)continue;
+                    float junctionRadius=Math.Max(a.HalfWidth,b.HalfWidth)*2+2;
+                    bool shared=false;
+                    foreach(string id in new[]{a.Start,a.End})
+                        if((id==b.Start||id==b.End)&&nodes.TryGetValue(id,out var node))
+                        {
+                            var point=Xz(node.AsVector3());
+                            if(point.DistanceTo(contact.OnA)<=junctionRadius&&point.DistanceTo(contact.OnB)<=junctionRadius){shared=true;break;}
+                        }
+                    if(shared)continue;
+                    float yA=Mathf.Lerp(a0.Y,a1.Y,Math.Clamp(contact.OnA.DistanceTo(Xz(a0))/Math.Max(.001f,Xz(a0).DistanceTo(Xz(a1))),0,1));
+                    float yB=Mathf.Lerp(b0.Y,b1.Y,Math.Clamp(contact.OnB.DistanceTo(Xz(b0))/Math.Max(.001f,Xz(b0).DistanceTo(Xz(b1))),0,1));
+                    if(Math.Abs(yA-yB)>=WorldRoadOverpasses.DeckClearance-.01f)continue;
+                    var center=(contact.OnA+contact.OnB)*.5f;
+                    findings.Add(new(Kind.RoadEnvelopeOverlap,$"{a.Name} and {b.Name} have overlapping road widths or insufficient vertical separation.",new Vector3(center.X,(yA+yB)*.5f,center.Y)));
+                    reported.Add(key);
+                }
+                index.add(bounds,segments.Count);segments.Add((r,i));
+            }
+        }
+    }
+
     private static void InspectFootprints(GArray? plots, GArray? areas, GArray? occupied, List<Road> roads,
         Dictionary<string, string> components, string? main, List<Finding> findings)
     {
@@ -164,7 +215,7 @@ internal static class WorldRoadDiagnostics
             var road = roads[i];
             index.add(index.polygon_bounds(road.Points.Select(Xz).ToArray()).Grow(road.HalfWidth + .05f), i);
         }
-        IEnumerable<Road> Overlapping(Vector2[] polygon, bool groundOnly)
+        IEnumerable<Road> Overlapping(Vector2[] polygon, bool groundOnly, Vector2? vertical=null)
         {
             if (polygon.Length < 3) yield break;
             using var nearby = index.query(index.polygon_bounds(polygon));
@@ -173,7 +224,18 @@ internal static class WorldRoadDiagnostics
                 var road = roads[item.AsInt32()];
                 if (groundOnly && road.Mode != "Ground") continue;
                 using var width = new Settings { ["width"] = road.HalfWidth * 2, ["section"] = false };
-                if (sources.overlaps_road(polygon, width, road.Points)) yield return road;
+                if(vertical is not { } range)
+                {if(sources.overlaps_road(polygon,width,road.Points))yield return road;continue;}
+                for(int i=1;i<road.Points.Length;i++)
+                {
+                    var a=road.Points[i-1];var b=road.Points[i];
+                    // Ground and bridge decks carry an occupied driving envelope.
+                    // A tunnel also reserves the excavated bore above the road.
+                    float top=Math.Max(a.Y,b.Y)+(road.Mode=="Tunnel"?Math.Max(5.2f,road.HalfWidth*1.3f+2):5.2f);
+                    float bottom=Math.Min(a.Y,b.Y)-.3f;
+                    if(range.Y<=bottom+.01f||range.X>=top-.01f)continue;
+                    if(sources.overlaps_road(polygon,width,new[]{a,b})){yield return road;break;}
+                }
             }
         }
         foreach (var value in plots ?? Enumerable.Empty<Variant>())
@@ -191,10 +253,11 @@ internal static class WorldRoadDiagnostics
         {
             using var entry=value.AsGodotDictionary();
             var polygon=entry.GetValueOrDefault("polygon",Array.Empty<Vector2>()).AsVector2Array();
-            if(Overlapping(polygon,true).FirstOrDefault() is { } obstruction)
+            Vector2? range=entry.TryGetValue("vertical_range",out var vertical)&&vertical.VariantType==Variant.Type.Vector2?vertical.AsVector2():null;
+            if(Overlapping(polygon,range==null,range).FirstOrDefault() is { } obstruction)
             {
                 var center=index.polygon_bounds(polygon).GetCenter();
-                findings.Add(new(Kind.OccupiedOverlap,$"An existing or moved structure overlaps {obstruction.Name}.",
+                findings.Add(new(Kind.OccupiedOverlap,$"A structure overlaps the occupied road volume of {obstruction.Name}.",
                     new Vector3(center.X,obstruction.Points[0].Y,center.Y)));
             }
         }

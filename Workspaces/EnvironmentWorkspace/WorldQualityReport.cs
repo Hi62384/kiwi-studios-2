@@ -32,7 +32,7 @@ internal static class WorldQualityReport
             }
         }
     }
-    internal static Settings Create(Resource source,Settings layout,Settings graph,Func<bool> cancelled)
+    internal static Settings Create(Resource source,Settings layout,Settings graph,Func<bool> cancelled,Resource? document=null)
     {
         var plots=layout["plots"].AsGodotArray();var blocks=layout["blocks"].AsGodotArray();
         var protectedAreas=source.Get("exclusions").AsGodotArray();var occupied=source.Get("occupied").AsGodotArray();
@@ -45,16 +45,20 @@ internal static class WorldQualityReport
         }
         bool detailed=samples<=8192&&plots.Count<=1024&&protectedAreas.Count+occupied.Count<=1024;
         var terrain=detailed?source.Get("terrain_field").AsGodotObject() as WorldTerrainField:null;
-        var roadFindings=WorldRoadDiagnostics.Inspect(graph,terrain,plots,protectedAreas,occupied,detailed);
+        using var reservations=detailed&&document!=null?WorldVolumeDiagnostics.Reservations(document,source.Get("world_id").AsString(),occupied):new GArray(occupied);
+        var roadFindings=WorldRoadDiagnostics.Inspect(graph,terrain,plots,protectedAreas,reservations,detailed);
+        var volumeFindings=detailed&&document!=null?WorldVolumeDiagnostics.Inspect(document,source.Get("world_id").AsString(),reservations,cancelled):Enumerable.Empty<WorldRoadDiagnostics.Finding>();
         var rows=new GArray();int issues=0,advisories=0;
-        foreach(var finding in roadFindings.Concat(PlotFindings(plots,blocks,cancelled)))
+        bool scanLimited=false;
+        foreach(var finding in roadFindings.Concat(PlotFindings(plots,blocks,cancelled)).Concat(volumeFindings))
         {
             if(cancelled())return new Settings();
             if(finding.Type==WorldRoadDiagnostics.Kind.DeadEnd)advisories++;else issues++;
+            scanLimited|=finding.Type==WorldRoadDiagnostics.Kind.ScanLimit;
             if(rows.Count<256)rows.Add(new Settings {["kind"]=(int)finding.Type,["message"]=finding.Message,["position"]=finding.Position});
         }
         return new Settings {["issues"]=issues,["advisories"]=advisories,["findings"]=rows,
-            ["limited"]=!detailed||issues+advisories>rows.Count,
+            ["limited"]=!detailed||scanLimited||issues+advisories>rows.Count,
             ["note"]=detailed?"":"Large network: automatic road-water and pairwise collision checks were deferred to the detailed inspector."};
     }
 }
