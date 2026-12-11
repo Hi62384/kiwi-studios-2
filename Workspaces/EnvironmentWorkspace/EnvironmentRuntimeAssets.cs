@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Globalization;
+using System.Linq;
 using Settings=Godot.Collections.Dictionary;
 using GArray=Godot.Collections.Array;
 
@@ -15,7 +16,19 @@ public partial class EnvironmentRuntimeOperations
         else if(item.Get("mesh").As<Resource>()!=null)
         {
             loaded["key"]=native_asset_key(item);if(Get(signatures,id,-1).AsInt64()==loaded["key"].AsInt64()){_collision.sync_asset_collision(node,collision);return;}
-            loaded["parts"]=new GArray {new Settings {["mesh"]=item.Call("render_mesh",State(owner,"_material_scope")),["transform"]=Transform3D.Identity,["name"]=item.Get("title")}};
+            Mesh? rendered=null;
+            if(owner is KiwiEnvironmentRuntime streamed&&item is KiwiModelComponent native&&streamed.RoadAssets.Contains(native.id)&&
+                native.mesh!=null&&native.modifiers.Count==0&&native.binding==null&&native.growth==null&&native.geometry_source==null&&
+                !ModelRetopologyFit.Active(native)&&!native.parameters.ContainsKey("architecture_type"))
+            {
+                // Generated road parts have no evaluated modifier stack. Rendering
+                // the immutable native topology directly avoids a second complete
+                // mesh copy per streamed road; the editable mesh is never mutated.
+                using var operations=new ModelComponentOperations();
+                rendered=operations.RenderEvaluated(native,State(owner,"_material_scope"),native.mesh);
+            }
+            rendered??=item.Call("render_mesh",State(owner,"_material_scope")).As<Mesh>();
+            loaded["parts"]=new GArray {new Settings {["mesh"]=rendered,["transform"]=Transform3D.Identity,["name"]=item.Get("title")}};
         }
         string error=loaded["error"].AsString();if(error.Length>0)Error(owner,error);if(Get(signatures,id,-1).AsInt64()==loaded["key"].AsInt64()){_collision.sync_asset_collision(node,collision);return;}signatures[id]=loaded["key"];foreach(var child in node.GetChildren())child.Free();
         foreach(var entry in loaded["parts"].AsGodotArray())
@@ -31,7 +44,13 @@ public partial class EnvironmentRuntimeOperations
                 }
             }
         }
-        _collision.sync_asset_collision(node,collision);_natural.time(node,owner.Get("preview_time").AsDouble(),new Settings());
+        _collision.sync_asset_collision(node,collision);
+        // Road surfaces are usually static. Skip recursive timeline traversal
+        // when all their resolved materials are standard materials.
+        if(owner is not KiwiEnvironmentRuntime roads||!roads.RoadAssets.Contains(id)||
+            node.GetChildren().OfType<MeshInstance3D>().Any(visual=>visual.Mesh!=null&&
+                Enumerable.Range(0,visual.Mesh.GetSurfaceCount()).Any(surface=>visual.GetActiveMaterial(surface) is ShaderMaterial)))
+            _natural.time(node,owner.Get("preview_time").AsDouble(),new Settings());
     }
     public void world_render(Node3D runtime,Resource item,Node3D node)
     {

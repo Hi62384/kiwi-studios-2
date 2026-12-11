@@ -118,6 +118,11 @@ public partial class WorldAuthoringTest
         using var source=new WorldSource {world_id="road-stream-fixture",render_distance=64};
         var root=WorldRoot(document,source);
         using var shared=KiwiModelPrimitives.box(new Vector3(1,.25f,1));
+        Check(KiwiEnvironmentRuntime.StreamUploadBudget(4000,1.0/60,true)==4000&&
+            KiwiEnvironmentRuntime.StreamUploadBudget(4000,.15,true)==16000&&
+            KiwiEnvironmentRuntime.StreamUploadBudget(1,.15,true)==1&&
+            KiwiEnvironmentRuntime.StreamUploadBudget(4000,.15,false)==4000,
+            "Large streams adapt bounded upload budgets to slow frames while preserving small-scene and strict budgets");
         const int count=260;
         for(int index=0;index<count;index++)
         {

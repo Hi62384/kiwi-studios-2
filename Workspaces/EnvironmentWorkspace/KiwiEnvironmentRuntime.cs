@@ -55,6 +55,20 @@ public partial class KiwiEnvironmentRuntime : Node3D
     internal EnvironmentThunderRuntime? Thunder;
     internal readonly EnvironmentFoliageRuntime Foliage = new();
     internal readonly WorldRoadAssetStream RoadAssets = new();
+    internal long EffectiveUploadBudget {get;private set;}=4000;
+    // Slow rendering must not multiply the wall-clock duration of a large
+    // stream by starving it to a fixed 4 ms per frame. Stay bounded, do not
+    // override explicit tiny budgets, and never accumulate unused credits.
+    internal static long StreamUploadBudget(long baseline,double frameSeconds,bool large)
+    {
+        if(!large||baseline<1000||!double.IsFinite(frameSeconds)||frameSeconds<=0)return baseline;
+        double ratio=System.Math.Clamp(frameSeconds*60,1,4);
+        return (long)System.Math.Min(System.Math.Max(baseline,16000L),baseline*ratio);
+    }
+    internal void BeginUploadFrame(double delta)
+    {
+        EffectiveUploadBudget=StreamUploadBudget(upload_budget_usec,delta,progressive&&RoadAssets.Count>=256);
+    }
     internal readonly System.Collections.Generic.Queue<string> AssetUploadOrder = new();
     internal void RebuildAssetUploadOrder()
     {

@@ -31,7 +31,7 @@ public partial class EnvironmentCollisionRuntime : RefCounted
             if (child is not MeshInstance3D visual) continue; var body = visual.GetNodeOrNull<StaticBody3D>("Collision");
             if (enabled && body == null && visual.Mesh != null)
             {
-                Vector3[] faces = visual.Mesh.GetMeta("kiwi_collision_faces", visual.Mesh.GetFaces()).AsVector3Array(); if (faces.Length == 0) continue;
+                Vector3[] faces = visual.Mesh.HasMeta("kiwi_collision_faces") ? visual.Mesh.GetMeta("kiwi_collision_faces").AsVector3Array() : visual.Mesh.GetFaces(); if (faces.Length == 0) continue;
                 body = new StaticBody3D { Name = "Collision" }; visual.AddChild(body); using var shape = new ConcavePolygonShape3D(); shape.SetFaces(faces); body.AddChild(new CollisionShape3D { Shape = shape });
             }
             if (body != null) body.CollisionLayer = enabled && node.Visible ? 1u : 0;

@@ -25,6 +25,7 @@ internal sealed class WorldRoadAssetStream
     private bool _initialized;
     internal bool PhysicsFull{get;private set;}
     internal int Count=>_entries.Count;
+    internal bool Contains(string id)=>_entries.ContainsKey(id);
     internal int WantedCount=>_entries.Values.Count(entry=>entry.Wanted);
 
     internal void Clear()

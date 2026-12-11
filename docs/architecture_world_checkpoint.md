@@ -68,3 +68,7 @@ Run 48724133303 compiled and imported successfully. 62/64 scenes passed; both fa
 - Native upload queues avoid copying all pending dictionary keys per upload. Prepared native LOD resources are reused instead of simplified a second time.
 - The mixed-world fixture keeps its original 45-second readiness limit and all authored populations; checks now include full 1,536 scatter placements, no foliage instance uniforms, active road counts and readiness diagnostics. Separate 260-road fixture checks camera travel, full collision readiness and unchanged authored resources.
 - Tests are queued together, with the failing mixed-world fixture run first. No renderer buffer-size increase, reduction in scene population, export or merge.
+
+## Upload scheduling follow-up
+
+Preserve the already-published scatter climate and road streaming changes. Large-world native upload budgets adapt to slow frames (at most four times the requested baseline, normally capped at 16 ms); strict small-scene and explicit sub-millisecond budgets are unchanged. Avoid copying an entire static generated road mesh through an empty modifier stack, traversing static standard-material road nodes for timeline uniforms, and building unused fallback collision face arrays. Detailed building uploads share a bounded fraction of the frame budget. No reduction to benchmark population, readiness deadline, collision scope, or shader-buffer size. Native verification required.

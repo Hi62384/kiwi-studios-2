@@ -102,7 +102,11 @@ public partial class EnvironmentRuntimeOperations : RefCounted
     }
     public void process(Node3D owner,double delta)
     {
-        if(owner is KiwiEnvironmentRuntime roadRuntime)roadRuntime.RoadAssets.Refresh(roadRuntime,roadRuntime.RoadAssets.PhysicsFull);
+        if(owner is KiwiEnvironmentRuntime roadRuntime)
+        {
+            roadRuntime.BeginUploadFrame(delta);
+            roadRuntime.RoadAssets.Refresh(roadRuntime,roadRuntime.RoadAssets.PhysicsFull);
+        }
         var building=Stream(owner);if(building.Get("entries").AsGodotDictionary().Count>0)_buildings.process(building);double streamTime=owner.Get("_stream_time").AsDouble()+delta;owner.Set("_stream_time",streamTime);
         var camera=owner.GetViewport().GetCamera3D();var priority=owner.Get("priority_camera").As<Camera3D>();if(camera==null&&Live(priority))camera=priority;var pose=camera?.GlobalTransform??Transform3D.Identity;bool visible=owner.IsVisibleInTree();
         if(streamTime>=.2||camera!=owner.Get("_stream_camera").As<Camera3D>()||pose!=owner.Get("_stream_pose").AsTransform3D()||owner.GlobalTransform!=owner.Get("_stream_root").AsTransform3D()||visible!=owner.Get("_stream_visible").AsBool())
@@ -113,7 +117,7 @@ public partial class EnvironmentRuntimeOperations : RefCounted
         {
             double time=owner.Get("preview_time").AsDouble()+delta;owner.Set("preview_time",time);_natural.time(owner,time,new Settings());foreach(var value in State(owner,"nodes").Values){var water=value.As<Node3D>().GetNodeOrNull<MeshInstance3D>("Water");if(water?.MaterialOverride is ShaderMaterial material&&material.GetMeta("terrain_water",false).AsBool())material.SetShaderParameter("liquid_time",time);if(water?.GetNodeOrNull<MultiMeshInstance3D>("Spray")?.MaterialOverride is ShaderMaterial spray)spray.SetShaderParameter("liquid_time",time);}
         }
-        poll_scatter(owner);ulong started=Time.GetTicksUsec();bool processed=false;long budget=owner.Get("upload_budget_usec").AsInt64();var chunks=State(owner,"pending_chunks");var nodes=State(owner,"nodes");
+        poll_scatter(owner);ulong started=Time.GetTicksUsec();bool processed=false;long budget=owner is KiwiEnvironmentRuntime scheduled?scheduled.EffectiveUploadBudget:owner.Get("upload_budget_usec").AsInt64();var chunks=State(owner,"pending_chunks");var nodes=State(owner,"nodes");
         while(chunks.Count>0&&(!processed||Time.GetTicksUsec()-started<(ulong)Math.Max(0,budget)))
         {
             string id=next_chunk(owner);var task=chunks[id].AsGodotDictionary();chunks.Remove(id);var node=task["node"].As<Node3D>();var chunk=task["chunk"].As<MeshInstance3D>();var document=Document(owner);

@@ -10,7 +10,7 @@ public partial class EnvironmentBuildingStreamOperations
     public void process(RefCounted state)
     {
         var runtime=Runtime(state);var document=runtime?.Get("document").As<Resource>();if(runtime==null||document==null)return;var retired=Retired(state);for(int index=retired.Count-1;index>=0;index--){var job=retired[index].As<RefCounted>();if(job.Call("complete").AsBool()){job.Call("collect");retired.RemoveAt(index);}}
-        var wanted=new List<Settings>();int working=retired.Count;long memoryLimit=0;var policies=new Dictionary<string,Settings>(StringComparer.Ordinal);ulong uploadStarted=Time.GetTicksUsec();bool uploaded=false;var camera=runtime.GetViewport().GetCamera3D();var priority=runtime.Get("priority_camera").As<Camera3D>();if(camera==null&&Live(priority))camera=priority;var entries=Entries(state);var indexMap=runtime.Get("component_index").AsGodotDictionary();var metadata=document.Get("component_settings").AsGodotDictionary();
+        var wanted=new List<Settings>();int working=retired.Count;long memoryLimit=0;var policies=new Dictionary<string,Settings>(StringComparer.Ordinal);ulong uploadStarted=Time.GetTicksUsec();bool uploaded=false;long detailBudget=runtime is KiwiEnvironmentRuntime native&&native.RoadAssets.Count>=256?Math.Max(2000,native.EffectiveUploadBudget/2):2000;var camera=runtime.GetViewport().GetCamera3D();var priority=runtime.Get("priority_camera").As<Camera3D>();if(camera==null&&Live(priority))camera=priority;var entries=Entries(state);var indexMap=runtime.Get("component_index").AsGodotDictionary();var metadata=document.Get("component_settings").AsGodotDictionary();
         foreach(var identity in entries.Keys.ToArray())
         {
             var entry=entries[identity].AsGodotDictionary();var item=Get(indexMap,identity.AsString()).As<Resource>();var node=entry["node"].As<Node3D>();
@@ -46,7 +46,12 @@ public partial class EnvironmentBuildingStreamOperations
                 {
                     detail=new KiwiEnvironmentRuntime();detail.Name="BuildingDetail";detail.Set("progressive",true);detail.Set("priority_camera",camera!=null?Variant.From(camera):default);detail.Set("upload_budget_usec",500);entry["node"].As<Node3D>().AddChild(detail);detail.Call("configure",source);detail.SetProcess(false);detail.Set("preview_time",runtime.Get("preview_time"));entry["detail"]=detail;state.Set("cache_hits",state.Get("cache_hits").AsInt64()+1);
                 }
-                if(detail!.Get("pending_assets").AsGodotDictionary().Count>0&&(!uploaded||Time.GetTicksUsec()-uploadStarted<2000)){detail.Set("preview_time",runtime.Get("preview_time"));detail.Call("_process",0.0);uploaded=true;}
+                if(detail!.Get("pending_assets").AsGodotDictionary().Count>0&&(!uploaded||Time.GetTicksUsec()-uploadStarted<(ulong)detailBudget))
+                {
+                    long remaining=Math.Max(500,detailBudget-(long)(Time.GetTicksUsec()-uploadStarted));
+                    detail.Set("upload_budget_usec",Math.Clamp(remaining,500,detailBudget>2000?4000:500));
+                    detail.Set("preview_time",runtime.Get("preview_time"));detail.Call("_process",0.0);uploaded=true;
+                }
                 bool complete=detail.Get("pending_assets").AsGodotDictionary().Count==0&&detail.Get("pending_chunks").AsGodotDictionary().Count==0;detail.Visible=near&&complete;entry["shell"].As<MeshInstance3D>().Visible=!near||!complete;
             }
         }
