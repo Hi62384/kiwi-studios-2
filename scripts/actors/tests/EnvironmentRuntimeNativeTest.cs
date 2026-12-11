@@ -583,6 +583,33 @@ public partial class EnvironmentRuntimeNativeTest : Node
             Check(oak.GetInstanceShaderParameter("climate_wind").AsVector4() == Vector4.Zero &&
                 restored.GetPixel(38, 48).G > restored.GetPixel(64, 48).G + .12f,
                 "Disabling climate control restores the authored foliage and wind");
+
+            oak.Hide();pine.Hide();climate.foliage_follows_wind=true;climate.foliage_follows_seasons=true;
+            climate.seasons_follow_calendar=false;overrides.Clear();
+            using var sourceQuad=new QuadMesh {Size=new Vector2(12,14),Material=KiwiNaturalGenerator.materials("Tree / Oak")[1]};
+            var scatterMesh=owner._scatter_mesh(sourceQuad,false);
+            MultiMeshInstance3D Batch(Vector3 position)
+            {
+                var multi=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,UseCustomData=true,Mesh=scatterMesh,InstanceCount=1};
+                multi.SetInstanceTransform(0,Transform3D.Identity);multi.SetInstanceCustomData(0,new Color(0,0,0,0));
+                var batch=new MultiMeshInstance3D {Position=position,Multimesh=multi};owner.AddChild(batch);return batch;
+            }
+            var west=Batch(Vector3.Left*12);var east=Batch(Vector3.Right*12);
+            owner.Foliage.Invalidate();
+            using var scatterSummer=await Sample(.2);
+            var westData=west.Multimesh.GetInstanceCustomData(0);var eastData=east.Multimesh.GetInstanceCustomData(0);
+            Check(scatterMesh.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool()&&westData.R>0.8f&&eastData.R<-.8f&&westData.A>0,
+                "Scatter climate uses custom data with the same local wind and seasonal response as native foliage");
+            using var scatterLater=await Sample(.9);
+            var laterData=west.Multimesh.GetInstanceCustomData(0);
+            using var scatterRewind=await Sample(.2);
+            Check(Math.Abs(laterData.B-westData.B)>.1f&&west.Multimesh.GetInstanceCustomData(0).IsEqualApprox(westData),
+                "Scatter climate custom data rewinds deterministically");
+            climate.foliage_follows_wind=false;climate.foliage_follows_seasons=false;
+            using var scatterClear=await Sample(.2);
+            Check(west.Multimesh.GetInstanceCustomData(0).IsEqualApprox(new Color(0,0,0,0))&&
+                east.Multimesh.GetInstanceCustomData(0).IsEqualApprox(new Color(0,0,0,0)),
+                "Disabling environmental foliage clears both streamed batch responses");
         }
         finally
         {

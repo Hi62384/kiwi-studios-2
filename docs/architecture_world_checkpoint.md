@@ -57,3 +57,14 @@ Latest implementation is awaiting a new complete CI run. No application export. 
 - Added targeted regressions for tunnel lining geometry, lane connectivity, nonorthogonal layouts, mesh containment and coplanar false positives.
 
 The original acceptance criteria call for simple automatic layouts, editable complex manual plans, valid intersections and grade-separated roads, native collision and bounded memory; they do not require unrestricted mathematical solving of arbitrary freeway layouts or arbitrary room packing. The new features remain bounded and reject unsupported combinations. Full native regression verification is still required; no export or merge performed.
+
+
+## Mixed-world regression follow-up
+
+Run 48724133303 compiled and imported successfully. 62/64 scenes passed; both failures were the same native mixed-world benchmark (144 buildings, 1,536 vegetation placements), which exceeded the initial 45-second readiness deadline and exhausted Compatibility's instance-uniform capacity. The eight-storey architecture test passed.
+
+- Native foliage scatter render copies now encode regional wind vector, wrapped gust phase and season in MultiMesh custom data, rather than consuming per-geometry shader uniform slots. Ordinary authored tree shaders and single-instance foliage controls remain intact. Runtime wind/season changes and timeline rewind are covered by native tests.
+- Large progressive worlds with at least 256 generated road parts use actual transformed road mesh bounds and the existing authored render distance to defer distant road mesh/collider uploads, with a preload margin and hysteresis. Camera travel releases old geometry; the full-physics readiness path reinstalls every visible authored road part. The document and stable IDs are retained.
+- Native upload queues avoid copying all pending dictionary keys per upload. Prepared native LOD resources are reused instead of simplified a second time.
+- The mixed-world fixture keeps its original 45-second readiness limit and all authored populations; checks now include full 1,536 scatter placements, no foliage instance uniforms, active road counts and readiness diagnostics. Separate 260-road fixture checks camera travel, full collision readiness and unchanged authored resources.
+- Tests are queued together, with the failing mixed-world fixture run first. No renderer buffer-size increase, reduction in scene population, export or merge.

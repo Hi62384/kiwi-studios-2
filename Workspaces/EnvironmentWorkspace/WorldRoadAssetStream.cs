@@ -83,10 +83,10 @@ internal sealed class WorldRoadAssetStream
     {
         bool modeChanged=PhysicsFull!=full;PhysicsFull=full;
         if(_entries.Count==0)return;
-        var camera=runtime.GetViewport()?.GetCamera3D();
+        var camera=runtime.IsInsideTree()?runtime.GetViewport()?.GetCamera3D():null;
         if(camera==null&&GodotObject.IsInstanceValid(runtime.priority_camera))camera=runtime.priority_camera;
         var eye=camera?.GlobalPosition??Vector3.Zero;
-        var root=runtime.GlobalTransform;
+        var root=runtime.IsInsideTree()?runtime.GlobalTransform:runtime.Transform;
         if(!force&&!modeChanged&&_initialized&&camera==_camera&&root==_root&&eye.DistanceSquaredTo(_eye)<4)return;
         _camera=camera;_eye=eye;_root=root;_initialized=true;
         bool changed=false,removedGeometry=false;
@@ -116,7 +116,10 @@ internal sealed class WorldRoadAssetStream
             if(!loaded||entry.Dirty&&signature.AsInt64()!=KiwiEnvironmentRuntime._native_asset_key(entry.Item))
                 queue.Add((entry,distance));
             else if(entry.Dirty)
+            {
+                changed|=runtime.pending_assets.Remove(id);
                 runtime._sync_asset_collision(node,entry.Metadata.GetValueOrDefault("collision",false).AsBool());
+            }
             entry.Dirty=false;
         }
         // Native upload order is stable and near-first. Existing ordinary
@@ -124,7 +127,11 @@ internal sealed class WorldRoadAssetStream
         foreach(var task in queue.OrderBy(task=>task.Distance).ThenBy(task=>task.Asset.Item.id,StringComparer.Ordinal))
         {
             var entry=task.Asset;string id=entry.Item.id;
-            if(runtime.pending_assets.ContainsKey(id))continue;
+            if(runtime.pending_assets.TryGetValue(id,out var pending))
+            {
+                using var current=pending.AsGodotDictionary();
+                if(current["item"].AsGodotObject()==entry.Item&&current["node"].AsGodotObject()==entry.Node)continue;
+            }
             runtime.pending_assets[id]=new Settings {["item"]=entry.Item,["node"]=entry.Node};
             changed=true;
         }

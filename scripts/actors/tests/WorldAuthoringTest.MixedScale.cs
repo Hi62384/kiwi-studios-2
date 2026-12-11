@@ -75,7 +75,14 @@ public partial class WorldAuthoringTest
                 .Select(entry=>entry["id"].AsString()).OrderBy(value=>value,StringComparer.Ordinal).ToArray();
             bool ready=await Settle();double upload=(Time.GetTicksUsec()-started)/1000.0;
             var first=Details();int logical=runtime.instances;
-            Check(ready&&runtime.errors.Length==0&&first.Length is >0 and <=4&&runtime.building_stream.cache_bytes<=32*1048576L&&logical>200,
+            GD.Print($"WORLD_INITIAL_READY ready={ready} pending_assets={runtime.pending_assets.Count} pending_chunks={runtime.pending_chunks.Count} scatter_jobs={runtime.scatter_jobs.Count} active_detail={first.Length} road_wanted={runtime.RoadAssets.WantedCount} road_total={runtime.RoadAssets.Count} errors={string.Join(" | ",runtime.errors)}");
+            Check(runtime.RoadAssets.Count>=256&&runtime.RoadAssets.WantedCount>0&&runtime.RoadAssets.WantedCount<runtime.RoadAssets.Count,
+                "Mixed-world preview defers road assets beyond its authored render range");
+            var foliage=runtime.FindChildren("*","MultiMeshInstance3D",owned:false).OfType<MultiMeshInstance3D>().Where(batch=>batch.Multimesh?.Mesh?.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool()==true).ToArray();
+            Check(foliage.Length>0&&foliage.All(batch=>batch.Multimesh.UseCustomData&&Enumerable.Range(0,batch.Multimesh.Mesh.GetSurfaceCount()).All(surface=>
+                batch.Multimesh.Mesh.SurfaceGetMaterial(surface) is not ShaderMaterial shader||!shader.GetMeta("kiwi_natural_foliage",false).AsBool()||shader.Shader?.Code.Contains("instance uniform")==false)),
+                "Streamed forest uses custom-data climate shaders without per-batch uniform slots");
+            Check(ready&&runtime.errors.Length==0&&first.Length is >0 and <=4&&runtime.building_stream.cache_bytes<=32*1048576L&&logical==1536,
                 "Native renderer loads nearby building detail and vegetation within active/cache budgets");
             started=Time.GetTicksUsec();camera.Position=right+new Vector3(0,20,30);camera.LookAt(right);
             ready=await Settle();double travel=(Time.GetTicksUsec()-started)/1000.0;
@@ -96,7 +103,7 @@ public partial class WorldAuthoringTest
                 primitives=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
             }
             process.Refresh();
-            GD.Print($"WORLD_MIXED_SCALE buildings={buildings.Length} instances={logical} components={document.components.Count} regions={authored.regions.Count} generation_ms={generation:F2} upload_ms={upload:F2} cross_region_ms={travel:F2} frame_ms={frameMs:F2} primitives={primitives} process_baseline_bytes={baseline} process_working_bytes={process.WorkingSet64} process_peak_bytes={process.PeakWorkingSet64} godot_bytes={OS.GetStaticMemoryUsage()} detail_cache_bytes={runtime.building_stream.cache_bytes} active_detail={Details().Length}");
+            GD.Print($"WORLD_MIXED_SCALE buildings={buildings.Length} instances={logical} components={document.components.Count} regions={authored.regions.Count} generation_ms={generation:F2} upload_ms={upload:F2} cross_region_ms={travel:F2} frame_ms={frameMs:F2} primitives={primitives} process_baseline_bytes={baseline} process_working_bytes={process.WorkingSet64} process_peak_bytes={process.PeakWorkingSet64} godot_bytes={OS.GetStaticMemoryUsage()} detail_cache_bytes={runtime.building_stream.cache_bytes} active_detail={Details().Length} road_assets_total={runtime.RoadAssets.Count} road_assets_wanted={runtime.RoadAssets.WantedCount} foliage_batches={foliage.Length}");
         }
         finally
         {

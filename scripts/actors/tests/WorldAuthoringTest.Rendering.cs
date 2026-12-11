@@ -109,5 +109,54 @@ public partial class WorldAuthoringTest
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             DirAccess.RemoveAbsolute(path);
         }
+        await RoadAssetStreaming();
+    }
+
+    private async Task RoadAssetStreaming()
+    {
+        using var document=new KiwiEnvironmentDocument();
+        using var source=new WorldSource {world_id="road-stream-fixture",render_distance=64};
+        var root=WorldRoot(document,source);
+        using var shared=KiwiModelPrimitives.box(new Vector3(1,.25f,1));
+        const int count=260;
+        for(int index=0;index<count;index++)
+        {
+            var part=new KiwiModelComponent {id=root.id+":road:"+index,parent_id=root.id,title="Road tile "+index,
+                mesh=shared,transform=new Transform3D(Basis.Identity,new Vector3((index<count/2?-200:200)+(index%13),0,(index%10)-5)),
+                parameters=new Settings {["world_owner"]=root.id,["world_generated"]=true,["world_road"]="source:"+index}};
+            document.components.Add(part);document.component_settings[part.id]=new Settings {["kind"]="asset",["collision"]=true};
+        }
+        var view=new SubViewport {OwnWorld3D=true,Size=new Vector2I(96,64),RenderTargetUpdateMode=SubViewport.UpdateMode.Disabled};
+        AddChild(view);
+        try
+        {
+            var camera=new Camera3D {Current=true,Position=new Vector3(-200,15,15)};view.AddChild(camera);
+            var runtime=new KiwiEnvironmentRuntime {progressive=true,upload_budget_usec=4000};view.AddChild(runtime);runtime.SetProcess(false);
+            runtime.configure(document);
+            bool Pump(bool physics)
+            {
+                for(int i=0;i<count+16;i++)
+                {
+                    if(runtime.geometry_ready(physics))return true;
+                    runtime._Process(0);
+                }
+                return runtime.geometry_ready(physics);
+            }
+            bool Installed(int index)=>runtime.nodes[root.id+":road:"+index].As<Node3D>().FindChildren("*","CollisionShape3D",owned:false).Count>0;
+            Check(Pump(false)&&runtime.RoadAssets.Count==count&&runtime.RoadAssets.WantedCount==count/2&&
+                Installed(0)&&!Installed(count-1),"Large-world road preview loads nearby real meshes/colliders without loading distant ones");
+            camera.Position=new Vector3(200,15,15);
+            Check(Pump(false)&&!Installed(0)&&Installed(count-1),"Camera travel unloads previous road render and physics resources");
+            Check(Pump(true)&&runtime.RoadAssets.WantedCount==count&&Installed(0)&&Installed(count-1),
+                "Full physics readiness installs road colliders independently of camera range");
+            Check(Pump(false)&&!Installed(0)&&Installed(count-1)&&document.components.Count==count+1&&
+                document.components.All(item=>item.id==root.id||item.mesh==shared),
+                "Returning to preview releases distant uploads without altering the editable document");
+        }
+        finally
+        {
+            view.QueueFree();
+            await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);
+        }
     }
 }
