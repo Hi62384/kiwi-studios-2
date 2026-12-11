@@ -17,6 +17,19 @@ public partial class WorldAuthoringTest
         var initial = Identities();
         authored.configure_regions();
         Check(Identities().SequenceEqual(initial), "Reconfiguring fixed boundaries preserves region IDs");
+        using var excessive=authored.copy();excessive.dimensions=new Vector2(16384,16384);excessive.region_size=16;excessive.configure_regions();
+        Check(excessive.regions.Count==0&&excessive.validate().Length>0,"Oversized region grids fail before allocating millions of records");
+        using var lockSource=(WorldSource)KiwiWorldSession.add_road(authored,new Vector3(-60,0,30),new Vector3(-30,0,30));
+        lockSource.regions.First(r=>r["bounds"].AsRect2().HasPoint(new Vector2(30,30)))["locked"]=true;
+        using var moved=lockSource.copy();var moving=moved.roads[0];var movedPoints=new[]{new Vector3(10,0,30),new Vector3(50,0,30)};
+        moving["points"]=movedPoints;moved.nodes[moving["from"]]=movedPoints[0];moved.nodes[moving["to"]]=movedPoints[1];
+        using var locks=new WorldSessionOperations();
+        Check(locks.locked_conflict(lockSource,moved).Length>0,"A road moved from outside cannot enter a locked region");
+        using var nodeOps=new RoadNetworkOperations();using var probeNodes=new Settings();
+        var nodeA=new Vector3(-.00049f,-.00049f,-.00049f);var nodeB=-nodeA;
+        string first=nodeOps.node(probeNodes,nodeA,"probe:");string second=nodeOps.node(probeNodes,nodeB,"probe:");
+        Check(first!=second&&probeNodes[first].AsVector3()==nodeA&&probeNodes[second].AsVector3()==nodeB,
+            "Distinct points with the same snapped label cannot overwrite node coordinates");
         var west = Vector3.Left * 40;
         var east = Vector3.Right * 40;
         authored = (WorldSource)KiwiWorldSession.add_road(authored, west, east);
