@@ -43,16 +43,34 @@ internal static class EnvironmentPrecipitationTransport
         out Vector3 impact,out float sinceImpact)
     {
         impact=Vector3.Zero;sinceImpact=0;
-        if(!position.IsFinite()||!velocity.IsFinite()||velocity.Y>=-.01f)return false;
+        if(!position.IsFinite()||!velocity.IsFinite()||velocity.Y>=-.01f||!float.IsFinite(age))return false;
         age=Math.Clamp(age,0,4);
+        steps=Math.Clamp(steps,1,4);
         for(int i=0;i<=steps;i++)
         {
             float ago=age*(steps-i)/steps;
             var p=position-velocity*ago;
             float height=heightAt(p);
-            if(!float.IsFinite(height)||p.Y>=height)continue;
+            if(!float.IsFinite(height)||p.Y>height)continue;
+            // Refine the contact using the falling trajectory rather than placing the
+            // splash directly above the first below-surface sample. This matters for
+            // slanted rain: a coarse sample can be several metres past the impact.
+            float contactAge=ago+(height-p.Y)/-velocity.Y;
+            var contact=position-velocity*contactAge;
+            if(contactAge<=age+.0001f)
+            {
+                float contactHeight=heightAt(contact);
+                if(float.IsFinite(contactHeight)&&Math.Abs(contactHeight-height)<.025f)
+                {
+                    impact=new Vector3(contact.X,contactHeight,contact.Z);
+                    sinceImpact=contactAge;
+                    return true;
+                }
+            }
+            // Still occlude a particle below the height field, but never produce a
+            // roof splash if its actual flight did not intersect that roof's top.
             impact=new Vector3(p.X,height,p.Z);
-            sinceImpact=ago+(height-p.Y)/-velocity.Y;
+            sinceImpact=float.PositiveInfinity;
             return true;
         }
         return false;

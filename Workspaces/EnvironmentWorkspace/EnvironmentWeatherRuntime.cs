@@ -86,12 +86,13 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
         var surfaces = occlude || profile.Water || splashStrength > .001f
             ? environment.PrecipitationSurfaces : null;
-        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition, profile.Water);
+        uint collisionMask = occlude || splashStrength > .001f ? EnvironmentPrecipitationSurfaces.CollisionMask : 0u;
+        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition, profile.Water, collisionMask);
         else environment.PrecipitationSurfaces.Detach();
         var space = surfaces == null ? null : environment.GetWorld3D()?.DirectSpaceState;
         using var query = space != null ? new PhysicsRayQueryParameters3D
         {
-            CollisionMask = occlude || splashStrength > .001f ? EnvironmentPrecipitationSurfaces.CollisionMask : 0u, CollideWithAreas = false
+            CollisionMask = collisionMask, CollideWithAreas = false
         } : null;
         EnvironmentAnimatedOcclusion? animatedOcclusion = null;
         if (environment.document?.climate is { } accumulation &&

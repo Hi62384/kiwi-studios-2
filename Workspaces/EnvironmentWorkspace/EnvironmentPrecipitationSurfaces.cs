@@ -35,7 +35,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
         Revision++;
     }
 
-    internal void Prepare(KiwiEnvironmentRuntime runtime, Transform3D transform, Vector3 camera,bool includeWater=false)
+    internal void Prepare(KiwiEnvironmentRuntime runtime, Transform3D transform, Vector3 camera,bool includeWater=false,uint collisionMask=CollisionMask)
     {
         ulong worldId = runtime.GetWorld3D()?.GetInstanceId() ?? 0;
         if (_worldId != worldId)
@@ -53,9 +53,12 @@ internal sealed class EnvironmentPrecipitationSurfaces
         // A fixed timeline time can be resampled after an actor moves. The ray
         // cache must observe the current bodies instead of relying on the clock.
         var signature = new HashCode();
+        // Switching between water-only and solid tracing changes the sampled height field,
+        // even if the camera, geometry and timeline time have not changed.
+        signature.Add(collisionMask);
         foreach (var body in _obstacles)
         {
-            if (!GodotObject.IsInstanceValid(body) || !body.IsInsideTree() || (body.CollisionLayer & CollisionMask) == 0) continue;
+            if (!GodotObject.IsInstanceValid(body) || !body.IsInsideTree() || (body.CollisionLayer & collisionMask) == 0) continue;
             signature.Add(body.GetInstanceId());
             signature.Add(body.GlobalTransform);
             signature.Add(body.ProcessMode);
@@ -169,8 +172,12 @@ internal sealed class EnvironmentPrecipitationSurfaces
             float elevation = cell.Y * 64;
             query.From = new Vector3(x, elevation + 4096, z);
             query.To = new Vector3(x, elevation - 32, z);
-            using var collision = space.IntersectRay(query);
-            height = collision.TryGetValue("position", out var surface) ? surface.AsVector3().Y : float.NegativeInfinity;
+            height = float.NegativeInfinity;
+            if (query.CollisionMask != 0)
+            {
+                using var collision = space.IntersectRay(query);
+                if (collision.TryGetValue("position", out var surface)) height = surface.AsVector3().Y;
+            }
             foreach(var water in _water)
             {
                 if(x<water.Bounds.Position.X||x>water.Bounds.End.X||z<water.Bounds.Position.Z||z>water.Bounds.End.Z)continue;

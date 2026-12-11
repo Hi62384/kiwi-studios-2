@@ -280,6 +280,13 @@ public partial class EnvironmentAccumulationTest : Node
         bool hit=EnvironmentPrecipitationTransport.Impact(new Vector3(4,-1,0),new Vector3(4,-10,0),1,4,
             p=>p.X<3&&p.X>1?5:float.NegativeInfinity,out var impact,out float age);
         Check(hit&&impact.Y==5&&age>0,"Oblique precipitation detects an upstream obstacle before reaching its final point");
+        hit=EnvironmentPrecipitationTransport.Impact(new Vector3(4,-1,0),new Vector3(4,-10,0),1,4,
+            _=>0,out impact,out age);
+        Check(hit&&impact.DistanceTo(new Vector3(3.6f,0,0))<.001f&&Math.Abs(age-.1f)<.001f,
+            "Slanted rain splashes at the actual surface intersection rather than a later sample");
+        hit=EnvironmentPrecipitationTransport.Impact(new Vector3(4,-1,0),new Vector3(4,-10,0),1,4,
+            p=>p.X>3.8f?5:float.NegativeInfinity,out impact,out age);
+        Check(hit&&float.IsPositiveInfinity(age),"Entering beneath a roof occludes precipitation without creating a false rooftop splash");
     }
 
     private void PresetsSeasonsAndWater()
@@ -485,12 +492,30 @@ public partial class EnvironmentAccumulationTest : Node
             var under = new Vector3(.2f, 0, .2f);
             Check(surfaces.IsCovered(under, space, query) && !surfaces.IsCovered(new Vector3(1.4f, 0, 1.4f), space, query),
                 "Exact exposure rays distinguish narrow roofs within one coarse precipitation cell");
+            // Place the same roof at a coarse height-cell center. Switching collision
+            // modes must invalidate the field even with a stationary camera and body.
+            body.Position = new Vector3(1, 5, 1);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero);
+            var cellCenter = new Vector3(1, 0, 1);
+            Check(Math.Abs(surfaces.HeightAt(cellCenter, space, query) - 5.2f) < .01f,
+                "Solid precipitation tracing samples a roof at the height-cell center");
             int revision = surfaces.Revision;
+            query.CollisionMask = 0;
+            surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero, collisionMask: 0);
+            Check(surfaces.Revision != revision && float.IsNegativeInfinity(surfaces.HeightAt(cellCenter, space, query)),
+                "Disabling solid tracing cannot reuse a stale roof height at a fixed timeline time");
+            query.CollisionMask = 1;
+            surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero);
+            Check(Math.Abs(surfaces.HeightAt(cellCenter, space, query) - 5.2f) < .01f,
+                "Re-enabling solid tracing restores the roof impact without moving the camera");
+            revision = surfaces.Revision;
             shape.SetDeferred("disabled", true);
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             surfaces.Prepare(runtime, Transform3D.Identity, Vector3.Zero);
-            Check(surfaces.Revision != revision && !surfaces.IsCovered(under, space, query), "Shape edits invalidate exposure at unchanged scene time");
+            Check(surfaces.Revision != revision && !surfaces.IsCovered(cellCenter, space, query), "Shape edits invalidate exposure at unchanged scene time");
 
             climate.regions.Clear();
             climate.weather = 2; climate.ground_wetness_enabled = true; climate.asset_wetness_enabled = true;
