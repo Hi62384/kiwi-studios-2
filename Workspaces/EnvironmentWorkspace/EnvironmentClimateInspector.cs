@@ -499,11 +499,11 @@ public partial class EnvironmentClimateInspector : RefCounted
                 var cells = new Button[side * side];
                 void Refresh()
                 {
-                    for (int i = 0; i < cells.Length; i++)
+                    for (int sample = 0; sample < cells.Length; sample++)
                     {
-                        float strength = authored[layer * side * side + i];
-                        cells[i].Text = $"{strength * 100:0}";
-                        cells[i].Modulate = Colors.White.Lerp(new Color(.35f,.83f,1f), strength);
+                        float strength = authored[layer * side * side + sample];
+                        cells[sample].Text = $"{strength * 100:0}";
+                        cells[sample].Modulate = Colors.White.Lerp(new Color(.35f,.83f,1f), strength);
                     }
                 }
                 if (volume)
@@ -513,11 +513,11 @@ public partial class EnvironmentClimateInspector : RefCounted
                     slice.Select(0);
                     slice.ItemSelected += y => { layer = (int)y; Refresh(); };
                 }
-                for (int i = 0; i < cells.Length; i++)
+                for (int sample = 0; sample < cells.Length; sample++)
                 {
-                    int cell = i;
+                    int cell = sample;
                     var button = new Button { TooltipText = "Cycle local weather coverage" };
-                    cells[i] = button; grid.AddChild(button);
+                    cells[sample] = button; grid.AddChild(button);
                     button.Pressed += () =>
                     {
                         int point = layer * side * side + cell;
