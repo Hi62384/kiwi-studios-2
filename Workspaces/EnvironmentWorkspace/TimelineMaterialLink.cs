@@ -71,7 +71,7 @@ public partial class TimelineMaterialLink : RefCounted
             if (!state["compiled"].AsBool() || state["code"].AsString() != source.Shader.Code)
             {
                 state["compiled"] = true; state["code"] = source.Shader.Code;
-                var prepared = Prepare(source.Shader); Invoke(state,"target","set","shader",prepared.Shader);
+                var prepared = Prepare(source.Shader,state.GetValueOrDefault("scatter_climate",false).AsBool()); Invoke(state,"target","set","shader",prepared.Shader);
                 string uniform = prepared.Uniform; state["uniforms"] = prepared.Uniforms;
                 if (uniform.Length == 0) { string existing = source.GetMeta("kiwi_time_uniform", "").AsString(); if (Array.IndexOf(prepared.Uniforms, existing) >= 0) uniform = existing; }
                 Invoke(state,"target","set_meta","kiwi_time_uniform",uniform);
@@ -81,19 +81,21 @@ public partial class TimelineMaterialLink : RefCounted
         finally { state["busy"] = false; }
         synchronize_parameters(state);
     }
-    private static Prepared Prepare(Shader source)
+    private static Prepared Prepare(Shader source,bool scatterClimate=false)
     {
         string code = ShaderIncludes.Expand(source);
         // Migrate only Kiwi weather uniforms in render copies of older materials. The
         // authored shader remains unchanged, and unrelated instance uniforms are retained.
         bool wetting=source.GetMeta("kiwi_weather_wetting",false).AsBool()||code.Contains("instance uniform vec3 kiwi_wet_surface",StringComparison.Ordinal)||code.Contains("uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
         if(wetting)code=code.Replace("instance uniform vec3 kiwi_wet_surface","uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
+        bool customClimate=scatterClimate&&ScatterFoliageClimate.TryRewrite(ref code);
         lock (CacheLock)
         {
             if (PreparedShaders.TryGetValue(code, out var cached)) { Order.Remove(code); Order.AddLast(code); return cached; }
             var transformed = new ActorShaderTimeOperations().prepare(code); string controlled = transformed["code"].AsString();
             var shader=new Shader {Code=controlled};
             if(wetting){shader.SetMeta("kiwi_weather_wetting",true);shader.SetMeta("kiwi_weather_material_uniform",true);}
+            if(customClimate)shader.SetMeta(ScatterFoliageClimate.CustomTag,true);
             var result = new Prepared(shader, transformed["uniform"].AsString(), source.GetShaderUniformList().Select(value => value.AsGodotDictionary()["name"].AsString()).Where(name=>!wetting||name!="kiwi_wet_surface").ToArray(), checked(code.Length * 2 + controlled.Length * 2));
             if (result.Bytes <= 4 * 1024 * 1024)
             {

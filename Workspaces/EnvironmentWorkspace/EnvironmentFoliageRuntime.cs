@@ -77,11 +77,25 @@ internal sealed class EnvironmentFoliageRuntime
             float strength = climate.foliage_follows_wind ? Math.Clamp(direction.Length() / 12 * (float)climate.foliage_wind_strength, 0, 4) : 0;
             var unit = direction.Normalized();
             var amount = strength > 0 ? new Vector4(unit.X, unit.Y, strength, (float)time) : Vector4.Zero;
-            if (amount != target.Wind) target.Geometry.SetInstanceShaderParameter("climate_wind", amount);
-            if (season != target.Season) target.Geometry.SetInstanceShaderParameter("climate_season", season);
+            if(amount!=target.Wind||season!=target.Season)Apply(target,amount,season);
             target.Wind = amount;
             target.Season = season;
         }
+    }
+
+    private static void Apply(Target target,Vector4 wind,float season)
+    {
+        if(target.Geometry is MultiMeshInstance3D batch&&batch.Multimesh is {UseCustomData:true,Mesh:{ } mesh} multi&&
+            mesh.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool())
+        {
+            // MultiMesh custom data is per plant, not a scarce geometry-instance
+            // uniform allocation. The cluster still samples local weather as before.
+            var packed=ScatterFoliageClimate.Pack(wind,season);
+            for(int i=0;i<multi.InstanceCount;i++)multi.SetInstanceCustomData(i,packed);
+            return;
+        }
+        if(wind!=target.Wind)target.Geometry.SetInstanceShaderParameter("climate_wind",wind);
+        if(season!=target.Season)target.Geometry.SetInstanceShaderParameter("climate_season",season);
     }
 
     private static bool HasWind(Settings region)
@@ -98,8 +112,7 @@ internal sealed class EnvironmentFoliageRuntime
         foreach (var target in _targets)
         {
             if (!GodotObject.IsInstanceValid(target.Geometry)) continue;
-            if (target.Wind != Vector4.Zero) target.Geometry.SetInstanceShaderParameter("climate_wind", Vector4.Zero);
-            if (target.Season != 0) target.Geometry.SetInstanceShaderParameter("climate_season", 0f);
+            if(target.Wind!=Vector4.Zero||target.Season!=0)Apply(target,Vector4.Zero,0);
         }
         _targets.Clear();
         _windByCell.Clear();

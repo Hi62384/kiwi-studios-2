@@ -53,7 +53,12 @@ public partial class EnvironmentRuntimeOperations
         string key=unchecked((long)source.GetInstanceId()).ToString(CultureInfo.InvariantCulture)+":"+(lod?"true":"false");var meshes=State(owner,"_scatter_mesh_scope");if(meshes.TryGetValue(key,out var cached))return cached.As<Mesh>();if(meshes.Count>=128)meshes.Clear();
         var result=(Mesh)(lod?lod_mesh(source,State(owner,"_asset_lod_scope")):source).Duplicate(false);var scope=State(owner,"_material_scope");for(int surface=0;surface<result.GetSurfaceCount();surface++)
         {
-            if(source.SurfaceGetMaterial(surface) is not ShaderMaterial authored)continue;ulong identity=authored.GetInstanceId();if(!scope.TryGetValue(identity,out var material)){material=Assets().Call("timeline_material",authored,true);scope[identity]=material;}result.SurfaceSetMaterial(surface,material.As<Material>());
+            if(source.SurfaceGetMaterial(surface) is not ShaderMaterial authored)continue;
+            bool foliage=authored.GetMeta("kiwi_natural_foliage",false).AsBool();
+            Variant identity=foliage?Variant.From("scatter-climate:"+authored.GetInstanceId().ToString(CultureInfo.InvariantCulture)):Variant.From(authored.GetInstanceId());
+            if(!scope.TryGetValue(identity,out var material)){material=foliage?Variant.From(KiwiEnvironmentAssets.ScatterTimelineMaterial(authored)):Assets().Call("timeline_material",authored,true);scope[identity]=material;}
+            result.SurfaceSetMaterial(surface,material.As<Material>());
+            if(material.As<ShaderMaterial>()?.Shader?.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool()==true)result.SetMeta(ScatterFoliageClimate.CustomTag,true);
         }
         meshes[key]=result;return result;
     }
