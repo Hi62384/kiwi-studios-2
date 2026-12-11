@@ -58,6 +58,27 @@ public partial class WorldTerrainOperations
             for(int side=0;side<2;side++)anchors[road,side]=points[0].Lerp(points[1],(at+(side==0?-radius:radius))/length);
         }
         if(Math.Abs(elevations[0]-elevations[1])>.25f)return Failure("Use an at-grade road crossing.");
+        for(int road=0;road<2;road++)for(int side=0;side<2;side++)
+        {
+            var start=paths[road][side];var end=anchors[road,side];float distance=Xz(end-start).Length();
+            double grade=Get(main[road],"max_grade",.12).AsDouble();
+            if(!double.IsFinite(grade)||grade<=0||Math.Abs(end.Y-start.Y)>distance*grade)
+                return Failure("A roundabout approach exceeds its road's grade limit.");
+            if(terrain==null)continue;
+            if(distance>4096)return Failure("Split long approaches before building a roundabout.");
+            int count=Math.Max(1,Mathf.CeilToInt(distance/2));var normal=Xz(end-start).Normalized().Orthogonal();
+            float half=(float)_sections.outer_half(main[road]);
+            for(int step=0;step<=count;step++)
+            {
+                var point=start.Lerp(end,step/(float)count);
+                foreach(float offset in new[]{-half,0,half})
+                {
+                    using var surface=terrain(Xz(point)+normal*offset);
+                    if(surface.Count==0||Get(surface,"water",false).AsBool()||Math.Abs(surface["height"].AsSingle()-point.Y)>.35f)
+                        return Failure("Fit the four approaches to dry, sufficiently level terrain before generating the roundabout.");
+                }
+            }
+        }
         var ordered=new List<(int Road,int Side,float Angle,Vector3 Point)>();
         for(int road=0;road<2;road++)for(int side=0;side<2;side++)
             ordered.Add((road,side,(Xz(anchors[road,side])-center).Angle(),anchors[road,side]));

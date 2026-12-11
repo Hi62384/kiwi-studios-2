@@ -236,6 +236,9 @@ public partial class WorldAuthoringTest
         source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(0,.03f,-80),new Vector3(0,.03f,80));
         using var operations=new WorldTerrainOperations();
         using var plan=operations.roundabout(session,world.id,source,0,1);
+        using var obstructed=operations.PlanRoundabout(source,0,1,point=>new Settings
+            {["height"]=point.X>45&&Math.Abs(point.Y)<10?4.0:.03,["water"]=false});
+        Check(HasError(obstructed),"Roundabout planning checks terrain along the retained approaches, not just the ring");
         var next=plan.TryGetValue("source",out var value)?value.As<WorldSource>():null;
         Check(next?.roads.Count==8&&source.roads.Count==2,"A four-way crossing converts to four approaches and four editable ring arcs");
         if(next==null)return;

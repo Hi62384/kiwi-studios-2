@@ -85,6 +85,16 @@ public partial class WorldAuthoringTest
         var route = KiwiRoadRouting.route(west, east, new Rect2(-50, -50, 100, 100), estimate);
         Check(route["error"].AsString().Length == 0 && route["points"].AsVector3Array().Any(point => Math.Abs(point.Z) > 10),
             "Cost-based routing steers around a steep hill");
+        using var cache=new BuildingMeshCache();using var sections=new RoadSectionOperations();
+        using var profile=sections.defaults("Residential Street");
+        var sample=new[]{new Vector3(101,0,101),new Vector3(131,0,101)};
+        using var firstSection=sections.Build(sample,profile,()=>false);
+        var firstSurface=firstSection["surface"].As<KiwiModelMesh>();
+        var savedVertices=firstSurface.vertices.ToArray();var changed=savedVertices.ToArray();changed[0]+=Vector3.Up;firstSurface.vertices=changed;
+        long oldHits=cache.statistics()["hits"].AsInt64();
+        using var secondSection=sections.Build(sample,profile,()=>false);
+        Check(cache.statistics()["hits"].AsInt64()>oldHits&&secondSection["surface"].As<KiwiModelMesh>().vertices.SequenceEqual(savedVertices),
+            "Unchanged sections reuse bounded cached geometry without sharing mutable edited meshes");
         var curve = KiwiRoadGeometry.sample(new[] { Vector3.Zero, new Vector3(10, 0, 5), Vector3.Right * 20 });
         using var strip = KiwiRoadGeometry.strip(curve, 4);
         Check(strip.vertices.Length == curve.Length * 2 && strip.faces.Count == curve.Length - 1, "Curved roads reuse shared cross sections");
