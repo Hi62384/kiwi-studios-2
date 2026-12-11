@@ -240,6 +240,22 @@ public partial class WorldWorkspaceTest
         model.components.Add(support);
         Check(WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.SupportCollision),
             "Actual bridge support boxes are tested against structure heights");
+        using var large=KiwiModelPrimitives.box(Vector3.One*4);
+        using var small=KiwiModelPrimitives.box(Vector3.One*.5f);
+        var budget=new WorldMeshContacts.Budget(()=>false);
+        var outer=WorldMeshContacts.MeshData.Create(large,Transform3D.Identity,budget);
+        var contained=WorldMeshContacts.MeshData.Create(small,Transform3D.Identity,budget);
+        var crossing=WorldMeshContacts.MeshData.Create(small,new Transform3D(Basis.Identity,new Vector3(1.9f,0,0)),budget);
+        var separated=WorldMeshContacts.MeshData.Create(small,new Transform3D(Basis.Identity,new Vector3(3,0,0)),budget);
+        Check(outer!=null&&contained!=null&&crossing!=null&&separated!=null&&
+            outer.Intersects(contained,budget,out _)==WorldMeshContacts.Result.Contact&&
+            outer.Intersects(crossing,budget,out _)==WorldMeshContacts.Result.Contact&&
+            outer.Intersects(separated,budget,out _)==WorldMeshContacts.Result.Clear,
+            "Mesh narrow phase distinguishes solid containment, crossing surfaces and separated solids");
+        var triangleA=new WorldMeshContacts.Triangle(Vector3.Zero,new Vector3(2,0,0),new Vector3(0,2,0));
+        var triangleB=new WorldMeshContacts.Triangle(new Vector3(1.2f,1.2f,0),new Vector3(2,1.2f,0),new Vector3(1.2f,2,0));
+        Check(triangleA.Box.Overlaps(triangleB.Box)&&!WorldMeshContacts.Overlap(triangleA,triangleB),
+            "Coplanar triangles with overlapping bounds but separated surfaces do not collide");
         Check(extended.Any(finding => finding.Type == WorldRoadDiagnostics.Kind.Protected &&
             finding.Message == "Wet slope crosses Reserved habitat."),
             "The report identifies authored roads that cross a named protected region");

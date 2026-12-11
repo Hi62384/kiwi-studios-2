@@ -45,3 +45,15 @@ Baseline verification at 567bac35144a796072c72d60508fec54620efd38: build/import 
 - Focused GL and Forward+ tests cover the scale regression, new layout/interchange/occupancy scenarios, and the material/weather systems affected by the fix.
 
 Latest implementation is awaiting a new complete CI run. No application export. Scope limitations: the interchange tool remains a constrained two-road diamond, not a general lane-level freeway network solver; the branching layout solver is bounded and orthogonal, not an arbitrary room-packing solver; collision reporting uses conservative envelopes and bounded scans. The queued requirements are not marked fully verified before actual acceptance evidence.
+
+
+## Implementation follow-through
+
+- Corrected all three CS1061 compilation errors (Godot Rect2 area is calculated from Size.X * Size.Y).
+- Added a swept, closed tunnel arch shell along the actual buried intervals, sharing the excavation's road sampling and portal frames. It preserves the open driving passage and native editable mesh and collision pipeline.
+- Added directed per-lane offsets, links and merge/turn metadata to road graphs. This is a navigation-ready graph, not a traffic simulation. One-way roads expose only the allowed direction.
+- Extended polygon layouts with clipped cross, T, L, and diagonal corridor candidates for arbitrary simple outlines; shared partition logic checks usable door boundaries, polygon coverage, overlapping rooms and validates the full candidate before applying it.
+- Added an opt-in native mesh-contact diagnostic with a bounded triangle BVH, separating-axis tests including coplanar contacts, and closed-solid containment tests. It excludes intentional same-assembly contacts, road-road junctions, and reports incomplete scans for streamed shells, modifiers/rigs/growth, or budget exhaustion. This is a geometric contact test, not a building-code or physics-engine penetration-depth guarantee.
+- Added targeted regressions for tunnel lining geometry, lane connectivity, nonorthogonal layouts, mesh containment and coplanar false positives.
+
+The original acceptance criteria call for simple automatic layouts, editable complex manual plans, valid intersections and grade-separated roads, native collision and bounded memory; they do not require unrestricted mathematical solving of arbitrary freeway layouts or arbitrary room packing. The new features remain bounded and reject unsupported combinations. Full native regression verification is still required; no export or merge performed.

@@ -15,6 +15,10 @@ public partial class WorldUiOperations
         {
             if (owner is KiwiEnvironmentWorkspace workspace) ShowRoadDiagnostics(workspace, item.Get("id").AsString());
         });
+        Button(owner, parent, "Check mesh contacts…", () =>
+        {
+            if(owner is KiwiEnvironmentWorkspace workspace)ShowRoadDiagnostics(workspace,item.Get("id").AsString(),true);
+        });
         Button(owner, parent, "Routing costs…", () => ShowRoutingCosts(owner, item.Get("id").AsString()));
         if(item.Get("parameters").AsGodotDictionary().TryGetValue("world_quality",out var qualityValue))
         {
@@ -141,7 +145,7 @@ public partial class WorldUiOperations
         dialog.PopupCentered();
     }
 
-    private static void ShowRoadDiagnostics(KiwiEnvironmentWorkspace workspace, string id)
+    private static void ShowRoadDiagnostics(KiwiEnvironmentWorkspace workspace, string id,bool meshOnly=false)
     {
         var root = workspace.session.document.component(id);
         if (root == null || !root.parameters.TryGetValue("world_graph", out var data) ||
@@ -172,10 +176,10 @@ public partial class WorldUiOperations
             foreach(var entry in snapshot.occupied)occupied.Add(entry);
         }
         using var reservations=WorldVolumeDiagnostics.Reservations(workspace.session.document,id,occupied);
-        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, reservations)
+        var findings = meshOnly?WorldMeshDiagnostics.Inspect(workspace.session.document,id,()=>false):WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, reservations)
             .Concat(WorldQualityReport.PlotFindings(plots,Get(root.parameters,"world_blocks",new Godot.Collections.Array()).AsGodotArray(),()=>false))
             .Concat(WorldVolumeDiagnostics.Inspect(workspace.session.document,id,reservations,()=>false)).ToArray();
-        var dialog = new AcceptDialog { Title = "Road network", OkButtonText = "Done" };
+        var dialog = new AcceptDialog { Title = meshOnly?"Mesh contacts":"Road network", OkButtonText = "Done" };
         workspace.AddChild(dialog);
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(480, 260) };
         dialog.AddChild(content);
@@ -199,6 +203,7 @@ public partial class WorldUiOperations
                 WorldRoadDiagnostics.Kind.RoadEnvelopeOverlap => "Road width collision",
                 WorldRoadDiagnostics.Kind.StructureCollision => "Structure volume collision",
                 WorldRoadDiagnostics.Kind.SupportCollision => "Bridge support collision",
+                WorldRoadDiagnostics.Kind.MeshContact => "Mesh contact",
                 WorldRoadDiagnostics.Kind.PlotAccess => "Plot access",
                 WorldRoadDiagnostics.Kind.PlotOverlap => "Plot overlap",
                 WorldRoadDiagnostics.Kind.OccupiedOverlap => "Structure overlap",
@@ -209,7 +214,7 @@ public partial class WorldUiOperations
             };
             list.AddItem(label + "  ·  " + finding.Message);
         }
-        if (findings.Length == 0) list.SetItemDisabled(list.AddItem("No road issues found."), true);
+        if (findings.Length == 0) list.SetItemDisabled(list.AddItem(meshOnly?"No contacts found in scanned native geometry.":"No road issues found."), true);
         var frame = new Button { Text = "Frame finding", Disabled = true };
         content.AddChild(frame);
         void Frame(int index)

@@ -7,7 +7,7 @@ using GArray = Godot.Collections.Array;
 
 internal static class WorldRoadDiagnostics
 {
-    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap, BuildingOutsidePlot, PlotOutsideBlock, RoadEnvelopeOverlap, StructureCollision, SupportCollision }
+    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap, BuildingOutsidePlot, PlotOutsideBlock, RoadEnvelopeOverlap, StructureCollision, SupportCollision, MeshContact }
     internal readonly record struct Finding(Kind Type, string Message, Vector3 Position);
     private sealed record Road(string Id, string Name, string Start, string End, Vector3[] Points,
         float Grade, float HalfWidth, string Mode);
