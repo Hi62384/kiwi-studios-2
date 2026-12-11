@@ -84,11 +84,17 @@ public partial class TimelineMaterialLink : RefCounted
     private static Prepared Prepare(Shader source)
     {
         string code = ShaderIncludes.Expand(source);
+        // Migrate only Kiwi weather uniforms in render copies of older materials. The
+        // authored shader remains unchanged, and unrelated instance uniforms are retained.
+        bool wetting=source.GetMeta("kiwi_weather_wetting",false).AsBool()||code.Contains("instance uniform vec3 kiwi_wet_surface",StringComparison.Ordinal)||code.Contains("uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
+        if(wetting)code=code.Replace("instance uniform vec3 kiwi_wet_surface","uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
         lock (CacheLock)
         {
             if (PreparedShaders.TryGetValue(code, out var cached)) { Order.Remove(code); Order.AddLast(code); return cached; }
             var transformed = new ActorShaderTimeOperations().prepare(code); string controlled = transformed["code"].AsString();
-            var result = new Prepared(new Shader { Code = controlled }, transformed["uniform"].AsString(), source.GetShaderUniformList().Select(value => value.AsGodotDictionary()["name"].AsString()).ToArray(), checked(code.Length * 2 + controlled.Length * 2));
+            var shader=new Shader {Code=controlled};
+            if(wetting){shader.SetMeta("kiwi_weather_wetting",true);shader.SetMeta("kiwi_weather_material_uniform",true);}
+            var result = new Prepared(shader, transformed["uniform"].AsString(), source.GetShaderUniformList().Select(value => value.AsGodotDictionary()["name"].AsString()).Where(name=>!wetting||name!="kiwi_wet_surface").ToArray(), checked(code.Length * 2 + controlled.Length * 2));
             if (result.Bytes <= 4 * 1024 * 1024)
             {
                 while (Order.Count > 0 && (Order.Count >= 32 || _bytes + result.Bytes > 4 * 1024 * 1024)) { string oldest = Order.First!.Value; Order.RemoveFirst(); _bytes -= PreparedShaders[oldest].Bytes; PreparedShaders.Remove(oldest); }

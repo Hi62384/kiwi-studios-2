@@ -1,0 +1,93 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+// Natural materials share ordinary uniform shader variants. Unlike instance
+// uniforms this does not consume a fixed GPU instance allocation for every dry
+// wall, trim, slab and roof in a city. Only wetted surfaces acquire overrides.
+internal sealed class EnvironmentShaderWetness
+{
+    private readonly record struct Key(ulong Material,Vector3 Response);
+    private sealed class Entry
+    {
+        internal ShaderMaterial Source,Material;
+        internal string[] Uniforms;
+        internal int Users;
+        internal Entry(ShaderMaterial source,Vector3 response)
+        {
+            Source=source;
+            Material=(ShaderMaterial)source.Duplicate(false);
+            // A duplicate must not inherit the source's weak timeline binding.
+            Material.RemoveMeta("kiwi_timeline_link");
+            Uniforms=source.Shader!.GetShaderUniformList().Select(value=>value["name"].AsString())
+                .Where(name=>name!="kiwi_wet_surface").ToArray();
+            Material.SetShaderParameter("kiwi_wet_surface",response);
+        }
+        internal void Sync()
+        {
+            if(Source.Shader!=Material.Shader)return;
+            string clock=Source.GetMeta("kiwi_time_uniform","").AsString();
+            foreach(string uniform in Uniforms)
+            {
+                if(uniform==clock)continue;
+                using var value=Source.GetShaderParameter(uniform);
+                using var previous=Material.GetShaderParameter(uniform);
+                if(!previous.Equals(value))Material.SetShaderParameter(uniform,value);
+            }
+        }
+    }
+    private sealed record Slot(MeshInstance3D Mesh,int Surface,Material? Original,Key Key,Entry Entry);
+    private readonly Dictionary<(ulong,int),Slot> _slots=new();
+    private readonly Dictionary<Key,Entry> _variants=new();
+    private readonly HashSet<(ulong,int)> _active=new();
+    private readonly HashSet<Entry> _synced=new();
+    internal void Begin(){_active.Clear();_synced.Clear();}
+    internal void Apply(MeshInstance3D mesh,int surface,Vector3 response)
+    {
+        var identity=(mesh.GetInstanceId(),surface);
+        if(_slots.TryGetValue(identity,out var old))
+        {
+            if(mesh.GetSurfaceOverrideMaterial(surface)==old.Entry.Material&&old.Key.Response==response&&old.Entry.Source.Shader==old.Entry.Material.Shader)
+            {
+                _active.Add(identity);if(_synced.Add(old.Entry))old.Entry.Sync();return;
+            }
+            Release(identity,old);
+        }
+        if(mesh.GetActiveMaterial(surface) is not ShaderMaterial source||source.Shader==null||
+           !source.Shader.GetMeta("kiwi_weather_material_uniform",false).AsBool())return;
+        var key=new Key(source.GetInstanceId(),response);
+        if(!_variants.TryGetValue(key,out var entry))
+        {entry=new Entry(source,response);_variants.Add(key,entry);}
+        // The material may have been reconfigured while a variant was live.
+        // Refresh a shared variant in place so every holder sees the new shader.
+        if(entry.Material.Shader!=source.Shader)
+        {
+            entry.Material.Shader=source.Shader;
+            entry.Uniforms=source.Shader.GetShaderUniformList().Select(value=>value["name"].AsString()).Where(name=>name!="kiwi_wet_surface").ToArray();
+            entry.Material.SetShaderParameter("kiwi_wet_surface",response);
+            _synced.Remove(entry);
+        }
+        if(_synced.Add(entry))entry.Sync();
+        _slots.Add(identity,new Slot(mesh,surface,mesh.GetSurfaceOverrideMaterial(surface),key,entry));
+        entry.Users++;mesh.SetSurfaceOverrideMaterial(surface,entry.Material);_active.Add(identity);
+    }
+    private void Release((ulong,int) identity,Slot slot)
+    {
+        if(GodotObject.IsInstanceValid(slot.Mesh)&&slot.Surface<(slot.Mesh.Mesh?.GetSurfaceCount()??0)&&
+            slot.Mesh.GetSurfaceOverrideMaterial(slot.Surface)==slot.Entry.Material)
+            slot.Mesh.SetSurfaceOverrideMaterial(slot.Surface,slot.Original);
+        _slots.Remove(identity);
+        slot.Entry.Users--;
+        // Delay disposal until Trim: another surface with the same weather may
+        // still need this variant in the current traversal.
+    }
+    internal void Trim()
+    {
+        foreach(var pair in _slots.Where(pair=>!_active.Contains(pair.Key)).ToArray())Release(pair.Key,pair.Value);
+        foreach(var pair in _variants.Where(pair=>pair.Value.Users==0).ToArray())
+        {_variants.Remove(pair.Key);_synced.Remove(pair.Value);pair.Value.Material.Dispose();}
+    }
+    internal void Reset(){Begin();Trim();}
+    internal int Variants=>_variants.Count;
+}

@@ -15,6 +15,7 @@ internal sealed class EnvironmentGroundWetness
     private readonly Dictionary<(ulong, int), Slot> _slots = new();
     private readonly HashSet<(ulong, int)> _active = new();
     private readonly EnvironmentRoofSnow _roofs = new();
+    private readonly EnvironmentShaderWetness _materialWetness = new();
     private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response)> _wetShaderMeshes = new();
     private readonly HashSet<ulong> _wetShaderMeshesActive = new();
     private (long Clock, long Climate, int Overrides)? _lastSample;
@@ -47,6 +48,7 @@ internal sealed class EnvironmentGroundWetness
         _active.Clear();
         _wetShaderMeshesActive.Clear();
         _roofs.Begin();
+        _materialWetness.Begin();
         bool roofSnow = climate.ground_snow_enabled && climate.roof_snow_enabled;
         bool roofRain = climate.ground_wetness_enabled && climate.roof_wetness_enabled;
         foreach (var component in SurfaceComponents(runtime, roofSnow || roofRain))
@@ -82,13 +84,18 @@ internal sealed class EnvironmentGroundWetness
                 {
                     if (amount.X > 0 && chunk.GetActiveMaterial(surface) is ShaderMaterial material &&
                         material.Shader?.GetMeta("kiwi_weather_wetting", false).AsBool() == true)
-                        ApplyShaderWetness(chunk, amount.X, climate);
+                    {
+                        if(material.Shader.GetMeta("kiwi_weather_material_uniform",false).AsBool())
+                            _materialWetness.Apply(chunk,surface,new Vector3(amount.X/100f,(float)Math.Clamp(climate.ground_wet_darkening,0,1),(float)Math.Clamp(climate.ground_wet_roughness,0,1)));
+                        else ApplyShaderWetness(chunk, amount.X, climate);
+                    }
                     if (amount == Vector2I.Zero || !Apply(chunk, surface, amount, climate)) continue;
                     _active.Add((chunk.GetInstanceId(), surface));
                 }
             }
         }
         _roofs.Trim();
+        _materialWetness.Trim();
         TrimShaderWetness();
         foreach (var key in _slots.Keys.Where(key => !_active.Contains(key)).ToArray())
         {
@@ -240,6 +247,7 @@ internal sealed class EnvironmentGroundWetness
         _active.Clear();
         _wetShaderMeshesActive.Clear();
         TrimShaderWetness();
+        _materialWetness.Reset();
         _roofs.Reset();
         _weatherByPosition.Clear();
         _sampleBoundaries = Array.Empty<double>();
