@@ -8,9 +8,28 @@ public partial class EnvironmentWorkspaceOperations
     public void refresh_context(Control owner)
     {
         var parent=owner.Get("_context").As<HBoxContainer>();Clear(parent);var canvas=owner.Get("canvas").As<Control>();string tool=canvas.Get("environment_tool").AsString();
-        if(BrushTools.Contains(tool)||new[]{"Paint material","Paint biome","Erase biome","Paint cave biome","Erase cave biome","Paint scatter","Erase scatter"}.Contains(tool))
+        if(ScatterDensityField.IsMode(tool)||BrushTools.Contains(tool)||new[]{"Paint material","Paint biome","Erase biome","Paint cave biome","Erase cave biome","Paint scatter","Erase scatter"}.Contains(tool))
         {
-            parent.AddChild(new Label {Text=tool});foreach(var spec in new[]{("Radius","brush_radius",.05,1000.0,.05),("Strength","brush_strength",.001,tool is "Paint material" or "Paint cave biome" or "Erase cave biome"?1.0:10.0,.01),("Falloff","brush_falloff",.01,8.0,.01),("Spacing","brush_spacing",.05,1.0,.05)})Number(parent,spec.Item1,canvas.Get(spec.Item2).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>canvas.Set(spec.Item2,value));
+            parent.AddChild(new Label {Text=tool});foreach(var spec in new[]{("Radius","brush_radius",.05,1000.0,.05),("Strength","brush_strength",.001,(ScatterDensityField.IsMode(tool)||tool is "Paint material" or "Paint cave biome" or "Erase cave biome")?1.0:10.0,.01),("Falloff","brush_falloff",.01,8.0,.01),("Spacing","brush_spacing",.05,1.0,.05)})Number(parent,spec.Item1,canvas.Get(spec.Item2).AsDouble(),spec.Item3,spec.Item4,spec.Item5,value=>canvas.Set(spec.Item2,value));
+            if(ScatterDensityField.IsMode(tool))
+            {
+                var species=new OptionButton{FitToLongestItem=false,TooltipText="Limit density painting to a specific palette entry."};
+                parent.AddChild(species);species.AddItem("All species");
+                var selected=Session(owner).Call("primary").As<Resource>();
+                using var components=Document(Session(owner)).Get("component_settings").AsGodotDictionary();
+                using var settings=selected==null?new Godot.Collections.Dictionary():Get(components,selected.Get("id"),new Godot.Collections.Dictionary()).AsGodotDictionary();
+                if(Get(settings,"scatter").AsGodotObject() is KiwiEnvironmentScatter scatter)
+                    for(int i=0;i<scatter.palette.Count;i++)
+                    {
+                        using var row=scatter.palette[i].AsGodotDictionary();var source=row.GetValueOrDefault("source");
+                        string name=source.VariantType==Variant.Type.String?source.AsString().GetFile():$"Model {i+1}";
+                        species.AddItem(name.Length>0?name:$"Species {i+1}");
+                    }
+                species.Select(Math.Clamp(canvas.Get("scatter_density_species").AsInt32()+1,0,species.ItemCount-1));
+                canvas.Set("scatter_density_species",species.Selected-1);
+                species.ItemSelected+=index=>canvas.Set("scatter_density_species",(int)index-1);
+                if(tool=="Set density")Number(parent,"Target",canvas.Get("scatter_density_target").AsDouble(),0,1,.01,value=>canvas.Set("scatter_density_target",value));
+            }
             if(tool=="Paint material")
             {
                 var selectedTerrain=Session(owner).Call("primary").As<Resource>();

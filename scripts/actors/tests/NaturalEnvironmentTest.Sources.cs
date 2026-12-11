@@ -253,6 +253,59 @@ public partial class NaturalEnvironmentTest
         finally{DirAccess.RemoveAbsolute(path);}
     }
 
+    private void DensityBrushRules(KiwiEnvironmentTerrain ground)
+    {
+        using var scatter=new KiwiEnvironmentScatter
+        {
+            palette=new GArray{new Settings{["source"]="tree.tres"},new Settings{["source"]="grass.tres"}},
+            use_anchors=true,anchor_ids=new[]{"left","center","right"},minimum_distance=.1,slope_range=new Vector2(0,90),
+            anchor_points=new GArray{new Transform3D(Basis.Identity,Vector3.Left*4),Transform3D.Identity,new Transform3D(Basis.Identity,Vector3.Right*4)}
+        };
+        scatter.overrides["left"]=new Settings{["palette"]=0};scatter.overrides["center"]=new Settings{["palette"]=1};scatter.overrides["right"]=new Settings{["palette"]=0};
+        using var before=scatter.generate(ground);
+        using var original=before["placements"].AsGodotDictionary();
+        using var session=new KiwiEnvironmentSession();
+        var item=session.add_terrain()!;var document=session.environment()!;
+        var layer=document.add_group("Density brush");scatter.terrain_id=item.id;
+        document.component_settings[layer.id]=new Settings{["kind"]="scatter",["scatter"]=scatter};
+        Check(session.begin_scatter(layer.id)&&session.paint_scatter_density(Vector2.Zero,5,1,1,4,1,0,false),"Species density brush begins and records a dab");
+        session.finish_scatter();
+        using var thinned=scatter.generate(ground);
+        using var remaining=thinned["placements"].AsGodotDictionary();
+        Check(remaining.Count==2&&!remaining.ContainsKey("center")&&remaining["left"].Equals(original["left"])&&remaining["right"].Equals(original["right"]),
+            "Species exclusion preserves unaffected candidate identities and transforms");
+        session.undo();Check(scatter.density_strokes.Count==0,"Density gesture undoes all dabs");
+        session.redo();Check(scatter.density_strokes.Count==1,"Density gesture redoes all dabs");
+        session.begin_scatter(layer.id);session.paint_scatter_density(Vector2.Zero,5,1,1,5,1,1,false);session.finish_scatter(true);
+        Check(scatter.density_strokes.Count==1,"Cancelling density paint restores the prior ordered field");
+        Check(ScatterDensityField.Append(scatter,new(Vector2.Zero,5,1,1,5,1,1,false)),"Density restore records a solid brush");
+        using var restored=scatter.generate(ground);
+        Check(restored["placements"].AsGodotDictionary().RecursiveEqual(original),"Restore recovers exact seeded positions");
+        scatter.density_strokes.Clear();scatter.density_base_weight=0;
+        ScatterDensityField.Append(scatter,new(Vector2.Zero,4,1,1,0,-1,1,false));
+        var field=new ScatterDensityField(scatter);
+        Check(field.Evaluate(Vector2.Zero,0)==1&&Math.Abs(field.Evaluate(Vector2.Right*2,1)-.5f)<.001&&field.Evaluate(Vector2.Right*5,0)==0,
+            "Additive density from empty has radial strength and falloff");
+        ScatterDensityField.Append(scatter,new(Vector2.Zero,4,1,1,3,-1,0,false));
+        Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)<1,"Smoothing uses the previous neighborhood rather than a fixed target");
+        ScatterDensityField.Append(scatter,new(Vector2.Zero,1,1,1,2,-1,.25f,true));
+        Check(Math.Abs(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,1)-.25f)<.001,"Set density paints an explicit target");
+        const string path="user://density_brush_test.res";
+        try
+        {
+            Check(ResourceSaver.Save(scatter,path)==Error.Ok,"Density field saves as a native resource");
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentScatter>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            using var generated=scatter.generate(ground);using var reopened=loaded.generate(ground);
+            Check(loaded.density_strokes.RecursiveEqual(scatter.density_strokes)&&reopened["placements"].AsGodotDictionary().RecursiveEqual(generated["placements"].AsGodotDictionary()),
+                "Reopening reproduces ordered density dabs and placements");
+        }
+        finally{DirAccess.RemoveAbsolute(path);session._undo.Clear();session._redo.Clear();}
+        scatter.density_strokes.Clear();
+        ScatterDensityField.Append(scatter,new(Vector2.Zero,1,1,1,4,1,0,false));
+        scatter.palette.RemoveAt(0);ScatterDensityField.RemovePalette(scatter,0);
+        Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)==0,"Palette removal remaps species density strokes");
+    }
+
     private void ScatterRules()
     {
         using var terrain = new KiwiEnvironmentTerrain { amplitude = 3 };
@@ -321,6 +374,7 @@ public partial class NaturalEnvironmentTest
             "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
 
         SpeciesHabitatRules(ground);
+        DensityBrushRules(ground);
         using var session = new KiwiEnvironmentSession();
         var item = session.add_terrain()!;
         var document = session.environment()!;

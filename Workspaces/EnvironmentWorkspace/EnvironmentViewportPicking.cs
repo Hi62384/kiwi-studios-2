@@ -77,7 +77,7 @@ public partial class EnvironmentViewportRuntime
             var stroke=Dict(Tool(canvas,"biome_tool"),"_stroke");if(Get(stroke,"cave",false).AsBool())foreach(var dab in stroke["points"].AsVector3Array()){var world=pose*dab;if(!camera.IsPositionBehind(world))overlay.DrawCircle(_picking.project(canvas,world),3,color);}
             return;
         }
-        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint biome" or "Erase biome" or "Paint scatter" or "Erase scatter") && hit.Count > 0)
+        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint biome" or "Erase biome" || ScatterMode(mode)) && hit.Count > 0)
         {
             string id = hit["id"].AsString(); var item = _documents.component(document, id); var terrain = document.Call("terrain", id).As<Resource>(); if (item == null || terrain == null) return;
             Vector3 local = hit["local"].AsVector3(); var transform = _documents.world_transform(document, item); var ring = new List<Vector2>(); bool square = canvas.Get("brush_square").AsBool(); float radius = canvas.Get("brush_radius").AsSingle();

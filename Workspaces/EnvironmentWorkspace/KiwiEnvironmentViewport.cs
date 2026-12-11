@@ -24,6 +24,8 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public double brush_radius { get; set; } = 2.0;
     public double brush_strength { get; set; } = .2;
     public double brush_falloff { get; set; } = 1.0;
+    public int scatter_density_species { get; set; } = -1;
+    public double scatter_density_target { get; set; } = .5;
     public double brush_spacing { get; set; } = .2;
     public int material_brush_mode { get; set; } = 0;
     public string material_brush_layer { get; set; } = "";

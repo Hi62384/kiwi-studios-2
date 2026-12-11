@@ -8,6 +8,20 @@ public partial class EnvironmentViewportRuntime
     public void dab(Control canvas, Vector2 point, bool subtract)
     {
         var session = environment_session(canvas)!; string mode = Mode(canvas); double radius = canvas.Get("brush_radius").AsDouble();
+        if(ScatterDensityField.IsMode(mode))
+        {
+            int operation=ScatterDensityField.Mode(mode);
+            double target=canvas.Get("scatter_density_target").AsDouble();
+            if(subtract){operation=operation switch{0=>1,1=>0,4=>5,5=>4,_=>operation};if(operation==2)target=1-target;}
+            var samples=new List<Vector2>{point};
+            if(canvas.Get("brush_symmetry_x").AsBool())samples.Add(new Vector2(-point.X,point.Y));
+            if(canvas.Get("brush_symmetry_z").AsBool()){int n=samples.Count;for(int i=0;i<n;i++)samples.Add(new Vector2(samples[i].X,-samples[i].Y));}
+            var unique=new HashSet<Vector2>();bool accepted=false;
+            foreach(var sample in samples)if(unique.Add(sample))
+                accepted|=session.paint_scatter_density(sample,radius,Math.Clamp(canvas.Get("brush_strength").AsDouble(),0,1),
+                    canvas.Get("brush_falloff").AsDouble(),operation,canvas.Get("scatter_density_species").AsInt32(),target,canvas.Get("brush_square").AsBool());
+            if(accepted)canvas.Call("request_sync");return;
+        }
         if (ScatterMode(mode)) { session.Call("paint_scatter", point, radius, (mode == "Erase scatter") != subtract); canvas.Call("request_sync"); return; }
         int operation = Math.Max(0, Array.IndexOf(BrushTools, mode)); if (subtract && operation is 0 or 1) operation = 1 - operation;
         double strength = canvas.Get("brush_strength").AsDouble(); if (subtract && operation is 6 or 7 or 8 or 12) strength = -strength;
@@ -31,7 +45,7 @@ public partial class EnvironmentViewportRuntime
         }
         if (input is InputEventMouseButton { Pressed: true, ShiftPressed: true } wheel && wheel.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown && mode != "Select")
         { canvas.Set("brush_radius", Math.Clamp(canvas.Get("brush_radius").AsDouble() * (wheel.ButtonIndex == MouseButton.WheelUp ? 1.15 : 1 / 1.15), .05, 1000)); canvas.EmitSignal("brush_settings_changed"); canvas.Get("overlay").As<Control>().QueueRedraw(); canvas.AcceptEvent(); return; }
-        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint scatter" or "Erase scatter") && !canvas.Get("_navigating").AsBool() && !canvas.Get("_panning").AsBool() && !canvas.Get("_orbiting").AsBool())
+        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode == "Paint material" || ScatterMode(mode)) && !canvas.Get("_navigating").AsBool() && !canvas.Get("_panning").AsBool() && !canvas.Get("_orbiting").AsBool())
         {
             if (input is InputEventMouseMotion motion)
             {

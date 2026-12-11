@@ -13,6 +13,8 @@ public partial class KiwiEnvironmentScatter : Resource
     [Export] public GArray palette { get; set; } = new();
     [Export] public Rect2 region { get; set; } = new Rect2(-8,-8,16,16);
     [Export] public double density { get; set; } = .25;
+    [Export(PropertyHint.Range,"0,1,0.01")] public float density_base_weight { get; set; } = 1;
+    [Export] public GArray density_strokes { get; set; } = new();
     [Export] public double minimum_distance { get; set; } = 1.0;
     [Export] public long seed { get; set; } = 1;
     [Export] public Vector2 scale_range { get; set; } = new Vector2(.8f,1.2f);

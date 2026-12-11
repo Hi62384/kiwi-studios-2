@@ -26,6 +26,7 @@ public partial class EnvironmentScatterOperations
         ulong started=Time.GetTicksUsec();var batches=new Settings();var ids=new Settings();var placements=new Settings();var errors=validate(owner);
         if(terrain==null||errors.Length>0)return new Settings {["batches"]=batches,["count"]=0,["error"]=terrain==null?"Choose a terrain.":string.Join("\n",errors)};
         var scatter = owner as KiwiEnvironmentScatter;
+        var densityField=scatter==null?null:new ScatterDensityField(scatter);
         var relations=scatter?.Relations().ToArray()??Array.Empty<ScatterRelation>();
         if(relations.Length>0&&(reference==null||reference.Length!=relations.Length||
             !reference.Select(input=>input.Rule).SequenceEqual(relations)))
@@ -131,7 +132,7 @@ public partial class EnvironmentScatterOperations
         }
         if(totalWeight<=0 && count==0)return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a positive total for procedural placement."};
         desired = Math.Max(desired,count);
-        int reserved = 0;
+        int reserved = 0, densityMasked=0;
         var reservedIds = new GArray();
         while(totalWeight>0&&count+reserved<desired&&attempts<maxAttempts)
         {
@@ -228,6 +229,16 @@ public partial class EnvironmentScatterOperations
                 reservedIds.Add(identity);
                 continue;
             }
+            // Mask the deterministic, spaced candidate pool without backfilling
+            // elsewhere. Painting one patch cannot reshuffle unpainted regions.
+            if(densityField is {Active:true}&&!replacement.ContainsKey("transform"))
+            {
+                float weight=densityField.Evaluate(point,selected);
+                if(weight<=0||(weight<1&&FilterRoll(candidateSeed,7)>=weight))
+                {
+                    occupied.Add(spacingPosition);reserved++;densityMasked++;continue;
+                }
+            }
             float alignment=profile is {Alignment:>=0}?profile.Alignment:align?1:0;
             var rotation=new Quaternion(Vector3.Up,normal);
             var basis=alignment<=0?Basis.Identity:alignment>=1?new Basis(rotation):new Basis(Quaternion.Identity.Slerp(rotation,alignment));
@@ -239,6 +250,6 @@ public partial class EnvironmentScatterOperations
             Publish(identity,selected,pose);
         }
         int remaining = desired - reserved;
-        return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};
+        return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["density_masked"]=densityMasked,["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};
     }
 }

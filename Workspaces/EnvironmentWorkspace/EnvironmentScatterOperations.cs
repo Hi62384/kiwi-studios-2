@@ -31,6 +31,8 @@ public partial class EnvironmentScatterOperations : RefCounted
             values.Add(habitat.sunlight_range);
         if (owner is KiwiEnvironmentScatter { terrain_erosion_filter: > 0 } erosion)
         { values.Add(erosion.terrain_erosion_filter); values.Add(erosion.terrain_erosion_range); values.Add(erosion.terrain_erosion_falloff); }
+        if(owner is KiwiEnvironmentScatter brush&&(brush.density_base_weight!=1||brush.density_strokes.Count>0))
+        { values.Add(brush.density_base_weight); values.Add(brush.density_strokes); }
         return Hash(values);}
     public long render_signature(Resource owner)=>Hash(new GArray {owner.Get("render_cluster_size"),owner.Get("render_distance"),owner.Get("lod_enabled"),owner.Get("lod_bias"),owner.Get("stream_instances")});
     public int unique_anchor_count(Resource owner)=>owner.Get("anchor_ids").AsStringArray().Distinct(StringComparer.Ordinal).Count();
@@ -80,6 +82,18 @@ public partial class EnvironmentScatterOperations : RefCounted
             habitat.sunlight_range.X < 0 || habitat.sunlight_range.Y > 1 || habitat.sunlight_range.X > habitat.sunlight_range.Y))
             errors.Add("Sunlight limits must be ordered between 0 and 1.");
         if(D("density")<0||!double.IsFinite(D("density")))errors.Add("Scatter density must be a finite positive value.");var palette=owner.Get("palette").AsGodotArray();if(palette.Count==0)errors.Add("Choose at least one scatter asset.");
+        if(owner is KiwiEnvironmentScatter brush)
+        {
+            if(!float.IsFinite(brush.density_base_weight)||brush.density_base_weight<0||brush.density_base_weight>1)
+                errors.Add("Density base weight must be between zero and one.");
+            if(brush.density_strokes.Count>ScatterDensityField.MaxStrokes)errors.Add("Density brush stroke budget exceeded.");
+            else foreach(var value in brush.density_strokes)
+            {
+                if(value.VariantType!=Variant.Type.Dictionary){errors.Add("Invalid density brush stroke.");break;}
+                using var row=value.AsGodotDictionary();
+                if(!ScatterDensityField.Stroke.Read(row).Valid(palette.Count)){errors.Add("Invalid density brush parameters.");break;}
+            }
+        }
         var anchors=owner.Get("anchor_points").AsGodotArray();var ids=owner.Get("anchor_ids").AsStringArray();if(anchors.Count>20000||(ids.Length>0&&ids.Length!=anchors.Count))errors.Add("Anchor placement needs matching IDs and no more than 20,000 points.");if(ids.Length>0&&unique_anchor_count(owner)!=ids.Length)errors.Add("Placement anchor IDs must be unique.");
         if(ids.Any(string.IsNullOrWhiteSpace))errors.Add("Placement anchor IDs cannot be empty.");
         foreach(var value in anchors)

@@ -22,7 +22,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
     private static Resource Document(Control canvas) => canvas.Get("session").As<RefCounted>().Get("document").As<Resource>();
     private static string Mode(Control canvas) => canvas.Get("environment_tool").AsString();
     private static bool BiomeMode(string mode) => mode is "Paint biome" or "Erase biome" or "Paint cave biome" or "Erase cave biome";
-    private static bool ScatterMode(string mode) => mode is "Paint scatter" or "Erase scatter";
+    private static bool ScatterMode(string mode) => mode is "Paint scatter" or "Erase scatter" || ScatterDensityField.IsMode(mode);
     public KiwiEnvironmentSession? environment_session(Control canvas) => canvas.Get("session").As<KiwiEnvironmentSession>();
     public void setup(Control canvas)
     {

@@ -70,6 +70,19 @@ public partial class EnvironmentScatterInspector : RefCounted
         }
         Ecology(owner, item, scatter, parent);
         instances(owner,item,scatter);var painting=new HBoxContainer();parent.AddChild(painting);foreach(string mode in new[]{"Paint scatter","Erase scatter"})Button(painting,mode.Split(' ')[0],()=>{canvas.Set("environment_tool",mode);owner.Call("_refresh_context");canvas.GrabFocus();});Button(parent,"Clear painted regions",()=>Edit(owner,scatter,"Clear scatter regions",()=>{scatter.Get("paint_regions").AsGodotArray().Clear();scatter.Get("erase_regions").AsGodotArray().Clear();}));
+        Heading(parent,"Density brush");
+        if(scatter is KiwiEnvironmentScatter brush)
+        {
+            Number(parent,"Base density weight (0 = empty)",brush.density_base_weight,0,1,.01,
+                value=>Edit(owner,scatter,"Change density base",()=>brush.density_base_weight=(float)value));
+            var tools=new OptionButton{FitToLongestItem=false};
+            foreach(string mode in ScatterDensityField.Modes)tools.AddItem(mode);
+            int active=ScatterDensityField.Mode(canvas.Get("environment_tool").AsString());
+            tools.Select(Math.Max(0,active));parent.AddChild(tools);
+            Button(parent,"Activate density brush",()=>{canvas.Set("environment_tool",ScatterDensityField.Modes[tools.Selected]);canvas.Set("scatter_density_species",-1);owner.Call("_refresh_context");canvas.GrabFocus();});
+            parent.AddChild(new Label{Text=$"{brush.density_strokes.Count:N0} / {ScatterDensityField.MaxStrokes:N0} density dabs",TooltipText="The density setting is the maximum; brushes thin or restore the seeded population. Exclusion and restore use a solid brush, other modes use falloff."});
+            Button(parent,"Clear density strokes",()=>Edit(owner,scatter,"Clear density strokes",()=>brush.density_strokes.Clear()));
+        }
         foreach(var spec in new[]{("Scale","scale_range",.01,100.0,.01),("Yaw","yaw_range",-360.0,360.0,1.0),("Elevation","height_range",-10000.0,10000.0,.1),("Slope","slope_range",0.0,90.0,1.0)})for(int axis=0;axis<2;axis++)Range(spec.Item1+(axis==0?" min":" max"),spec.Item2,axis,spec.Item3,spec.Item4,spec.Item5,"Change scatter range");
         foreach(var spec in new[]{("Region X","region_position",0,-10000.0,10000.0),("Region Z","region_position",1,-10000.0,10000.0),("Region width","region_size",0,.1,10000.0),("Region length","region_size",1,.1,10000.0)})Range(spec.Item1,spec.Item2,spec.Item3,spec.Item4,spec.Item5,.1,"Change scatter range");
         Toggle(parent,"Follow surface normal",scatter.Get("align_normal").AsBool(),value=>Edit(owner,scatter,"Align scatter",()=>scatter.Set("align_normal",value)));Toggle(parent,"Object collisions",scatter.Get("collisions").AsBool(),value=>Edit(owner,scatter,"Toggle scatter collision",()=>scatter.Set("collisions",value)));
@@ -102,6 +115,7 @@ public partial class EnvironmentScatterInspector : RefCounted
                 using var current = scatter.Get("palette").AsGodotArray();
                 if(slot < 0 || slot >= current.Count) return;
                 current.RemoveAt(slot);
+                if(scatter is KiwiEnvironmentScatter brush)ScatterDensityField.RemovePalette(brush,slot);
                 using var overrides = scatter.Get("overrides").AsGodotDictionary();
                 foreach(var key in overrides.Keys)
                 {
