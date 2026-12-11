@@ -21,18 +21,40 @@ public partial class EnvironmentScatterOperations
         return (x ^ (x >> 16)) / 4294967296.0;
     }
 
-    internal Settings Generate(Resource owner, Resource? terrain, Settings cancellation, Vector3[]? reference, Vector3 sun)
+    internal Settings Generate(Resource owner, Resource? terrain, Settings cancellation, ScatterEcologyInput[]? reference, Vector3 sun)
     {
         ulong started=Time.GetTicksUsec();var batches=new Settings();var ids=new Settings();var placements=new Settings();var errors=validate(owner);
         if(terrain==null||errors.Length>0)return new Settings {["batches"]=batches,["count"]=0,["error"]=terrain==null?"Choose a terrain.":string.Join("\n",errors)};
         var scatter = owner as KiwiEnvironmentScatter;
-        bool useEcology = scatter is { ecology_layer.Length: > 0, ecology_strength: > 0 };
-        if (useEcology && reference == null)
-            return new Settings { ["batches"] = batches, ["count"] = 0, ["error"] = "The companion scatter layer is unavailable." };
-        bool canopy = useEcology && scatter!.UsesCanopy;
-        bool competition = useEcology && scatter!.ecology_mode == KiwiEnvironmentScatter.RootCompetition;
-        var neighbors = useEcology && (!canopy || sun.Y > .001f)
-            ? new ScatterNeighbors(reference!, scatter!.ecology_radius, canopy ? sun : Vector3.Zero) : null;
+        var relations=scatter?.Relations().ToArray()??Array.Empty<ScatterRelation>();
+        if(relations.Length>0&&(reference==null||reference.Length!=relations.Length||
+            !reference.Select(input=>input.Rule).SequenceEqual(relations)))
+            return new Settings {["batches"]=batches,["count"]=0,["error"]="A companion scatter layer is unavailable."};
+        var ecology=(reference??Array.Empty<ScatterEcologyInput>()).Select(input=>
+            (input.Rule, Neighbors: input.Rule.Canopy&&sun.Y<=.001f?null:
+                new ScatterNeighbors(input.Points,input.Rule.Radius,input.Rule.Canopy?sun:Vector3.Zero))).ToArray();
+        bool Rejected(Vector3 point,ulong candidateSeed,bool canopy)
+        {
+            for(int i=0;i<ecology.Length;i++)
+            {
+                var (rule,neighbors)=ecology[i];
+                if(rule.Canopy!=canopy)continue;
+                float pressure=rule.Mode switch
+                {
+                    0 => neighbors?.HasNearby(point)==true?1:0,
+                    1 => neighbors?.HasNearby(point)==true?0:1,
+                    2 => neighbors?.HasNearby(point)==true?0:1,
+                    3 => neighbors?.HasNearby(point)==true?1:0,
+                    4 => neighbors?.RootPressure(point)??0,
+                    5 => 1-(neighbors?.RootPressure(point)??0),
+                    _ => 0
+                };
+                float influence=pressure*rule.Strength;
+                uint salt=i==0?(canopy?4u:2u):(uint)(16+i);
+                if(influence>=1||influence>0&&FilterRoll(candidateSeed,salt)<influence)return true;
+            }
+            return false;
+        }
         terrain.Call("prepare");long seed=owner.Get("seed").AsInt64();using var rng=new RandomNumberGenerator {Seed=unchecked((ulong)seed)};var bounds=owner.Get("region").AsRect2().Abs();var palette=owner.Get("palette").AsGodotArray();double totalWeight=0;var weights=new double[palette.Count];var masks=new Masks(owner);double patchScale=owner.Get("patch_scale").AsDouble(),patchStrength=owner.Get("patch_strength").AsDouble();using var noise=new FastNoiseLite {Seed=unchecked((int)seed),Frequency=(float)(1/Math.Max(.01,patchScale)),FractalOctaves=2};
         for(int index=0;index<palette.Count;index++){totalWeight+=Math.Max(0,Get(palette[index].AsGodotDictionary(),"weight",1.0).AsDouble());weights[index]=totalWeight;}if(!double.IsFinite(totalWeight))return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite total."};
         int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
@@ -119,14 +141,7 @@ public partial class EnvironmentScatterOperations
             }
             if(patchScale>0&&patchStrength>0){double coverage=Mathf.SmoothStep(-.35,.35,noise.GetNoise2Dv(point)),probability=Mathf.Lerp(1,coverage,patchStrength);if(FilterRoll(candidateSeed,1)>probability)continue;}
             bool permitted=paint.Length==0;foreach(var area in paint)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=true;break;}if(!permitted)continue;foreach(var area in erase)if(point.DistanceTo(new Vector2(area.X,area.Y))<=area.Z){permitted=false;break;}if(!permitted)continue;
-            if (!canopy && neighbors != null && !replacement.ContainsKey("transform"))
-            {
-                var root = new Vector3(point.X, 0, point.Y);
-                float pressure = competition ? neighbors.RootPressure(root) :
-                    neighbors.HasNearby(root) == (scatter!.ecology_mode == 0) ? 1 : 0;
-                float influence = pressure * scatter!.ecology_strength;
-                if (influence >= 1 || influence > 0 && FilterRoll(candidateSeed,2) < influence) continue;
-            }
+            if(ecology.Length>0&&!replacement.ContainsKey("transform")&&Rejected(new Vector3(point.X,0,point.Y),candidateSeed,false))continue;
             if(domain==0&&!sampler.Inside(point))continue;double elevation=domain>0?caveHit!.Value.Position.Y:sampler.Height(point);var normal=domain>0?caveHit!.Value.Normal:sampler.Normal(point);int sampleIndex=sampler.Index(point);
             if(erosionFilter>0&&!replacement.ContainsKey("transform"))
             {
@@ -141,14 +156,11 @@ public partial class EnvironmentScatterOperations
                     if(probability<=0||FilterRoll(candidateSeed,3)>probability)continue;
                 }
             }
-            if (canopy && !replacement.ContainsKey("transform"))
+            if(ecology.Length>0&&!replacement.ContainsKey("transform"))
             {
-                float surfaceY = useAnchors && heightMode != 0
-                    ? anchors[attempts - 1].Origin.Y + (heightMode == 1 ? (float)elevation : 0)
-                    : (float)elevation;
-                bool shaded = neighbors?.HasNearby(new Vector3(point.X, surfaceY, point.Y)) == true;
-                bool disfavored = scatter!.ecology_mode == 2 ? !shaded : shaded;
-                if (disfavored && (scatter.ecology_strength >= 1 || FilterRoll(candidateSeed,4) < scatter.ecology_strength)) continue;
+                float surfaceY=useAnchors&&heightMode!=0
+                    ?anchors[attempts-1].Origin.Y+(heightMode==1?(float)elevation:0):(float)elevation;
+                if(Rejected(new Vector3(point.X,surfaceY,point.Y),candidateSeed,true))continue;
             }
             bool unsuitable=Outside(sampler.Temperature,sampleIndex,point,temperatureRange)||Outside(sampler.Humidity,sampleIndex,point,humidityRange)||Outside(sampler.Shore,sampleIndex,point,shoreRange);double waterDepth=0;
             if(waterRange.X>0||waterRange.Y<1000000)

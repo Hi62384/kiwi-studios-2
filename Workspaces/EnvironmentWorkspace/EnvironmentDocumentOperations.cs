@@ -24,7 +24,14 @@ public partial class EnvironmentDocumentOperations : RefCounted
     {
         var errors = _model.validate(source).ToList(); int version = source.Get("version").AsInt32(); if (version != 1) errors.Add("Unsupported environment schema version: " + version);
         var climate = source.Get("climate").As<Resource>(); if (climate != null && climate.HasMethod("validate")) errors.AddRange(climate.Call("validate").AsStringArray());
-        foreach (var pair in SettingsFor(source))
+        using var documentSettings=SettingsFor(source);
+        string[]? Sources(string id)
+        {
+            if(!documentSettings.TryGetValue(id,out var value))return null;
+            using var metadata=value.AsGodotDictionary();
+            return Get(metadata,"scatter").AsGodotObject() is KiwiEnvironmentScatter scatter?scatter.Dependencies():null;
+        }
+        foreach (var pair in documentSettings)
         {
             string id = pair.Key.AsString(); var settings = pair.Value.AsGodotDictionary(); var item = _model.component(source, id); if (item == null) errors.Add("Environment settings refer to a missing component: " + id);
             if (Get(settings, "kind", "").AsString() == "building")
@@ -33,7 +40,10 @@ public partial class EnvironmentDocumentOperations : RefCounted
                 if (building?.GetScript().As<Script>()?.ResourcePath != "res://Workspaces/EnvironmentWorkspace/architecture/BuildingSource.cs") errors.Add("Streamed building settings require an authored building source."); else errors.AddRange(building.Call("validate").AsStringArray());
             }
             var terrain = Get(settings, "terrain").As<Resource>(); if (terrain != null && Type(terrain, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentTerrain.cs")) errors.AddRange(terrain.Call("validate").AsStringArray());
-            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && Type(scatter, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentScatter.cs")) { errors.AddRange(scatter.Call("validate").AsStringArray()); if (this.terrain(source, scatter.Get("terrain_id").AsString()) == null) errors.Add("Scatter has a missing terrain dependency."); }
+            var scatter = Get(settings, "scatter").As<Resource>(); if (scatter != null && Type(scatter, "res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentScatter.cs")) { errors.AddRange(scatter.Call("validate").AsStringArray()); if (this.terrain(source, scatter.Get("terrain_id").AsString()) == null) errors.Add("Scatter has a missing terrain dependency.");
+                if(scatter is KiwiEnvironmentScatter native&&!ScatterDependencyGraph.Valid(id,Sources))
+                    errors.Add("Scatter companion links are missing, cyclic or deeper than 16 links.");
+            }
         }
         return errors.ToArray();
     }

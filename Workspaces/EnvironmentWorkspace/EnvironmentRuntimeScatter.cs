@@ -18,7 +18,7 @@ public partial class EnvironmentRuntimeOperations
             if(job.Call("cancelled").AsBool()||!Live(node)||Get(nodes,id).As<Node3D>()!=node||document==null)continue;
             var metadata=Get(document.Get("component_settings").AsGodotDictionary(),id,new Settings()).AsGodotDictionary();var rules=Get(metadata,"scatter").As<Resource>();var terrain=document.Call("terrain",entry["terrain_id"]).As<Resource>();
             if(rules==null||terrain==null||rules.Call("signature").AsInt64()!=entry["rules_key"].AsInt64()||terrain.Call("signature").AsInt64()!=entry["terrain_key"].AsInt64())continue;
-            if (!EcologyState(owner, node, rules as KiwiEnvironmentScatter, out long referenceKey, out _, out _) ||
+            if (!EcologyState(owner, node, rules as KiwiEnvironmentScatter, out long referenceKey, out _) ||
                 referenceKey != entry.GetValueOrDefault("ecology_key", 0L).AsInt64() ||
                 TerrainSun(document, node, rules as KiwiEnvironmentScatter) != entry.GetValueOrDefault("sun_direction", Vector3.Zero).AsVector3())
             {
@@ -29,7 +29,7 @@ public partial class EnvironmentRuntimeOperations
             refreshDependents |= layers.Values.Any(value =>
             {
                 using var settings = value.AsGodotDictionary();
-                return EcologySource(Get(settings, "scatter").AsGodotObject() as KiwiEnvironmentScatter) == id.AsString();
+                return EcologySources(Get(settings, "scatter").AsGodotObject() as KiwiEnvironmentScatter).Contains(id.AsString());
             });
             var result=job.Get("result").AsGodotDictionary();node.SetMeta("scatter_result",result);node.SetMeta("scatter_result_rules_key",entry["rules_key"]);node.SetMeta("scatter_result_terrain_key",entry["terrain_key"]);State(owner,"signatures")[id]=entry["key"];install_scatter(owner,node,result,rules);RegisterCanopy(owner,node,result,rules);Report(owner,result);long count=0;foreach(var value in nodes.Values)count+=Get(value.As<Node3D>().GetMeta("scatter_result",new Settings()).AsGodotDictionary(),"count",0).AsInt64();owner.Set("instances",count);
         }
@@ -48,7 +48,7 @@ public partial class EnvironmentRuntimeOperations
         node.SetMeta("scatter_rules",source);if(node.HasMeta("scatter_stream")){State(owner,"stream_nodes")[node.GetInstanceId()]=node;node.GetMeta("scatter_stream").AsGodotDictionary()["rules"]=source;}node.SetMeta("kiwi_physics_excluded",!source.Get("collisions").AsBool()||!node.Visible);
         var document=Document(owner)!;var terrain=document.Call("terrain",source.Get("terrain_id")).As<Resource>();if(terrain==null){Error(owner,"Scatter layer has no valid terrain.");return;}
         using var assetKeys=new GArray();foreach(var entry in source.Get("palette").AsGodotArray()){var asset=Assets().Call("load_scatter_parts",Get(entry.AsGodotDictionary(),"source", "")).AsGodotDictionary();assetKeys.Add(asset["key"]);string error=asset["error"].AsString();if(error.Length>0)Error(owner,error);}
-        if (!EcologyState(owner, node, source as KiwiEnvironmentScatter, out long referenceKey, out var reference, out var relative))
+        if (!EcologyState(owner, node, source as KiwiEnvironmentScatter, out long referenceKey, out var bindings))
         {
             CancelScatterJob(owner, item.Get("id").AsString());
             return;
@@ -64,12 +64,12 @@ public partial class EnvironmentRuntimeOperations
                 if(!jobs.TryGetValue(id,out var current)||current.AsGodotDictionary()["key"].AsInt64()!=key)
                 {
                     if(jobs.TryGetValue(id,out current)){var old=current.AsGodotDictionary()["job"].As<RefCounted>();old.Call("cancel");retired.Add(old);}
-                    var job=new EnvironmentScatterJob();jobs[id]=new Settings {["job"]=job,["node"]=node,["key"]=key,["rules_key"]=rulesKey,["terrain_key"]=terrainKey,["terrain_id"]=source.Get("terrain_id"),["ecology_key"]=referenceKey,["sun_direction"]=sunDirection};job.Start(source,terrain,EcologyPoints(reference,relative,source as KiwiEnvironmentScatter),sunDirection);
+                    var job=new EnvironmentScatterJob();jobs[id]=new Settings {["job"]=job,["node"]=node,["key"]=key,["rules_key"]=rulesKey,["terrain_key"]=terrainKey,["terrain_id"]=source.Get("terrain_id"),["ecology_key"]=referenceKey,["sun_direction"]=sunDirection};job.Start(source,terrain,EcologyPoints(bindings),sunDirection);
                 }
             }
             else
             {
-                if(jobs.TryGetValue(id,out var current)){var old=current.AsGodotDictionary()["job"].As<RefCounted>();old.Call("cancel");retired.Add(old);jobs.Remove(id);}using var operations = new EnvironmentScatterOperations();using var cancellation = new Settings();result=operations.Generate(source,terrain,cancellation,EcologyPoints(reference,relative,source as KiwiEnvironmentScatter),sunDirection);node.SetMeta("scatter_result",result);node.SetMeta("scatter_result_rules_key",rulesKey);node.SetMeta("scatter_result_terrain_key",terrainKey);signatures[id]=key;install_scatter(owner,node,result,source);
+                if(jobs.TryGetValue(id,out var current)){var old=current.AsGodotDictionary()["job"].As<RefCounted>();old.Call("cancel");retired.Add(old);jobs.Remove(id);}using var operations = new EnvironmentScatterOperations();using var cancellation = new Settings();result=operations.Generate(source,terrain,cancellation,EcologyPoints(bindings),sunDirection);node.SetMeta("scatter_result",result);node.SetMeta("scatter_result_rules_key",rulesKey);node.SetMeta("scatter_result_terrain_key",terrainKey);signatures[id]=key;install_scatter(owner,node,result,source);
             }
         }
         else if(node.GetMeta("scatter_render_key",-1).AsInt64()!=source.Call("render_signature").AsInt64())install_scatter(owner,node,result,source);

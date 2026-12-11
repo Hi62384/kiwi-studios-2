@@ -116,57 +116,77 @@ public partial class EnvironmentScatterInspector : RefCounted
 
     private static void Ecology(Control owner, Resource item, Resource resource, VBoxContainer parent)
     {
-        if (resource is not KiwiEnvironmentScatter scatter) return;
-        string id = item.Get("id").AsString();
-        var document = Session(owner).Get("document").As<Resource>();
-        using var settings = document.Get("component_settings").AsGodotDictionary();
+        if(resource is not KiwiEnvironmentScatter scatter)return;
+        string id=item.Get("id").AsString();
+        var document=Session(owner).Get("document").As<Resource>();
+        using var settings=document.Get("component_settings").AsGodotDictionary();
         KiwiEnvironmentScatter? Rules(string key)
         {
-            if (!settings.TryGetValue(key, out var info)) return null;
-            using var metadata = info.AsGodotDictionary();
-            return Get(metadata, "scatter").AsGodotObject() as KiwiEnvironmentScatter;
+            if(!settings.TryGetValue(key,out var info))return null;
+            using var metadata=info.AsGodotDictionary();
+            return Get(metadata,"scatter").AsGodotObject() as KiwiEnvironmentScatter;
         }
-
-        Heading(parent, "Nearby vegetation");
-        var picker = new OptionButton { Name = "EcologyScatterLayer", FitToLongestItem = false };
-        picker.AddItem("No linked scatter layer");
-        picker.SetItemMetadata(0, "");
-        picker.Select(0);
-        foreach (var entry in document.Get("components").AsGodotArray())
+        string[]? Dependencies(string key)=>Rules(key)?.Dependencies(false);
+        string[] modes={"Avoid nearby","Prefer nearby","Prefer canopy shade","Avoid canopy shade","Root competition","Root facilitation (soil benefit)"};
+        var peers=document.Get("components").AsGodotArray().Select(value=>value.As<Resource>())
+            .Where(peer=>peer.Get("id").AsString()!=id&&Rules(peer.Get("id").AsString())!=null).ToArray();
+        void LayerPicker(string name,string selected,Action<string> write)
         {
-            var peer = entry.As<Resource>();
-            string candidate = peer.Get("id").AsString();
-            if (candidate == id || Rules(candidate) == null) continue;
-            string dependency = candidate;
-            int hops = 0;
-            while (dependency.Length > 0 && dependency != id && hops++ < 16)
-                dependency = Rules(dependency)?.ecology_layer ?? "";
-            if (dependency.Length > 0) continue;
-            picker.AddItem(peer.Get("title").AsString());
-            int index = picker.ItemCount - 1;
-            picker.SetItemMetadata(index, candidate);
-            if (candidate == scatter.ecology_layer) picker.Select(index);
+            var picker=new OptionButton {Name=name,FitToLongestItem=false};
+            picker.AddItem("No linked scatter layer");picker.SetItemMetadata(0,"");picker.Select(0);
+            foreach(var peer in peers)
+            {
+                string candidate=peer.Get("id").AsString();
+                // Test adding this edge, including all existing companion edges.
+                if(!ScatterDependencyGraph.Valid(id,key=>key==id?
+                    scatter.Dependencies(false).Append(candidate).Distinct(StringComparer.Ordinal).ToArray():Dependencies(key)))continue;
+                picker.AddItem(peer.Get("title").AsString());
+                int index=picker.ItemCount-1;picker.SetItemMetadata(index,candidate);
+                if(candidate==selected)picker.Select(index);
+            }
+            if(selected.Length>0&&picker.Selected==0)
+            {picker.AddItem("Unavailable linked layer");picker.SetItemDisabled(picker.ItemCount-1,true);picker.Select(picker.ItemCount-1);}
+            parent.AddChild(picker);
+            picker.ItemSelected+=index=>write(picker.GetItemMetadata((int)index).AsString());
         }
-        if (scatter.ecology_layer.Length > 0 && picker.Selected == 0)
+        Heading(parent,"Nearby vegetation");
+        LayerPicker("EcologyScatterLayer",scatter.ecology_layer,next=>Edit(owner,scatter,"Link scatter layers",()=>scatter.ecology_layer=next));
+        Choice(parent,modes,scatter.ecology_mode,value=>Edit(owner,scatter,"Change scatter relationship",()=>scatter.ecology_mode=value));
+        Number(parent,scatter.UsesCanopy?"Canopy radius (m)":scatter.ecology_mode is 4 or 5?"Root reach (m)":"Radius (m)",
+            scatter.ecology_radius,.01,10000,.05,value=>Edit(owner,scatter,"Change scatter relationship radius",()=>scatter.ecology_radius=(float)value));
+        if(scatter.UsesCanopy)
+            Number(parent,"Canopy center above root (m)",scatter.canopy_height,0,1000,.1,
+                value=>Edit(owner,scatter,"Change canopy height",()=>scatter.canopy_height=(float)value));
+        Number(parent,"Influence",scatter.ecology_strength,0,1,.01,value=>Edit(owner,scatter,"Change scatter relationship strength",()=>scatter.ecology_strength=(float)value));
+        if(scatter.ecology_relations.Count>0)
+            parent.AddChild(new Label{Text="Companion influences combine. Root facilitation approximates favorable soil near linked plants.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        for(int i=0;i<Math.Min(scatter.ecology_relations.Count,KiwiEnvironmentScatter.MaxExtraRelations);i++)
         {
-            picker.AddItem("Unavailable linked layer");
-            picker.SetItemDisabled(picker.ItemCount - 1, true);
-            picker.Select(picker.ItemCount - 1);
+            int slot=i;
+            if(scatter.ecology_relations[slot].VariantType!=Variant.Type.Dictionary)continue;
+            using var entry=scatter.ecology_relations[slot].AsGodotDictionary();
+            var rule=ScatterRelation.From(entry);
+            Heading(parent,$"Companion {slot+2}");
+            void Set(string field,Variant value)=>Edit(owner,scatter,"Edit companion rule",()=>
+            {
+                if(slot>=scatter.ecology_relations.Count)return;
+                using var changed=scatter.ecology_relations[slot].AsGodotDictionary().Duplicate();
+                changed[field]=value;scatter.ecology_relations[slot]=changed;
+            });
+            LayerPicker("EcologyCompanion"+slot,rule.Layer,next=>Set("layer",next));
+            Choice(parent,modes,Math.Clamp(rule.Mode,0,modes.Length-1),next=>Set("mode",next));
+            Number(parent,rule.Canopy?"Canopy radius (m)":rule.Roots?"Root reach (m)":"Radius (m)",rule.Radius,.01,10000,.05,next=>Set("radius",(float)next));
+            if(rule.Canopy)Number(parent,"Canopy center above root (m)",rule.CanopyHeight,0,1000,.1,next=>Set("height",(float)next));
+            Number(parent,"Influence",rule.Strength,0,1,.01,next=>Set("strength",(float)next));
+            Button(parent,"Remove companion",()=>Edit(owner,scatter,"Remove companion",()=>
+            {if(slot<scatter.ecology_relations.Count)scatter.ecology_relations.RemoveAt(slot);}));
         }
-        parent.AddChild(picker);
-        picker.ItemSelected += index => Edit(owner, scatter, "Link scatter layers",
-            () => scatter.ecology_layer = picker.GetItemMetadata((int)index).AsString());
-        Choice(parent, new[] { "Avoid nearby", "Prefer nearby", "Prefer canopy shade", "Avoid canopy shade", "Root competition" }, scatter.ecology_mode,
-            value => Edit(owner, scatter, "Change scatter relationship", () => scatter.ecology_mode = value));
-        string radius = scatter.UsesCanopy ? "Canopy radius (m)" :
-            scatter.ecology_mode == KiwiEnvironmentScatter.RootCompetition ? "Root reach (m)" : "Radius (m)";
-        Number(parent, radius, scatter.ecology_radius, .01, 10000, .05,
-            value => Edit(owner, scatter, "Change scatter relationship radius", () => scatter.ecology_radius = (float)value));
-        if (scatter.UsesCanopy)
-            Number(parent, "Canopy center above root (m)", scatter.canopy_height, 0, 1000, .1,
-                value => Edit(owner, scatter, "Change canopy height", () => scatter.canopy_height = (float)value));
-        Number(parent, "Influence", scatter.ecology_strength, 0, 1, .01,
-            value => Edit(owner, scatter, "Change scatter relationship strength", () => scatter.ecology_strength = (float)value));
+        if(scatter.ecology_relations.Count<KiwiEnvironmentScatter.MaxExtraRelations)
+            Button(parent,"Add companion relationship",()=>Edit(owner,scatter,"Add companion relationship",()=>
+            {
+                if(scatter.ecology_relations.Count<KiwiEnvironmentScatter.MaxExtraRelations)
+                    scatter.ecology_relations.Add(new Settings {["layer"]="",["mode"]=0,["radius"]=2f,["strength"]=1f,["height"]=3f});
+            }));
     }
 
     public void instances(Control owner, Resource item, Resource scatter)

@@ -20,6 +20,8 @@ public partial class EnvironmentScatterOperations : RefCounted
             if (scatter.UsesCanopy) values.Add(scatter.canopy_height);
             values.Add(scatter.ecology_strength);
         }
+        if (owner is KiwiEnvironmentScatter additional && additional.ecology_relations.Count>0)
+            values.Add(additional.ecology_relations);
         if (owner is KiwiEnvironmentScatter { ground_filter: > 0 } ground)
         {
             values.Add(ground.ground_filter);
@@ -56,14 +58,21 @@ public partial class EnvironmentScatterOperations : RefCounted
         foreach (string key in new[] { "scale_range", "yaw_range", "height_range", "slope_range", "temperature_range", "humidity_range", "shore_range", "water_depth_range" })
             if (!owner.Get(key).AsVector2().IsFinite()) errors.Add("Scatter ranges must be finite.");
         if(!double.IsFinite(D("render_cluster_size"))||D("render_cluster_size")<0||D("render_cluster_size")>4096||!double.IsFinite(D("render_distance"))||D("render_distance")<0||!double.IsFinite(D("lod_bias"))||D("lod_bias")<.05||D("lod_bias")>16)errors.Add("Scatter rendering needs a valid cluster size, distance and detail bias.");
-        if (owner is KiwiEnvironmentScatter { ecology_layer.Length: > 0 } scatter &&
-            (scatter.ecology_mode is < 0 or > KiwiEnvironmentScatter.RootCompetition || !float.IsFinite(scatter.ecology_radius) || scatter.ecology_radius is < .01f or > 10000 ||
-             scatter.UsesCanopy && (!float.IsFinite(scatter.canopy_height) || scatter.canopy_height is < 0 or > 1000) ||
-             !float.IsFinite(scatter.ecology_strength) || scatter.ecology_strength is < 0 or > 1))
-            errors.Add("Choose a valid layer relationship, radius and strength.");
-        if (owner is KiwiEnvironmentScatter { ecology_layer.Length: > 0, ecology_strength: > 0, surface_domain: not 0 } habitatRules &&
-            (habitatRules.UsesCanopy || habitatRules.ecology_mode == KiwiEnvironmentScatter.RootCompetition))
-            errors.Add("Canopy shade and root competition relationships use terrain surfaces.");
+        if (owner is KiwiEnvironmentScatter ecology)
+        {
+            if(ecology.ecology_relations.Count>KiwiEnvironmentScatter.MaxExtraRelations)
+                errors.Add("A scatter layer supports up to eight companion relationships.");
+            if(ecology.ecology_layer.Length>0&&!ecology.PrimaryRelation.Valid)
+                errors.Add("Choose a valid layer relationship, radius and strength.");
+            foreach(var value in ecology.ecology_relations)
+            {
+                if(value.VariantType!=Variant.Type.Dictionary){errors.Add("Companion rules must be dictionaries.");continue;}
+                using var entry=value.AsGodotDictionary();
+                if(!ScatterRelation.From(entry).Valid)errors.Add("Choose valid companion relationship parameters.");
+            }
+            if(ecology.surface_domain!=0&&ecology.Relations().Any(rule=>rule.Canopy||rule.Roots))
+                errors.Add("Canopy shade and root relationships use terrain surfaces.");
+        }
         if (owner is KiwiEnvironmentScatter { ground_filter: not 0 } ground &&
             (ground.ground_filter is < 1 or > 2 || !float.IsFinite(ground.ground_coverage) || ground.ground_coverage is < 0 or > 1))
             errors.Add("Choose a valid ground coverage filter.");

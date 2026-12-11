@@ -51,8 +51,8 @@ public partial class EnvironmentSessionOperations
             foreach (var value in Dict(document, "component_settings").Values)
             {
                 using var settings = value.AsGodotDictionary();
-                if (Get(settings, "scatter").As<KiwiEnvironmentScatter>() is { } scatter && removed.ContainsKey(scatter.ecology_layer))
-                    scatter.ecology_layer = "";
+                if (Get(settings, "scatter").As<KiwiEnvironmentScatter>() is { } scatter)
+                    scatter.RemapEcology(id=>removed.ContainsKey(id)?"":id);
             }
             document.Set("components", retained); Selected(session).Clear(); session.Set("elements", Array.Empty<int>());
         }); return "";

@@ -1,4 +1,6 @@
 using Godot;
+using System.Collections.Generic;
+using System.Linq;
 using Settings = Godot.Collections.Dictionary;
 using GArray = Godot.Collections.Array;
 
@@ -51,12 +53,46 @@ public partial class KiwiEnvironmentScatter : Resource
     [Export] public float ground_coverage { get; set; } = .5f;
     [Export] public Vector2 sunlight_range { get; set; } = new(0, 1);
     [Export] public string ecology_layer { get; set; } = "";
-    [Export(PropertyHint.Enum, "Avoid nearby,Prefer nearby,Prefer canopy shade,Avoid canopy shade,Root competition")] public int ecology_mode { get; set; }
+    [Export(PropertyHint.Enum, "Avoid nearby,Prefer nearby,Prefer canopy shade,Avoid canopy shade,Root competition,Root facilitation")] public int ecology_mode { get; set; }
     internal const int RootCompetition = 4;
     internal bool UsesCanopy => ecology_mode is 2 or 3;
     [Export] public float ecology_radius { get; set; } = 2;
     [Export] public float canopy_height { get; set; } = 3;
     [Export] public float ecology_strength { get; set; } = 1;
+    // Keep the original single relationship fields for existing resources.
+    // Additional companion rules are independent and combined multiplicatively.
+    [Export] public GArray ecology_relations { get; set; } = new();
+    internal const int MaxExtraRelations = 7;
+    internal const int RootFacilitation = 5;
+    internal ScatterRelation PrimaryRelation => new(ecology_layer,ecology_mode,ecology_radius,ecology_strength,canopy_height);
+    internal IEnumerable<ScatterRelation> Relations(bool activeOnly=true)
+    {
+        var primary=PrimaryRelation;
+        if(activeOnly?primary.Active:primary.Layer.Length>0)yield return primary;
+        foreach(var value in ecology_relations)
+        {
+            if(value.VariantType!=Variant.Type.Dictionary)continue;
+            using var entry=value.AsGodotDictionary();
+            var rule=ScatterRelation.From(entry);
+            if(activeOnly?rule.Active:rule.Layer.Length>0)yield return rule;
+        }
+    }
+    internal string[] Dependencies(bool activeOnly=true) => Relations(activeOnly).Select(rule=>rule.Layer).Distinct(System.StringComparer.Ordinal).ToArray();
+    internal void RemapEcology(System.Func<string,string> remap)
+    {
+        ecology_layer=remap(ecology_layer);
+        var next=new GArray();
+        foreach(var value in ecology_relations)
+        {
+            if(value.VariantType!=Variant.Type.Dictionary)continue;
+            using var entry=value.AsGodotDictionary().Duplicate();
+            string layer=entry.GetValueOrDefault("layer","").AsString();
+            string mapped=remap(layer);
+            if(layer.Length>0&&mapped.Length==0)continue;
+            entry["layer"]=mapped;next.Add(entry);
+        }
+        ecology_relations=next;
+    }
     [Export] public Settings overrides { get; set; } = new();
     [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall")] public int surface_domain { get; set; } = 0;
 
