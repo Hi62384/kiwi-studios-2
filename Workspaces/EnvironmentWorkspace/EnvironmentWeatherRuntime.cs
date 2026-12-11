@@ -91,7 +91,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         var space = surfaces == null ? null : environment.GetWorld3D()?.DirectSpaceState;
         using var query = space != null ? new PhysicsRayQueryParameters3D
         {
-            CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false
+            CollisionMask = occlude || splashStrength > .001f ? EnvironmentPrecipitationSurfaces.CollisionMask : 0u, CollideWithAreas = false
         } : null;
         EnvironmentAnimatedOcclusion? animatedOcclusion = null;
         if (environment.document?.climate is { } accumulation &&
@@ -143,7 +143,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
                 splashes = environment.RainSplashes;
             }
             else if (rain) environment.RainSplashes?.Hide();
-            bool traceSurface = occlude || splashes != null;
+            bool traceSurface = occlude || profile.Water || splashes != null;
             batch.Update(time, camera.GlobalPosition, weatherBasis * wind, weatherBasis * travel, amount, seed,
                 worldToLocal, shelters, environment.PrecipitationShelters.Revision, field,
                 traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength, windField,profile);

@@ -36,6 +36,10 @@ public partial class EnvironmentClimateInspector : RefCounted
     public void properties(Control owner)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var source=Source(document);var parent=owner.Get("properties").As<VBoxContainer>();
+        Heading(parent,"Diagnostics");
+        var inspect = new Button { Text = "Inspect weather fields…" };
+        parent.AddChild(inspect);
+        inspect.Pressed += () => EnvironmentClimateDiagnostics.Open(owner, document);
         Heading(parent,"Presets");
         Choice(parent, EnvironmentClimatePresets.WeatherNames, 0, index => { if(index>0)Edit(owner,document,"Apply weather preset",next=>EnvironmentClimatePresets.Weather((EnvironmentClimate)next,index)); });
         Choice(parent, EnvironmentClimatePresets.SkyNames, 0, index => { if(index>0)Edit(owner,document,"Apply sky preset",next=>EnvironmentClimatePresets.Sky((EnvironmentClimate)next,index)); });

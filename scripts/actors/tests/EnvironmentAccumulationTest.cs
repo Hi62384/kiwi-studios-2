@@ -114,6 +114,7 @@ public partial class EnvironmentAccumulationTest : Node
             WindFieldsAndDirectedClimate();
             PresetsSeasonsAndWater();
             MovingWeatherAndTransport();
+            FieldDiagnostics();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -239,6 +240,19 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void FieldDiagnostics()
+    {
+        using var climate = new EnvironmentClimate { weather = 2, weather_intensity = 1, ground_wetness_enabled = true,
+            ground_wetting_rate = .5, ground_drying_rate = .25 };
+        var rain = EnvironmentClimateDiagnostics.Slice(climate, Vector3.Zero, 2, 20, 0);
+        var wet = EnvironmentClimateDiagnostics.Slice(climate, Vector3.Zero, 2, 20, 9);
+        int center = EnvironmentClimateDiagnostics.Side * EnvironmentClimateDiagnostics.Side / 2;
+        Check(rain.Length == 289 && Math.Abs(rain[center] - 1) < .001f,
+            "Weather diagnostic field has a fixed budget and samples authored precipitation");
+        Check(Math.Abs(wet[center] - (1 - Math.Exp(-1))) < .001,
+            "Weather diagnostic surface history matches the live solver");
     }
 
     private void MovingWeatherAndTransport()

@@ -49,7 +49,7 @@ internal sealed class EnvironmentAccumulationHistory
         long signature = climate.signature();
         var sceneBake = keyed && useBakes && animatedOcclusion == null && !HasTransientOverrides(actor!, external)
             ? actor!.values.GetValueOrDefault(SceneBakeProperty).AsGodotObject() as EnvironmentSurfaceBake : null;
-        long sceneScope = keyed ? AuthoredSignature(actor!, clip!, null) : 0;
+        long sceneScope = sceneBake != null ? authored : 0;
         if (sceneBake != null && !sceneBake.Valid(signature, sceneScope)) sceneBake = null;
         var candidateBake = useBakes && animatedOcclusion == null ? sceneBake ?? climate.surface_bake : null;
         var sample = (clock, signature, authored, candidateBake?.GetInstanceId() ?? 0UL, animatedOcclusion?.Signature ?? 0);
