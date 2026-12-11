@@ -188,173 +188,183 @@ public partial class BuildingLayoutOperations
                 if (!complete || rooms.Count != roomCount + 1 ||
                     Math.Abs(rooms.Sum(room => PlanArea(room.Points)) - area) > Math.Max(.01, area * .00005)) continue;
 
-                var roomRows = new GArray();
-                var walls = new GArray();
-                foreach (var wall in exterior) walls.Add(wall.Duplicate(true));
-                foreach (var room in rooms)
-                {
-                    string name = room.Ordinal < 0 ? "Hallway" : room.Ordinal < types.Length ? types[room.Ordinal] :
-                        new[] { "Living area", "Kitchen", "Bedroom", "Bedroom", "Bathroom" }[room.Ordinal % 5];
-                    roomRows.Add(new Settings {
-                        ["id"] = room.Ordinal < 0 ? "hall" : "layout:room" + room.Ordinal,
-                        ["name"] = name, ["type"] = room.Ordinal < 0 ? "corridor" : name.ToSnakeCase(),
-                        ["polygon"] = room.Points.Select(point => point.Rotated(angle) + center).ToArray()
-                    });
-                }
-                PlanSpan World(PlanSpan span) => new(span.A.Rotated(angle) + center, span.B.Rotated(angle) + center);
-                for (int i = 1; i < rooms.Count && complete; i++)
-                {
-                    var room = rooms[i];
-                    var shared = SharedPlanEdges(room.Points, hall).OrderByDescending(span => span.Length).ToArray();
-                    // Every bedroom/office must have actual door clearance into the hall.
-                    if (shared.Length == 0 || shared[0].Length < Math.Max(1.05f, .85f + wallThickness))
-                    { complete = false; break; }
-                    for (int j = 0; j < shared.Length; j++)
-                    {
-                        var openings = new GArray();
-                        if (j == 0) openings.Add(LayoutDoor("layout:door" + room.Ordinal, .5));
-                        walls.Add(LayoutWall("layout:doorwall" + room.Ordinal + (j == 0 ? "" : ":" + j),
-                            World(shared[j]), openings));
-                    }
-                    for (int j = 1; j < i; j++)
-                    {
-                        if (rooms[j].Wing != room.Wing) continue;
-                        var partitions = SharedPlanEdges(room.Points, rooms[j].Points);
-                        for (int k = 0; k < partitions.Count; k++)
-                            walls.Add(LayoutWall("layout:partition:" + rooms[j].Ordinal + ":" + room.Ordinal + ":" + k,
-                                World(partitions[k]), new GArray()));
-                    }
-                }
-                if (!complete || walls.Count > 128) continue;
-
-                // Validate the generated door connections against the same region query
-                // used by the installed navigation metadata, not just polygon bounds.
-                var candidate = floor.Duplicate(true);
-                candidate["rooms"] = roomRows;
-                candidate["walls"] = walls;
-                bool Passes(Settings wall, Settings opening, bool entrance)
-                {
-                    var a = wall["a"].AsVector2();
-                    var b = wall["b"].AsVector2();
-                    var axis = (b - a).Normalized();
-                    var point = a.Lerp(b, Get(opening, "t", .5).AsSingle());
-                    var offset = new Vector2(-axis.Y, axis.X) * (wallThickness * .5f + .05f);
-                    string one = region(candidate, point + offset, source), two = region(candidate, point - offset, source);
-                    return one.Length > 0 && two.Length > 0 && one != two &&
-                        (entrance ? one == "outside" || two == "outside" : one != "outside" && two != "outside");
-                }
-                foreach (var row in walls)
-                {
-                    var wall = row.AsGodotDictionary();
-                    if (!wall["id"].AsString().StartsWith("layout:doorwall", StringComparison.Ordinal)) continue;
-                    foreach (var opening in wall["openings"].AsGodotArray())
-                        if (!Passes(wall, opening.AsGodotDictionary(), false)) complete = false;
-                }
-                if (!complete) continue;
-
-                bool firstLevel = floor["id"].AsString() == source.Get("floors").AsGodotArray()[0].AsGodotDictionary()["id"].AsString();
-                if (firstLevel)
-                {
-                    bool entrance = false;
-                    for (int i = 0; i < exterior.Count && !entrance; i++)
-                    {
-                        var wall = walls[i].AsGodotDictionary();
-                        foreach (var row in wall["openings"].AsGodotArray())
-                        {
-                            var opening = row.AsGodotDictionary();
-                            if (Get(opening, "type", "").AsString() is ("door" or "arch" or "slider") &&
-                                Get(opening, "bottom", 0.0).AsDouble() <= .15 &&
-                                Get(opening, "width", 0.0).AsDouble() >= .65 &&
-                                Get(opening, "height", 0.0).AsDouble() >= 1.8 && Passes(wall, opening, true))
-                            { entrance = true; break; }
-                        }
-                    }
-                    // If there is no existing accessible entrance, find space without
-                    // replacing authored windows or doors. Prefer the longest wall.
-                    foreach (int i in Enumerable.Range(0, exterior.Count).OrderByDescending(index =>
-                    {
-                        var wall = walls[index].AsGodotDictionary();
-                        return wall["a"].AsVector2().DistanceTo(wall["b"].AsVector2());
-                    }))
-                    {
-                        if (entrance) break;
-                        var wall = walls[i].AsGodotDictionary();
-                        if (_source.wall_height(source, floor, wall) < 2.05) continue;
-                        var openings = wall["openings"].AsGodotArray();
-                        float length = wall["a"].AsVector2().DistanceTo(wall["b"].AsVector2());
-                        if (length < 1.2f || openings.Count >= 32) continue;
-                        // At most 32 probes per wall, independent of footprint size.
-                        for (int sample = 0; sample < 32; sample++)
-                        {
-                            double t = sample == 0 ? .5 : (sample - .5) / 32;
-                            double position = t * length;
-                            if (position < .6 || position > length - .6 ||
-                                openings.Any(row =>
-                                {
-                                    var opening = row.AsGodotDictionary();
-                                    return Math.Abs(Get(opening, "t", .5).AsDouble() * length - position) <
-                                        Get(opening, "width", 1.0).AsDouble() * .5 + .6;
-                                })) continue;
-                            var door = LayoutDoor("layout:entrance", t);
-                            if (!Passes(wall, door, true)) continue;
-                            openings.Add(door);
-                            entrance = true;
-                            break;
-                        }
-                    }
-                    if (!entrance) continue;
-                }
-                // Add a window to each room with an available exterior frontage.
-                // Preserve authored openings, including any entrances just generated.
-                foreach(var room in rooms.Where(value=>value.Ordinal>=0))
-                {
-                    string regionId=floor["id"].AsString()+":layout:room"+room.Ordinal;
-                    var outlineWorld=room.Points.Select(point=>point.Rotated(angle)+center).ToArray();
-                    bool existing=false;
-                    var candidates=new List<(int Wall,PlanSpan Span)>();
-                    for(int wallIndex=0;wallIndex<exterior.Count;wallIndex++)
-                    {
-                        var wall=walls[wallIndex].AsGodotDictionary();
-                        var span=new PlanSpan(wall["a"].AsVector2(),wall["b"].AsVector2());
-                        var axis=(span.B-span.A).Normalized();
-                        var offset=new Vector2(-axis.Y,axis.X)*(wallThickness*.5f+.05f);
-                        foreach(var row in wall["openings"].AsGodotArray())
-                        {
-                            var opening=row.AsGodotDictionary();
-                            if(Get(opening,"type","").AsString() is not ("window" or "round_window"))continue;
-                            var point=span.A.Lerp(span.B,Get(opening,"t",.5).AsSingle());
-                            existing|=region(candidate,point+offset,source)==regionId||region(candidate,point-offset,source)==regionId;
-                        }
-                        foreach(var edge in PlanEdges(outlineWorld))
-                            if(SpanOverlap(span,edge,out var shared)&&shared.Length>=1.0f)candidates.Add((wallIndex,shared));
-                    }
-                    if(existing)continue;
-                    foreach(var option in candidates.OrderByDescending(value=>value.Span.Length))
-                    {
-                        var wall=walls[option.Wall].AsGodotDictionary();
-                        if(_source.wall_height(source,floor,wall)<2.25)continue;
-                        var openings=wall["openings"].AsGodotArray();
-                        if(openings.Count>=32)continue;
-                        var a=wall["a"].AsVector2();var b=wall["b"].AsVector2();float length=a.DistanceTo(b);
-                        var midpoint=option.Span.A.Lerp(option.Span.B,.5f);
-                        double t=(midpoint-a).Dot(b-a)/(length*length),width=Math.Min(1.4,option.Span.Length-.35);
-                        if(width<.65||t*length-width*.5<.1||t*length+width*.5>length-.1)continue;
-                        if(openings.Any(row=>
-                        {
-                            var opening=row.AsGodotDictionary();
-                            return Math.Abs((Get(opening,"t",.5).AsDouble()-t)*length)<
-                                (Get(opening,"width",1.0).AsDouble()+width)*.5+.12;
-                        }))continue;
-                        openings.Add(new Settings {["id"]="layout:window:layout:room"+room.Ordinal,["type"]="window",
-                            ["t"]=t,["width"]=width,["height"]=1.2,["bottom"]=1.0});
-                        break;
-                    }
-                }
-                floor["rooms"] = roomRows;
-                floor["walls"] = walls;
-                return "";
+                if(InstallPolygonRooms(source,floor,exterior,rooms,angle,center,wallThickness,types))return "";
             }
         }
+        if(BranchingLayout(source,floor,footprint,roomCount,corridorWidth,types,weights,exterior,axes,center,wallThickness))return "";
         return "No connected corridor layout fits this outline and room count. Widen the footprint, reduce rooms, or edit the plan manually.";
+    }
+
+    // Use the same authored walls, door tests and window placement for a straight
+    // corridor or a branching one. Never publish partial floor edits.
+    private bool InstallPolygonRooms(Resource source,Settings floor,List<Settings> exterior,
+        List<PlanRoom> rooms,float angle,Vector2 center,float wallThickness,string[] types)
+    {
+        bool complete=true;
+        var hall=rooms[0].Points;
+        var roomRows = new GArray();
+        var walls = new GArray();
+        foreach (var wall in exterior) walls.Add(wall.Duplicate(true));
+        foreach (var room in rooms)
+        {
+            string name = room.Ordinal < 0 ? "Hallway" : room.Ordinal < types.Length ? types[room.Ordinal] :
+                new[] { "Living area", "Kitchen", "Bedroom", "Bedroom", "Bathroom" }[room.Ordinal % 5];
+            roomRows.Add(new Settings {
+                ["id"] = room.Ordinal < 0 ? "hall" : "layout:room" + room.Ordinal,
+                ["name"] = name, ["type"] = room.Ordinal < 0 ? "corridor" : name.ToSnakeCase(),
+                ["polygon"] = room.Points.Select(point => point.Rotated(angle) + center).ToArray()
+            });
+        }
+        PlanSpan World(PlanSpan span) => new(span.A.Rotated(angle) + center, span.B.Rotated(angle) + center);
+        for (int i = 1; i < rooms.Count && complete; i++)
+        {
+            var room = rooms[i];
+            var shared = SharedPlanEdges(room.Points, hall).OrderByDescending(span => span.Length).ToArray();
+            // Every bedroom/office must have actual door clearance into the hall.
+            if (shared.Length == 0 || shared[0].Length < Math.Max(1.05f, .85f + wallThickness))
+            { complete = false; break; }
+            for (int j = 0; j < shared.Length; j++)
+            {
+                var openings = new GArray();
+                if (j == 0) openings.Add(LayoutDoor("layout:door" + room.Ordinal, .5));
+                walls.Add(LayoutWall("layout:doorwall" + room.Ordinal + (j == 0 ? "" : ":" + j),
+                    World(shared[j]), openings));
+            }
+            for (int j = 1; j < i; j++)
+            {
+                var partitions = SharedPlanEdges(room.Points, rooms[j].Points);
+                for (int k = 0; k < partitions.Count; k++)
+                    walls.Add(LayoutWall("layout:partition:" + rooms[j].Ordinal + ":" + room.Ordinal + ":" + k,
+                        World(partitions[k]), new GArray()));
+            }
+        }
+        if (!complete || walls.Count > 128) return false;
+
+        // Validate the generated door connections against the same region query
+        // used by the installed navigation metadata, not just polygon bounds.
+        var candidate = floor.Duplicate(true);
+        candidate["rooms"] = roomRows;
+        candidate["walls"] = walls;
+        bool Passes(Settings wall, Settings opening, bool entrance)
+        {
+            var a = wall["a"].AsVector2();
+            var b = wall["b"].AsVector2();
+            var axis = (b - a).Normalized();
+            var point = a.Lerp(b, Get(opening, "t", .5).AsSingle());
+            var offset = new Vector2(-axis.Y, axis.X) * (wallThickness * .5f + .05f);
+            string one = region(candidate, point + offset, source), two = region(candidate, point - offset, source);
+            return one.Length > 0 && two.Length > 0 && one != two &&
+                (entrance ? one == "outside" || two == "outside" : one != "outside" && two != "outside");
+        }
+        foreach (var row in walls)
+        {
+            var wall = row.AsGodotDictionary();
+            if (!wall["id"].AsString().StartsWith("layout:doorwall", StringComparison.Ordinal)) continue;
+            foreach (var opening in wall["openings"].AsGodotArray())
+                if (!Passes(wall, opening.AsGodotDictionary(), false)) complete = false;
+        }
+        if (!complete) return false;
+
+        bool firstLevel = floor["id"].AsString() == source.Get("floors").AsGodotArray()[0].AsGodotDictionary()["id"].AsString();
+        if (firstLevel)
+        {
+            bool entrance = false;
+            for (int i = 0; i < exterior.Count && !entrance; i++)
+            {
+                var wall = walls[i].AsGodotDictionary();
+                foreach (var row in wall["openings"].AsGodotArray())
+                {
+                    var opening = row.AsGodotDictionary();
+                    if (Get(opening, "type", "").AsString() is ("door" or "arch" or "slider") &&
+                        Get(opening, "bottom", 0.0).AsDouble() <= .15 &&
+                        Get(opening, "width", 0.0).AsDouble() >= .65 &&
+                        Get(opening, "height", 0.0).AsDouble() >= 1.8 && Passes(wall, opening, true))
+                    { entrance = true; break; }
+                }
+            }
+            // If there is no existing accessible entrance, find space without
+            // replacing authored windows or doors. Prefer the longest wall.
+            foreach (int i in Enumerable.Range(0, exterior.Count).OrderByDescending(index =>
+            {
+                var wall = walls[index].AsGodotDictionary();
+                return wall["a"].AsVector2().DistanceTo(wall["b"].AsVector2());
+            }))
+            {
+                if (entrance) break;
+                var wall = walls[i].AsGodotDictionary();
+                if (_source.wall_height(source, floor, wall) < 2.05) continue;
+                var openings = wall["openings"].AsGodotArray();
+                float length = wall["a"].AsVector2().DistanceTo(wall["b"].AsVector2());
+                if (length < 1.2f || openings.Count >= 32) continue;
+                // At most 32 probes per wall, independent of footprint size.
+                for (int sample = 0; sample < 32; sample++)
+                {
+                    double t = sample == 0 ? .5 : (sample - .5) / 32;
+                    double position = t * length;
+                    if (position < .6 || position > length - .6 ||
+                        openings.Any(row =>
+                        {
+                            var opening = row.AsGodotDictionary();
+                            return Math.Abs(Get(opening, "t", .5).AsDouble() * length - position) <
+                                Get(opening, "width", 1.0).AsDouble() * .5 + .6;
+                        })) continue;
+                    var door = LayoutDoor("layout:entrance", t);
+                    if (!Passes(wall, door, true)) continue;
+                    openings.Add(door);
+                    entrance = true;
+                    break;
+                }
+            }
+            if (!entrance) return false;
+        }
+        // Add a window to each room with an available exterior frontage.
+        // Preserve authored openings, including any entrances just generated.
+        foreach(var room in rooms.Where(value=>value.Ordinal>=0))
+        {
+            string regionId=floor["id"].AsString()+":layout:room"+room.Ordinal;
+            var outlineWorld=room.Points.Select(point=>point.Rotated(angle)+center).ToArray();
+            bool existing=false;
+            var candidates=new List<(int Wall,PlanSpan Span)>();
+            for(int wallIndex=0;wallIndex<exterior.Count;wallIndex++)
+            {
+                var wall=walls[wallIndex].AsGodotDictionary();
+                var span=new PlanSpan(wall["a"].AsVector2(),wall["b"].AsVector2());
+                var axis=(span.B-span.A).Normalized();
+                var offset=new Vector2(-axis.Y,axis.X)*(wallThickness*.5f+.05f);
+                foreach(var row in wall["openings"].AsGodotArray())
+                {
+                    var opening=row.AsGodotDictionary();
+                    if(Get(opening,"type","").AsString() is not ("window" or "round_window"))continue;
+                    var point=span.A.Lerp(span.B,Get(opening,"t",.5).AsSingle());
+                    existing|=region(candidate,point+offset,source)==regionId||region(candidate,point-offset,source)==regionId;
+                }
+                foreach(var edge in PlanEdges(outlineWorld))
+                    if(SpanOverlap(span,edge,out var shared)&&shared.Length>=1.0f)candidates.Add((wallIndex,shared));
+            }
+            if(existing)continue;
+            foreach(var option in candidates.OrderByDescending(value=>value.Span.Length))
+            {
+                var wall=walls[option.Wall].AsGodotDictionary();
+                if(_source.wall_height(source,floor,wall)<2.25)continue;
+                var openings=wall["openings"].AsGodotArray();
+                if(openings.Count>=32)continue;
+                var a=wall["a"].AsVector2();var b=wall["b"].AsVector2();float length=a.DistanceTo(b);
+                var midpoint=option.Span.A.Lerp(option.Span.B,.5f);
+                double t=(midpoint-a).Dot(b-a)/(length*length),width=Math.Min(1.4,option.Span.Length-.35);
+                if(width<.65||t*length-width*.5<.1||t*length+width*.5>length-.1)continue;
+                if(openings.Any(row=>
+                {
+                    var opening=row.AsGodotDictionary();
+                    return Math.Abs((Get(opening,"t",.5).AsDouble()-t)*length)<
+                        (Get(opening,"width",1.0).AsDouble()+width)*.5+.12;
+                }))continue;
+                openings.Add(new Settings {["id"]="layout:window:layout:room"+room.Ordinal,["type"]="window",
+                    ["t"]=t,["width"]=width,["height"]=1.2,["bottom"]=1.0});
+                break;
+            }
+        }
+        floor["rooms"] = roomRows;
+        floor["walls"] = walls;
+        return true;
     }
 }

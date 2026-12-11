@@ -237,9 +237,9 @@ public partial class WorldTerrainOperations
                 if(elevated)
                 {
                     part["auto_piers"]=true;
-                    var masks=Get(part,"pier_clearances",new GArray()).AsGodotArray().Duplicate();
-                    foreach(var rect in clearances[maskIndex])masks.Add(rect);
-                    part["pier_clearances"]=masks;
+                    var pierMasks=Get(part,"pier_clearances",new GArray()).AsGodotArray().Duplicate();
+                    foreach(var rect in clearances[maskIndex])pierMasks.Add(rect);
+                    part["pier_clearances"]=pierMasks;
                 }
                 if(k==0)result[index]=part;else result.Add(part);
             }
@@ -254,8 +254,8 @@ public partial class WorldTerrainOperations
             ramp["from"]=idsA[i];ramp["to"]=idsB[j];ramp["points"]=paths[index];
             ramp["mode"]="Bridge";ramp["linear_profile"]=true;ramp["auto_piers"]=true;ramp["pier_spacing"]=8.0;
             ramp["max_grade"]=.12;ramp["enabled"]=true;ramp["follow_terrain"]=false;
-            var masks=new GArray();foreach(var rect in clearances[index+2])masks.Add(rect);
-            ramp["pier_clearances"]=masks;result.Add(ramp);
+            var pierMasks=new GArray();foreach(var rect in clearances[index+2])pierMasks.Add(rect);
+            ramp["pier_clearances"]=pierMasks;result.Add(ramp);
         }
         var errors=_sources.validate(next);
         return errors.Length==0?new Settings {["source"]=next,["error"]=""}:Failure(errors[0]);

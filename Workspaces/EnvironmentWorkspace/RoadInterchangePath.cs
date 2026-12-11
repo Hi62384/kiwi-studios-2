@@ -63,8 +63,8 @@ internal sealed class RoadInterchangePath
         {
             var previous=clean[^1];var current=points[i];var next=points[i+1];
             var direction=next-previous;float length=direction.LengthSquared();
-            if(length>.000001f&&Math.Clamp((current-previous).Dot(direction)/length,0,1) is float t&&
-                previous.Lerp(next,t).DistanceSquaredTo(current)<.00000025f)continue;
+            float t=length>.000001f?Math.Clamp((current-previous).Dot(direction)/length,0,1):0;
+            if(length>.000001f&&previous.Lerp(next,t).DistanceSquaredTo(current)<.00000025f)continue;
             clean.Add(current);
         }
         clean.Add(points[^1]);return clean.ToArray();
