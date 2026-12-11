@@ -350,7 +350,7 @@ public partial class EnvironmentClimateInspector : RefCounted
     public void local_properties(Control owner,Resource source)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var parent=owner.Get("properties").As<VBoxContainer>();Heading(parent,"Local weather regions");
-        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid","Precipitation shelter","Wind shelter","Polygon"})add.GetPopup().AddItem(shape);
+        var add=new MenuButton {Text="＋ Add weather region"};parent.AddChild(add);foreach(string shape in new[]{"Sphere","Box","Ellipsoid","Precipitation shelter","Wind shelter","Polygon","Painted terrain mask","Custom volume"})add.GetPopup().AddItem(shape);
         add.GetPopup().IdPressed += index => Edit(owner, document, "Add weather region", next =>
         {
             bool shelter = index is 3 or 4;
@@ -365,9 +365,11 @@ public partial class EnvironmentClimateInspector : RefCounted
             next.Get("regions").AsGodotArray().Add(new Settings
             {
                 ["id"] = Guid.NewGuid().ToString("N"), ["name"] = index == 3 ? "Precipitation shelter" : index == 4 ? "Wind shelter" : "Local weather",
-                ["enabled"] = true, ["shape"] = new[] { "Sphere", "Box", "Ellipsoid", "Box", "Box", "Polygon" }[index],
+                ["enabled"] = true, ["shape"] = new[] { "Sphere", "Box", "Ellipsoid", "Box", "Box", "Polygon", "PaintedMask", "CustomVolume" }[index],
                 ["center"] = center,
                 ["polygon"] = index==5?new[]{new Vector2(center.X-20,center.Z-20),new Vector2(center.X+20,center.Z-20),new Vector2(center.X+20,center.Z+20),new Vector2(center.X-20,center.Z+20)}:Array.Empty<Vector2>(),
+                ["coverage_side"] = 5,
+                ["coverage_values"] = index >= 6 ? EnvironmentClimateRegion.NewCoverage(index == 7 ? "CustomVolume" : "PaintedMask", 5) : Array.Empty<float>(),
                 ["size"] = shelter ? new Vector3(12, 6, 12) : Vector3.One * 80,
                 ["blend_distance"] = shelter ? 0.0 : 15.0, ["priority"] = 0,
                 ["precipitation_shelter"] = index == 3 ? 1.0 : 0.0,
@@ -428,7 +430,7 @@ public partial class EnvironmentClimateInspector : RefCounted
                     Number(parent, "Downwind shelter length (m)", Get(region, "wind_wake_length", 30.0).AsDouble(), .1, 1000, .1,
                         value => Edit(owner, document, "Change wind shelter length", next => Region(next)["wind_wake_length"] = value));
             }
-            else if(Get(region,"shape","Sphere").AsString()!="Polygon")Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
+            else if(Get(region,"shape","Sphere").AsString() is "Sphere")Number(parent,"Radius",Get(region,"size",Vector3.One*80).AsVector3().X*.5,1,100000,1,value=>Edit(owner,document,"Resize weather region",next=>Region(next)["size"]=Vector3.One*(float)value*2));
             if(Get(region,"shape","Sphere").AsString()=="Ellipsoid")
                 for(int axis=0;axis<3;axis++)
                 {
@@ -451,6 +453,73 @@ public partial class EnvironmentClimateInspector : RefCounted
                     if(polygon.Length>3){var erase=new Button{Text=$"Remove vertex {point+1}"};parent.AddChild(erase);erase.Pressed+=()=>Edit(owner,document,"Remove weather vertex",next=>{var data=Region(next);data["polygon"]=Get(data,"polygon",Array.Empty<Vector2>()).AsVector2Array().Where((_,i)=>i!=vertex).ToArray();});}
                 }
                 if(polygon.Length>=3&&polygon.Length<32){var addVertex=new Button{Text="Subdivide last polygon edge"};parent.AddChild(addVertex);addVertex.Pressed+=()=>Edit(owner,document,"Add weather vertex",next=>{var data=Region(next);var vertices=Get(data,"polygon",Array.Empty<Vector2>()).AsVector2Array();data["polygon"]=vertices.Append(vertices[^1].Lerp(vertices[0],.5f)).ToArray();});}
+            }
+            string coverageShape = Get(region, "shape", "Sphere").AsString();
+            if (coverageShape is "PaintedMask" or "CustomVolume")
+            {
+                bool volume = coverageShape == "CustomVolume";
+                foreach (int axis in volume ? new[] {0,1,2} : new[] {0,2})
+                {
+                    int component = axis;
+                    Number(parent, "Mask extent " + new[] {"X","Y","Z"}[axis],
+                        Get(region,"size",Vector3.One*80).AsVector3()[axis], .1, 100000, .1,
+                        value => Edit(owner, document, "Resize weather mask", next =>
+                        {
+                            var data = Region(next);
+                            var size = Get(data,"size",Vector3.One*80).AsVector3();
+                            size[component] = (float)value; data["size"] = size;
+                        }));
+                }
+                int side = Math.Clamp(Get(region, "coverage_side", 5).AsInt32(), 2, 16);
+                int layer = 0;
+                var authored = Get(region, "coverage_values", Array.Empty<float>()).AsFloat32Array();
+                if (!EnvironmentClimateRegion.ValidCoverage(coverageShape, side, authored))
+                    authored = EnvironmentClimateRegion.NewCoverage(coverageShape, side);
+                var caption = new Label { Text = "Click a cell to cycle 0, 25, 50, 75, 100% coverage. X →, Z ↓", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+                parent.AddChild(caption);
+                var grid = new GridContainer { Columns = side }; parent.AddChild(grid);
+                var cells = new Button[side * side];
+                void Refresh()
+                {
+                    for (int i = 0; i < cells.Length; i++)
+                    {
+                        float strength = authored[layer * side * side + i];
+                        cells[i].Text = $"{strength * 100:0}";
+                        cells[i].Modulate = Colors.White.Lerp(new Color(.35f,.83f,1f), strength);
+                    }
+                }
+                if (volume)
+                {
+                    var slice = new OptionButton(); parent.AddChild(slice);
+                    for (int y = 0; y < side; y++) slice.AddItem($"Height slice {y+1}/{side}");
+                    slice.Select(0);
+                    slice.ItemSelected += y => { layer = (int)y; Refresh(); };
+                }
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    int cell = i;
+                    var button = new Button { TooltipText = "Cycle local weather coverage" };
+                    cells[i] = button; grid.AddChild(button);
+                    button.Pressed += () =>
+                    {
+                        int point = layer * side * side + cell;
+                        Edit(owner, document, "Paint weather coverage", next =>
+                        {
+                            var data = Region(next);
+                            var values = Get(data, "coverage_values", Array.Empty<float>()).AsFloat32Array();
+                            if (!EnvironmentClimateRegion.ValidCoverage(coverageShape, side, values))
+                                values = EnvironmentClimateRegion.NewCoverage(coverageShape, side);
+                            values[point] = values[point] >= .999f ? 0 : Math.Min(1, (MathF.Floor(values[point]*4+.001f)+1)*.25f);
+                            data["coverage_values"] = values;
+                        });
+                        // Read the committed resource rather than the stale inspector snapshot.
+                        if (!GodotObject.IsInstanceValid(grid)) return;
+                        var data = Region(Source(document));
+                        authored = Get(data, "coverage_values", Array.Empty<float>()).AsFloat32Array();
+                        if (EnvironmentClimateRegion.ValidCoverage(coverageShape, side, authored)) Refresh();
+                    };
+                }
+                Refresh();
             }
             Toggle(parent,"Animate weather region",Get(region,"region_motion_enabled",false).AsBool(),
                 value=>Edit(owner,document,"Animate weather region",next=>Region(next)["region_motion_enabled"]=value));

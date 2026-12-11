@@ -115,11 +115,82 @@ public partial class EnvironmentAccumulationTest : Node
             WindFieldsAndDirectedClimate();
             PresetsSeasonsAndWater();
             MovingWeatherAndTransport();
+            PaintedWeatherRegions();
             FieldDiagnostics();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void PaintedWeatherRegions()
+    {
+        using var climate = new EnvironmentClimate
+        {
+            weather = 0, weather_intensity = 0, ground_wetness_enabled = true,
+            ground_wetting_rate = .5, ground_drying_rate = 0, gust_strength = 0
+        };
+        using var mask = new Settings
+        {
+            ["id"] = "mask", ["shape"] = "PaintedMask", ["center"] = Vector3.Zero,
+            ["size"] = new Vector3(10,10,10), ["coverage_side"] = 2,
+            ["coverage_values"] = new[] {0f,1f,0f,1f},
+            ["overrides"] = new Settings { ["weather"] = "Rain", ["weather_intensity"] = 1.0, ["wind_velocity"] = Vector3.Right*10 }
+        };
+        climate.regions.Add(mask);
+        Check(climate.validate().Length == 0, "Painted weather masks accept normalized scalar coverage");
+        using var middle = climate.evaluate(Vector3.Zero, 0);
+        using var high = climate.evaluate(new Vector3(0, 100, 0), 0);
+        using var outside = climate.evaluate(new Vector3(6, 0, 0), 0);
+        Check(Math.Abs(middle["rain"].AsSingle()-.5f)<.001f &&
+            Math.Abs(high["rain"].AsSingle()-.5f)<.001f && outside["rain"].AsSingle()==0,
+            "Painted terrain masks interpolate continuously and extend vertically");
+        Check(Math.Abs(middle["wind_velocity"].AsVector3().X-6)<.001f,
+            "Painted coverage blends the shared local wind field");
+        var field = new EnvironmentPrecipitationField();
+        using var regions = new Godot.Collections.Array(); regions.Add(mask);
+        field.Prepare(regions, new Aabb(new Vector3(-5,90,-5), new Vector3(10,20,10)),
+            new Vector4(0,0,0,18), climate);
+        Check(Math.Abs(field.Amount(new Vector3(0,100,0), EnvironmentPrecipitationKind.Rain)-.5f)<.001f,
+            "Precipitation broadphase keeps painted masks above terrain");
+        using var overrides = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        history.Prepare(climate, 2, overrides);
+        Check(Math.Abs(history.Sample(climate, Vector3.Zero, 1).X-(1-Math.Exp(-.5)))<.001,
+            "Surface accumulation integrates painted coverage rather than the containing box");
+        mask["region_motion_enabled"] = true; mask["region_motion_offset"] = Vector3.Right*10;
+        mask["region_motion_start"] = 0.0; mask["region_motion_end"] = 2.0;
+        using var shifted = climate.evaluate(new Vector3(10,0,0), 2);
+        using var old = climate.evaluate(Vector3.Zero, 2);
+        Check(Math.Abs(shifted["rain"].AsSingle()-.5f)<.001f && old["rain"].AsSingle()==0,
+            "Animated painted regions translate without modifying authored samples");
+        mask["region_motion_enabled"] = false;
+        using var volume = new Settings
+        {
+            ["id"]="volume",["shape"]="CustomVolume",["center"]=Vector3.Zero,["size"]=Vector3.One*10,
+            ["coverage_side"]=2, ["coverage_values"]=new[]{0f,0f,0f,0f,1f,1f,1f,1f}, ["priority"]=10,
+            ["overrides"]=new Settings{["weather"]="Snow",["weather_intensity"]=1.0}
+        };
+        climate.regions.Add(volume);
+        using var mixed = climate.evaluate(Vector3.Zero, 0);
+        using var top = climate.evaluate(new Vector3(0,5,0), 0);
+        using var above = climate.evaluate(new Vector3(0,6,0), 0);
+        Check(Math.Abs(mixed["rain"].AsSingle()-.25f)<.001f && Math.Abs(mixed["snow"].AsSingle()-.5f)<.001f &&
+            top["snow"].AsSingle()>.999f && above["snow"].AsSingle()==0,
+            "Custom volumes trilinearly blend height and honor overlapping region priority");
+        var before = climate.signature();
+        volume["coverage_values"] = new[]{0f,0f,0f,0f,0f,0f,0f,0f};
+        Check(climate.signature()!=before, "Coverage edits invalidate authored climate caches and bakes");
+        volume["coverage_values"] = new[]{float.NaN};
+        Check(climate.validate().Length>0, "Malformed coverage fields are rejected");
+        volume["coverage_values"] = new[]{0f,0f,0f,0f,1f,1f,1f,1f};
+        string path = "user://environment_mask_test.tres";
+        Check(ResourceSaver.Save(climate,path)==Error.Ok, "Weather coverage lattices serialize");
+        using var restored = ResourceLoader.Load<EnvironmentClimate>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        using var restoredState = restored.evaluate(Vector3.Zero,0);
+        Check(restored.validate().Length==0 && Math.Abs(restoredState["snow"].AsSingle()-.5f)<.001f,
+            "Saved painted masks and custom volumes restore their spatial behavior");
+        DirAccess.RemoveAbsolute(path);
     }
 
     private void HistoricalBoxesAndEvaporation()
