@@ -47,7 +47,7 @@ internal sealed class EnvironmentAccumulationHistory
             double.IsFinite(clip.start_time) && double.IsFinite(clip.source_offset) &&
             double.IsFinite(clip.playback_speed) && clip.playback_speed != 0;
         long authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
-        long signature = climate.signature();
+        long signature = climate.surface_signature();
         var sceneBake = keyed && useBakes && animatedOcclusion == null && !HasTransientOverrides(actor!, external)
             ? actor!.values.GetValueOrDefault(SceneBakeProperty).AsGodotObject() as EnvironmentSurfaceBake : null;
         long sceneScope = sceneBake != null ? authored : 0;

@@ -12,7 +12,7 @@ internal sealed class EnvironmentRainPuddles
     private sealed record Patch(KiwiEnvironmentTerrain? Terrain, long Version,
         MeshInstance3D Node, TerrainPuddleBasins Basins)
     {
-        internal (int History, Transform3D Pose, int Shelter, int Surface)? Sample;
+        internal (int History, Transform3D Pose, int Shelter, int Surface, int Appearance)? Sample;
         internal int[]? PreviousLevels;
         internal double PreviousDepth;
         internal bool PreviousVolumeMode;
@@ -131,7 +131,9 @@ internal sealed class EnvironmentRainPuddles
         void UpdatePatch(Patch patch, Transform3D pose)
         {
             var sampling = (history.Revision, worldToLocal * pose, runtime.PrecipitationShelters.Revision,
-                surfaces?.Revision ?? -1);
+                surfaces?.Revision ?? -1, HashCode.Combine(climate.puddle_runoff_influence,
+                    climate.puddle_volume_levels, climate.puddle_maximum_depth, climate.water_follows_weather,
+                    climate.water_weather_strength, climate.water_freezing_temperature));
             if (patch.Sample == sampling || patch.Basins.Regions.Length == 0) return;
             patch.Sample = sampling;
             var basins = patch.Basins.Regions;

@@ -59,7 +59,7 @@ internal static class EnvironmentSceneSurfaceBakeInspector
                 { Report("No static-exposure samples available. Enable surface weather; animated collider histories stay live."); return; }
                 var frames = EnvironmentSurfaceBake.ClipFrames(clip, 1);
                 if (frames.Length == 0) { Report("The clip must contain a 24 Hz sample within 0–100000 seconds."); return; }
-                long signature = climate.signature();
+                long signature = climate.surface_signature();
                 long scope = EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null);
                 using var snapshot = climate.copy_climate();
                 snapshot.surface_bake = null;
@@ -68,7 +68,7 @@ internal static class EnvironmentSceneSurfaceBakeInspector
                 var result = EnvironmentSurfaceBake.Create(signature, keys, frames, scope);
                 bool Unchanged() => Alive() && GodotObject.IsInstanceValid(runtime) &&
                     timeline.actor_for_id(actor.id) == actor && timeline.clips.Contains(clip) &&
-                    runtime.source_document?.climate?.signature() == signature &&
+                    runtime.source_document?.climate?.surface_signature() == signature &&
                     EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null) == scope &&
                     !EnvironmentAccumulationHistory.HasTransientOverrides(actor, runtime.ClimateHistoryOverrides);
                 ulong lastYield = Time.GetTicksUsec();

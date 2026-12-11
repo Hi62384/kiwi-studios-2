@@ -32,6 +32,36 @@ public partial class EnvironmentClimateOperations : RefCounted
         Basis.LookingAt(-direction, Math.Abs(direction.Y) > .99f ? Vector3.Right : Vector3.Up);
     public Resource copy_climate(Resource source)
     {var result=source.Duplicate(false);foreach(string key in new[]{"schedule","regions"})result.Set(key,source.Get(key).AsGodotArray().Duplicate(true));return result;}
+    // The persistent surface solver has a narrower dependency set than the
+    // rendered world. Keep unrelated sky/material edits out of bake identity.
+    private static readonly string[] SurfaceFields =
+    {
+        "version", "time_mode", "time_of_day", "day_length_seconds", "time_speed", "start_time", "time_paused",
+        "latitude", "date_day", "season", "seasons_follow_calendar", "calendar_advances_with_time",
+        "season_progress", "season_year_length_seconds", "season_transition_fraction",
+        "season_temperature_profile", "season_humidity_profile", "season_precipitation_profile",
+        "manual_sun_enabled", "sun_elevation", "sun_azimuth", "north_orientation",
+        "temperature", "humidity", "cloud_coverage", "visibility", "atmospheric_extinction",
+        "weather", "weather_intensity", "custom_weather_enabled", "custom_precipitation",
+        "custom_fog", "custom_dust", "custom_storm", "schedule_enabled", "schedule",
+        "procedural_weather", "weather_seed", "weather_interval", "weather_max_interval", "weather_transition",
+        "storm_probability", "rain_probability", "snow_probability", "hail_probability",
+        "wind_direction", "wind_speed", "gust_strength", "gust_period", "wind_turbulence", "wind_turbulence_scale",
+        "altitude_temperature_lapse", "snow_line_temperature", "sleet_range", "temperature_precipitation",
+        "precipitation_geometry_occlusion", "regions",
+        "ground_wetness_enabled", "ground_initial_wetness", "ground_wetting_rate", "ground_drying_rate",
+        "surface_evaporation_influence", "ground_snow_enabled", "ground_initial_snow",
+        "ground_snowfall_rate", "ground_melt_rate", "surface_solar_melt_influence", "surface_rain_melt_influence",
+        "puddles_enabled", "puddle_fill_rate", "puddle_drain_rate"
+    };
+
+    public long surface_signature(Resource source)
+    {
+        using var values = new GArray();
+        foreach (string field in SurfaceFields) values.Add(source.Get(field));
+        return unchecked((long)GD.Hash(values));
+    }
+
     public long signature(Resource source)
     {using var values=new GArray();foreach(string field in new[]{"version","time_mode","time_of_day","day_length_seconds","time_speed","start_time","time_paused","latitude","date_day","season","seasons_follow_calendar","temperature","humidity","cloud_coverage","cloud_sky_enabled","cloud_sky_scale","cloud_sky_drift","weather","weather_intensity","wind_direction","wind_speed","gust_strength","gust_period","visibility","altitude_temperature_lapse","procedural_weather","weather_seed","weather_interval","weather_transition","storm_probability","rain_probability","snow_probability","hail_probability","lightning_enabled","lightning_interval","lightning_duration","lightning_intensity","lightning_color","lightning_bolt","lightning_height","lightning_spread","thunder_audio","thunder_delay","thunder_gain","temperature_precipitation","precipitation_geometry_occlusion","rain_splash_strength","ground_wetness_enabled","roof_wetness_enabled","ground_initial_wetness","ground_wetting_rate","ground_drying_rate","ground_wet_darkening","ground_wet_roughness","puddles_enabled","puddle_fill_rate","puddle_drain_rate","puddle_maximum_depth","ground_snow_enabled","roof_snow_enabled","ground_initial_snow","ground_snowfall_rate","ground_melt_rate","ground_snow_color","ground_snow_roughness","night_sky_enabled","star_brightness","star_density","moon_azimuth","moon_elevation","moon_phase","moon_size","moonlight_energy","foliage_follows_seasons","foliage_follows_wind","foliage_wind_strength","snow_line_temperature","sleet_range","schedule","regions"})values.Add(source.Get(field));foreach(string field in new[]{"puddle_volume_levels","sky_control_mode","sky_palette_enabled","sky_zenith","sky_horizon","sky_ground","sky_ground_horizon","sky_brightness","season_progress","season_year_length_seconds","season_transition_fraction","season_temperature_profile","season_humidity_profile","season_precipitation_profile","weather_max_interval","atmospheric_extinction","atmospheric_tint_strength","atmospheric_tint","north_orientation","sun_disk_diameter","sun_disk_brightness","sun_disk_color","stars_enabled","moon_enabled","star_seed","star_color_variation","star_twinkle","moon_brightness","moon_color","moonlight_color"})values.Add(source.Get(field));double terrainWind=D(source,"terrain_wind_influence");if(terrainWind!=0)values.Add(terrainWind);double buildingWind=D(source,"building_wind_influence");if(buildingWind!=0){values.Add("building_wind_influence");values.Add(buildingWind);}double forestWind=D(source,"forest_wind_influence");if(forestWind!=0){values.Add("forest_wind_influence");values.Add(forestWind);}if(B(source,"road_puddles_enabled"))values.Add("road_puddles_enabled");foreach(string field in new[]{"rain_drop_size","rain_fall_speed","rain_wind_influence","snow_flake_size","snow_fall_speed","snow_wind_influence","snow_flutter","hail_pellet_size","hail_fall_speed","hail_wind_influence","precipitation_density","precipitation_path_samples","precipitation_water_impacts"})values.Add(source.Get(field));if(!B(source,"schedule_enabled"))values.Add("schedule_disabled");if(B(source,"custom_weather_enabled")){values.Add("custom_weather");foreach(string field in new[]{"custom_precipitation","custom_fog","custom_dust","custom_storm"})values.Add(source.Get(field));}if(B(source,"terrain_follows_seasons")){values.Add("terrain_seasons");values.Add(D(source,"terrain_season_strength"));}if(B(source,"water_follows_weather")){values.Add("water_weather");values.Add(D(source,"water_weather_strength"));values.Add(D(source,"water_freezing_temperature"));}if(D(source,"material_weather_influence")!=0){values.Add("material_weather_influence");values.Add(D(source,"material_weather_influence"));}if(D(source,"wind_turbulence")!=0){values.Add("wind_turbulence");values.Add(D(source,"wind_turbulence"));values.Add(D(source,"wind_turbulence_scale"));}if(D(source,"surface_evaporation_influence")!=0)values.Add(D(source,"surface_evaporation_influence"));foreach(string field in new[]{"surface_solar_melt_influence","surface_rain_melt_influence"})if(D(source,field)!=0){values.Add(field);values.Add(D(source,field));}if(D(source,"puddle_runoff_influence")!=0)values.Add(D(source,"puddle_runoff_influence"));if(D(source,"snow_shell_thickness")!=0)values.Add(D(source,"snow_shell_thickness"));foreach(string flag in new[]{"calendar_advances_with_time","asset_wetness_enabled","asset_snow_enabled"})if(B(source,flag))values.Add(flag);if(B(source,"manual_sun_enabled")){values.Add("manual_sun_enabled");values.Add(D(source,"sun_azimuth"));values.Add(D(source,"sun_elevation"));}return unchecked((uint)GD.Hash(values));}
     public string[] validate(Resource source)

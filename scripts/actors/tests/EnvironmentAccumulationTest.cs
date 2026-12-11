@@ -58,7 +58,7 @@ public partial class EnvironmentAccumulationTest : Node
             Check(EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null) == scope,
                 "Scene bake fingerprint ignores the playhead's sampled value");
             var sceneKeys = new[] { new EnvironmentSurfaceBake.SampleKey(Vector3.Zero, Vector3.Zero, 100) };
-            using var sceneBake = EnvironmentSurfaceBake.Create(climate.signature(), sceneKeys, new[] { 240 }, scope);
+            using var sceneBake = EnvironmentSurfaceBake.Create(climate.surface_signature(), sceneKeys, new[] { 240 }, scope);
             var expectedScene = At(10);
             sceneBake.samples[0] = expectedScene;
             actor.set_value(EnvironmentAccumulationHistory.SceneBakeProperty, sceneBake);
@@ -72,7 +72,7 @@ public partial class EnvironmentAccumulationTest : Node
             Check(At(10).X < expectedScene.X && history.BakedHits == 0, "Changed weather keys invalidate scene-local bake");
             rain.time = 4;
             clip.playback_speed = 2;
-            Check(!sceneBake.Valid(climate.signature(), EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null)),
+            Check(!sceneBake.Valid(climate.surface_signature(), EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null)),
                 "Clip retiming invalidates scene-local bake");
             clip.playback_speed = 1;
             var path = "user://environment_scene_bake_test.tres";
@@ -161,7 +161,7 @@ public partial class EnvironmentAccumulationTest : Node
         using var region=new Settings{["id"]="portable",["shape"]="Sphere",["size"]=Vector3.One*20,
             ["overrides"]=new Settings{["weather"]="Rain",["weather_intensity"]=.4}};
         climate.regions.Add(region);
-        using var bake=EnvironmentSurfaceBake.Create(climate.signature(),new[]{new EnvironmentSurfaceBake.SampleKey(Vector3.Zero,Vector3.Zero,100)},new[]{0});
+        using var bake=EnvironmentSurfaceBake.Create(climate.surface_signature(),new[]{new EnvironmentSurfaceBake.SampleKey(Vector3.Zero,Vector3.Zero,100)},new[]{0});
         climate.surface_bake=bake;
         using var preset=EnvironmentClimatePresets.Snapshot(climate);
         Check(preset.surface_bake==null&&preset.regions.Count==1&&preset.sky_zenith==Colors.Purple,
@@ -352,9 +352,9 @@ public partial class EnvironmentAccumulationTest : Node
         Check(Math.Abs(mixed["rain"].AsSingle()-.25f)<.001f && Math.Abs(mixed["snow"].AsSingle()-.5f)<.001f &&
             top["snow"].AsSingle()>.999f && above["snow"].AsSingle()==0,
             "Custom volumes trilinearly blend height and honor overlapping region priority");
-        var before = climate.signature();
+        var before = climate.surface_signature();
         volume["coverage_values"] = new[]{0f,0f,0f,0f,0f,0f,0f,0f};
-        Check(climate.signature()!=before, "Coverage edits invalidate authored climate caches and bakes");
+        Check(climate.surface_signature()!=before, "Coverage edits invalidate authored climate caches and bakes");
         volume["coverage_values"] = new[]{float.NaN};
         Check(climate.validate().Length>0, "Malformed coverage fields are rejected");
         volume["coverage_values"] = new[]{0f,0f,0f,0f,1f,1f,1f,1f};
@@ -473,10 +473,10 @@ public partial class EnvironmentAccumulationTest : Node
             return history.Sample(climate, point, exposure);
         }
         var original = At(Vector3.Zero);
-        long signature = climate.signature();
+        long signature = climate.surface_signature();
         climate.surface_solar_melt_influence = 1;
         var sunny = At(Vector3.Zero);
-        Check(climate.signature() != signature && sunny.Y < original.Y * .5f && sunny.X > original.X && sunny.Z > original.Z,
+        Check(climate.surface_signature() != signature && sunny.Y < original.Y * .5f && sunny.X > original.X && sunny.Z > original.Z,
             "Optional solar heating accelerates snowmelt and contributes meltwater, invalidating old bakes");
         Check(At(Vector3.Zero, 0).IsEqualApprox(original), "Sheltered snow receives ambient but not direct solar melting");
         climate.sun_elevation = -90;
@@ -514,7 +514,7 @@ public partial class EnvironmentAccumulationTest : Node
         var keys = new[] { new EnvironmentSurfaceBake.SampleKey(Vector3.Zero, Vector3.Zero, 100),
             new EnvironmentSurfaceBake.SampleKey(Vector3.Right * 8, Vector3.Zero, 0) };
         var frames = EnvironmentSurfaceBake.Frames(2, 24);
-        var bake = EnvironmentSurfaceBake.Create(climate.signature(), keys, frames);
+        var bake = EnvironmentSurfaceBake.Create(climate.surface_signature(), keys, frames);
         for (int frame = 0; frame < frames.Length; frame++)
         {
             history.Prepare(climate, frames[frame] / 24.0, empty);
@@ -524,12 +524,28 @@ public partial class EnvironmentAccumulationTest : Node
         var expected = bake.samples[2 * keys.Length];
         int currentVersion = bake.version;
         bake.version = 1;
-        Check(!bake.Valid(climate.signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
+        Check(!bake.Valid(climate.surface_signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
         bake.version = currentVersion;
         climate.surface_bake = bake;
         history.Prepare(climate, 2, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
             "Saved surface bake replays an exact sampled timestamp");
+        int unchangedRevision = history.Revision;
+        long appearanceBefore = climate.signature();
+        climate.sky_zenith = Colors.Orange;
+        climate.ground_snow_color = Colors.LightBlue;
+        climate.ground_wet_roughness = .7;
+        climate.puddle_maximum_depth = .8;
+        history.Prepare(climate, 2, empty);
+        Check(bake.Valid(climate.surface_signature()) && history.Revision == unchangedRevision &&
+            climate.signature() != appearanceBefore && history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected),
+            "Sky, snow material and puddle depth edits preserve valid simulation history and bake");
+        climate.ground_wetting_rate = .8;
+        history.Prepare(climate, 2, empty);
+        Check(!bake.Valid(climate.surface_signature()) && history.BakedHits == 0 &&
+            history.Sample(climate, Vector3.Zero, 1).X > expected.X,
+            "Physical weather-rate edits invalidate the bake and recompute the accumulation");
+        climate.ground_wetting_rate = .5;
         history.Prepare(climate, 1.5, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).X > 0 && history.BakedHits == 0,
             "Unbaked times fall back to the live surface solver");

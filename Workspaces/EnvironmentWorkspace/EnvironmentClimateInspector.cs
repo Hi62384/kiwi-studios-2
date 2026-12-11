@@ -398,7 +398,7 @@ public partial class EnvironmentClimateInspector : RefCounted
         var status = new Label
         {
             Text = source.surface_bake is { } bake
-                ? (bake.Valid(source.signature()) ? $"Saved bake: {bake.positions.Length} locations, {bake.clocks.Length} frames ({bake.EstimatedBytes / 1024.0:F1} KiB)"
+                ? (bake.Valid(source.surface_signature()) ? $"Saved bake: {bake.positions.Length} locations, {bake.clocks.Length} frames ({bake.EstimatedBytes / 1024.0:F1} KiB)"
                     : "Saved bake is stale. Live evaluation is active.")
                 : "Bake currently sampled ground, roof and puddle locations. Unbaked locations use live evaluation.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart
@@ -434,7 +434,7 @@ public partial class EnvironmentClimateInspector : RefCounted
             canvas.renderer is not KiwiEnvironmentRuntime runtime || Source(document) is not EnvironmentClimate source) return;
         var keys = runtime.AccumulationHistory.CaptureKeys();
         if (keys.Length == 0) { status.Text = "No sampled surfaces. Preview an environment with surface weather enabled first."; return; }
-        long signature = source.signature();
+        long signature = source.surface_signature();
         using var snapshot = source.copy_climate();
         snapshot.surface_bake = null;
         var frames = EnvironmentSurfaceBake.Frames(duration, step);
@@ -458,11 +458,11 @@ public partial class EnvironmentClimateInspector : RefCounted
                     lastYield = Time.GetTicksUsec();
                     if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() ||
                         !GodotObject.IsInstanceValid(status) || owner.Get("session").As<RefCounted>().Get("document").As<Resource>() != document ||
-                        Source(document) is not EnvironmentClimate current || current.signature() != signature) return;
+                        Source(document) is not EnvironmentClimate current || current.surface_signature() != signature) return;
                 }
             }
             if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() ||
-                Source(document) is not EnvironmentClimate final || final.signature() != signature) return;
+                Source(document) is not EnvironmentClimate final || final.surface_signature() != signature) return;
             Edit(owner, document, "Bake environmental accumulation", next => ((EnvironmentClimate)next).surface_bake = bake);
             if (GodotObject.IsInstanceValid(status))
                 status.Text = $"Baked {keys.Length} surface locations at {frames.Length} timestamps. Save the environment to persist it.";

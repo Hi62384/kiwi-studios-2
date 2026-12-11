@@ -166,6 +166,7 @@ public partial class EnvironmentClimate : Resource
     public static string[] season_options() => new[] { "Spring", "Summer", "Autumn", "Winter" };
     public EnvironmentClimate copy_climate() => (EnvironmentClimate)_operations.copy_climate(this);
     public long signature() => _operations.signature(this);
+    public long surface_signature() => _operations.surface_signature(this);
     public string[] validate() => _operations.validate(this);
     public Settings evaluate(Vector3 position, double scene_time) => evaluate(position, scene_time, double.NaN);
     public Settings evaluate(Vector3 position, double scene_time, double altitude)

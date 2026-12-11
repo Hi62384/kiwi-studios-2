@@ -125,7 +125,7 @@ internal static class EnvironmentClimateDiagnostics
             string scale = layer == 4 ? "-30…50 °C" : layer == 6 ? "0…50 m/s" : "0…1";
             string caveat = layer >= 8 ? "\nAnalytic slice: authored shelters are included; mesh/physics occlusion is not sampled." : "";
             var history = runtime.AccumulationHistory;
-            string baked = climate.surface_bake == null ? "none" : climate.surface_bake.Valid(climate.signature()) ? "valid" : "stale (live fallback)";
+            string baked = climate.surface_bake == null ? "none" : climate.surface_bake.Valid(climate.surface_signature()) ? "valid" : "stale (live fallback)";
             report.Text = $"{Layers[layer]} • t={time:F2} s • scale {scale} (dark → warm)\nMin {lo:F3} | center {values[values.Length / 2]:F3} | max {hi:F3}\n" +
                 $"{Side * Side} samples, {ms:F1} ms. Runtime history: {history.IntervalCount} intervals, {history.CachedPositionCount} cached locations, {history.BakedHits} bake hits. Resource bake: {baked}." + caveat;
         }

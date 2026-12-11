@@ -43,6 +43,8 @@ internal sealed class EnvironmentGroundWetness
             return;
         }
         var history = runtime.AccumulationHistory;
+        long appearance = HashCode.Combine(climate.ground_wet_darkening, climate.ground_wet_roughness,
+            climate.ground_snow_color, climate.ground_snow_roughness, climate.material_weather_influence);
         bool regional = climate.temperature_precipitation || climate.surface_evaporation_influence > 0 ||
             climate.altitude_temperature_lapse > 0 || climate.regions.Any(HasLocalPrecipitation);
 
@@ -95,7 +97,7 @@ internal sealed class EnvironmentGroundWetness
                 }
                 if (chunk.MaterialOverride is BaseMaterial3D)
                 {
-                    if ((amount != Vector2I.Zero || season.W>0) && Apply(chunk, -1, amount, climate, history.ClimateSignature, season))
+                    if ((amount != Vector2I.Zero || season.W>0) && Apply(chunk, -1, amount, climate, appearance, season))
                         _active.Add((chunk.GetInstanceId(), -1));
                     continue;
                 }
@@ -111,7 +113,7 @@ internal sealed class EnvironmentGroundWetness
                             if (amount.Y > 0 && contract.Snow) ApplyShaderSnow(chunk, amount.Y, climate);
                         }
                     }
-                    if (amount == Vector2I.Zero && season.W<=0 || !Apply(chunk, surface, amount, climate, history.ClimateSignature, season)) continue;
+                    if (amount == Vector2I.Zero && season.W<=0 || !Apply(chunk, surface, amount, climate, appearance, season)) continue;
                     _active.Add((chunk.GetInstanceId(), surface));
                 }
             }
@@ -252,7 +254,7 @@ internal sealed class EnvironmentGroundWetness
     {
         if (!region.GetValueOrDefault("enabled", true).AsBool() || !region.TryGetValue("overrides", out var settings)) return false;
         using var weather = settings.AsGodotDictionary();
-        return weather.ContainsKey("weather") || weather.ContainsKey("temperature");
+        return weather.ContainsKey("weather") || weather.ContainsKey("weather_intensity") || weather.ContainsKey("temperature");
     }
 
     private bool Apply(MeshInstance3D mesh, int surface, Vector2I amount, EnvironmentClimate climate, long response, Vector4 season)
@@ -274,13 +276,15 @@ internal sealed class EnvironmentGroundWetness
             if (surface < 0) mesh.MaterialOverride = wet;
             else mesh.SetSurfaceOverrideMaterial(surface, wet);
         }
-        if (slot.Amount == amount && slot.Response == response && slot.Season == season) return true;
         float water = amount.X / 100f, snow = amount.Y / 100f;
         float variation=(float)Math.Clamp(climate.material_weather_influence,0,1);
         float porosity=Mathf.SmoothStep(.35f,.95f,slot.Source.Roughness)*(1-slot.Source.Metallic);
         float absorption=slot.Source.GetMeta("kiwi_weather_absorption",porosity).AsSingle();
         if(!float.IsFinite(absorption))absorption=porosity;
         absorption=Math.Clamp(absorption,0,1);
+        response = HashCode.Combine(response, slot.Source.AlbedoColor, slot.Source.Roughness,
+            slot.Source.Metallic, slot.Source.MetallicSpecular, absorption);
+        if (slot.Amount == amount && slot.Response == response && slot.Season == season) return true;
         Color tint = EnvironmentSeasonTerrain.Apply(slot.Source.AlbedoColor,season);
         float brightness = 1 - (float)Math.Clamp(climate.ground_wet_darkening, 0, 1) * water * Mathf.Lerp(1,.55f+.75f*absorption,variation);
         var powder = climate.ground_snow_color;
