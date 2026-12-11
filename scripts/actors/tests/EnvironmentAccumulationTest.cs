@@ -52,6 +52,41 @@ public partial class EnvironmentAccumulationTest : Node
             clip.source_offset = 0; clip.playback_speed = 2;
             Check(Math.Abs(At(6).X - (1 - Math.Exp(-1))) < .001, "Retimed clip uses scene duration rather than source duration");
             history.Reset();
+            clip.source_offset = 0; clip.playback_speed = 1;
+            long scope = EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null);
+            actor.animation_time = 6;
+            Check(EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null) == scope,
+                "Scene bake fingerprint ignores the playhead's sampled value");
+            var sceneKeys = new[] { new EnvironmentSurfaceBake.SampleKey(Vector3.Zero, Vector3.Zero, 100) };
+            using var sceneBake = EnvironmentSurfaceBake.Create(climate.signature(), sceneKeys, new[] { 240 }, scope);
+            var expectedScene = At(10);
+            sceneBake.samples[0] = expectedScene;
+            actor.set_value(EnvironmentAccumulationHistory.SceneBakeProperty, sceneBake);
+            history.Prepare(climate, 10, overrides, actor, clip);
+            Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expectedScene) && history.BakedHits == 1,
+                "Scene-local bake replays keyed weather on a nonzero-start clip");
+            history.Prepare(climate, 9, overrides, actor, clip);
+            Check(history.Sample(climate, Vector3.Zero, 1).X < expectedScene.X && history.BakedHits == 0,
+                "Unbaked scene time falls back to keyed live history");
+            rain.time = 5;
+            Check(At(10).X < expectedScene.X && history.BakedHits == 0, "Changed weather keys invalidate scene-local bake");
+            rain.time = 4;
+            clip.playback_speed = 2;
+            Check(!sceneBake.Valid(climate.signature(), EnvironmentAccumulationHistory.AuthoredSignature(actor, clip, null)),
+                "Clip retiming invalidates scene-local bake");
+            clip.playback_speed = 1;
+            var path = "user://environment_scene_bake_test.tres";
+            Check(ResourceSaver.Save(actor, path) == Error.Ok, "Scene-local bake saves with its actor");
+            using (var restoredActor = ResourceLoader.Load<ActorData>(path, cacheMode: ResourceLoader.CacheMode.Ignore))
+            {
+                history.Prepare(climate, 10, overrides, restoredActor, clip);
+                Check(restoredActor != null && history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expectedScene) &&
+                    history.BakedHits == 1, "Saved actor bake replays after resource reload");
+            }
+            DirAccess.RemoveAbsolute(path);
+            actor.values.Remove(EnvironmentAccumulationHistory.SceneBakeProperty);
+            actor.animation_time = double.NaN;
+            history.Reset();
 
             using var cold = new EnvironmentClimate
             {

@@ -23,28 +23,36 @@ internal sealed class EnvironmentAccumulationHistory
     private readonly List<Interval> _intervals = new();
     private readonly Dictionary<(EnvironmentSurfaceBake.SampleKey Sample, Vector3 Probe), Vector3> _cache = new();
     private EnvironmentAnimatedOcclusion? _animatedOcclusion;
-    private bool _bakeEligible;
+    internal const string SceneBakeProperty = "environment_surface_bake";
+    private EnvironmentSurfaceBake? _activeBake;
+    private long _activeBakeScope;
     internal int BakedHits { get; private set; }
     internal EnvironmentSurfaceBake.SampleKey[] CaptureKeys() => _animatedOcclusion == null
         ? _cache.Keys.Select(key => key.Sample).Take(EnvironmentSurfaceBake.MaximumPositions).ToArray()
         : Array.Empty<EnvironmentSurfaceBake.SampleKey>();
     private readonly List<EnvironmentPrecipitationShelters.Track> _shelters = new();
     internal int CachedPositionCount => _cache.Count;
-    private (long Clock, long Climate, int Authored, ulong Bake, int Geometry)? _sample;
+    private (long Clock, long Climate, long Authored, ulong Bake, int Geometry)? _sample;
     internal int Revision { get; private set; }
     internal long ClimateSignature => _sample?.Climate ?? 0;
     internal int IntervalCount => _intervals.Count;
 
     internal void Prepare(EnvironmentClimate climate, double time, Settings current,
-        ActorData? actor = null, ActorClip? clip = null, Settings? external = null, EnvironmentAnimatedOcclusion? animatedOcclusion = null)
+        ActorData? actor = null, ActorClip? clip = null, Settings? external = null, EnvironmentAnimatedOcclusion? animatedOcclusion = null, bool useBakes = true)
     {
-        long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24) : 0;
+        long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24 + 1e-8) : 0;
         double end = clock / 24.0;
         bool keyed = actor != null && clip != null && clip.actor_id == actor.id &&
             double.IsFinite(clip.start_time) && double.IsFinite(clip.source_offset) &&
             double.IsFinite(clip.playback_speed) && clip.playback_speed != 0;
-        int authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
-        var sample = (clock, climate.signature(), authored, climate.surface_bake?.GetInstanceId() ?? 0UL, animatedOcclusion?.Signature ?? 0);
+        long authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
+        long signature = climate.signature();
+        var sceneBake = keyed && useBakes && animatedOcclusion == null && !HasTransientOverrides(actor!, external)
+            ? actor!.values.GetValueOrDefault(SceneBakeProperty).AsGodotObject() as EnvironmentSurfaceBake : null;
+        long sceneScope = keyed ? AuthoredSignature(actor!, clip!, null) : 0;
+        if (sceneBake != null && !sceneBake.Valid(signature, sceneScope)) sceneBake = null;
+        var candidateBake = useBakes && animatedOcclusion == null ? sceneBake ?? climate.surface_bake : null;
+        var sample = (clock, signature, authored, candidateBake?.GetInstanceId() ?? 0UL, animatedOcclusion?.Signature ?? 0);
         if (_sample == sample) return;
         Reset();
         _sample = sample;
@@ -75,7 +83,16 @@ internal sealed class EnvironmentAccumulationHistory
             else Add(at, length, current, true);
         }
         animatedOcclusion?.Prepare(_intervals.Select(interval => interval.Time).ToArray());
-        _bakeEligible = animatedOcclusion == null && start == 0 && _intervals.All(interval => interval.Enabled && interval.DefaultOverrides);
+        if (sceneBake != null)
+        {
+            _activeBake = sceneBake;
+            _activeBakeScope = sceneScope;
+        }
+        else if (candidateBake != null && start == 0 && _intervals.All(interval => interval.Enabled && interval.DefaultOverrides))
+        {
+            _activeBake = candidateBake;
+            _activeBakeScope = 0;
+        }
 
         void Add(double at, double length, Settings overrides, bool enabled)
         {
@@ -100,32 +117,46 @@ internal sealed class EnvironmentAccumulationHistory
         values.GetValueOrDefault("climate_gust", -1.0).AsDouble() < 0 &&
         values.GetValueOrDefault("climate_humidity", -1.0).AsDouble() < 0;
 
-    private static int AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
+    internal static bool HasTransientOverrides(ActorData actor, Settings? external)
     {
-        var hash = new HashCode();
-        hash.Add(actor.id); hash.Add(clip.start_time); hash.Add(clip.source_offset); hash.Add(clip.playback_speed);
+        if (actor.animation_previews.Count > 0) return true;
+        return external != null && HistoryProperties.Any(property =>
+            external.ContainsKey(property) || external.ContainsKey(new StringName(property)));
+    }
+
+    // Do not use HashCode or actor.get_value here: HashCode has a process-local
+    // salt, and get_value can sample the current playhead. The saved dependency
+    // fingerprint must survive seeks, resource reloads and editor restarts.
+    internal static long AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
+    {
+        ulong hash = 14695981039346656037UL;
+        void Mix(Variant value) => hash = unchecked((hash ^ (uint)GD.Hash(value)) * 1099511628211UL);
+        Mix(actor.id); Mix(clip.id); Mix(clip.start_time); Mix(clip.duration); Mix(clip.source_offset); Mix(clip.playback_speed);
         foreach (string property in HistoryProperties)
-            hash.Add(GD.Hash(actor.get_value(new StringName(property))));
-        hash.Add(GD.Hash(actor.animation_previews));
-        if (external != null) hash.Add(GD.Hash(external));
+            Mix(actor.values.GetValueOrDefault(new StringName(property)));
+        if (actor.animation_previews.Count > 0) Mix(actor.animation_previews);
+        if (external != null)
+            foreach (string property in HistoryProperties)
+                if (external.TryGetValue(new StringName(property), out var value))
+                { Mix(property); Mix(value); }
         foreach (var track in actor.animation_tracks)
         {
             if (track.path.Length != 1 || Array.IndexOf(HistoryProperties, track.path[0]) < 0) continue;
-            hash.Add(track.path[0]); hash.Add(track.component); hash.Add(GD.Hash(track.component_base));
+            Mix(track.path[0]); Mix(track.component); Mix(track.component_base); Mix(track.keys.Count);
             foreach (var key in track.keys)
             {
-                hash.Add(key.time); hash.Add(GD.Hash(key.value)); hash.Add(key.interpolation);
-                hash.Add(key.attenuation); hash.Add(key.curve_template); hash.Add(key.curve_adjustment);
-                if (key.value_curve is not { } curve) continue;
-                hash.Add(curve.PointCount);
+                Mix(key.time); Mix(key.value); Mix((int)key.interpolation);
+                Mix(key.attenuation); Mix(key.curve_template); Mix(key.curve_adjustment);
+                if (key.value_curve is not { } curve) { Mix(-1); continue; }
+                Mix(curve.PointCount); Mix(curve.BakeResolution);
                 for (int i = 0; i < curve.PointCount; i++)
                 {
-                    hash.Add(curve.GetPointPosition(i)); hash.Add(curve.GetPointLeftTangent(i));
-                    hash.Add(curve.GetPointRightTangent(i));
+                    Mix(curve.GetPointPosition(i)); Mix(curve.GetPointLeftTangent(i)); Mix(curve.GetPointRightTangent(i));
+                    Mix((int)curve.GetPointLeftMode(i)); Mix((int)curve.GetPointRightMode(i));
                 }
             }
         }
-        return hash.ToHashCode();
+        return unchecked((long)(hash == 0 ? 1UL : hash));
     }
 
     internal static double[] Boundaries(EnvironmentClimate climate, double start, double end,
@@ -235,8 +266,8 @@ internal sealed class EnvironmentAccumulationHistory
         var probe = collisionProbe ?? shelterPosition;
         var cacheKey = (sampleKey, _animatedOcclusion == null ? Vector3.Zero : probe);
         if (_cache.TryGetValue(cacheKey, out var result)) return result;
-        if (_bakeEligible && _sample is { } sample && climate.surface_bake is { } bake &&
-            bake.TrySample(sample.Climate, (int)sample.Clock, sampleKey, out result))
+        if (_sample is { } sample && _activeBake is { } bake &&
+            bake.TrySample(sample.Climate, (int)sample.Clock, sampleKey, out result, _activeBakeScope))
         {
             BakedHits++;
             if (_cache.Count < MaximumCachedPositions) _cache.Add(cacheKey, result);
@@ -313,7 +344,8 @@ internal sealed class EnvironmentAccumulationHistory
         _cache.Clear();
         _sample = null;
         _animatedOcclusion = null;
-        _bakeEligible = false;
+        _activeBake = null;
+        _activeBakeScope = 0;
         BakedHits = 0;
         Revision++;
     }

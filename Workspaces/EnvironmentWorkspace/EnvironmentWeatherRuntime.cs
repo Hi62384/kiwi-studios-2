@@ -84,7 +84,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         var profile=EnvironmentPrecipitationProfile.From(environment.document?.climate);
         bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
-        var surfaces = occlude || splashStrength > .001f
+        var surfaces = occlude || profile.Water || splashStrength > .001f
             ? environment.PrecipitationSurfaces : null;
         if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition, profile.Water);
         else environment.PrecipitationSurfaces.Detach();
@@ -329,6 +329,9 @@ internal sealed class EnvironmentWeatherBatch
         var drift = wind * windFactor;
         var displacement = travel * windFactor;
         splashes?.Begin(camera);
+        Func<Vector3, Vector3>? sampleWind = windField == null ? null : windField.Sample;
+        Func<Vector3, float>? sampleHeight = space != null && query != null && profile.PathSamples > 1
+            ? point => surfaces!.HeightAt(point, space, query) : null;
         int visibleCount = 0;
         for (int i = 0; i < count; i++)
         {
@@ -344,7 +347,7 @@ internal sealed class EnvironmentWeatherBatch
             {
                 localDrift = windField.Sample(camera + position) * windFactor;
                 float age = Math.Clamp((Extent.Y * .5f - position.Y) / speed, 0, 4);
-                var offset = profile.PathSamples>1?EnvironmentPrecipitationTransport.Deflect(camera+position,drift,speed,age,windFactor,profile.PathSamples,windField.Sample):(localDrift-drift)*age;
+                var offset = profile.PathSamples>1?EnvironmentPrecipitationTransport.Deflect(camera+position,drift,speed,age,windFactor,profile.PathSamples,sampleWind!):(localDrift-drift)*age;
                 // This is a bounded visual deflection, not a fluid solver.
                 if (profile.PathSamples==1 && offset.LengthSquared() > 64) offset = offset.Normalized() * 8;
                 position = new Vector3(Wrap(position.X + offset.X, Extent.X),
@@ -374,7 +377,7 @@ internal sealed class EnvironmentWeatherBatch
                     var velocity=localDrift-Vector3.Up*speed;
                     float age=Math.Clamp((Extent.Y*.5f-position.Y)/Math.Max(.1f,-velocity.Y),0,4);
                     if(EnvironmentPrecipitationTransport.Impact(world,velocity,age,profile.PathSamples,
-                        point=>surfaces!.HeightAt(point,space,query),out var impact,out float sinceImpact))
+                        sampleHeight!,out var impact,out float sinceImpact))
                     {splashes?.Add(impact,sinceImpact,sample.W,splashStrength);continue;}
                 }
                 float height = surfaces!.HeightAt(world, space, query);

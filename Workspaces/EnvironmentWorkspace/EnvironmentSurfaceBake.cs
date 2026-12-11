@@ -17,6 +17,7 @@ public partial class EnvironmentSurfaceBake : Resource
     [Export] public int version { get; set; } = 1;
     private const int CurrentVersion = 4;
     [Export] public long climate_signature { get; set; }
+    [Export] public long scene_signature { get; set; }
     [Export] public Vector3[] positions { get; set; } = Array.Empty<Vector3>();
     [Export] public Vector3[] shelter_positions { get; set; } = Array.Empty<Vector3>();
     [Export] public int[] exposures { get; set; } = Array.Empty<int>();
@@ -24,18 +25,18 @@ public partial class EnvironmentSurfaceBake : Resource
     [Export] public Vector3[] samples { get; set; } = Array.Empty<Vector3>();
     private Dictionary<SampleKey, int>? _lookup;
 
-    internal bool Valid(long signature)
+    internal bool Valid(long signature, long sceneSignature = 0)
     {
         int count = positions.Length;
-        return version == CurrentVersion && climate_signature == signature && count is > 0 and <= MaximumPositions &&
+        return version == CurrentVersion && climate_signature == signature && scene_signature == sceneSignature && count is > 0 and <= MaximumPositions &&
             shelter_positions.Length == count && exposures.Length == count &&
             clocks.Length is > 0 and <= MaximumFrames && samples.Length == count * clocks.Length;
     }
 
-    internal bool TrySample(long signature, int clock, SampleKey key, out Vector3 value)
+    internal bool TrySample(long signature, int clock, SampleKey key, out Vector3 value, long sceneSignature = 0)
     {
         value = Vector3.Zero;
-        if (!Valid(signature)) return false;
+        if (!Valid(signature, sceneSignature)) return false;
         if (_lookup == null)
         {
             _lookup = new Dictionary<SampleKey, int>();
@@ -54,7 +55,7 @@ public partial class EnvironmentSurfaceBake : Resource
         return value.IsFinite() && value.X is >= 0 and <= 1 && value.Y is >= 0 and <= 1 && value.Z is >= 0 and <= 1;
     }
 
-    internal static EnvironmentSurfaceBake Create(long signature, IReadOnlyList<SampleKey> keys, int[] frames)
+    internal static EnvironmentSurfaceBake Create(long signature, IReadOnlyList<SampleKey> keys, int[] frames, long sceneSignature = 0)
     {
         if (keys.Count is < 1 or > MaximumPositions || frames.Length is < 1 or > MaximumFrames ||
             frames[0] < 0 || frames.Zip(frames.Skip(1)).Any(pair => pair.First >= pair.Second))
@@ -63,6 +64,7 @@ public partial class EnvironmentSurfaceBake : Resource
         {
             version = CurrentVersion,
             climate_signature = signature,
+            scene_signature = sceneSignature,
             positions = keys.Select(key => key.Position).ToArray(),
             shelter_positions = keys.Select(key => key.ShelterPosition).ToArray(),
             exposures = keys.Select(key => key.Exposure).ToArray(),
@@ -77,6 +79,21 @@ public partial class EnvironmentSurfaceBake : Resource
         int step = Math.Max(Math.Max(1, requestedStep), (int)Math.Ceiling(last / (double)(MaximumFrames - 1)));
         var clocks = new List<int>(MaximumFrames);
         for (int clock = 0; clock < last; clock += step) clocks.Add(clock);
+        clocks.Add(last);
+        return clocks.ToArray();
+    }
+
+    internal static int[] ClipFrames(ActorClip clip, int requestedStep)
+    {
+        if (!double.IsFinite(clip.start_time) || !double.IsFinite(clip.duration) ||
+            clip.start_time < 0 || clip.duration <= 0 || clip.start_time + clip.duration > 100000)
+            return Array.Empty<int>();
+        int first = (int)Math.Ceiling(clip.start_time * 24);
+        int last = (int)Math.Ceiling((clip.start_time + clip.duration) * 24) - 1;
+        if (last < first) return Array.Empty<int>();
+        int step = Math.Max(Math.Max(1, requestedStep), (int)Math.Ceiling((last - first) / (double)(MaximumFrames - 1)));
+        var clocks = new List<int>(MaximumFrames);
+        for (int clock = first; clock < last; clock += step) clocks.Add(clock);
         clocks.Add(last);
         return clocks.ToArray();
     }
