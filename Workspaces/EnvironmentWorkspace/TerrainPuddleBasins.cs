@@ -12,7 +12,11 @@ internal sealed partial class TerrainPuddleBasins
     private readonly float[]? _mask;
     private readonly float _threshold;
     internal readonly Basin[] Regions;
-    internal sealed record Basin(int Id, Vector3 Floor, float Spill, List<Triangle> Triangles);
+    internal sealed record Basin(int Id, Vector3 Floor, float Spill, List<Triangle> Triangles)
+    {
+        internal Vector3[] RunoffSources { get; set; } = Array.Empty<Vector3>();
+        internal float CatchmentRatio { get; set; } = 1;
+    }
     internal readonly record struct Triangle(int A, int B, int C);
 
     private TerrainPuddleBasins(Vector3[] ground, int[] labels, Basin[] regions, float[]? mask, float threshold)
@@ -67,7 +71,9 @@ internal sealed partial class TerrainPuddleBasins
             }
         }
         var spill = new float[count];
-        TerrainDrainage.Fill(heights, side, () => false, spill, new int[count], new List<int>(count));
+        var downstream = new int[count];
+        var order = new List<int>(count);
+        TerrainDrainage.Fill(heights, side, () => false, spill, downstream, order);
         var labels = new int[count];
         Array.Fill(labels, -1);
         var basins = new List<Basin>();
@@ -113,6 +119,32 @@ internal sealed partial class TerrainPuddleBasins
             if (existing.Count > 0) continue;
             selected.Add(basin);
             if (selected.Count == MaxBasins) break;
+        }
+        // Route each grid sample along the existing drainage forest to the
+        // first depression downstream. Keep at most eight representative
+        // upstream locations per selected basin; no world-wide water grid.
+        var receiver = new int[count];
+        Array.Fill(receiver, -1);
+        var catchments = new Dictionary<int, List<int>>();
+        var wetCounts = new int[basins.Count];
+        foreach (var basin in selected) catchments[basin.Id] = new List<int>();
+        foreach (int point in order)
+        {
+            int id = labels[point];
+            if (id >= 0) wetCounts[id]++;
+            receiver[point] = id >= 0 ? id : downstream[point] >= 0 ? receiver[downstream[point]] : -1;
+            if (id < 0 && catchments.TryGetValue(receiver[point], out var upstream) &&
+                heights[point] >= basins[receiver[point]].Floor.Y) upstream.Add(point);
+        }
+        foreach (var basin in selected)
+        {
+            var upstream = catchments[basin.Id];
+            if (upstream.Count == 0) continue;
+            basin.CatchmentRatio = 1 + Math.Clamp(upstream.Count / (float)Math.Max(1, wetCounts[basin.Id]), 0, 7);
+            int samples = Math.Min(8, upstream.Count);
+            basin.RunoffSources = new Vector3[samples];
+            for (int i = 0; i < samples; i++)
+                basin.RunoffSources[i] = ground[upstream[(int)((i + .5) * upstream.Count / samples)]];
         }
         return new TerrainPuddleBasins(ground, labels, selected.ToArray(), mask, threshold);
 

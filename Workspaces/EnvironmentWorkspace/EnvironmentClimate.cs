@@ -67,6 +67,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_wet_roughness { get; set; } = .2;
     [Export] public bool puddles_enabled { get; set; }
     [Export] public bool road_puddles_enabled { get; set; }
+    [Export(PropertyHint.Range, "0,1,.01")] public double puddle_runoff_influence { get; set; }
     [Export] public double puddle_fill_rate { get; set; } = .65;
     [Export] public double puddle_drain_rate { get; set; } = .20;
     [Export] public double puddle_maximum_depth { get; set; } = .25;
@@ -95,6 +96,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public Godot.Collections.Array<Settings> schedule { get; set; } = new();
     [Export] public Godot.Collections.Array<Settings> regions { get; set; } = new();
     [Export] public int version { get; set; } = 1;
+    [Export] public EnvironmentSurfaceBake? surface_bake { get; set; }
     private readonly EnvironmentClimateOperations _operations = new();
     public static string[] weather_options() => new[] { "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog", "Dust", "Hail" };
     public static string[] season_options() => new[] { "Spring", "Summer", "Autumn", "Winter" };

@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Settings=Godot.Collections.Dictionary;
 
 /// <summary>Climate controls and validated undoable edits for the environment workspace.</summary>
@@ -99,6 +100,7 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] {
                 ("Puddle fill rate", "puddle_fill_rate", 0.0, 5.0, .01),
                 ("Puddle drain rate", "puddle_drain_rate", 0.0, 5.0, .01),
+                ("Terrain runoff influence", "puddle_runoff_influence", 0.0, 1.0, .01),
                 ("Maximum puddle depth (m)", "puddle_maximum_depth", .01, 2.0, .01)
             });
         }
@@ -119,6 +121,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             parent.AddChild(snowColor);
             snowColor.PopupClosed += () => Edit(owner, document, "Change snow color", next => next.Set("ground_snow_color", snowColor.Color));
         }
+        if (source is EnvironmentClimate native && (native.ground_wetness_enabled || native.ground_snow_enabled || native.puddles_enabled))
+            SurfaceBakeControls(owner, document, native, parent);
         if (source.Get("temperature_precipitation").AsBool())
             Fields(owner, document, source, parent, new[]
             {
@@ -185,6 +189,84 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner, document, source, parent, new[] { ("Foliage sway", "foliage_wind_strength", 0.0, 4.0, .01) });
         local_properties(owner,source);
     }
+    private void SurfaceBakeControls(Control owner, Resource document, EnvironmentClimate source, Node parent)
+    {
+        Heading(parent, "Surface accumulation bake");
+        var status = new Label
+        {
+            Text = source.surface_bake is { } bake
+                ? (bake.Valid(source.signature()) ? $"Saved bake: {bake.positions.Length} locations, {bake.clocks.Length} frames ({bake.EstimatedBytes / 1024.0:F1} KiB)"
+                    : "Saved bake is stale. Live evaluation is active.")
+                : "Bake currently sampled ground, roof and puddle locations. Unbaked locations use live evaluation.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        parent.AddChild(status);
+        double duration = 10;
+        int step = 1;
+        Number(parent, "Bake duration (s)", duration, .1, 100000, .1, value => duration = value);
+        Number(parent, "Bake frame step (24 Hz)", step, 1, 240, 1, value => step = (int)value);
+        var start = new Button { Text = "Bake sampled surfaces" };
+        parent.AddChild(start);
+        start.Pressed += async () =>
+        {
+            start.Disabled = true;
+            try { await BakeSurfaces(owner, document, duration, step, status); }
+            catch (Exception exception)
+            {
+                if (GodotObject.IsInstanceValid(status)) status.Text = "Surface bake failed: " + exception.Message;
+            }
+            finally { if (GodotObject.IsInstanceValid(start)) start.Disabled = false; }
+        };
+        if (source.surface_bake != null)
+        {
+            var clear = new Button { Text = "Clear surface bake" };
+            parent.AddChild(clear);
+            clear.Pressed += () => Edit(owner, document, "Clear surface bake", next => ((EnvironmentClimate)next).surface_bake = null);
+        }
+    }
+
+    private async Task BakeSurfaces(Control owner, Resource document, double duration, int step, Label status)
+    {
+        if (owner.Get("canvas").As<Control>() is not KiwiEnvironmentViewport canvas ||
+            canvas.renderer is not KiwiEnvironmentRuntime runtime || Source(document) is not EnvironmentClimate source) return;
+        var keys = runtime.AccumulationHistory.CaptureKeys();
+        if (keys.Length == 0) { status.Text = "No sampled surfaces. Preview an environment with surface weather enabled first."; return; }
+        long signature = source.signature();
+        using var snapshot = source.copy_climate();
+        snapshot.surface_bake = null;
+        var frames = EnvironmentSurfaceBake.Frames(duration, step);
+        var bake = EnvironmentSurfaceBake.Create(signature, keys, frames);
+        using var overrides = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        ulong lastYield = Time.GetTicksUsec();
+        try
+        {
+            for (int frame = 0; frame < frames.Length; frame++)
+            {
+                history.Prepare(snapshot, frames[frame] / 24.0, overrides);
+                for (int index = 0; index < keys.Length; index++)
+                {
+                    var key = keys[index];
+                    bake.samples[frame * keys.Length + index] = history.Sample(snapshot, key.Position, key.Exposure / 100f, key.ShelterPosition);
+                    if (Time.GetTicksUsec() - lastYield < 6000) continue;
+                    if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() || !GodotObject.IsInstanceValid(status)) return;
+                    status.Text = $"Baking surfaces: {frame + 1}/{frames.Length}";
+                    await owner.ToSignal(owner.GetTree(), SceneTree.SignalName.ProcessFrame);
+                    lastYield = Time.GetTicksUsec();
+                    if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() ||
+                        !GodotObject.IsInstanceValid(status) || owner.Get("session").As<RefCounted>().Get("document").As<Resource>() != document ||
+                        Source(document) is not EnvironmentClimate current || current.signature() != signature) return;
+                }
+            }
+            if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() ||
+                Source(document) is not EnvironmentClimate final || final.signature() != signature) return;
+            Edit(owner, document, "Bake environmental accumulation", next => ((EnvironmentClimate)next).surface_bake = bake);
+            if (GodotObject.IsInstanceValid(status))
+                status.Text = $"Baked {keys.Length} surface locations at {frames.Length} timestamps. Save the environment to persist it.";
+        }
+        finally { history.Reset(); }
+    }
+
     public void local_properties(Control owner,Resource source)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var parent=owner.Get("properties").As<VBoxContainer>();Heading(parent,"Local weather regions");

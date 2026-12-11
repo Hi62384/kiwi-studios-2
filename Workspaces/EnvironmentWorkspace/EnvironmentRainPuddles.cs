@@ -141,7 +141,24 @@ internal sealed class EnvironmentRainPuddles
                 var local = worldToLocal * world;
                 float exposure = 1;
                 if (space != null && query != null && surfaces!.IsCovered(world + Vector3.Up * .25f, space, query)) exposure = 0;
-                fractions[index] = Mathf.RoundToInt(history.Sample(climate, local, exposure).Z * 128);
+                double fill = history.Sample(climate, local, exposure).Z;
+                var basin = basins[index];
+                if (climate.puddle_runoff_influence > 0 && basin.RunoffSources.Length > 0)
+                {
+                    double upstream = 0;
+                    foreach (var source in basin.RunoffSources)
+                    {
+                        var sourceWorld = pose * source;
+                        float sourceExposure = space != null && query != null && surfaces!.IsCovered(sourceWorld + Vector3.Up * .25f, space, query) ? 0 : 1;
+                        upstream += history.Sample(climate, worldToLocal * sourceWorld, sourceExposure).Z;
+                    }
+                    upstream /= basin.RunoffSources.Length;
+                    // Bounded catchment contribution; existing hydrology and
+                    // spill-height clipping still determine the water footprint.
+                    fill = 1 - (1 - fill) * Math.Pow(1 - Math.Clamp(upstream, 0, 1),
+                        (basin.CatchmentRatio - 1) * climate.puddle_runoff_influence);
+                }
+                fractions[index] = Mathf.RoundToInt((float)Math.Clamp(fill, 0, 1) * 128);
             }
             double depthLimit = climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length());
             if (patch.PreviousDepth == depthLimit && patch.PreviousLevels != null &&

@@ -73,10 +73,79 @@ public partial class EnvironmentAccumulationTest : Node
             history.Reset();
             await AtmosphereAndSurfaces();
             MovingShelter();
+            BakeAndProfile();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void BakeAndProfile()
+    {
+        using var climate = new EnvironmentClimate
+        {
+            weather = 2, weather_intensity = 1, ground_wetness_enabled = true, puddles_enabled = true,
+            ground_wetting_rate = .5, puddle_fill_rate = .5
+        };
+        using var empty = new Settings();
+        var history = new EnvironmentAccumulationHistory();
+        var keys = new[] { new EnvironmentSurfaceBake.SampleKey(Vector3.Zero, Vector3.Zero, 100),
+            new EnvironmentSurfaceBake.SampleKey(Vector3.Right * 8, Vector3.Zero, 0) };
+        var frames = EnvironmentSurfaceBake.Frames(2, 24);
+        var bake = EnvironmentSurfaceBake.Create(climate.signature(), keys, frames);
+        for (int frame = 0; frame < frames.Length; frame++)
+        {
+            history.Prepare(climate, frames[frame] / 24.0, empty);
+            for (int index = 0; index < keys.Length; index++)
+                bake.samples[frame * keys.Length + index] = history.Sample(climate, keys[index].Position, keys[index].Exposure / 100f);
+        }
+        var expected = bake.samples[2 * keys.Length];
+        climate.surface_bake = bake;
+        history.Prepare(climate, 2, empty);
+        Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
+            "Saved surface bake replays an exact sampled timestamp");
+        history.Prepare(climate, 1.5, empty);
+        Check(history.Sample(climate, Vector3.Zero, 1).X > 0 && history.BakedHits == 0,
+            "Unbaked times fall back to the live surface solver");
+        using var directed = new Settings { ["climate_weather"] = 1 };
+        history.Prepare(climate, 2, directed);
+        Check(history.Sample(climate, Vector3.Zero, 1).IsZeroApprox() && history.BakedHits == 0,
+            "Authored scene weather overrides bypass an incompatible environment bake");
+        string path = $"user://environment_surface_bake_{ActorData.new_id()}.tres";
+        try
+        {
+            Check(ResourceSaver.Save(climate, path) == Error.Ok, "Surface bake persists in the authored resource");
+            using var restored = ResourceLoader.Load<EnvironmentClimate>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            history.Prepare(restored, 2, empty);
+            Check(history.Sample(restored, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,
+                "Reopened baked climate replays the original accumulation");
+            restored.weather_intensity = 0;
+            history.Prepare(restored, 2, empty);
+            Check(history.Sample(restored, Vector3.Zero, 1).IsZeroApprox() && history.BakedHits == 0,
+                "Climate changes invalidate stale baked samples");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+        var maximum = EnvironmentSurfaceBake.Frames(100000, 1);
+        Check(maximum.Length <= EnvironmentSurfaceBake.MaximumFrames &&
+            maximum[^1] == 2400000, "Bake time budget remains bounded even for a very long scene");
+        history.Reset();
+
+        // Exercise a large spatial workload rather than asserting host-specific
+        // frame-time limits on software-rendered CI. Record actual measurements.
+        climate.surface_bake = null;
+        climate.regions.Add(new Settings { ["id"] = "profile-weather", ["shape"] = "Sphere",
+            ["center"] = Vector3.Zero, ["size"] = Vector3.One * 200, ["overrides"] = new Settings { ["weather"] = "Rain", ["weather_intensity"] = .9 } });
+        history.Prepare(climate, 2, empty);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ulong start = Time.GetTicksUsec();
+        for (int i = 0; i < 8192; i++)
+            history.Sample(climate, new Vector3(i % 128 * 8, 0, i / 128 * 8), 1);
+        double milliseconds = (Time.GetTicksUsec() - start) / 1000.0;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
+        GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
+        history.Reset();
     }
 
     private void MovingShelter()
@@ -92,7 +161,7 @@ public partial class EnvironmentAccumulationTest : Node
             ["id"] = "moving-roof", ["shape"] = "Box", ["center"] = Vector3.Zero,
             ["size"] = Vector3.One * 4, ["precipitation_shelter"] = 1.0,
             ["shelter_motion_enabled"] = true, ["shelter_motion_offset"] = Vector3.Right * 8,
-            ["shelter_motion_start"] = 1.0, ["shelter_motion_end"] = 3.0
+            ["shelter_motion_start"] = 1.5, ["shelter_motion_end"] = 3.5
         });
         using var overrides = new Settings();
         var history = new EnvironmentAccumulationHistory();

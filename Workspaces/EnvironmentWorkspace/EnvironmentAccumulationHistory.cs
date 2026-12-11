@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Settings = Godot.Collections.Dictionary;
 
 // Bounded scene-time history shared by snow, ground wetness and puddles.
@@ -17,10 +18,13 @@ internal sealed class EnvironmentAccumulationHistory
 
     private readonly record struct Interval(double Time, double Length, Settings Overrides, bool Enabled);
     private readonly List<Interval> _intervals = new();
-    private readonly Dictionary<(Vector3 Position, Vector3 ExposurePosition, int Exposure), Vector3> _cache = new();
+    private readonly Dictionary<EnvironmentSurfaceBake.SampleKey, Vector3> _cache = new();
+    private bool _bakeEligible;
+    internal int BakedHits { get; private set; }
+    internal EnvironmentSurfaceBake.SampleKey[] CaptureKeys() => _cache.Keys.Take(EnvironmentSurfaceBake.MaximumPositions).ToArray();
     private readonly List<EnvironmentPrecipitationShelters.Track> _shelters = new();
     internal int CachedPositionCount => _cache.Count;
-    private (long Clock, long Climate, int Authored)? _sample;
+    private (long Clock, long Climate, int Authored, ulong Bake)? _sample;
     internal int Revision { get; private set; }
     internal long ClimateSignature => _sample?.Climate ?? 0;
     internal int IntervalCount => _intervals.Count;
@@ -34,7 +38,7 @@ internal sealed class EnvironmentAccumulationHistory
             double.IsFinite(clip.start_time) && double.IsFinite(clip.source_offset) &&
             double.IsFinite(clip.playback_speed) && clip.playback_speed != 0;
         int authored = keyed ? AuthoredSignature(actor!, clip!, external) : GD.Hash(current);
-        var sample = (clock, climate.signature(), authored);
+        var sample = (clock, climate.signature(), authored, climate.surface_bake?.GetInstanceId() ?? 0UL);
         if (_sample == sample) return;
         Reset();
         _sample = sample;
@@ -56,7 +60,15 @@ internal sealed class EnvironmentAccumulationHistory
             }
             else _intervals.Add(new Interval(at, length, current.Duplicate(false), true));
         }
+        _bakeEligible = start == 0 && _intervals.All(interval => interval.Enabled && DefaultOverrides(interval.Overrides));
     }
+
+    private static bool DefaultOverrides(Settings values) =>
+        values.GetValueOrDefault("climate_weather", 0).AsInt32() == 0 &&
+        values.GetValueOrDefault("climate_intensity", -1.0).AsDouble() < 0 &&
+        values.GetValueOrDefault("climate_temperature_offset", 0.0).AsDouble() == 0 &&
+        values.GetValueOrDefault("climate_season", 0).AsInt32() == 0 &&
+        values.GetValueOrDefault("climate_date", 0.0).AsDouble() <= 0;
 
     private static int AuthoredSignature(ActorData actor, ActorClip clip, Settings? external)
     {
@@ -170,8 +182,15 @@ internal sealed class EnvironmentAccumulationHistory
         var shelterPosition = exposurePosition ?? position;
         // Static world-wide weather can share one cache entry even when many
         // meshes have different positions, provided no authored shelters exist.
-        var cacheKey = (position, _shelters.Count > 0 ? shelterPosition : Vector3.Zero, exposed);
+        var cacheKey = new EnvironmentSurfaceBake.SampleKey(position, _shelters.Count > 0 ? shelterPosition : Vector3.Zero, exposed);
         if (_cache.TryGetValue(cacheKey, out var result)) return result;
+        if (_bakeEligible && _sample is { } sample && climate.surface_bake is { } bake &&
+            bake.TrySample(sample.Climate, (int)sample.Clock, cacheKey, out result))
+        {
+            BakedHits++;
+            if (_cache.Count < MaximumCachedPositions) _cache.Add(cacheKey, result);
+            return result;
+        }
         double geometryExposure = exposed / 100.0;
         double wet = climate.ground_wetness_enabled ? Unit(climate.ground_initial_wetness) : 0;
         double snow = climate.ground_snow_enabled ? Unit(climate.ground_initial_snow) : 0;
@@ -229,6 +248,8 @@ internal sealed class EnvironmentAccumulationHistory
         _shelters.Clear();
         _cache.Clear();
         _sample = null;
+        _bakeEligible = false;
+        BakedHits = 0;
         Revision++;
     }
 }

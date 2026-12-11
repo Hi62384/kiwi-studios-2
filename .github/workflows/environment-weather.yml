@@ -93,7 +93,7 @@ jobs:
       - name: Report failed assertions
         if: always()
         run: |
-          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^TERRAIN_|^ENVIRONMENT_' .godot/verification/weather_ci*.log || true
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^TERRAIN_|^ENVIRONMENT_|^WEATHER_PROFILE' .godot/verification/weather_ci*.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
