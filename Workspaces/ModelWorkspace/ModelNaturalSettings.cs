@@ -8,8 +8,8 @@ public partial class ModelNaturalSettings : RefCounted
 {
     internal static readonly string[] Trees = { "Oak", "Maple", "Birch", "Willow", "Pine", "Spruce", "Fir", "Palm", "Tropical", "Mangrove", "Acacia", "Desert", "Twisted", "Dead", "Wind-shaped", "Ancient", "Fantasy" };
     internal static readonly string[] Plants = { "Bush", "Grass", "Flower", "Fern", "Vine", "Reed", "Succulent", "Mushroom", "Cactus" };
-    internal static readonly string[] Rocks = { "Granite", "Basalt", "Limestone", "Sandstone", "Slate", "River stone", "Volcanic" };
-    internal static readonly string[] Props = { "Log", "Stump", "Driftwood", "Root", "Stalactite", "Stalagmite" };
+    internal static readonly string[] Rocks = { "Granite", "Basalt", "Limestone", "Sandstone", "Slate", "River stone", "Volcanic", "Crystal" };
+    internal static readonly string[] Props = { "Log", "Stump", "Driftwood", "Root", "Stalactite", "Stalagmite", "Cave column" };
     private static readonly string[] Kinds = Trees.Select(n => "Tree / " + n).Concat(Plants.Select(n => "Plant / " + n)).Concat(Rocks.Select(n => "Rock / " + n)).Concat(Props.Select(n => "Prop / " + n)).ToArray();
     public Godot.Collections.Array kinds() => new(Kinds.Select(value => Variant.From(value)));
     internal static bool Accepts(string kind) => Array.IndexOf(Kinds, kind) >= 0;
@@ -38,8 +38,14 @@ public partial class ModelNaturalSettings : RefCounted
             case "Stalactite": Set(("height", 2.0), ("radius", .2)); break;
             case "Stalagmite": Set(("height", 1.4), ("radius", .4)); break;
             case "Cactus": Set(("branches", 3)); break;
-            case "Bush": Set(("branches", 12), ("levels", 1), ("leaf_size", .15)); break;
+            case "Bush": Set(("branches", 12), ("levels", 1), ("leaf_size", .15), ("shrub_style",0)); break;
+            case "Grass": Set(("grass_style",0),("blade_width",1.0)); break;
+            case "Flower": Set(("petal_count",7),("petal_size",1.0),("petal_curvature",1.0)); break;
+            case "Crystal": Set(("height",.9),("radius",.22),("crystal_count",5)); break;
+            case "Cave column": Set(("height",3.0),("radius",.4)); break;
         }
+        if(kind.StartsWith("Rock",StringComparison.Ordinal)&&name!="Crystal")
+            Set(("angularity",0.0),("fracture_count",0),("fracture_depth",.12),("layering",0.0));
         if (tree)
             Set(("leaf_shape", 0), ("leaf_width", 1.0), ("leaf_curvature", 1.0),
                 ("leaf_tip_bias", 0.0), ("leaf_branch_alignment", 0.0), ("leaf_pitch_variation", 1.0),
@@ -53,6 +59,8 @@ public partial class ModelNaturalSettings : RefCounted
     {
         Material bark = NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("wood/tree_bark"));
         if (kind.StartsWith("Rock", StringComparison.Ordinal)) { string name = kind.Split(" / ")[1].ToLowerInvariant().Replace(' ', '_'); if (!new[] { "granite", "limestone", "sandstone", "slate" }.Contains(name)) name = "granite"; var rock = NaturalMaterialEngine.defaults("stone/" + name); rock["mapping"] = "triplanar"; bark = NaturalMaterialEngine.create_spatial_material(rock); }
+        if(kind=="Rock / Crystal")
+            bark=new StandardMaterial3D{AlbedoColor=new Color(.38f,.69f,.83f),Roughness=.21f,Metallic=.18f};
         Color leafColor = new(.14f, .38f, .055f);
         if (kind.StartsWith("Plant", StringComparison.Ordinal) && kind != "Plant / Bush") { var stem = new StandardMaterial3D { AlbedoColor = new Color(.14f, .3f, .06f), Roughness = .8f }; bark = stem; if (kind == "Plant / Mushroom") { stem.AlbedoColor = new Color(.75f, .67f, .5f); leafColor = new Color(.55f, .18f, .035f); } }
         var flower = new StandardMaterial3D { AlbedoColor = new Color(.9f, .22f, .45f), CullMode = BaseMaterial3D.CullModeEnum.Disabled };

@@ -120,9 +120,9 @@ internal static class ModelNaturalGeometry
                 mesh.Uv[f][v] = new Vector2(mesh.Uv[f][v].X, 1);
     }
 
-    internal static void Blade(Topology mesh, Vector3 origin, Vector3 direction, float height, float curve)
+    internal static void Blade(Topology mesh, Vector3 origin, Vector3 direction, float height, float curve, float widthMultiplier=1)
     {
-        int start = mesh.Points.Count; float width = height * .025f; Vector3 side = direction.Cross(Vector3.Up).Normalized();
+        int start = mesh.Points.Count; float width = height * .025f * widthMultiplier; Vector3 side = direction.Cross(Vector3.Up).Normalized();
         for (int i = 0; i < 7; i++) { float t = i / 6f; Vector3 center = origin + Vector3.Up * height * t + direction * height * (.08f * t + curve * t * t); float w = Mathf.Max(.00005f, Mathf.Sin(Mathf.Pi * (t * .9f + .05f)) * width * (1 - t * .9f)); mesh.Points.Add(center - side * w); mesh.Points.Add(center + side * w); if (i > 0) { int a = start + (i - 1) * 2; mesh.AddFace(new[] { a, a + 1, a + 3, a + 2 }, new[] { new Vector2(0, (i - 1) / 6f), new Vector2(1, (i - 1) / 6f), new Vector2(1, t), new Vector2(0, t) }, 1); } }
     }
     internal static Vector3 TrianglePoint(Vector3 p, Vector3 a, Vector3 b, Vector3 c)

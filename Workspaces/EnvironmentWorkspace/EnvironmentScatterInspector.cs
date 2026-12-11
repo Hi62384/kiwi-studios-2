@@ -115,7 +115,7 @@ public partial class EnvironmentScatterInspector : RefCounted
                 using var current = scatter.Get("palette").AsGodotArray();
                 if(slot < 0 || slot >= current.Count) return;
                 current.RemoveAt(slot);
-                if(scatter is KiwiEnvironmentScatter brush)ScatterDensityField.RemovePalette(brush,slot);
+                if(scatter is KiwiEnvironmentScatter densityLayer)ScatterDensityField.RemovePalette(densityLayer,slot);
                 using var overrides = scatter.Get("overrides").AsGodotDictionary();
                 foreach(var key in overrides.Keys)
                 {

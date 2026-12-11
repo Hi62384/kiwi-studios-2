@@ -10,16 +10,16 @@ public partial class EnvironmentViewportRuntime
         var session = environment_session(canvas)!; string mode = Mode(canvas); double radius = canvas.Get("brush_radius").AsDouble();
         if(ScatterDensityField.IsMode(mode))
         {
-            int operation=ScatterDensityField.Mode(mode);
+            int densityOperation=ScatterDensityField.Mode(mode);
             double target=canvas.Get("scatter_density_target").AsDouble();
-            if(subtract){operation=operation switch{0=>1,1=>0,4=>5,5=>4,_=>operation};if(operation==2)target=1-target;}
+            if(subtract){densityOperation=densityOperation switch{0=>1,1=>0,4=>5,5=>4,_=>densityOperation};if(densityOperation==2)target=1-target;}
             var samples=new List<Vector2>{point};
             if(canvas.Get("brush_symmetry_x").AsBool())samples.Add(new Vector2(-point.X,point.Y));
             if(canvas.Get("brush_symmetry_z").AsBool()){int n=samples.Count;for(int i=0;i<n;i++)samples.Add(new Vector2(samples[i].X,-samples[i].Y));}
             var unique=new HashSet<Vector2>();bool accepted=false;
             foreach(var sample in samples)if(unique.Add(sample))
                 accepted|=session.paint_scatter_density(sample,radius,Math.Clamp(canvas.Get("brush_strength").AsDouble(),0,1),
-                    canvas.Get("brush_falloff").AsDouble(),operation,canvas.Get("scatter_density_species").AsInt32(),target,canvas.Get("brush_square").AsBool());
+                    canvas.Get("brush_falloff").AsDouble(),densityOperation,canvas.Get("scatter_density_species").AsInt32(),target,canvas.Get("brush_square").AsBool());
             if(accepted)canvas.Call("request_sync");return;
         }
         if (ScatterMode(mode)) { session.Call("paint_scatter", point, radius, (mode == "Erase scatter") != subtract); canvas.Call("request_sync"); return; }

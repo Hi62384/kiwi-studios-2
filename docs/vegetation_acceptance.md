@@ -1,0 +1,33 @@
+# Vegetation acceptance matrix
+
+Scope: queued_requirements.json, specification source 8d0f837c-cd46-4bae-b1bd-cf12467d7feb (264 rows). This is an implementation/coverage audit, not a blanket pass. Test names below refer to native Godot scenes under scripts/actors/tests. Latest branch results must be checked against the exact head; interrupted runs are not counted as completed.
+
+| Case | Fixture / implementation | Acceptance qualification |
+|---|---|---|
+| A, B, C | natural_generator_test, natural_render_test; ModelNaturalTrees, ModelNaturalGeometry | topology, connected joints, twig attachment and native rendering; visual quality remains scene-dependent |
+| D, E, F | natural_generator_test, natural_source_ui_test, natural_async_test | species, seeded geometry, crown/growth controls and actual editable topology |
+| G, H, I | natural_generator_test, natural_population_test | new shrub and grass styles, blade counts, editable petal count/size/curvature; grass stress case |
+| J | natural_vine_test, natural_generator_test | attached growth paths and fern geometry |
+| K, L, M | natural_generator_test, natural_material_test, natural_material_scene_render_test | rock families, normals/mapping and seeded deformation; surface-fault grooves are not destructive volumetric fractures |
+| N, O | natural_generator_test, natural_cave_scatter_test | logs, stalactites, stalagmites; new faceted crystals and cave columns; crystal/column render quality not independently reviewed |
+| P, Q | environment_scatter_test, natural_scatter_stability_test | terrain sampling, deterministic minimum spacing and locks |
+| R, S, T | terrain_biomes_test, terrain_cave_biomes_test, environment_scatter_test, environment_inline_scatter_test | blended biome suitability, species-specific ranges, climate and proportional growth; ecology is an authored approximation, not biological simulation |
+| U, V, W | environment_scatter_test, natural_scatter_stability_test, environment_scatter_inspector_test | density brushes, existing binary masks, restore, stable identities, authored locks, terrain edits |
+| X | natural_cluster_test | stable grouped source geometry and editable children; independent per-species scatter rules support mixed populations |
+| Y | natural_workspace_test, natural_source_ui_test, model_scene_integration_test | editable procedural and converted source models |
+| Z | natural_lod_collision_test, natural_foliage_lod_test, natural_population_test | complete foliage-group reductions; full cheap grass clumps retained to prevent vanishing grass |
+| AA | natural_forest_test, natural_population_test, world_forests_test | mixed 2,560-instance woodland and 20,000 clumps; one-worker bounded stress cases, not a million-instance benchmark |
+| AB | natural_lod_collision_test, environment_runtime_test | wood/rock collision and actor compatibility; full dynamic forest simulation is outside scope |
+| AC, AD | environment_scene_integration_test, natural_forest_test, environment_save_workflow_test, environment_portability_test | scene integration, persistence and deterministic reopen |
+| AE, AF | natural_async_test, natural_source_ui_test, environment_scatter_test, natural_scatter_stability_test | gesture history, parameter changes, placement edits and reproducibility |
+| AG | terrain_large_world_test, terrain_lod_test, natural_scatter_picking_test | chunk/LOD regression and checked long cluster coordinates; exhaustive boundary visuals not established |
+| AH | natural_forest_test, natural_population_test, natural_cache_test, natural_foliage_lod_test | native timing, tracked CPU memory, batch and primitive counts; not a peak OS/GPU memory profile |
+| AI | vegetation-regression.yml targeted, comprehensive and Forward+ runs | broad existing native regression suite; no app export |
+
+## Remaining limits
+
+The existing layer palette supports explicit reusable structural variants, not an automatic variant-pool authoring workflow for every asset. Terrain/cave, brush and explicit path anchors are supported; arbitrary mesh-surface scattering and jittered grid authoring are not claimed complete. LOD retains cheap grass geometry rather than guaranteeing continuous impostor transitions. Full soil biology, automated biome-specific structural growth beyond proportional scaling, exhaustive visual review of each species, every requested diagnostic overlay, and production-scale million-instance performance are not verified. Full A–AI coverage requires additional visual acceptance and the latest successful CI result.
+
+## Previous measured baseline
+
+Run 48505879356, commit 3a98a562: 43/46 scene executions passed. Mixed forest (2,560 objects, four batches): Compatibility 293.18 ms, 54,360,625 tracked CPU bytes; Forward+ 573.85 ms, 52,817,022 tracked CPU bytes. Grass (20,000 clumps, one batch): Compatibility 705.15 ms, 90,136,987 tracked CPU bytes, 1,200,512 visible primitives. These measurements predate the current changes. A subsequent LOD experiment regressed grass visibility; the latest checkpoint restores full clumps and adds rendered LOD checks. No updated measurements are claimed until tests complete.

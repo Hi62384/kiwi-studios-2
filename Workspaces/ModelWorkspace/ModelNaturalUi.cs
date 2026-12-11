@@ -31,10 +31,10 @@ public partial class ModelNaturalUi : RefCounted
         foreach (var (key, minimum, maximum, step) in new[] { ("seed", 0.0, 2147483647.0, 1.0), ("height", .02, 200.0, .05), ("radius", .005, 30.0, .01), ("branches", 1.0, 16.0, 1.0), ("levels", 0.0, 3.0, 1.0), ("length", .05, 1.5, .01), ("angle", .1, 2.0, .01), ("curve", 0.0, 1.0, .01), ("droop", 0.0, 1.0, .01), ("lean", -1.0, 1.0, .01), ("taper", .1, .98, .01), ("foliage", 0.0, 3.0, .1), ("leaf_size", .01, 2.0, .01), ("roots", 0.0, 16.0, 1.0), ("irregularity", 0.0, .8, .01), ("detail", 6.0, 32.0, 1.0) })
         {
             if (kind.StartsWith("Rock", StringComparison.Ordinal) && !new[] { "seed", "height", "radius", "irregularity", "detail" }.Contains(key)) continue;
-            if (kind.StartsWith("Plant", StringComparison.Ordinal) && kind != "Plant / Bush" && !new[] { "seed", "height", "radius", "branches" }.Contains(key)) continue;
+            if (kind.StartsWith("Plant", StringComparison.Ordinal) && kind != "Plant / Bush" && !new[] { "seed", "height", "radius", "branches" }.Contains(key) && !(kind=="Plant / Grass"&&key=="curve")) continue;
             if (kind.StartsWith("Prop", StringComparison.Ordinal) && !new[] { "seed", "height", "radius", "curve", "detail" }.Contains(key)) continue;
             string section = new[] { "seed", "height", "radius" }.Contains(key) ? "Form" : new[] { "foliage", "leaf_size" }.Contains(key) ? "Foliage" : new[] { "detail", "irregularity" }.Contains(key) ? "Detail" : "Branches & roots";
-            var row = new HBoxContainer(); groups[section].AddChild(row); row.AddChild(new Label { Text = key.Capitalize(), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }); var number = Number(row, minimum, kind == "Plant / Cactus" && key == "branches" ? 5 : maximum, step, parameters.TryGetValue(key, out var value) ? value.AsDouble() : defaults[key].AsDouble()); number.CustomMinimumSize = new Vector2(95, 0);
+            var row = new HBoxContainer(); groups[section].AddChild(row); row.AddChild(new Label { Text = key.Capitalize(), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }); var number = Number(row, minimum, key=="branches"?(kind=="Plant / Cactus"?5:kind=="Plant / Grass"?64:maximum):maximum, step, parameters.TryGetValue(key, out var value) ? value.AsDouble() : defaults[key].AsDouble()); number.CustomMinimumSize = new Vector2(95, 0);
             number.Connect("interaction_started", new Callable(Session(workspace), "begin")); number.Connect("preview_changed", Callable.From<double>(value => Request(workspace, id, key, value, false))); number.Connect("drag_committed", Callable.From<double>(_ => Finish(workspace))); number.Connect("drag_cancelled", Callable.From(() => Cancel(workspace))); number.Connect("value_changed", Callable.From<double>(value => { if (!number.Get("dragging").AsBool()) Request(workspace, id, key, value, true); }));
         }
         if (kind.StartsWith("Tree", StringComparison.Ordinal))
@@ -42,6 +42,7 @@ public partial class ModelNaturalUi : RefCounted
             CrownControls(workspace, id, groups["Crown & growth"], parameters, defaults);
             FoliageControls(workspace, id, kind, groups["Foliage"], parameters, defaults);
         }
+        AdditionalNaturalControls(workspace,id,kind,groups["Form"],parameters,defaults);
         var bake = new Button { Text = "Make editable mesh" }; parent.AddChild(bake); bake.Pressed += () => { var session = Session(workspace); session.Call("begin"); var current = Component(workspace, id); current?.Set("generator", ""); session.Call("commit", "Make natural mesh editable"); };
         if (kind == "Plant / Vine") { var path = new Button { Text = "Edit growth path / attachment…" }; parent.AddChild(path); path.Pressed += () => open_path(workspace, id); }
         var materials = item.Get("surface_materials").AsGodotArray();
@@ -51,6 +52,46 @@ public partial class ModelNaturalUi : RefCounted
             var row = new HBoxContainer(); parent.AddChild(row); row.AddChild(new Label { Text = "Wind" }); var wind = Number(row, 0, 1, .01, parameters.TryGetValue("wind_strength", out var windValue) ? windValue.AsDouble() : 0); wind.Connect("value_changed", Callable.From<double>(value => appearance(workspace, id, "wind_strength", value))); wind.Connect("drag_committed", Callable.From<double>(value => appearance(workspace, id, "wind_strength", value)));
         }
         if (kind.StartsWith("Tree", StringComparison.Ordinal)) { var edit = new Button { Text = "Edit individual branches…" }; parent.AddChild(edit); edit.Pressed += () => branches(workspace, id); var reset = new Button { Text = "Reset branch edits" }; parent.AddChild(reset); reset.Pressed += () => Request(workspace, id, "branch_overrides", new Settings(), true); }
+    }
+
+    private static void AdditionalNaturalControls(Control workspace,string id,string kind,Node parent,Settings parameters,Settings defaults)
+    {
+        void Choice(string key,string[] labels)
+        {
+            var choice=new OptionButton{Name=key,FitToLongestItem=false};
+            foreach(string label in labels)choice.AddItem(label);
+            choice.Select(Math.Clamp(parameters.GetValueOrDefault(key,defaults[key]).AsInt32(),0,labels.Length-1));
+            parent.AddChild(choice);choice.ItemSelected+=index=>Request(workspace,id,key,index,true);
+        }
+        void Field(string key,string label,double low,double high,double step)
+        {
+            var row=new HBoxContainer();parent.AddChild(row);
+            row.AddChild(new Label{Text=label,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var number=Number(row,low,high,step,parameters.GetValueOrDefault(key,defaults[key]).AsDouble());
+            number.Name=key;number.CustomMinimumSize=new Vector2(95,0);
+            number.Connect("interaction_started",new Callable(Session(workspace),"begin"));
+            number.Connect("preview_changed",Callable.From<double>(value=>Request(workspace,id,key,value,false)));
+            number.Connect("drag_committed",Callable.From<double>(_=>Finish(workspace)));
+            number.Connect("drag_cancelled",Callable.From(()=>Cancel(workspace)));
+            number.Connect("value_changed",Callable.From<double>(value=>{if(!number.Get("dragging").AsBool())Request(workspace,id,key,value,true);}));
+        }
+        if(kind=="Plant / Grass")
+        {
+            Choice("grass_style",new[]{"Wild / authored","Lawn","Tall meadow","Dry tuft","Broad ground cover"});
+            Field("blade_width","Blade width",.1,4,.05);
+        }
+        else if(kind=="Plant / Bush")
+            Choice("shrub_style",new[]{"Authored shrub","Rounded","Dense upright","Spreading","Sparse thorny","Tropical","Dry scrub"});
+        else if(kind=="Plant / Flower")
+        {
+            Field("petal_count","Petals",3,32,1);Field("petal_size","Petal size",.1,3,.05);Field("petal_curvature","Petal curvature",-3,3,.05);
+        }
+        else if(kind=="Rock / Crystal")Field("crystal_count","Crystal count",1,12,1);
+        else if(kind.StartsWith("Rock",StringComparison.Ordinal))
+        {
+            Field("angularity","Angularity",0,1,.05);Field("fracture_count","Surface faults",0,8,1);
+            Field("fracture_depth","Fault depth",0,.4,.01);Field("layering","Geological layering",0,.5,.01);
+        }
     }
 
     private void CrownControls(Control workspace, string id, Node parent, Settings parameters, Settings defaults)

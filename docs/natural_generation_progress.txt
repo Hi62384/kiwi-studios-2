@@ -186,3 +186,32 @@ Outstanding acceptance: validate the latest renderer results, visually review
 extreme species/branch junctions and canopy quality, finish distance-dependent
 foliage-density LOD (foliage is deliberately preserved to avoid vanishing
 leaves), richer multi-layer soil interactions, and audit all A–AI cases.
+
+2026-12-10 follow-up checkpoints (all pushed to dev/vegetation-20261210)
+- fb15d75c: foliage-aware hierarchical native LOD; detach collision diagnostic nodes
+  immediately; correct native collision fixture cleanup.
+- 8c36e87a: up to eight independent canopy, proximity, root competition and root
+  facilitation relationships; validate, remap, save, undo and asynchronously resolve
+  the dependency graph.
+- fd9e9f14: species-specific climate, slope, elevation, water, biome suitability,
+  soft transitions, growth scale, alignment and burial.
+- 86436d8d: stable viewport instance picking; preserve whole grass clumps;
+  checked 64-bit render clustering; rendered foliage LOD and picking fixtures.
+- 0284078f: bounded, sparse, ordered density masks with six brush modes,
+  per-species filtering, symmetry, deterministic reserve slots and gesture history.
+- Follow-up: resolve three compiler diagnostics in the brush integration, add
+  grass/shrub styles and controls, petal controls, mineral crystals, cave columns
+  and adjustable geometric rock faults and layering.
+
+Earlier confirmed native evidence: Actions 48505879356 passed 43 of 46 scene
+executions. Two collision fixture shutdown leaks and one collision diagnostics
+cleanup assertion failed. Runs 48690821857 and 48691241540 built/imported and
+passed the eight targeted fixtures (including multi-layer ecology on the
+latter revision); GL collision/LOD passed after cleanup. A grass primitive
+count regression was observed and addressed by preserving full blade clumps.
+The next complete run must establish whether these latest changes work.
+48693132787 stopped at three compile errors in the new density brush UI;
+corrected in the following revision. No app export or main merge.
+
+The separate vegetation_acceptance.md maps A–AI to fixtures and distinguishes
+verified baseline coverage, new tests, and still-unverified visual/scale goals.

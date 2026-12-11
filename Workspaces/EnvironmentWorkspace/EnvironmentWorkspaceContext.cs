@@ -17,8 +17,8 @@ public partial class EnvironmentWorkspaceOperations
                 parent.AddChild(species);species.AddItem("All species");
                 var selected=Session(owner).Call("primary").As<Resource>();
                 using var components=Document(Session(owner)).Get("component_settings").AsGodotDictionary();
-                using var settings=selected==null?new Godot.Collections.Dictionary():Get(components,selected.Get("id"),new Godot.Collections.Dictionary()).AsGodotDictionary();
-                if(Get(settings,"scatter").AsGodotObject() is KiwiEnvironmentScatter scatter)
+                using var densitySettings=selected==null?new Godot.Collections.Dictionary():Get(components,selected.Get("id").AsString(),new Godot.Collections.Dictionary()).AsGodotDictionary();
+                if(Get(densitySettings,"scatter").AsGodotObject() is KiwiEnvironmentScatter scatter)
                     for(int i=0;i<scatter.palette.Count;i++)
                     {
                         using var row=scatter.palette[i].AsGodotDictionary();var source=row.GetValueOrDefault("source");

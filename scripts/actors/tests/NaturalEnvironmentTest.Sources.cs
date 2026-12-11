@@ -109,6 +109,21 @@ public partial class NaturalEnvironmentTest
                 branches.TryGetValue(leaf["branch"].AsString(), out Vector3[]? points) && points.Contains(leaf["position"].AsVector3())),
                 $"{kind} leaves are attached to actual twig points");
         }
+        using var flower=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_count"]=5});
+        using var manyPetals=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_count"]=12,["petal_size"]=1.7,["petal_curvature"]=-1});
+        Check(manyPetals["mesh"].As<KiwiModelMesh>().faces.Count>flower["mesh"].As<KiwiModelMesh>().faces.Count&&manyPetals["mesh"].As<KiwiModelMesh>().validate().Length==0,"Flower petal count, size and curvature produce editable geometry");
+        using var shortGrass=KiwiNaturalGenerator.generate("Plant / Grass",new Settings{["branches"]=24,["grass_style"]=1});
+        using var tallGrass=KiwiNaturalGenerator.generate("Plant / Grass",new Settings{["branches"]=24,["grass_style"]=2,["blade_width"]=1.5});
+        Check(shortGrass["mesh"].As<KiwiModelMesh>().vertices.Length==24*14&&tallGrass["mesh"].As<KiwiModelMesh>().vertices.Max(v=>v.Y)>shortGrass["mesh"].As<KiwiModelMesh>().vertices.Max(v=>v.Y)*2,"Dense grass presets create actual short and tall blades");
+        using var denseBush=KiwiNaturalGenerator.generate("Plant / Bush",new Settings{["shrub_style"]=2});
+        using var sparseBush=KiwiNaturalGenerator.generate("Plant / Bush",new Settings{["shrub_style"]=4});
+        Check(denseBush["mesh"].As<KiwiModelMesh>().vertices.Length>sparseBush["mesh"].As<KiwiModelMesh>().vertices.Length,"Shrub styles change real canopy density");
+        using var crystal=KiwiNaturalGenerator.generate("Rock / Crystal",new Settings{["crystal_count"]=1});
+        using var crystals=KiwiNaturalGenerator.generate("Rock / Crystal",new Settings{["crystal_count"]=5});
+        Check(crystals["mesh"].As<KiwiModelMesh>().validate().Length==0&&crystals["mesh"].As<KiwiModelMesh>().vertices.Length>crystal["mesh"].As<KiwiModelMesh>().vertices.Length,"Crystal count creates closed faceted mineral geometry");
+        using var smoothRock=KiwiNaturalGenerator.generate("Rock / Granite",new Settings());
+        using var faultRock=KiwiNaturalGenerator.generate("Rock / Granite",new Settings{["angularity"]=.8,["fracture_count"]=4,["fracture_depth"]=.3,["layering"]=.4});
+        Check(faultRock["mesh"].As<KiwiModelMesh>().validate().Length==0&&!faultRock["mesh"].As<KiwiModelMesh>().vertices.SequenceEqual(smoothRock["mesh"].As<KiwiModelMesh>().vertices),"Rock angularity, geological layering and fault depth deform real geometry");
         using var leafSettings = new Settings { ["levels"] = 0, ["branches"] = 2, ["foliage"] = .5 };
         using var baseLeaves = KiwiNaturalGenerator.generate("Tree / Birch", leafSettings);
         leafSettings["leaf_shape"] = 2;
@@ -272,7 +287,7 @@ public partial class NaturalEnvironmentTest
         session.finish_scatter();
         using var thinned=scatter.generate(ground);
         using var remaining=thinned["placements"].AsGodotDictionary();
-        Check(remaining.Count==2&&!remaining.ContainsKey("center")&&remaining["left"].Equals(original["left"])&&remaining["right"].Equals(original["right"]),
+        Check(remaining.Count==2&&!remaining.ContainsKey("center")&&remaining["left"].AsGodotDictionary().RecursiveEqual(original["left"].AsGodotDictionary())&&remaining["right"].AsGodotDictionary().RecursiveEqual(original["right"].AsGodotDictionary()),
             "Species exclusion preserves unaffected candidate identities and transforms");
         session.undo();Check(scatter.density_strokes.Count==0,"Density gesture undoes all dabs");
         session.redo();Check(scatter.density_strokes.Count==1,"Density gesture redoes all dabs");
@@ -300,7 +315,7 @@ public partial class NaturalEnvironmentTest
                 "Reopening reproduces ordered density dabs and placements");
         }
         finally{DirAccess.RemoveAbsolute(path);session._undo.Clear();session._redo.Clear();}
-        scatter.density_strokes.Clear();
+        scatter.density_strokes.Clear();scatter.density_base_weight=1;
         ScatterDensityField.Append(scatter,new(Vector2.Zero,1,1,1,4,1,0,false));
         scatter.palette.RemoveAt(0);ScatterDensityField.RemovePalette(scatter,0);
         Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)==0,"Palette removal remaps species density strokes");
