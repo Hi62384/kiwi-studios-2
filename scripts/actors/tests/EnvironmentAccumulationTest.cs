@@ -110,6 +110,7 @@ public partial class EnvironmentAccumulationTest : Node
             MovingShelter();
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
+            HistoricalShapeCoverage();
             SolarAndRainMelt();
             RoadDrainage();
             WindFieldsAndDirectedClimate();
@@ -245,6 +246,48 @@ public partial class EnvironmentAccumulationTest : Node
         Check(restored.validate().Length==0 && Math.Abs(restoredState["snow"].AsSingle()-.5f)<.001f,
             "Saved painted masks and custom volumes restore their spatial behavior");
         DirAccess.RemoveAbsolute(path);
+    }
+
+    private void HistoricalShapeCoverage()
+    {
+        using var climate = new EnvironmentClimate {weather=2,weather_intensity=1,ground_wetness_enabled=true,
+            ground_wetting_rate=.5,ground_drying_rate=0};
+        using var overrides=new Settings();
+        var history=new EnvironmentAccumulationHistory();
+        var inverse=new Transform3D(Basis.Identity,Vector3.Up*5).AffineInverse();
+        var sphere=new EnvironmentAnimatedOcclusion.BoxFrame(inverse,Vector3.Up,Vector3.One*2)
+            {Kind=EnvironmentAnimatedOcclusion.ShapeKind.Sphere};
+        Check(sphere.Covers(Vector3.Zero)&&!sphere.Covers(new Vector3(1.8f,0,1.8f)),
+            "Historical spherical occlusion rejects empty corners of its bounding box");
+        var cylinder=new EnvironmentAnimatedOcclusion.BoxFrame(inverse,Vector3.Up,new Vector3(2,1,2))
+            {Kind=EnvironmentAnimatedOcclusion.ShapeKind.Cylinder};
+        Check(cylinder.Covers(Vector3.Right*1.9f)&&!cylinder.Covers(new Vector3(1.8f,0,1.8f)),
+            "Historical cylinder intersects the radial wall and finite caps");
+        var capsule=new EnvironmentAnimatedOcclusion.BoxFrame(inverse,Vector3.Up,new Vector3(1,3,1))
+            {Kind=EnvironmentAnimatedOcclusion.ShapeKind.Capsule};
+        Check(capsule.Covers(Vector3.Right*.8f)&&!capsule.Covers(new Vector3(.9f,0,.9f)),
+            "Historical capsule combines a finite cylinder and rounded end caps");
+        Vector3[] tetra={new(-2,0,-2),new(2,0,-2),new(-2,0,2),new(-2,2,-2)};
+        var planes=EnvironmentAnimatedOcclusion.ConvexPlanes(tetra);
+        var convex=new EnvironmentAnimatedOcclusion.BoxFrame(inverse,Vector3.Up,Vector3.One*2)
+            {Kind=EnvironmentAnimatedOcclusion.ShapeKind.Convex,Planes=planes};
+        Check(planes.Length==4&&convex.Covers(new Vector3(-1,0,-1))&&!convex.Covers(new Vector3(1,0,1)),
+            "Historical convex hull planes preserve the actual sloped footprint");
+        var mesh=new EnvironmentAnimatedOcclusion.BoxFrame(inverse,Vector3.Up,new Vector3(2,.1f,2))
+            {Kind=EnvironmentAnimatedOcclusion.ShapeKind.Triangles,Faces=new[]{new Vector3(-2,0,-2),new Vector3(2,0,-2),new Vector3(-2,0,2)}};
+        Check(mesh.Covers(new Vector3(-1,0,-1))&&!mesh.Covers(new Vector3(1,0,1)),
+            "Historical triangle occlusion preserves openings instead of using solid bounds");
+        var geometry=new EnvironmentAnimatedOcclusion(11,new[]{2.0},time=>time<2?new[]{sphere}:new[]{mesh},Array.Empty<Rid>());
+        history.Prepare(climate,4,overrides,animatedOcclusion:geometry);
+        var covered=history.Sample(climate,new Vector3(-1,0,-1),1);
+        var partlyCovered=history.Sample(climate,new Vector3(1,0,1),1);
+        Check(covered.X<.001f&&Math.Abs(partlyCovered.X-(1-Math.Exp(-1)))<.001f,
+            "History uses the actual shape coverage across authored collider events");
+        history.Prepare(climate,1,overrides,animatedOcclusion:geometry);
+        Check(history.Sample(climate,new Vector3(1,0,1),1).X<.001f,"Earlier spherical exposure is restored when rewinding");
+        history.Prepare(climate,4,overrides,animatedOcclusion:geometry);
+        Check(history.Sample(climate,new Vector3(1,0,1),1).IsEqualApprox(partlyCovered),
+            "Mixed-shape historical exposure replay is deterministic");
     }
 
     private void HistoricalBoxesAndEvaporation()

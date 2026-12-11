@@ -5,31 +5,191 @@ using System.Linq;
 
 internal sealed class EnvironmentAnimatedOcclusion
 {
-    internal const int MaximumBoxes = 16;
+    internal const int MaximumBoxes = 16; // Shared budget for every supported shape.
+    private const int MaximumTriangles = 512;
+    private const int MaximumTotalTriangles = 2048;
+    internal enum ShapeKind { Box, Sphere, Cylinder, Capsule, Convex, Triangles }
+    internal readonly record struct HullPlane(Vector3 Normal, float Distance);
+
     internal readonly record struct BoxFrame(Transform3D EnvironmentToBox, Vector3 Up, Vector3 Half)
     {
+        internal ShapeKind Kind { get; init; }
+        internal HullPlane[]? Planes { get; init; }
+        internal Vector3[]? Faces { get; init; }
+
         internal bool Covers(Vector3 probe)
         {
             var origin = EnvironmentToBox * probe;
+            if (!origin.IsFinite() || !Up.IsFinite()) return false;
             double start = .0001, end = 4096;
+            // Cheap local AABB broadphase; never report rounded or concave
+            // geometry as a box if the actual analytic/triangle ray misses.
+            if (!ClipBox(origin, Up, Half, ref start, ref end)) return false;
+            return Kind switch
+            {
+                ShapeKind.Sphere => Sphere(origin, Up, Vector3.Zero, Half.X, start, end),
+                ShapeKind.Cylinder => Cylinder(origin, Up, Half.X, Half.Y, start, end),
+                ShapeKind.Capsule => Capsule(origin, Up, Half.X, Half.Y, start, end),
+                ShapeKind.Convex => Convex(origin, Up, Planes, start, end),
+                ShapeKind.Triangles => TriangleMesh(origin, Up, Faces, start, end),
+                _ => true
+            };
+        }
+
+        private static bool ClipBox(Vector3 origin, Vector3 direction, Vector3 half, ref double start, ref double end)
+        {
             for (int axis = 0; axis < 3; axis++)
             {
-                double position = origin[axis], direction = Up[axis], extent = Half[axis];
-                if (Math.Abs(direction) < 1e-9)
-                {
-                    if (position < -extent || position > extent) return false;
-                    continue;
-                }
-                double a = (-extent - position) / direction, b = (extent - position) / direction;
-                start = Math.Max(start, Math.Min(a, b));
-                end = Math.Min(end, Math.Max(a, b));
-                if (end < start) return false;
+                if (!Slab(origin[axis], direction[axis], half[axis], ref start, ref end)) return false;
             }
             return true;
         }
+
+        private static bool Slab(double origin, double direction, double extent, ref double start, ref double end)
+        {
+            if (Math.Abs(direction) < 1e-10) return Math.Abs(origin) <= extent;
+            double a = (-extent - origin) / direction, b = (extent - origin) / direction;
+            start = Math.Max(start, Math.Min(a, b)); end = Math.Min(end, Math.Max(a, b));
+            return start <= end;
+        }
+
+        private static bool Sphere(Vector3 origin, Vector3 direction, Vector3 center, double radius, double start, double end)
+        {
+            var offset = origin - center;
+            return Quadratic(direction.LengthSquared(), offset.Dot(direction), offset.LengthSquared() - radius * radius, ref start, ref end);
+        }
+
+        private static bool Cylinder(Vector3 origin, Vector3 direction, double radius, double halfHeight, double start, double end)
+        {
+            if (!Slab(origin.Y, direction.Y, halfHeight, ref start, ref end)) return false;
+            return Quadratic((double)direction.X * direction.X + (double)direction.Z * direction.Z,
+                (double)origin.X * direction.X + (double)origin.Z * direction.Z,
+                (double)origin.X * origin.X + (double)origin.Z * origin.Z - radius * radius, ref start, ref end);
+        }
+
+        private static bool Capsule(Vector3 origin, Vector3 direction, float radius, float halfHeight, double start, double end)
+        {
+            float segment = Math.Max(0, halfHeight - radius);
+            return Cylinder(origin, direction, radius, segment, start, end) ||
+                Sphere(origin, direction, Vector3.Up * segment, radius, start, end) ||
+                Sphere(origin, direction, Vector3.Down * segment, radius, start, end);
+        }
+
+        // Clip a line segment against a*t*t + 2*b*t + c <= 0.
+        private static bool Quadratic(double a, double b, double c, ref double start, ref double end)
+        {
+            if (a <= 1e-18) return c <= 0;
+            double discriminant = b*b - a*c;
+            if (discriminant < 0) return false;
+            double root = Math.Sqrt(Math.Max(0, discriminant));
+            start = Math.Max(start, (-b-root)/a); end = Math.Min(end, (-b+root)/a);
+            return start <= end;
+        }
+
+        private static bool Convex(Vector3 origin, Vector3 direction, HullPlane[]? planes, double start, double end)
+        {
+            if (planes == null || planes.Length < 4) return false;
+            foreach (var plane in planes)
+            {
+                double offset = plane.Distance - plane.Normal.Dot(origin);
+                double speed = plane.Normal.Dot(direction);
+                if (Math.Abs(speed) < 1e-9) { if (offset < -1e-5) return false; continue; }
+                if (speed > 0) end = Math.Min(end, offset/speed);
+                else start = Math.Max(start, offset/speed);
+                if (start > end + 1e-6) return false;
+            }
+            return start <= end + 1e-6;
+        }
+
+        private static bool TriangleMesh(Vector3 origin, Vector3 direction, Vector3[]? faces, double start, double end)
+        {
+            if (faces == null) return false;
+            for (int i = 0; i + 2 < faces.Length; i += 3)
+            {
+                var edge1 = faces[i+1] - faces[i]; var edge2 = faces[i+2] - faces[i];
+                var cross = direction.Cross(edge2);
+                double determinant = edge1.Dot(cross);
+                if (Math.Abs(determinant) < 1e-10) continue;
+                double inv = 1/determinant;
+                var relative = origin - faces[i];
+                double u = relative.Dot(cross) * inv;
+                if (u < -1e-6 || u > 1+1e-6) continue;
+                var q = relative.Cross(edge1);
+                double v = direction.Dot(q) * inv;
+                if (v < -1e-6 || u+v > 1+1e-6) continue;
+                double hit = edge2.Dot(q) * inv;
+                if (hit >= start-1e-5 && hit <= end+1e-5) return true;
+            }
+            return false;
+        }
     }
 
-    private readonly record struct Source(string ActorId, ActorClip Clip, Transform3D Relative, Vector3 Half);
+    internal static HullPlane[] ConvexPlanes(Vector3[] points)
+    {
+        // Small authored convex shapes only. Planes are computed once during
+        // capture and shared by all timeline intervals, not rebuilt per ray.
+        if (points.Length is < 4 or > 32 || points.Any(p=>!p.IsFinite())) return Array.Empty<HullPlane>();
+        float extent = Math.Max(.001f, points.Max(p=>p.Abs().Length()));
+        float epsilon = Math.Max(1e-6f, extent*1e-5f);
+        var planes = new List<HullPlane>(64);
+        for (int a=0;a<points.Length-2;a++)
+        for (int b=a+1;b<points.Length-1;b++)
+        for (int c=b+1;c<points.Length;c++)
+        {
+            var normal = (points[b]-points[a]).Cross(points[c]-points[a]);
+            if (normal.LengthSquared() < epsilon*epsilon*epsilon*epsilon) continue;
+            normal = normal.Normalized();
+            float distance = normal.Dot(points[a]);
+            bool positive=false,negative=false;
+            foreach (var point in points)
+            {
+                float side=normal.Dot(point)-distance;
+                positive |= side>epsilon; negative |= side < -epsilon;
+                if (positive && negative) break;
+            }
+            if (positive==negative) continue;
+            if (positive) { normal=-normal;distance=-distance; }
+            if (planes.Any(p=>p.Normal.Dot(normal)>.99999f && Math.Abs(p.Distance-distance)<epsilon*2)) continue;
+            if (planes.Count>=128) return Array.Empty<HullPlane>();
+            planes.Add(new HullPlane(normal,distance));
+        }
+        return planes.Count>=4?planes.ToArray():Array.Empty<HullPlane>();
+    }
+
+    private readonly record struct Source(string ActorId, ActorClip Clip, Transform3D Relative, Vector3 Half,
+        ShapeKind Kind, HullPlane[]? Planes, Vector3[]? Faces);
+
+    private static bool TryShape(Shape3D? shape, int remainingTriangles, out Vector3 half,
+        out ShapeKind kind, out HullPlane[]? planes, out Vector3[]? faces)
+    {
+        half=Vector3.Zero;kind=ShapeKind.Box;planes=null;faces=null;
+        switch(shape)
+        {
+            case BoxShape3D box: half=box.Size*.5f;break;
+            case SphereShape3D sphere: kind=ShapeKind.Sphere;half=Vector3.One*sphere.Radius;break;
+            case CylinderShape3D cylinder: kind=ShapeKind.Cylinder;half=new Vector3(cylinder.Radius,cylinder.Height*.5f,cylinder.Radius);break;
+            case CapsuleShape3D capsule: kind=ShapeKind.Capsule;half=new Vector3(capsule.Radius,Math.Max(capsule.Radius,capsule.Height*.5f),capsule.Radius);break;
+            case ConvexPolygonShape3D convex:
+                var points=convex.Points;
+                planes=ConvexPlanes(points);
+                if(planes.Length==0)return false;
+                kind=ShapeKind.Convex;
+                foreach(var point in points)half=half.Max(point.Abs());
+                break;
+            case ConcavePolygonShape3D mesh:
+                if(remainingTriangles<=0)return false;
+                var triangles=mesh.GetFaces();
+                if(triangles.Length==0 || triangles.Length%3!=0 ||
+                    triangles.Length/3>Math.Min(MaximumTriangles,remainingTriangles) || triangles.Any(p=>!p.IsFinite()))return false;
+                kind=ShapeKind.Triangles;faces=triangles;
+                foreach(var point in triangles)half=half.Max(point.Abs());
+                half=half.Max(Vector3.One*.0001f);
+                break;
+            default:return false;
+        }
+        return half.IsFinite() && half.X>0 && half.Y>0 && half.Z>0;
+    }
+
     private readonly Func<double, BoxFrame[]> _sample;
     private BoxFrame[][] _frames = Array.Empty<BoxFrame[]>();
     internal int Signature { get; }
@@ -61,6 +221,7 @@ internal sealed class EnvironmentAnimatedOcclusion
         if (editor == null || editor.runtime_holder is not { } holder || !Valid(owner.GlobalTransform)) return null;
         var sources = new List<Source>(MaximumBoxes);
         var exclusions = new List<Rid>(MaximumBoxes);
+        int triangleCount=0;
         var relativeEnvironment = owner.GlobalTransform.AffineInverse() * environment.GlobalTransform;
         var hash = new HashCode();
         hash.Add(relativeEnvironment); hash.Add(holder.GlobalTransform);
@@ -74,9 +235,9 @@ internal sealed class EnvironmentAnimatedOcclusion
             .OrderBy(candidate => candidate.Body.GetPath().ToString(), StringComparer.Ordinal);
         foreach (var candidateBody in authoredBodies)
         {
-            // A supported collider is an authored rigid box (or several
-            // boxes) on a scene actor. Do not reinterpret simulated rigid
-            // bodies, arbitrary meshes, deformers, or mixed shape owners.
+            // Authored rigid primitives and bounded mesh shapes are sampled
+            // exactly in their local space. Live simulated bodies and deformers
+            // retain the existing current-time physics query fallback.
             var body = candidateBody.Body;
             if (body.ProcessMode == Node.ProcessModeEnum.Disabled || !body.CanProcess()) continue;
             var actor = candidateBody.Actor;
@@ -87,22 +248,28 @@ internal sealed class EnvironmentAnimatedOcclusion
             if (physics.GetValueOrDefault("enabled", false).AsBool()) continue;
             var candidates = new List<Source>();
             bool unsupported = false;
+            int candidateTriangles=0;
             foreach (var child in body.GetChildren())
             {
                 if (child is CollisionPolygon3D) { unsupported = true; break; }
                 if (child is not CollisionShape3D shape || shape.Disabled) continue;
-                if (shape.Shape is not BoxShape3D box || !box.Size.IsFinite() || box.Size.X <= 0 ||
-                    box.Size.Y <= 0 || box.Size.Z <= 0 || !Valid(shape.GlobalTransform))
+                if (!Valid(shape.GlobalTransform) || !TryShape(shape.Shape,MaximumTotalTriangles-triangleCount-candidateTriangles,
+                    out var half,out var kind,out var planes,out var faces))
                 { unsupported = true; break; }
                 var relative = actor.GlobalTransform.AffineInverse() * shape.GlobalTransform;
-                candidates.Add(new Source(data.id, clip, relative, box.Size * .5f));
+                candidates.Add(new Source(data.id, clip, relative, half,kind,planes,faces));
+                candidateTriangles += (faces?.Length??0)/3;
                 if (sources.Count + candidates.Count > MaximumBoxes) { unsupported = true; break; }
             }
             if (unsupported || candidates.Count == 0) continue;
-            sources.AddRange(candidates); exclusions.Add(body.GetRid());
+            sources.AddRange(candidates); exclusions.Add(body.GetRid()); triangleCount+=candidateTriangles;
             hash.Add(body.GetInstanceId());
             foreach (var candidate in candidates)
-            { hash.Add(candidate.ActorId); hash.Add(candidate.Relative); hash.Add(candidate.Half); }
+            {
+                hash.Add(candidate.ActorId); hash.Add(candidate.Relative); hash.Add(candidate.Half); hash.Add(candidate.Kind);
+                if(candidate.Planes!=null)foreach(var plane in candidate.Planes)hash.Add(plane);
+                if(candidate.Faces!=null)foreach(var point in candidate.Faces)hash.Add(point);
+            }
             if (sources.Count >= MaximumBoxes) break;
         }
         if (sources.Count == 0) return null;
@@ -161,7 +328,8 @@ internal sealed class EnvironmentAnimatedOcclusion
                 var pose = actorPose * source.Relative;
                 if (!Valid(pose)) continue;
                 var inverse = pose.AffineInverse();
-                boxes.Add(new BoxFrame(inverse * environmentPose, inverse.Basis * Vector3.Up, source.Half));
+                boxes.Add(new BoxFrame(inverse * environmentPose, inverse.Basis * Vector3.Up, source.Half)
+                    {Kind=source.Kind,Planes=source.Planes,Faces=source.Faces});
             }
             return boxes.ToArray();
         }
