@@ -699,6 +699,19 @@ public partial class EnvironmentAccumulationTest : Node
         Check(footprint.Count > 0 && footprint.TrueForAll(vertex => Math.Abs(vertex.Y + .2f) < .01f &&
             Math.Abs(vertex.X) < 2 && Math.Abs(vertex.Z) < 2), "Road puddle mesh remains horizontal inside the depression");
         Check(empty.Regions.Length == 0, "A continuously graded road drains through open edges without false puddles");
+        if(basins.Regions.Length>0)
+        {
+            var basin=basins.Regions[0];float depth=basin.Spill-basin.Floor.Y;
+            float half=basins.LevelForFraction(basin,depth,.5f);
+            double capacity=basins.VolumeAt(basin,basin.Spill);
+            Check(capacity>0&&Math.Abs(basins.VolumeAt(basin,half)/capacity-.5)<.015&&
+                half>basin.Floor.Y+depth*.5f,"Volume-based puddle fill follows the actual sloped basin capacity");
+            float shallow=basins.LevelForFraction(basin,.15f,.75f);
+            Check(shallow<=basin.Floor.Y+.15001f&&basins.LevelForFraction(basin,.15f,1)==basin.Floor.Y+.15f,
+                "Volume fill honors the configured maximum depth rather than overflowing");
+            Check(Math.Abs(basins.LevelForFraction(basin,depth,.5f)-half)<.00001f,
+                "Basin capacity cache reconstructs the same water level after depth edits");
+        }
 
         static ArrayMesh RoadMesh(bool depression)
         {

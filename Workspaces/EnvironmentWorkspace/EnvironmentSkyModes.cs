@@ -52,7 +52,7 @@ internal static class EnvironmentSkyModes
             using var uniforms=new Settings();
             foreach(var uniform in authored.Shader.GetShaderUniformList())
             {
-                using var entry=uniform;
+                using var entry=uniform.AsGodotDictionary();
                 string name=entry.GetValueOrDefault("name","").AsString();
                 if(name.StartsWith("kiwi_env_",StringComparison.Ordinal))
                     uniforms[name]=entry.GetValueOrDefault("type",0);

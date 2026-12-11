@@ -202,12 +202,14 @@ public partial class EnvironmentClimateInspector : RefCounted
             value => Edit(owner, document, "Change rain puddles", next => next.Set("puddles_enabled", value)));
         if (source.Get("puddles_enabled").AsBool())
         {
+            Toggle(parent,"Volume-based puddle fill",source.Get("puddle_volume_levels").AsBool(),
+                value=>Edit(owner,document,"Change puddle fill mode",next=>next.Set("puddle_volume_levels",value)));
             Toggle(parent, "Puddles on roads", source.Get("road_puddles_enabled").AsBool(),
                 value => Edit(owner, document, "Change road puddles", next => next.Set("road_puddles_enabled", value)));
             Fields(owner, document, source, parent, new[] {
                 ("Puddle fill rate", "puddle_fill_rate", 0.0, 5.0, .01),
                 ("Puddle drain rate", "puddle_drain_rate", 0.0, 5.0, .01),
-                ("Terrain runoff influence", "puddle_runoff_influence", 0.0, 1.0, .01),
+                ("Catchment runoff influence", "puddle_runoff_influence", 0.0, 1.0, .01),
                 ("Maximum puddle depth (m)", "puddle_maximum_depth", .01, 2.0, .01)
             });
         }

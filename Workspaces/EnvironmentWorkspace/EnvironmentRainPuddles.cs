@@ -15,6 +15,7 @@ internal sealed class EnvironmentRainPuddles
         internal (int History, Transform3D Pose, int Shelter, int Surface)? Sample;
         internal int[]? PreviousLevels;
         internal double PreviousDepth;
+        internal bool PreviousVolumeMode;
     }
 
     private readonly Dictionary<string, Patch> _patches = new();
@@ -156,8 +157,9 @@ internal sealed class EnvironmentRainPuddles
                     upstream /= basin.RunoffSources.Length;
                     // Bounded catchment contribution; existing hydrology and
                     // spill-height clipping still determine the water footprint.
-                    fill = 1 - (1 - fill) * Math.Pow(1 - Math.Clamp(upstream, 0, 1),
-                        (basin.CatchmentRatio - 1) * climate.puddle_runoff_influence);
+                    double contribution=(basin.CatchmentRatio-1)*climate.puddle_runoff_influence;
+                    fill=climate.puddle_volume_levels?Math.Clamp(fill+Math.Clamp(upstream,0,1)*contribution,0,1):
+                        1-(1-fill)*Math.Pow(1-Math.Clamp(upstream,0,1),contribution);
                 }
                 fractions[index] = Mathf.RoundToInt((float)Math.Clamp(fill, 0, 1) * 128);
             }
@@ -174,7 +176,7 @@ internal sealed class EnvironmentRainPuddles
                 water.Roughness=Mathf.Lerp(.09f,.29f,ice);
             }
             double depthLimit = climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length());
-            if (patch.PreviousDepth == depthLimit && patch.PreviousLevels != null &&
+            if (patch.PreviousDepth == depthLimit && patch.PreviousVolumeMode==climate.puddle_volume_levels && patch.PreviousLevels != null &&
                 fractions.SequenceEqual(patch.PreviousLevels))
             {
                 patch.Node.Visible = patch.Node.Mesh != null;
@@ -182,12 +184,15 @@ internal sealed class EnvironmentRainPuddles
             }
             patch.PreviousLevels = fractions;
             patch.PreviousDepth = depthLimit;
+            patch.PreviousVolumeMode=climate.puddle_volume_levels;
             var vertices = new List<Vector3>();
             for (int index = 0; index < fractions.Length; index++)
             {
                 var basin = basins[index];
                 float depth = Math.Min((float)depthLimit, basin.Spill - basin.Floor.Y);
-                patch.Basins.Append(basin, basin.Floor.Y + depth * fractions[index] / 128, vertices);
+                float level=climate.puddle_volume_levels?patch.Basins.LevelForFraction(basin,depth,fractions[index]/128f):
+                    basin.Floor.Y+depth*fractions[index]/128;
+                patch.Basins.Append(basin,level,vertices);
             }
             SetSurface(patch.Node, vertices);
         }

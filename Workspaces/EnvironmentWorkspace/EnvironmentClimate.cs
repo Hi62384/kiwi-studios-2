@@ -114,6 +114,7 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_wet_roughness { get; set; } = .2;
     [Export] public bool puddles_enabled { get; set; }
     [Export] public bool road_puddles_enabled { get; set; }
+    [Export] public bool puddle_volume_levels { get; set; } = true;
     [Export(PropertyHint.Range, "0,1,.01")] public double puddle_runoff_influence { get; set; }
     [Export] public double puddle_fill_rate { get; set; } = .65;
     [Export] public double puddle_drain_rate { get; set; } = .20;
