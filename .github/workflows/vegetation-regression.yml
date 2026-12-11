@@ -92,7 +92,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report vegetation_ci_forward \
             natural_source_ui_test natural_generator_test natural_render_test natural_wind_test natural_forest_test \
-            environment_inline_scatter_test environment_scatter_async_test natural_cave_scatter_test natural_lod_collision_test \
+            environment_scatter_test environment_inline_scatter_test environment_scatter_async_test natural_cave_scatter_test natural_lod_collision_test \
             natural_foliage_lod_test natural_population_test natural_scatter_picking_test terrain_lod_test
           status=$?
           set -e

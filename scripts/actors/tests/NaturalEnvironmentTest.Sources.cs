@@ -321,6 +321,59 @@ public partial class NaturalEnvironmentTest
         Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)==0,"Palette removal remaps species density strokes");
     }
 
+    private void NaturalVariantPools(KiwiEnvironmentTerrain ground)
+    {
+        using var model=new KiwiModelDocument();
+        using var parameters=KiwiNaturalGenerator.defaults("Tree / Birch");
+        parameters["levels"]=1;parameters["branches"]=4;
+        using var original=KiwiNaturalGenerator.generate("Tree / Birch",parameters);
+        var component=new KiwiModelComponent{id="birch",title="Birch",generator="Tree / Birch",parameters=parameters,
+            mesh=original["mesh"].As<KiwiModelMesh>(),surface_materials=KiwiNaturalGenerator.materials("Tree / Birch",parameters)};
+        model.components.Add(component);
+        using var scatter=new KiwiEnvironmentScatter
+        {
+            palette=new GArray{new Settings{["source"]=model,["weight"]=3.0,
+                ["habitat"]=new Settings{["enabled"]=true}}},region=new Rect2(-8,-8,16,16),
+            density=1,budget=160,minimum_distance=.2,slope_range=new Vector2(0,90)
+        };
+        var plan=NaturalScatterVariants.Plan(component,4,321,.2f,true);
+        var repeated=NaturalScatterVariants.Plan(component,4,321,.2f,true);
+        Check(plan.Zip(repeated).All(pair=>pair.First.RecursiveEqual(pair.Second))&&plan.Select(p=>p["seed"].AsInt64()).Distinct().Count()==4,
+            "Structural variant plans have reproducible distinct seeds and correlated growth");
+        var models=new System.Collections.Generic.List<KiwiModelDocument>();
+        for(int i=0;i<plan.Length;i++)
+        {
+            using var generated=KiwiNaturalGenerator.generate(component.generator,plan[i]);
+            models.Add(NaturalScatterVariants.Build(component,plan[i],generated["mesh"].As<KiwiModelMesh>(),i+1));
+        }
+        Check(models.Select(m=>GD.Hash(m.components[0].mesh!.vertices)).Append(GD.Hash(component.mesh!.vertices)).Distinct().Count()==5,
+            "Variants regenerate actual distinct editable tree topology");
+        using var document=new KiwiEnvironmentDocument();
+        using var nativeGround=new KiwiEnvironmentTerrain{dimensions=new Vector2(16,16),amplitude=0,resolution=17};
+        scatter.terrain_id=document.add_terrain(nativeGround).id;
+        var layer=ScatterLayer(document,"Birch variants",scatter);
+        using var session=new KiwiEnvironmentSession{document=document};
+        session.begin();string error=NaturalScatterVariants.Append(scatter,0,models);session.commit("Generate variants");
+        Check(error.Length==0&&scatter.palette.Count==5&&Math.Abs(scatter.palette.Sum(v=>v.AsGodotDictionary()["weight"].AsDouble())-3)<1e-8&&
+            scatter.palette.All(v=>v.AsGodotDictionary().ContainsKey("habitat")),
+            "Variant pool preserves total species weight and habitat rules");
+        KiwiEnvironmentScatter Current()=>session.environment()!.component_settings[layer.id].AsGodotDictionary()["scatter"].As<KiwiEnvironmentScatter>();
+        session.undo();Check(Current().palette.Count==1,"Variant expansion undoes as one action");
+        session.redo();var authored=Current();Check(authored.palette.Count==5,"Redo restores complete variant pool");
+        using var generatedPool=authored.generate(ground);
+        Check(generatedPool["batches"].AsGodotDictionary().Count==5,"All generated structural variants participate in weighted placement");
+        const string path="user://natural-variant-pool.res";
+        try
+        {
+            Check(ResourceSaver.Save(authored,path)==Error.Ok,"Save generated reusable variant pool");
+            using var loaded=ResourceLoader.Load<KiwiEnvironmentScatter>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            using var result=loaded.generate(ground);
+            Check(loaded.palette.Count==5&&result["placements"].AsGodotDictionary().RecursiveEqual(generatedPool["placements"].AsGodotDictionary()),
+                "Reopened embedded variants retain deterministic placement");
+        }
+        finally{DirAccess.RemoveAbsolute(path);}
+    }
+
     private void GridAndMeshScatter(KiwiEnvironmentTerrain ground)
     {
         using var scatter=new KiwiEnvironmentScatter
@@ -341,11 +394,11 @@ public partial class NaturalEnvironmentTest
         using var original=uniform["placements"].AsGodotDictionary();
         using var changed=jittered["placements"].AsGodotDictionary();
         Check(original.Count==changed.Count&&original.Keys.All(key=>changed.ContainsKey(key))&&
-            original.Keys.Any(key=>!original[key].Equals(changed[key])),
+            original.Keys.Any(key=>!original[key].AsGodotDictionary().RecursiveEqual(changed[key].AsGodotDictionary())),
             "Jitter changes positions without changing cell identities");
         scatter.budget=16;
         using var reduced=scatter.generate(ground);
-        Check(reduced["count"].AsInt32()==16&&reduced["placements"].AsGodotDictionary().All(pair=>changed[pair.Key].Equals(pair.Value)),
+        Check(reduced["count"].AsInt32()==16&&reduced["placements"].AsGodotDictionary().All(pair=>changed[pair.Key].AsGodotDictionary().RecursiveEqual(pair.Value.AsGodotDictionary())),
             "Grid budget reduction retains the same seeded cells");
         scatter.grid_spacing=double.NaN;
         Check(scatter.validate().Length>0,"Invalid grid settings are rejected");
@@ -448,6 +501,7 @@ public partial class NaturalEnvironmentTest
             "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
 
         GridAndMeshScatter(ground);
+        NaturalVariantPools(ground);
         SpeciesHabitatRules(ground);
         DensityBrushRules(ground);
         using var session = new KiwiEnvironmentSession();

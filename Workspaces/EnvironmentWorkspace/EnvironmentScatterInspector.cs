@@ -125,6 +125,8 @@ public partial class EnvironmentScatterInspector : RefCounted
             if (owner is KiwiEnvironmentWorkspace workspace && source.VariantType != Variant.Type.Nil)
                 Button(row, missing ? "Locate…" : "Change…", () => workspace.RelinkPaletteModel(id, slot));
             Button(parent,"Species habitat…",()=>EditSpeciesHabitat(owner,scatter,slot,title));
+            if(scatter is KiwiEnvironmentScatter variantLayer)
+                Button(parent,"Generate structural variants…",()=>VariantDialog(owner,variantLayer,slot,title));
             Number(parent, "Weight", Get(entry, "weight", 1.0).AsDouble(), 0, 100, .1, value =>
                 Edit(owner, scatter, "Change scatter weight", () => scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"] = value));
             Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () =>
@@ -144,6 +146,90 @@ public partial class EnvironmentScatterInspector : RefCounted
             }));
         }
         Button(parent,"Add palette model…",()=>owner.Call("_add_palette_asset",id));
+    }
+
+    private static void VariantDialog(Control owner,KiwiEnvironmentScatter scatter,int slot,string title)
+    {
+        if(owner.GetMeta("kiwi_variant_pool_pending",false).AsBool())return;
+        if(slot<0||slot>=scatter.palette.Count)return;
+        using var entry=scatter.palette[slot].AsGodotDictionary();
+        var source=NaturalScatterVariants.Source(Get(entry,"source"));
+        if(source==null)
+        {owner.Get("status").As<Label>().Text="Use a reusable model containing one procedural natural component to generate variants.";return;}
+        int maximum=Math.Min(NaturalScatterVariants.MaxVariants,NaturalScatterVariants.MaxPalette-scatter.palette.Count);
+        if(maximum<1){owner.Get("status").As<Label>().Text="The variant palette is full.";return;}
+        var dialog=new ConfirmationDialog{Title="Structural variants · "+title,OkButtonText="Generate"};
+        owner.AddChild(dialog);var body=new VBoxContainer{CustomMinimumSize=new Vector2(360,0)};dialog.AddChild(body);
+        body.AddChild(new Label{Text="Creates editable, embedded model variants with different seeds and correlated proportions. Original species weight is shared; each variant can be edited independently.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        SpinBox Field(string label,double min,double max,double step,double value)
+        {
+            var row=new HBoxContainer();body.AddChild(row);
+            row.AddChild(new Label{Text=label,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var input=new SpinBox{MinValue=min,MaxValue=max,Step=step,CustomMinimumSize=new Vector2(110,0)};
+            row.AddChild(input);input.SetValueNoSignal(value);return input;
+        }
+        var count=Field("Additional variants",1,maximum,1,Math.Min(4,maximum));
+        var seed=Field("Variant seed",0,2147483647,1,Math.Abs((double)scatter.seed%2147483647));
+        var spread=Field("Proportion variation",0,.5,.01,.2);
+        var stages=new CheckButton{Text="Mix living tree growth stages",Visible=source.generator.StartsWith("Tree",StringComparison.Ordinal)};body.AddChild(stages);
+        dialog.Canceled+=dialog.QueueFree;
+        dialog.Confirmed+=()=>
+        {
+            int n=(int)count.Value;long s=(long)seed.Value;float v=(float)spread.Value;bool age=stages.Visible&&stages.ButtonPressed;
+            dialog.QueueFree();GenerateVariants(owner,scatter,slot,source,n,s,v,age);
+        };
+        dialog.PopupCentered();
+    }
+
+    // Reuse the cancellable natural generator worker and run only one variant
+    // at a time. Publish on the main thread as a single history transaction.
+    private static async void GenerateVariants(Control owner,KiwiEnvironmentScatter scatter,int slot,KiwiModelComponent source,int count,long seed,float variation,bool stages)
+    {
+        if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree()||owner.GetMeta("kiwi_variant_pool_pending",false).AsBool())return;
+        owner.SetMeta("kiwi_variant_pool_pending",true);
+        var tree=owner.GetTree();
+        var models=new System.Collections.Generic.List<KiwiModelDocument>(count);
+        NaturalGenerationJob? job=null;
+        bool Live()=>GodotObject.IsInstanceValid(owner)&&owner.IsInsideTree();
+        void Status(string text){if(Live())owner.Get("status").As<Label>().Text=text;}
+        try
+        {
+            long signature=scatter.signature();
+            using var entry=scatter.palette[slot].AsGodotDictionary();
+            long content=KiwiEnvironmentAssets.content_stamp(Get(entry,"source"));
+            var plan=NaturalScatterVariants.Plan(source,count,seed,variation,stages);
+            long vertices=0,corners=0;
+            for(int i=0;i<plan.Length;i++)
+            {
+                if(!Live()||scatter.signature()!=signature){Status("Variant generation canceled because scatter rules changed.");return;}
+                Status($"Generating natural variant {i+1} / {count}…");
+                job=new NaturalGenerationJob();job.start(source.generator,plan[i]);
+                while(!job.complete())
+                {
+                    if(!Live()){job.cancel();job.collect();job=null;return;}
+                    await tree.ToSignal(tree,SceneTree.SignalName.ProcessFrame);
+                }
+                using var data=job.collect();job.Dispose();job=null;
+                if(Get(data,"mesh").AsGodotObject() is not KiwiModelMesh mesh)
+                {Status(Get(data,"error","Could not generate the variant.").AsString());return;}
+                vertices+=mesh.vertices.Length;
+                foreach(int[] face in mesh.faces)corners+=face.Length;
+                if(vertices>NaturalScatterVariants.MaxVertices||corners>NaturalScatterVariants.MaxCorners)
+                {Status("Variant geometry budget exceeded. Reduce detail or variant count.");return;}
+                models.Add(NaturalScatterVariants.Build(source,plan[i],mesh,i+1));
+            }
+            if(!Live()||scatter.signature()!=signature||KiwiEnvironmentAssets.content_stamp(Get(entry,"source"))!=content)
+            {Status("The source changed; no variants were installed.");return;}
+            string error="The scatter layer is no longer current.";
+            Edit(owner,scatter,"Generate natural palette variants",()=>error=NaturalScatterVariants.Append(scatter,slot,models));
+            Status(error.Length==0?$"Created {models.Count} editable structural variants.":error);
+        }
+        catch(Exception error){Status("Variant generation failed: "+error.Message);GD.PushError(error.ToString());}
+        finally
+        {
+            if(job!=null){job.cancel();job.collect();job.Dispose();}
+            if(Live())owner.RemoveMeta("kiwi_variant_pool_pending");
+        }
     }
 
     private static void MeshSurfaceControls(Control owner,Resource item,KiwiEnvironmentScatter scatter,Node parent)
