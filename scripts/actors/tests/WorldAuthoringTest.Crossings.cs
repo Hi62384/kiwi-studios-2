@@ -156,6 +156,7 @@ public partial class WorldAuthoringTest
         await AutomaticWaterCrossing();
         await AutomaticRoadOverpass();
         await DiamondInterchange();
+        await Roundabout();
     }
 
     private async Task AutomaticRoadOverpass()
@@ -225,6 +226,29 @@ public partial class WorldAuthoringTest
             ["polygon"]=new Vector2[]{new(-40,-40),new(40,-40),new(40,40),new(-40,40)}});
         Check(operations.PlanDiamond(protectedSource,0,1,point=>new Settings {["height"]=.03f})["error"].AsString().Length>0,
             "Interchange rejects a protected ramp footprint");
+    }
+
+    private async Task Roundabout()
+    {
+        using var session=new KiwiEnvironmentSession();
+        var world=KiwiWorldSession.add(session)!;var source=Source(world).copy();
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(-80,.03f,0),new Vector3(80,.03f,0));
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(0,.03f,-80),new Vector3(0,.03f,80));
+        using var operations=new WorldTerrainOperations();
+        using var plan=operations.roundabout(session,world.id,source,0,1);
+        var next=plan.TryGetValue("source",out var value)?value.As<WorldSource>():null;
+        Check(next?.roads.Count==8&&source.roads.Count==2,"A four-way crossing converts to four approaches and four editable ring arcs");
+        if(next==null)return;
+        var ring=next.roads.Where(road=>road.GetValueOrDefault("one_way",false).AsBool()).ToArray();
+        Check(ring.Length==4&&ring.All(road=>Points(road).All(point=>new Vector2(point.X,point.Z).Length()>10)),
+            "Roundabout arcs form a one-way ring without occupying the center island");
+        var initial=(await WorldEdit.Request(session,world.id,source,"Install crossroad")).AsGodotDictionary();
+        var report=(await WorldEdit.Request(session,world.id,next,"Build roundabout")).AsGodotDictionary();
+        var root=session.document.component(world.id)!;
+        Check(ErrorsEmpty(initial)&&ErrorsEmpty(report)&&Connected(root.parameters["world_graph"].AsGodotDictionary(),
+            source.roads[0]["from"].AsString(),source.roads[1]["to"].AsString()),"Roundabout integrates into the native graph and junction geometry");
+        session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"Roundabout is a single undoable edit");
+        session.redo();Check(Source(session.document.component(world.id)!).roads.Count==8,"Redo restores the ring and approaches");
     }
 
     private async Task AutomaticWaterCrossing()

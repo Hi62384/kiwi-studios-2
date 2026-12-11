@@ -19,3 +19,7 @@ Native tests added to architecture layout, building streaming, world crossings a
 ## Remaining acceptance limitations
 
 General curved/complex interchanges and lane-level merges, arbitrary room partitioning, precise nonconvex upper-floor occupancy volumes, full collision checks across all 3D assets, and actual production-scale performance/visual acceptance still need validation. The cache budget does not cap all live full-physics geometry. Original requirement attachments should be reviewed for additional acceptance criteria.
+
+## Continuation checkpoint
+
+The previous run failed compilation at the typed Godot array disposal in polygon layouts. The disposal has been removed. Additional changes: polygon-footprint gable/shed roofs with welded ridge topology, approximate bounded nonrectangular hip roofs, round window cutouts and separate panes/frames, opening validation, exterior windows for irregular layouts, four-way roundabout conversion, adjustable grid frontage lots, opt-in room layouts with a corridor stair core, and automatic localized world quality findings. The CI workflow now includes targeted GL and Forward+ checks. Runtime acceptance remains pending. The full requirement text is present in the requirements array of queued_requirements.json (567 entries across both specifications); the earlier statement about unavailable detailed requirements was incorrect. Do not mark those entries verified solely on implementation or a scheduled run.

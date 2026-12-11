@@ -7,12 +7,12 @@ using GArray = Godot.Collections.Array;
 
 internal static class WorldRoadDiagnostics
 {
-    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap }
+    internal enum Kind { Disconnected, DeadEnd, Grade, MissingApproach, Water, Clearance, PlotAccess, PlotOverlap, Protected, ScanLimit, RoadOverlap, OccupiedOverlap, BuildingOutsidePlot, PlotOutsideBlock }
     internal readonly record struct Finding(Kind Type, string Message, Vector3 Position);
     private sealed record Road(string Id, string Name, string Start, string End, Vector3[] Points,
         float Grade, float HalfWidth, string Mode);
 
-    internal static Finding[] Inspect(Settings graph, WorldTerrainField? terrain, GArray? plots = null, GArray? protectedAreas = null, GArray? occupied = null)
+    internal static Finding[] Inspect(Settings graph, WorldTerrainField? terrain, GArray? plots = null, GArray? protectedAreas = null, GArray? occupied = null, bool detailed = true)
     {
         using var nodes = graph.GetValueOrDefault("nodes", new Settings()).AsGodotDictionary();
         using var edges = graph.GetValueOrDefault("edges", new GArray()).AsGodotArray();
@@ -101,8 +101,8 @@ internal static class WorldRoadDiagnostics
             if (flooded is { } wet)
                 findings.Add(new(Kind.Water, $"{road.Name} enters water at ground level.", wet));
         }
-        InspectClearance(roads, findings);
-        if (plots is { Count: > 0 } || protectedAreas is { Count: > 0 } || occupied is { Count: > 0 })
+        if(detailed)InspectClearance(roads, findings);
+        if (detailed && (plots is { Count: > 0 } || protectedAreas is { Count: > 0 } || occupied is { Count: > 0 }))
             InspectFootprints(plots, protectedAreas, occupied, roads, component,
                 networks.OrderByDescending(network => network.Size).FirstOrDefault().Start, findings);
         return findings.OrderBy(finding => finding.Type).ThenBy(finding => finding.Message, StringComparer.Ordinal).ToArray();

@@ -53,7 +53,9 @@ public partial class BuildingLayoutOperations
             foreach(var roomValue in rooms)
             {
                 var room=roomValue.AsGodotDictionary();if(Get(room,"type", "").AsString()=="corridor")continue;var roomPolygon=room["polygon"].AsVector2Array();var roomBounds=new Rect2(roomPolygon[0],Vector2.Zero);foreach(var point in roomPolygon)roomBounds=roomBounds.Expand(point);float sideX=roomBounds.Position.X<left?bounds.Position.X:bounds.End.X;var midpoint=new Vector2(sideX,roomBounds.GetCenter().Y);
-                foreach(var wallValue in walls){var wall=wallValue.AsGodotDictionary();var a=wall["a"].AsVector2();var b=wall["b"].AsVector2();if(!Mathf.IsEqualApprox(a.X,sideX)||!Mathf.IsEqualApprox(b.X,sideX)||midpoint.Y<Math.Min(a.Y,b.Y)||midpoint.Y>Math.Max(a.Y,b.Y))continue;wall["openings"].AsGodotArray().Add(new Settings {["id"]="layout:window:"+room["id"].AsString(),["type"]="window",["t"]=(midpoint-a).Dot(b-a)/a.DistanceSquaredTo(b),["width"]=Math.Min(1.4,roomBounds.Size.Y*.5),["height"]=1.2,["bottom"]=1.0});break;}
+                foreach(var wallValue in walls){var wall=wallValue.AsGodotDictionary();var a=wall["a"].AsVector2();var b=wall["b"].AsVector2();if(!Mathf.IsEqualApprox(a.X,sideX)||!Mathf.IsEqualApprox(b.X,sideX)||midpoint.Y<Math.Min(a.Y,b.Y)||midpoint.Y>Math.Max(a.Y,b.Y))continue;var openings=wall["openings"].AsGodotArray();double t=(midpoint-a).Dot(b-a)/a.DistanceSquaredTo(b),width=Math.Min(1.4,roomBounds.Size.Y*.5),length=a.DistanceTo(b);
+                    bool blocked=false;foreach(var row in openings){var existing=row.AsGodotDictionary();if(Math.Abs((Get(existing,"t",.5).AsDouble()-t)*length)<(Get(existing,"width",1.0).AsDouble()+width)*.5+.1){blocked=true;break;}}
+                    if(!blocked&&_source.wall_height(source,floor,wall)>=2.25)openings.Add(new Settings {["id"]="layout:window:"+room["id"].AsString(),["type"]="window",["t"]=t,["width"]=width,["height"]=1.2,["bottom"]=1.0});break;}
             }
             if(swap)
             {

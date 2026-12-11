@@ -18,7 +18,7 @@ public partial class WorldDistrictOperations : RefCounted
     }
     public string[] validate_rules(Settings settings)
     {
-        var errors=new List<string>();foreach(var spec in new[]{("density",0.0,1.0),("lot_size",10.0,64.0),("setback",0.0,10.0),("height_min",1.0,8.0),("height_max",1.0,8.0)})if(settings.TryGetValue(spec.Item1,out var value)){double number=value.AsDouble();if(!double.IsFinite(number)||number<spec.Item2||number>spec.Item3)errors.Add("District or block "+spec.Item1+" is outside its supported range.");}
+        var errors=new List<string>();foreach(var spec in new[]{("density",0.0,1.0),("lot_size",10.0,64.0),("setback",0.0,10.0),("height_min",1.0,8.0),("height_max",1.0,8.0),("rooms_per_floor",0.0,12.0)})if(settings.TryGetValue(spec.Item1,out var value)){double number=value.AsDouble();if(!double.IsFinite(number)||number<spec.Item2||number>spec.Item3)errors.Add("District or block "+spec.Item1+" is outside its supported range.");}
         if(Get(settings,"height_min",1).AsInt64()>Get(settings,"height_max",8).AsInt64())errors.Add("Minimum building height cannot exceed maximum height.");return errors.ToArray();
     }
     public string[] validate(Settings settlement)

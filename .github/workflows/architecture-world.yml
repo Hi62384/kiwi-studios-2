@@ -11,7 +11,7 @@ concurrency:
 jobs:
   compatibility-regressions:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 120
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -60,20 +60,46 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report architecture_world_targeted \
-            architecture_layout_test world_crossings_test world_building_stream_test world_occupancy_test world_forests_test road_editor_workspace_test
+            architecture_layout_test architecture_geometry_test world_crossings_test world_settlement_test world_building_stream_test world_occupancy_test world_forests_test road_editor_workspace_test
       - name: Broader sequential architecture and world regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report architecture_world_full \
-            architecture_geometry_test architecture_collision_test architecture_portability_test architecture_foundation_test \
+            architecture_collision_test architecture_portability_test architecture_foundation_test \
             architecture_history_test architecture_finishes_test architecture_styles_test architecture_trim_test architecture_workspace_test \
             architecture_module_links_test architecture_scale_test architecture_cache_test architecture_async_test architecture_scene_test \
-            road_sections_test road_editing_test world_roads_test world_blocks_test world_settlement_test world_settlement_terrain_test \
+            road_sections_test road_editing_test world_roads_test world_blocks_test world_settlement_terrain_test \
             world_districts_test world_connections_test world_water_routing_test world_spatial_index_test world_instance_stream_test \
             world_recipes_test world_visual_edit_test world_identity_test world_scene_test world_large_buildings_test world_live_dependencies_test \
             world_rendering_test world_props_test world_seed_test world_incremental_test world_owned_terrain_test environment_portability_test \
             environment_scene_integration_test environment_scatter_test environment_scatter_async_test
+      - name: Forward+ rendering and native physics
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
+        env:
+          LP_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          fi
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_ICD_FILENAMES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+          set +e
+          xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer forward_plus --timeout 240 --report architecture_world_forward \
+            architecture_layout_test architecture_geometry_test architecture_collision_test architecture_simulation_test \
+            world_crossings_test world_settlement_test world_building_stream_test world_instance_stream_test world_rendering_test world_scene_test
+          result=$?
+          set -e
+          for log in .godot/verification/architecture_world_forward*.log; do
+            grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer not active in $log"; exit 1; }
+          done
+          exit "$result"
       - name: Upload verification evidence
         if: always()
         uses: actions/upload-artifact@v4

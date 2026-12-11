@@ -32,6 +32,7 @@ public partial class WorldTerrainOperations
         if(Get(upper,"mode","Ground").AsString()!="Bridge"||Get(lower,"mode","Ground").AsString()!="Ground"||
             !Get(upper,"enabled",true).AsBool()||!Get(lower,"enabled",true).AsBool())
             return Failure("Choose an enabled bridge crossing an enabled ground road.");
+        if(Get(upper,"locked",false).AsBool()||Get(lower,"locked",false).AsBool())return Failure("Unlock both roads before building an interchange.");
         if(Get(upper,"one_way",false).AsBool()||Get(lower,"one_way",false).AsBool())
             return Failure("This interchange requires two bidirectional main roads.");
         var a=upper["points"].AsVector3Array();var b=lower["points"].AsVector3Array();
