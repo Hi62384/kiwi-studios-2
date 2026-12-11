@@ -176,6 +176,9 @@ public partial class ArchitectureAuthoringTest
             Check(SameFloors(generatedSource, regenerated["source"].As<BuildingSource>()) &&
                 irregular.floors[0]["rooms"].AsGodotArray().Count == 1,
                 "Irregular generation is deterministic and leaves the source intact");
+            Check(generatedSource.floors[0]["walls"].AsGodotArray().SelectMany(row=>row.AsGodotDictionary()["openings"].AsGodotArray())
+                .Count(row=>row.AsGodotDictionary()["type"].AsString()=="window")>0,
+                "Irregular layout creates exterior windows without overwriting authored openings");
             using var irregularGeometry = BuildingGeometry.generate(generatedSource);
             Check(Valid(irregularGeometry) && irregularGeometry["document"].As<KiwiModelDocument>().validate().Length == 0,
                 "Irregular layouts generate native editable wall and slab geometry");

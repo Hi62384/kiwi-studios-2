@@ -57,7 +57,7 @@ public partial class BuildingLayoutOperations
     private Vector2[]? ClipPlan(Vector2[] outline, Rect2 bounds)
     {
         if (bounds.Size.X <= PlanTolerance || bounds.Size.Y <= PlanTolerance) return null;
-        using var parts = Geometry2D.IntersectPolygons(outline, polygon(bounds));
+        var parts = Geometry2D.IntersectPolygons(outline, polygon(bounds));
         // Disconnected wings or holes must not silently turn into missing rooms.
         if (parts.Count != 1) return null;
         var points = parts[0];
@@ -303,6 +303,52 @@ public partial class BuildingLayoutOperations
                         }
                     }
                     if (!entrance) continue;
+                }
+                // Add a window to each room with an available exterior frontage.
+                // Preserve authored openings, including any entrances just generated.
+                foreach(var room in rooms.Where(value=>value.Ordinal>=0))
+                {
+                    string regionId=floor["id"].AsString()+":layout:room"+room.Ordinal;
+                    var outlineWorld=room.Points.Select(point=>point.Rotated(angle)+center).ToArray();
+                    bool existing=false;
+                    var candidates=new List<(int Wall,PlanSpan Span)>();
+                    for(int wallIndex=0;wallIndex<exterior.Count;wallIndex++)
+                    {
+                        var wall=walls[wallIndex].AsGodotDictionary();
+                        var span=new PlanSpan(wall["a"].AsVector2(),wall["b"].AsVector2());
+                        var axis=(span.B-span.A).Normalized();
+                        var offset=new Vector2(-axis.Y,axis.X)*(wallThickness*.5f+.05f);
+                        foreach(var row in wall["openings"].AsGodotArray())
+                        {
+                            var opening=row.AsGodotDictionary();
+                            if(Get(opening,"type","").AsString() is not ("window" or "round_window"))continue;
+                            var point=span.A.Lerp(span.B,Get(opening,"t",.5).AsSingle());
+                            existing|=region(candidate,point+offset,source)==regionId||region(candidate,point-offset,source)==regionId;
+                        }
+                        foreach(var edge in PlanEdges(outlineWorld))
+                            if(SpanOverlap(span,edge,out var shared)&&shared.Length>=1.0f)candidates.Add((wallIndex,shared));
+                    }
+                    if(existing)continue;
+                    foreach(var option in candidates.OrderByDescending(value=>value.Span.Length))
+                    {
+                        var wall=walls[option.Wall].AsGodotDictionary();
+                        if(_source.wall_height(source,floor,wall)<2.25)continue;
+                        var openings=wall["openings"].AsGodotArray();
+                        if(openings.Count>=32)continue;
+                        var a=wall["a"].AsVector2();var b=wall["b"].AsVector2();float length=a.DistanceTo(b);
+                        var midpoint=option.Span.A.Lerp(option.Span.B,.5f);
+                        double t=(midpoint-a).Dot(b-a)/(length*length),width=Math.Min(1.4,option.Span.Length-.35);
+                        if(width<.65||t*length-width*.5<.1||t*length+width*.5>length-.1)continue;
+                        if(openings.Any(row=>
+                        {
+                            var opening=row.AsGodotDictionary();
+                            return Math.Abs((Get(opening,"t",.5).AsDouble()-t)*length)<
+                                (Get(opening,"width",1.0).AsDouble()+width)*.5+.12;
+                        }))continue;
+                        openings.Add(new Settings {["id"]="layout:window:layout:room"+room.Ordinal,["type"]="window",
+                            ["t"]=t,["width"]=width,["height"]=1.2,["bottom"]=1.0});
+                        break;
+                    }
                 }
                 floor["rooms"] = roomRows;
                 floor["walls"] = walls;
