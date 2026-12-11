@@ -31,3 +31,17 @@ The previous run failed compilation at the typed Godot array disposal in polygon
 - Reuse unchanged native road section geometry through the existing bounded architecture mesh cache, keeping editable copies independent; binary-search lane-marking path slices.
 - Roundabout planning validates the retained road approaches against terrain and grade, not merely the central ring.
 - Added native road network and crossing regression assertions. These follow the first successful targeted build/tests; latest revision still requires CI verification. No export performed.
+
+
+## Remaining-work implementation (December 10)
+
+Baseline verification at 567bac35144a796072c72d60508fec54620efd38: build/import passed; 55/56 regression scenes passed across GL Compatibility and Forward+. The only failure was architecture_scale_test: its four assertions passed but Godot reported exhaustion of its 4096 shader-instance allocation slots. The fixture generated 725 components, 12,674 vertices, 9,523 faces, 96 windows and 690 compound collision solids. See Actions run 48692737209.
+
+- Migrate Kiwi weather response to shared ordinary-uniform material variants. Dry architecture no longer allocates per-instance weather data; wetted surfaces share by source/response, synchronize live parameters and release overrides on drying. Existing authored shader resources remain intact.
+- Curved and stacked two-road diamond conversion retains sampled road paths as editable bounded source segments, uses graded curved ramps, checks swept width/height separation and reserves bridge support clearances. Unsupported or unsafe cases are rejected rather than silently built.
+- Orthogonal branching corridor layout supports concave footprints with multiple wings, preserves authored perimeter openings and partitions rooms only with usable corridor adjacency. Room names and relative sizes are exposed in the inspector.
+- World diagnostics check overlapping road widths, occupied driving/bore volumes against structure height ranges, overlapping structure reservations and actual generated bridge support boxes. These are bounded conservative broad-phase diagnostics, not exact mesh-to-mesh physical contact proofs; elevated envelopes and tilted roofs may intentionally overestimate occupancy.
+- Mixed-world native benchmark: four settlements on a 1024 m square, 128+ lazy buildings, four vegetation layers, roads, 64 regions, camera travel and return, measured process working/peak memory, Godot allocations, generation/upload/travel/frame time, rendered primitives and building cache/active count. CI runs it with both renderers. It is not a claim of a universal FPS or RAM limit on production hardware.
+- Focused GL and Forward+ tests cover the scale regression, new layout/interchange/occupancy scenarios, and the material/weather systems affected by the fix.
+
+Latest implementation is awaiting a new complete CI run. No application export. Scope limitations: the interchange tool remains a constrained two-road diamond, not a general lane-level freeway network solver; the branching layout solver is bounded and orthogonal, not an arbitrary room-packing solver; collision reporting uses conservative envelopes and bounded scans. The queued requirements are not marked fully verified before actual acceptance evidence.

@@ -60,7 +60,7 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report architecture_world_targeted \
-            architecture_layout_test architecture_geometry_test world_crossings_test world_settlement_test world_building_stream_test world_occupancy_test world_forests_test road_editor_workspace_test
+            architecture_scale_test architecture_layout_test architecture_geometry_test world_crossings_test world_settlement_test world_building_stream_test world_occupancy_test world_forests_test road_editor_workspace_test world_mixed_scale_test
       - name: Broader sequential architecture and world regressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         run: |
@@ -68,12 +68,13 @@ jobs:
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report architecture_world_full \
             architecture_collision_test architecture_portability_test architecture_foundation_test \
             architecture_history_test architecture_finishes_test architecture_styles_test architecture_trim_test architecture_workspace_test \
-            architecture_module_links_test architecture_scale_test architecture_cache_test architecture_async_test architecture_scene_test \
+            architecture_module_links_test architecture_cache_test architecture_async_test architecture_scene_test \
             road_sections_test road_editing_test world_roads_test world_blocks_test world_settlement_terrain_test \
             world_districts_test world_connections_test world_water_routing_test world_spatial_index_test world_instance_stream_test \
             world_recipes_test world_visual_edit_test world_identity_test world_scene_test world_large_buildings_test world_live_dependencies_test \
             world_rendering_test world_props_test world_seed_test world_incremental_test world_owned_terrain_test environment_portability_test \
-            environment_scene_integration_test environment_scatter_test environment_scatter_async_test
+            environment_scene_integration_test environment_scatter_test environment_scatter_async_test \
+            natural_material_test natural_material_scene_render_test environment_climate_test environment_climate_inspector_test
       - name: Forward+ rendering and native physics
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}
         env:
@@ -92,14 +93,27 @@ jobs:
           set +e
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report architecture_world_forward \
-            architecture_layout_test architecture_geometry_test architecture_collision_test architecture_simulation_test \
-            world_crossings_test world_settlement_test world_building_stream_test world_instance_stream_test world_rendering_test world_scene_test
+            architecture_scale_test architecture_layout_test architecture_geometry_test architecture_collision_test architecture_simulation_test \
+            world_crossings_test world_settlement_test world_building_stream_test world_instance_stream_test world_rendering_test world_scene_test world_mixed_scale_test environment_climate_test
           result=$?
           set -e
           for log in .godot/verification/architecture_world_forward*.log; do
             grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer not active in $log"; exit 1; }
           done
           exit "$result"
+      - name: Print measured scale and failure evidence
+        if: always()
+        shell: bash
+        run: |
+          if test -d .godot/verification; then
+            grep -hE 'WORLD_MIXED_SCALE|Architecture scale|ARCHITECTURE_SCALE' .godot/verification/architecture_world*.log || true
+            for log in .godot/verification/architecture_world*.log; do
+              if grep -qE '(^FAIL |^ERROR:|^SCRIPT ERROR:|failures=[1-9])' "$log"; then
+                echo "=== $log ==="
+                grep -E '(^FAIL |^ERROR:|^SCRIPT ERROR:|failures=[1-9])' "$log" | head -80 || true
+              fi
+            done
+          fi
       - name: Upload verification evidence
         if: always()
         uses: actions/upload-artifact@v4

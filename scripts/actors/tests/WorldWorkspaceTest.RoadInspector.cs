@@ -234,6 +234,12 @@ public partial class WorldWorkspaceTest
         volumes.Add(new Settings {["owner"]="overlap",["polygon"]=volumes[0].AsGodotDictionary()["polygon"],["vertical_range"]=new Vector2(9,10)});
         Check(WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.StructureCollision),
             "Intersecting three-dimensional structure reservations are diagnosed");
+        var support=new KiwiModelComponent {id=root.id+":road:bridge:supports",parent_id=root.id,title="Supports",
+            transform=new Transform3D(Basis.Identity,new Vector3(0,4,0)),mesh=KiwiModelPrimitives.box(new Vector3(.6f,8,.8f)),
+            parameters=new Settings {["world_owner"]=root.id}};
+        model.components.Add(support);
+        Check(WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.SupportCollision),
+            "Actual bridge support boxes are tested against structure heights");
         Check(extended.Any(finding => finding.Type == WorldRoadDiagnostics.Kind.Protected &&
             finding.Message == "Wet slope crosses Reserved habitat."),
             "The report identifies authored roads that cross a named protected region");
