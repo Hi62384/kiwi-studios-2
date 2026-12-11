@@ -32,7 +32,7 @@ public partial class EnvironmentClimateInspector : RefCounted
     private static void Toggle(Node parent,string title,bool enabled,Action<bool> write)
     {var button=new CheckButton {Text=title,ButtonPressed=enabled};parent.AddChild(button);button.Toggled+=value=>write(value);}
     private void Fields(Control owner,Resource document,Resource source,Node parent,(string Title,string Key,double Low,double High,double Step)[] specs,string prefix="Change ")
-    {foreach(var spec in specs)Number(parent,spec.Title,source.Get(spec.Key).AsDouble(),spec.Low,spec.High,spec.Step,value=>Edit(owner,document,prefix+spec.Title.ToLowerInvariant(),next=>next.Set(spec.Key,spec.Key is "date_day" or "weather_seed"?Variant.From((long)value):Variant.From(value))));}
+    {foreach(var spec in specs)Number(parent,spec.Title,source.Get(spec.Key).AsDouble(),spec.Low,spec.High,spec.Step,value=>Edit(owner,document,prefix+spec.Title.ToLowerInvariant(),next=>next.Set(spec.Key,spec.Key is "date_day" or "weather_seed" or "star_seed"?Variant.From((long)value):Variant.From(value))));}
     public void properties(Control owner)
     {
         var document=owner.Get("session").As<RefCounted>().Get("document").As<Resource>();var source=Source(document);var parent=owner.Get("properties").As<VBoxContainer>();
@@ -46,6 +46,10 @@ public partial class EnvironmentClimateInspector : RefCounted
         Choice(parent, EnvironmentClimatePresets.SeasonNames, 0, index => { if(index>0)Edit(owner,document,"Apply seasonal preset",next=>EnvironmentClimatePresets.Season((EnvironmentClimate)next,index)); });
         Heading(parent,"Climate and time");Choice(parent,new[]{"Manual time","Follow scene timeline","Automatic day cycle"},source.Get("time_mode").AsInt32(),value=>Edit(owner,document,"Change environment clock",next=>next.Set("time_mode",value)));
         Fields(owner,document,source,parent,new[]{("Time of day (hours)","time_of_day",0.0,23.99,.05),("Day length (seconds)","day_length_seconds",.1,86400.0,1.0),("Start time","start_time",0.0,23.99,.05),("Time speed","time_speed",0.0,100.0,.01),("Latitude","latitude",-90.0,90.0,.1),("Date (day of year)","date_day",1.0,366.0,1.0)});
+        Fields(owner,document,source,parent,new[]{("Geographic north azimuth","north_orientation",-180.0,180.0,.1),
+            ("Sun disk diameter (°; 0 = default)","sun_disk_diameter",0.0,12.0,.01),
+            ("Sun disk brightness","sun_disk_brightness",0.0,8.0,.01)});
+        ColorField("Sun disk color","sun_disk_color");
         Toggle(parent,"Pause time",source.Get("time_paused").AsBool(),value=>Edit(owner,document,"Pause environment time",next=>next.Set("time_paused",value)));
         Toggle(parent, "Advance calendar with time", source.Get("calendar_advances_with_time").AsBool(),
             value => Edit(owner, document, "Change calendar progression", next => next.Set("calendar_advances_with_time", value)));
@@ -67,12 +71,26 @@ public partial class EnvironmentClimateInspector : RefCounted
         Toggle(parent, "Stars and moon", source.Get("night_sky_enabled").AsBool(),
             value => Edit(owner, document, "Toggle stars and moon", next => next.Set("night_sky_enabled", value)));
         if (source.Get("night_sky_enabled").AsBool())
+        {
+            Toggle(parent,"Stars enabled",source.Get("stars_enabled").AsBool(),value=>Edit(owner,document,"Toggle stars",next=>next.Set("stars_enabled",value)));
+            Toggle(parent,"Moon enabled",source.Get("moon_enabled").AsBool(),value=>Edit(owner,document,"Toggle moon",next=>next.Set("moon_enabled",value)));
+            Fields(owner,document,source,parent,new[]{("Star seed","star_seed",0.0,2147483647.0,1.0),
+                ("Star color variation","star_color_variation",0.0,1.0,.01),("Star twinkle","star_twinkle",0.0,1.0,.01),
+                ("Moon disk brightness","moon_brightness",0.0,8.0,.01)});
+            ColorField("Moon disk color","moon_color");
+            ColorField("Moonlight color","moonlight_color");
             Fields(owner, document, source, parent, new[] {
                 ("Star brightness", "star_brightness", 0.0, 4.0, .01), ("Star density", "star_density", 0.0, 1.0, .01),
                 ("Moon azimuth", "moon_azimuth", -180.0, 180.0, .1), ("Moon elevation", "moon_elevation", -89.0, 89.0, .1),
                 ("Moon illumination", "moon_phase", 0.0, 1.0, .01), ("Moon diameter (°)", "moon_size", .1, 12.0, .01),
                 ("Moonlight energy", "moonlight_energy", 0.0, 1.0, .01)
             });
+        }
+        void ColorField(string title,string key)
+        {
+            var picker=new ColorPickerButton{Text=title,Color=source.Get(key).AsColor()};parent.AddChild(picker);
+            picker.ColorChanged+=color=>Edit(owner,document,"Change "+title.ToLowerInvariant(),next=>next.Set(key,color));
+        }
         Heading(parent,"Weather and atmosphere");Choice(parent,Weather,source.Get("weather").AsInt32(),value=>Edit(owner,document,"Change global weather",next=>next.Set("weather",value)));
         Fields(owner,document,source,parent,new[]{("Temperature (°C)","temperature",-100.0,100.0,.1),("Humidity","humidity",0.0,1.0,.01),("Cloud coverage","cloud_coverage",0.0,1.0,.01),("Weather intensity","weather_intensity",0.0,1.0,.01),("Visibility (m)","visibility",1.0,100000.0,10.0)});
         Toggle(parent,"Custom weather blend",source.Get("custom_weather_enabled").AsBool(),
@@ -547,7 +565,7 @@ public partial class EnvironmentClimateInspector : RefCounted
                     if (which == 0) values.Remove("weather");
                     else values["weather"] = Weather[which - 1];
                 }));
-            Number(parent,"Local intensity",Get(overrides,"weather_intensity",1.0).AsDouble(),0,1,.01,value=>Edit(owner,document,"Change local weather intensity",next=>Overrides(next)["weather_intensity"]=value));
+            Number(parent,overrides.ContainsKey("weather")?"Local intensity":"Inherited weather multiplier",Get(overrides,"weather_intensity",1.0).AsDouble(),0,1,.01,value=>Edit(owner,document,"Change local weather intensity",next=>Overrides(next)["weather_intensity"]=value));
             Number(parent, "Region priority", Get(region,"priority",0).AsInt32(), -1000, 1000, 1,
                 value => Edit(owner,document,"Change region priority",next=>Region(next)["priority"]=(int)value));
             foreach (var spec in new[] { ("temperature","Local temperature (°C)",-100.0,100.0,source.Get("temperature").AsDouble()),

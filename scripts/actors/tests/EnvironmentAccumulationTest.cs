@@ -116,11 +116,65 @@ public partial class EnvironmentAccumulationTest : Node
             PresetsSeasonsAndWater();
             MovingWeatherAndTransport();
             PaintedWeatherRegions();
+            CelestialAndInheritedWeather();
             FieldDiagnostics();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void CelestialAndInheritedWeather()
+    {
+        using var climate = new EnvironmentClimate {time_mode=0,time_of_day=12,night_sky_enabled=true,
+            star_twinkle=.8,star_seed=7,star_color_variation=.3,moon_brightness=2,
+            moon_color=new Color(.8f,.4f,.2f),sun_disk_diameter=.53,sun_disk_brightness=1.5};
+        using var before=climate.evaluate(Vector3.Zero,0);
+        climate.north_orientation=90;
+        using var rotated=climate.evaluate(Vector3.Zero,0);
+        Check(rotated["sun_direction"].AsVector3().IsEqualApprox(before["sun_direction"].AsVector3().Rotated(Vector3.Up,-Mathf.Pi/2)),
+            "Geographic north rotates automatic solar azimuth without changing elevation");
+        climate.time_of_day=0;
+        using var environment=climate.make_environment(2);
+        using var options=new Settings();
+        using var early=climate.apply_environment(environment,2,Vector3.Zero,options);
+        using var later=climate.apply_environment(environment,5,Vector3.Zero,options);
+        using var rewind=climate.apply_environment(environment,2,Vector3.Zero,options);
+        Check(early["star_twinkle_phase"].AsSingle()!=later["star_twinkle_phase"].AsSingle() &&
+            early["star_twinkle_phase"].AsSingle()==rewind["star_twinkle_phase"].AsSingle(),
+            "Star twinkling follows deterministic scene time and rewinds");
+        var program=environment.Sky?.SkyMaterial as ShaderMaterial;
+        Check(program!=null && program.GetShaderParameter("star_seed").AsInt32()==7 &&
+            Math.Abs(program.GetShaderParameter("sun_disk_radius").AsSingle()-Mathf.DegToRad(.53f*.5f))<.0001f,
+            "Celestial seed and angular sun size reach the real sky shader");
+        climate.moon_enabled=false;
+        using var noMoon=climate.apply_environment(environment,2,Vector3.Zero,options);
+        Check(!noMoon.ContainsKey("moon_energy") && program!=null &&
+            !program.GetShaderParameter("show_moon").AsBool() && program.GetShaderParameter("show_stars").AsBool(),
+            "Moon disk and light disable independently of stars");
+        Check(climate.validate().Length==0,"Extended celestial settings validate");
+
+        climate.weather=2;climate.weather_intensity=1;climate.ground_wetness_enabled=true;
+        climate.ground_wetting_rate=.5;climate.ground_drying_rate=0;
+        using var region=new Settings{["id"]="inherit",["shape"]="Box",["size"]=Vector3.One*20,
+            ["overrides"]=new Settings{["weather_intensity"]=.25,["cloud_coverage"]=.1}};
+        climate.regions.Add(region);
+        using var inside=climate.evaluate(Vector3.Zero,0);
+        Check(Math.Abs(inside["rain"].AsSingle()-.25f)<.001f && Math.Abs(inside["cloud_coverage"].AsSingle()-.1f)<.001f,
+            "Inherited local intensity changes actual rainfall and explicit cloud coverage wins");
+        var field=new EnvironmentPrecipitationField();
+        using var regions=new Godot.Collections.Array();regions.Add(region);
+        field.Prepare(regions,new Aabb(-Vector3.One*10,Vector3.One*20),new Vector4(1,0,0,18),climate);
+        Check(Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Rain)-.25f)<.001f,
+            "Visual precipitation uses the same inherited multiplier as the climate evaluator");
+        var history=new EnvironmentAccumulationHistory();history.Prepare(climate,2,options);
+        Check(Math.Abs(history.Sample(climate,Vector3.Zero,1).X-(1-Math.Exp(-.25)))<.001,
+            "Historical wetness uses the same inherited multiplier");
+        using var local=region["overrides"].AsGodotDictionary();
+        local["weather"]="Snow";local["weather_intensity"]=.6;
+        using var snow=climate.evaluate(Vector3.Zero,0);
+        Check(Math.Abs(snow["snow"].AsSingle()-.6f)<.001f && Math.Abs(snow["cloud_coverage"].AsSingle()-.1f)<.001f,
+            "Authored local cloud coverage is not overwritten by a regional weather preset");
     }
 
     private void PaintedWeatherRegions()
@@ -306,9 +360,10 @@ public partial class EnvironmentAccumulationTest : Node
                 bake.samples[frame * keys.Length + index] = history.Sample(climate, keys[index].Position, keys[index].Exposure / 100f);
         }
         var expected = bake.samples[2 * keys.Length];
+        int currentVersion = bake.version;
         bake.version = 1;
         Check(!bake.Valid(climate.signature()), "Legacy surface bakes cannot replay the newer accumulation solver");
-        bake.version = 4;
+        bake.version = currentVersion;
         climate.surface_bake = bake;
         history.Prepare(climate, 2, empty);
         Check(history.Sample(climate, Vector3.Zero, 1).IsEqualApprox(expected) && history.BakedHits == 1,

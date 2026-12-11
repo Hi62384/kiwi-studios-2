@@ -10,7 +10,7 @@ internal sealed class EnvironmentPrecipitationField
 {
     internal readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id,
         Vector3? Amount, float? Temperature, float? Humidity, Vector3? Wind, EnvironmentWindField Field,
-        float? CloudOverride, Vector3? WeatherAtmosphere);
+        float? CloudOverride, Vector3? WeatherAtmosphere, float? IntensityMultiplier);
     internal readonly record struct SurfaceSample(Vector3 Amount, float Temperature, float Humidity, Vector3 Wind, Vector3 Atmosphere);
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
@@ -53,13 +53,15 @@ internal sealed class EnvironmentPrecipitationField
                     _ => null
                 };
             }
+            float? multiplier = amount == null && local.TryGetValue("weather_intensity", out var inherited)
+                ? Math.Clamp(inherited.AsSingle(), 0, 1) : null;
             float? temperature = local.TryGetValue("temperature", out var configured) ? configured.AsSingle() : null;
             float? humidity = surface && local.TryGetValue("humidity", out var wet) ? wet.AsSingle() : null;
             Vector3? wind = surface && local.TryGetValue("wind_velocity", out var velocity) ? velocity.AsVector3() : null;
             var field = surface ? EnvironmentWindField.Read(region) : default;
-            if (amount != null || temperature != null || humidity != null || wind != null || field.Mode > 0 || cloudOverride != null || weatherAtmosphere != null)
+            if (amount != null || multiplier != null || temperature != null || humidity != null || wind != null || field.Mode > 0 || cloudOverride != null || weatherAtmosphere != null)
                 output.Add(new Region(EnvironmentClimateRegion.Read(region), region.GetValueOrDefault("priority", 0).AsInt32(),
-                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind, field, cloudOverride, weatherAtmosphere));
+                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind, field, cloudOverride, weatherAtmosphere, multiplier));
         }
         output.Sort((left, right) => left.Priority != right.Priority
             ? left.Priority.CompareTo(right.Priority) : string.CompareOrdinal(left.Id, right.Id));
@@ -116,12 +118,18 @@ internal sealed class EnvironmentPrecipitationField
             float strength = region.Shape.Weight(point,time);
             if (strength <= 0) continue;
             if (region.Amount is { } overrideAmount) amount = amount.Lerp(overrideAmount, strength);
+            if (region.IntensityMultiplier is { } multiplier)
+            {
+                float factor = Mathf.Lerp(1, multiplier, strength);
+                amount *= factor;
+                atmosphere.Y *= factor; atmosphere.Z *= factor;
+            }
             if (region.Temperature is { } overrideTemperature) temperature = Mathf.Lerp(temperature, overrideTemperature, strength);
             if (region.Humidity is { } overrideHumidity) humidity = Mathf.Lerp(humidity, overrideHumidity, strength);
             if (region.Wind is { } overrideWind) wind = wind.Lerp(overrideWind, strength);
             if (region.Field.Mode > 0) wind += region.Field.At(point, time).Velocity * strength;
-            if (region.CloudOverride is { } cloud) atmosphere.X = Mathf.Lerp(atmosphere.X, cloud, strength);
             if (region.WeatherAtmosphere is { } weatherAtmosphere) atmosphere = atmosphere.Lerp(weatherAtmosphere, strength);
+            if (region.CloudOverride is { } cloud) atmosphere.X = Mathf.Lerp(atmosphere.X, cloud, strength);
         }
         if (thermal.Z > 0)
         {

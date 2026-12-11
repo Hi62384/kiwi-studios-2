@@ -11,6 +11,10 @@ public partial class EnvironmentClimate : Resource
     [Export] public double start_time { get; set; } = 8.0;
     [Export] public bool time_paused { get; set; } = false;
     [Export] public double latitude { get; set; } = 45.0;
+    [Export(PropertyHint.Range,"-180,180,.1")] public double north_orientation { get; set; }
+    [Export(PropertyHint.Range,"0,12,.01")] public double sun_disk_diameter { get; set; }
+    [Export(PropertyHint.Range,"0,8,.01")] public double sun_disk_brightness { get; set; } = 1;
+    [Export] public Color sun_disk_color { get; set; } = new(1f,.89f,.7f);
     [Export] public int date_day { get; set; } = 172;
     [Export(PropertyHint.Enum, "Spring,Summer,Autumn,Winter")] public int season { get; set; } = 1;
     [Export] public bool seasons_follow_calendar { get; set; }
@@ -105,6 +109,14 @@ public partial class EnvironmentClimate : Resource
     [Export] public double ground_snow_roughness { get; set; } = .85;
     [Export(PropertyHint.Range, "0,.5,.005")] public double snow_shell_thickness { get; set; }
     [Export] public bool night_sky_enabled { get; set; }
+    [Export] public bool stars_enabled { get; set; } = true;
+    [Export] public bool moon_enabled { get; set; } = true;
+    [Export] public int star_seed { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double star_color_variation { get; set; } = 1;
+    [Export(PropertyHint.Range,"0,1,.01")] public double star_twinkle { get; set; }
+    [Export(PropertyHint.Range,"0,8,.01")] public double moon_brightness { get; set; } = 1;
+    [Export] public Color moon_color { get; set; } = new(.77f,.85f,1f);
+    [Export] public Color moonlight_color { get; set; } = new(.71f,.8f,1f);
     [Export(PropertyHint.Range, "0,4,.01")] public double star_brightness { get; set; } = 1;
     [Export(PropertyHint.Range, "0,1,.01")] public double star_density { get; set; } = .5;
     [Export(PropertyHint.Range, "-180,180,.1")] public double moon_azimuth { get; set; } = -12;

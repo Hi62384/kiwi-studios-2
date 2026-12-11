@@ -219,6 +219,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         var up = Math.Abs(direction.Dot(Vector3.Up)) > .99f ? Vector3.Right : Vector3.Up;
         environment.MoonLight.Basis = Basis.LookingAt(-direction, up);
         environment.MoonLight.LightEnergy = energy;
+        environment.MoonLight.LightColor = state.GetValueOrDefault("moonlight_color",new Color(.71f,.8f,1)).AsColor();
         environment.MoonLight.Show();
     }
 
