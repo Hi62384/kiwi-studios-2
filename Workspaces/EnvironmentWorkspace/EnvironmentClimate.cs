@@ -102,6 +102,10 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range,".1,1,.05")] public double precipitation_density { get; set; }=1;
     [Export(PropertyHint.Range,"1,4,1")] public int precipitation_path_samples { get; set; }=1;
     [Export] public bool precipitation_water_impacts { get; set; }
+    [Export(PropertyHint.Range,"0,1,.01")] public double hail_impact_strength { get; set; } = .6;
+    [Export(PropertyHint.Range,"0,1,.01")] public double dust_particle_density { get; set; } = .65;
+    [Export(PropertyHint.Range,".1,4,.05")] public double dust_particle_size { get; set; } = 1;
+    [Export(PropertyHint.Range,"0,2,.05")] public double dust_wind_influence { get; set; } = 1;
     [Export(PropertyHint.Range, "0,1,.01")] public double rain_splash_strength { get; set; }
     [Export] public bool ground_wetness_enabled { get; set; }
     [Export] public bool roof_wetness_enabled { get; set; }

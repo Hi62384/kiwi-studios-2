@@ -121,6 +121,7 @@ public partial class EnvironmentAccumulationTest : Node
             SeasonalProfilesAndVariableWeather();
             CustomSkyAndPortableClimate();
             FieldDiagnostics();
+            DustAndHailImpacts();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -588,6 +589,52 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void DustAndHailImpacts()
+    {
+        using var climate=new EnvironmentClimate{weather=6,weather_intensity=.8,wind_speed=12};
+        using var state=climate.evaluate(Vector3.Zero,0);
+        var field=new EnvironmentPrecipitationField();
+        using var regions=new Godot.Collections.Array();
+        using var clear=new Settings{["id"]="clear",["shape"]="Box",["center"]=Vector3.Right*5,["size"]=Vector3.One*4,
+            ["overrides"]=new Settings{["weather"]="Clear"}};
+        regions.Add(clear);climate.regions.Add(clear);
+        field.Prepare(regions,new Aabb(-Vector3.One*24,Vector3.One*48),state["precipitation_base"].AsVector4(),climate,0,state["precipitation_global_dust"].AsSingle());
+        Check(Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)-.8f)<.001f&&
+            field.Amount(Vector3.Right*5,EnvironmentPrecipitationKind.Dust)==0,
+            "Shared dust field honors local clear-weather overrides");
+        using var storm=new Settings{["id"]="storm",["shape"]="Sphere",["size"]=Vector3.One*6,
+            ["center"]=Vector3.Left*5,["overrides"]=new Settings{["weather"]="Dust",["weather_intensity"]=.9}};
+        regions.Add(storm);climate.regions.Add(storm);
+        field.Prepare(regions,new Aabb(-Vector3.One*24,Vector3.One*48),Vector4.Zero,climate,0,0);
+        Check(field.Maximum(EnvironmentPrecipitationKind.Dust)>.89f&&field.Amount(Vector3.Left*5,EnvironmentPrecipitationKind.Dust)>.89f&&
+            field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)==0,
+            "Local sandstorm renders even when the camera itself is in clear weather");
+        var batch=new EnvironmentWeatherBatch(EnvironmentPrecipitationKind.Dust);
+        var impacts=new EnvironmentRainSplashes(true);
+        AddChild(batch.Node);AddChild(impacts.Node);
+        try
+        {
+            var profile=EnvironmentPrecipitationProfile.From(climate);
+            void Draw(double t)=>batch.Update(t,Vector3.Zero,Vector3.Right*12,Vector3.Right*(float)(12*t),1,23,Transform3D.Identity,
+                Array.Empty<EnvironmentPrecipitationShelters.Shelter>(),0,null,null,null,null,null,0,null,profile);
+            Draw(1);var original=batch.Node.Multimesh!.Buffer;
+            Draw(2);var shifted=batch.Node.Multimesh.Buffer;
+            Draw(1);var replay=batch.Node.Multimesh.Buffer;
+            Check(batch.VisibleCount==520&&System.Linq.Enumerable.SequenceEqual(original,replay)&&
+                !System.Linq.Enumerable.SequenceEqual(original,shifted),"Dust uses a bounded, seed-stable, scene-time-driven instance batch");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.12f,.5f,.8f);impacts.Add(Vector3.Zero,float.PositiveInfinity,.5f,1);
+            impacts.Finish();
+            var bounce=impacts.Node.Multimesh!.GetInstanceTransform(0);
+            Check(impacts.Node.Multimesh.VisibleInstanceCount==1&&bounce.Origin.Y>.12f&&bounce.Origin.Y<.3f,
+                "Hail impacts create a bounded rising pellet and reject non-contact impacts");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.12f,.5f,.8f);impacts.Finish();
+            Check(impacts.Node.Multimesh.GetInstanceTransform(0).IsEqualApprox(bounce),"Hail impact geometry reproduces exactly after a seek");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.4f,.5f,1);impacts.Finish();
+            Check(!impacts.Node.Visible,"Expired hail bounces disappear");
+        }
+        finally {batch.Node.Free();impacts.Node.Free();}
     }
 
     private void FieldDiagnostics()

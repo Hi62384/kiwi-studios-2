@@ -6,18 +6,21 @@ internal sealed class EnvironmentRainSplashes
     private const int Capacity = 256;
     private readonly MultiMesh _mesh;
     private int _count;
+    private readonly bool _hail;
     internal MultiMeshInstance3D Node { get; }
 
-    internal EnvironmentRainSplashes()
+    internal EnvironmentRainSplashes(bool hail=false)
     {
+        _hail=hail;
         using var material = new StandardMaterial3D
         {
-            AlbedoColor = new Color(.68f, .82f, .92f),
+            AlbedoColor = hail?new Color(.84f,.93f,1):new Color(.68f, .82f, .92f),
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             VertexColorUseAsAlbedo = true,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
         };
-        using var ring = new TorusMesh { InnerRadius = .84f, OuterRadius = 1, Rings = 12, RingSegments = 5, Material = material };
+        using Mesh ring=hail?new SphereMesh{Radius=1,Height=2,RadialSegments=6,Rings=3,Material=material}:
+            new TorusMesh { InnerRadius = .84f, OuterRadius = 1, Rings = 12, RingSegments = 5, Material = material };
         _mesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, UseColors = true,
@@ -26,7 +29,7 @@ internal sealed class EnvironmentRainSplashes
         };
         Node = new MultiMeshInstance3D
         {
-            Name = "Climate Rain Splashes", Multimesh = _mesh, TopLevel = true,
+            Name = hail?"Climate Hail Impacts":"Climate Rain Splashes", Multimesh = _mesh, TopLevel = true,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
     }
@@ -39,9 +42,19 @@ internal sealed class EnvironmentRainSplashes
 
     internal void Add(Vector3 impact, float elapsed, float variation, float strength)
     {
-        const float duration = .22f;
-        if (_count >= Capacity || elapsed < 0 || elapsed >= duration) return;
+        float duration=_hail?.34f:.22f;
+        if (_count >= Capacity || !impact.IsFinite() || !float.IsFinite(elapsed) || elapsed < 0 || elapsed >= duration || strength<=0) return;
         float age = elapsed / duration;
+        if(_hail)
+        {
+            float radius=.037f*Mathf.Lerp(.65f,1.4f,variation);
+            float angle=variation*Mathf.Tau*3.17f;
+            float rise=Math.Max(0,4*age*(1-age)*.23f*strength);
+            var offset=new Vector3(Mathf.Cos(angle)*elapsed*.9f,rise+radius,Mathf.Sin(angle)*elapsed*.9f);
+            _mesh.SetInstanceTransform(_count,new Transform3D(Basis.FromScale(Vector3.One*radius),impact-Node.GlobalPosition+offset));
+            _mesh.SetInstanceColor(_count++,new Color(1,1,1,Math.Clamp(strength,0,1)*(1-age)));
+            return;
+        }
         float radius = Mathf.Lerp(.04f, .21f, age) * Mathf.Lerp(.7f, 1.3f, variation);
         var basis = Basis.FromScale(new Vector3(radius, .025f, radius));
         _mesh.SetInstanceTransform(_count, new Transform3D(basis, impact - Node.GlobalPosition + Vector3.Up * .025f));

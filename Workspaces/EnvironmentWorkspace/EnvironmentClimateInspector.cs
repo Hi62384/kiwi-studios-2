@@ -177,6 +177,8 @@ public partial class EnvironmentClimateInspector : RefCounted
             ("Rain drop size","rain_drop_size",.1,4.0,.05),("Rain fall speed","rain_fall_speed",.1,4.0,.05),("Rain wind influence","rain_wind_influence",0.0,2.0,.05),
             ("Snow flake size","snow_flake_size",.1,4.0,.05),("Snow fall speed","snow_fall_speed",.1,4.0,.05),("Snow wind influence","snow_wind_influence",0.0,2.0,.05),
             ("Snow flutter","snow_flutter",0.0,4.0,.05),("Hail pellet size","hail_pellet_size",.1,4.0,.05),("Hail fall speed","hail_fall_speed",.1,4.0,.05),("Hail wind influence","hail_wind_influence",0.0,2.0,.05),
+            ("Dust particle density","dust_particle_density",0.0,1.0,.05),("Dust particle size","dust_particle_size",.1,4.0,.05),
+            ("Dust wind influence","dust_wind_influence",0.0,2.0,.05),("Hail bounce strength","hail_impact_strength",0.0,1.0,.01),
             ("Particle density budget","precipitation_density",.1,1.0,.05)});
         Number(parent,"Precipitation path samples",source.Get("precipitation_path_samples").AsInt32(),1,4,1,
             value=>Edit(owner,document,"Change precipitation quality",next=>next.Set("precipitation_path_samples",(int)value)));

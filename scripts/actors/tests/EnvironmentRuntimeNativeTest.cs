@@ -405,6 +405,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
             await VerifyFoliage();
             VerifyRainPuddles();
             await VerifyRoofSnow();
+            await VerifyWeatherBudget(runtime,camera);
             GD.Print("ENVIRONMENT RUNTIME first_1000_instances_ms=", milliseconds,
                 " node_count=", runtime.FindChildren("*", "Node", owned: false).Count);
         }
@@ -632,6 +633,71 @@ public partial class EnvironmentRuntimeNativeTest : Node
         {
             thunder.Release();
             DirAccess.RemoveAbsolute(path);
+        }
+    }
+
+    private async Task VerifyWeatherBudget(KiwiEnvironmentRuntime runtime,Camera3D camera)
+    {
+        var document=runtime.document!;
+        var prior=document.climate;
+        using var climate=new EnvironmentClimate{custom_weather_enabled=true,weather_intensity=1,
+            custom_precipitation=new Vector3(.8f,.7f,.6f),custom_dust=.8,wind_speed=15,gust_strength=.4,
+            wind_turbulence=2,precipitation_geometry_occlusion=true,rain_splash_strength=.5,
+            ground_wetness_enabled=true,ground_snow_enabled=true,temperature=-10,puddles_enabled=true,
+            precipitation_path_samples=2,foliage_follows_wind=true,foliage_follows_seasons=true};
+        for(int i=0;i<32;i++)
+            climate.regions.Add(new Settings{["id"]="budget-"+i,["shape"]="Box",["center"]=new Vector3((i%8-4)*12,0,(i/8-2)*12),
+                ["size"]=new Vector3(16,40,16),["blend_distance"]=3.0,["priority"]=i,
+                ["overrides"]=new Settings{["wind_velocity"]=new Vector3(6+i*.1f,0,3)}});
+        document.climate=climate;
+        var viewport=runtime.GetViewport() as SubViewport;
+        var update=viewport?.RenderTargetUpdateMode??SubViewport.UpdateMode.WhenVisible;
+        try
+        {
+            if(viewport!=null)viewport.RenderTargetUpdateMode=SubViewport.UpdateMode.Always;
+            double field=0,surface=0,particle=0,evaluation=0,total=0;
+            int maxParticles=0,maxCapacity=0;
+            const int frames=8;
+            // Warm shaders, buffers and geometry before collecting CPU and
+            // full-frame software-renderer measurements.
+            for(int i=0;i<3;i++)
+            {
+                using var state=climate.evaluate(runtime.ToLocal(camera.GlobalPosition),i*.1);
+                runtime.update_weather_particles(state,camera);
+                await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+            }
+            long allocatedBefore=GC.GetAllocatedBytesForCurrentThread();
+            ulong start=Time.GetTicksUsec();
+            for(int i=0;i<frames;i++)
+            {
+                ulong at=Time.GetTicksUsec();
+                using var state=climate.evaluate(runtime.ToLocal(camera.GlobalPosition),1+i/24.0);
+                evaluation+=(Time.GetTicksUsec()-at)/1000.0;
+                runtime.update_weather_particles(state,camera);
+                var m=runtime.WeatherMetrics;
+                field+=m.FieldMs;surface+=m.SurfaceMs;particle+=m.ParticleMs;total+=m.TotalMs;
+                maxParticles=Math.Max(maxParticles,m.Visible);maxCapacity=Math.Max(maxCapacity,m.Capacity);
+                await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+            }
+            double elapsed=(Time.GetTicksUsec()-start)/1000.0;
+            long allocated=GC.GetAllocatedBytesForCurrentThread()-allocatedBefore;
+            using var process=System.Diagnostics.Process.GetCurrentProcess();
+            Check(runtime.WeatherMetrics.Regions==32&&maxCapacity==4250&&maxParticles>0&&maxParticles<=maxCapacity&&
+                runtime.AccumulationHistory.CachedPositionCount<=4096,
+                "Mixed-weather world respects particle, region and persistent surface cache budgets");
+            Check(runtime.WeatherBatches.TryGetValue("dust",out var dust)&&dust.VisibleCount>0,
+                "Mixed-weather world instantiates visible dust through the shared runtime");
+            GD.Print($"WEATHER_WORLD_PROFILE regions=32 frames={frames} world_instances={runtime.instances} visible={maxParticles} capacity={maxCapacity} "+
+                $"eval_ms={evaluation/frames:F3} fields_wind_ms={field/frames:F3} surface_ms={surface/frames:F3} particle_ms={particle/frames:F3} "+
+                $"cpu_update_ms={total/frames:F3} frame_ms={elapsed/frames:F3} observed_fps={frames*1000/Math.Max(1,elapsed):F2} "+
+                $"managed_thread_allocated_bytes={allocated} working_set_bytes={process.WorkingSet64} peak_working_set_bytes={process.PeakWorkingSet64}");
+        }
+        finally
+        {
+            document.climate=prior;
+            if(viewport!=null)viewport.RenderTargetUpdateMode=update;
+            using var empty=new Settings();
+            runtime.update_weather_particles(empty,camera);
         }
     }
 

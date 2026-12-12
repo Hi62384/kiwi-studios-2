@@ -126,8 +126,12 @@ internal static class EnvironmentClimateDiagnostics
             string caveat = layer >= 8 ? "\nAnalytic slice: authored shelters are included; mesh/physics occlusion is not sampled." : "";
             var history = runtime.AccumulationHistory;
             string baked = climate.surface_bake == null ? "none" : climate.surface_bake.Valid(climate.surface_signature()) ? "valid" : "stale (live fallback)";
+            var metrics=runtime.WeatherMetrics;
             report.Text = $"{Layers[layer]} • t={time:F2} s • scale {scale} (dark → warm)\nMin {lo:F3} | center {values[values.Length / 2]:F3} | max {hi:F3}\n" +
-                $"{Side * Side} samples, {ms:F1} ms. Runtime history: {history.IntervalCount} intervals, {history.CachedPositionCount} cached locations, {history.BakedHits} bake hits. Resource bake: {baked}." + caveat;
+                $"{Side * Side} samples, {ms:F1} ms. Runtime history: {history.IntervalCount} intervals, {history.CachedPositionCount} cached locations, {history.BakedHits} bake hits. Resource bake: {baked}." + caveat +
+                $"\nLast runtime CPU update: {metrics.TotalMs:F2} ms (fields/wind {metrics.FieldMs:F2}, surfaces {metrics.SurfaceMs:F2}, particles {metrics.ParticleMs:F2}). "+
+                $"{metrics.Visible}/{metrics.Capacity} active particle slots; {metrics.Regions} regions; viewport engine FPS {Engine.GetFramesPerSecond():F1}. "+
+                $"Saved bake {climate.surface_bake?.EstimatedBytes??0:N0} bytes. CPU timings exclude GPU rendering and frame presentation.";
         }
         refresh.Pressed += Sample;
         choice.ItemSelected += _ => Sample();

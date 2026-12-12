@@ -53,6 +53,8 @@ public partial class KiwiEnvironmentRuntime : Node3D
     internal readonly EnvironmentPrecipitationWind PrecipitationWind = new();
     internal readonly EnvironmentAccumulationHistory AccumulationHistory = new();
     internal EnvironmentRainSplashes? RainSplashes;
+    internal EnvironmentRainSplashes? HailImpacts;
+    internal EnvironmentWeatherMetrics WeatherMetrics;
     internal DirectionalLight3D? MoonLight;
     internal EnvironmentThunderRuntime? Thunder;
     internal readonly EnvironmentFoliageRuntime Foliage = new();
