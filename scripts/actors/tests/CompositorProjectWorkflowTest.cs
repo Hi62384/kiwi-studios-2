@@ -1376,14 +1376,23 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace._video_selected(video);
                 string videoLayer = workspace.selected_id;
-                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Add Clean Plate Repair");
+                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Object removal…");
                 repair?.EmitSignal(Button.SignalName.Pressed);
+                await Frame();
+                var removal = workspace.GetChildren().OfType<ConfirmationDialog>().FirstOrDefault(dialog => dialog.Title == "Object removal" && !dialog.IsQueuedForDeletion());
+                if (removal != null)
+                {
+                    removal.FindChildren("*", "OptionButton", true, false).OfType<OptionButton>().Single().Select(2);
+                    removal.Hide();
+                    removal.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+                    await Frame();
+                }
                 var videoGraph = Current().graphs.OfType<CompositeGraph>().FirstOrDefault(graph =>
                     graph.id == ((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id);
                 Check(videoGraph?.compile_errors().Length == 0 && videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
                     "The video inspector assembles a connected repair graph and editable matte");
-                workspace.undo();
-                Check(((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id.Length == 0,
+                if (videoGraph != null) workspace.undo();
+                Check(Current().layer(videoLayer) is CompositeLayer restoredVideo && restoredVideo.processing_graph_id.Length == 0,
                     "Adding a clean plate restores the prior footage graph on undo");
             }
             using var unrelated = new Resource();

@@ -423,6 +423,8 @@ public partial class MotionTrackingTest : Node
                 await VerifyBodyLandmarks(workspace, poseModel);
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_FACE_MODEL") is { Length: > 0 } faceModel)
                 await VerifyFaceLandmarks(footage, folder, faceModel);
+            if (System.Environment.GetEnvironmentVariable("KIWI_TEST_MULTI_MODEL") is { Length: > 0 } multiModel)
+                await VerifyMultiPoseModel(workspace, multiModel);
             workspace.ClickPoint(Feature / new Vector2(Width, Height));
             await workspace.TrackAsync(1);
             var samples = MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]);

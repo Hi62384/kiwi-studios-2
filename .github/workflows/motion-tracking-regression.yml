@@ -55,6 +55,14 @@ jobs:
           curl -fL --retry 2 https://raw.githubusercontent.com/opencv/opencv/71d3237a093b60a27601c20e9ee6c3e52154e8b1/samples/data/vtest.avi -o "$sample"
           test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
           echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare bounded local ONNX test fixtures
+        shell: bash
+        run: |
+          python -m pip install --only-binary=:all: "numpy<2" "onnx==1.17.0" "onnxruntime==1.20.1"
+          python scripts/actors/tests/create_tracking_fixtures.py
       - name: Tracking, correction, landmarks, camera and real-footage checks
         id: tracking
         run: |

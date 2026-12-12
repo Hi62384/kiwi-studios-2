@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Sample = MotionTrackingWorkspace.Sample;
 public partial class MotionTrackingTest
 {
@@ -23,5 +24,23 @@ public partial class MotionTrackingTest
         Check(project.tracks.Count==34&&project.tracks.Select(t=>t["body_group"].AsString()).Distinct().Count()==2&&
             project.tracks.All(t=>t["exclude_camera"].AsBool()&&(t["flags"].AsInt32Array()[1]&6)==6),
             "Independent editable body groups preserve identity uncertainty and are excluded from camera solving");
+    }
+    private async Task VerifyMultiPoseModel(MotionTrackingWorkspace workspace, string model)
+    {
+        int before=workspace.document.tracks.Count;
+        await workspace.TrackPeopleAsync(model,2,.35f);
+        var groups=workspace.document.tracks.Where(t=>t.ContainsKey("body_session")).GroupBy(t=>t["body_group"].AsString()).ToArray();
+        Check(groups.Length==2&&groups.All(g=>g.Count()==17&&g.All(t=>t["exclude_camera"].AsBool())),
+            "MultiPose ONNX inference on decoded footage creates two independent editable subjects");
+        if(groups.Length!=2)return;
+        var first=groups[0].First(t=>t["body_joint"].AsInt32()==0);
+        var samples=MotionTrackingWorkspace.ReadSamples(first);
+        Check(samples.Count>1&&samples.All(s=>!s.Lost)&&samples[1].Time>samples[0].Time,
+            "MultiPose inference retains source presentation times and continuous observations");
+        using var json=System.Text.Json.JsonDocument.Parse(MotionTrackingWorkspace.ExportTrackingJson(workspace.document));
+        Check(json.RootElement.GetProperty("point_tracks").EnumerateArray().Count(p=>p.GetProperty("body_session").GetString()!.Length>0)==34,
+            "MultiPose JSON preserves session and subject metadata");
+        workspace.FindChildren("*","Button",true,false).OfType<Button>().Single(b=>b.Text=="Undo").EmitSignal(Button.SignalName.Pressed);
+        Check(workspace.document.tracks.Count==before,"One undo removes the entire multi-person inference operation");
     }
 }
