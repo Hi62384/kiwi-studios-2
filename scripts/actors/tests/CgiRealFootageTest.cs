@@ -81,6 +81,7 @@ public partial class CgiRealFootageTest : Node
         var clock = Stopwatch.StartNew();
         CompositeSceneRenderHost? host = null;
         string scenePath = "user://cgi_real_fixture_" + ActorData.new_id() + ".tres";
+        string depthPath = scenePath.Replace(".tres", "_depth.res");
         try
         {
             string fixture = OS.GetEnvironment("KIWI_CGI_FIXTURE_DIR");
@@ -192,6 +193,65 @@ public partial class CgiRealFootageTest : Node
                     Difference(c.GetPixel(0, 0), src.GetPixel(0, 0)) < .005f,
                     "Final composite changes only visible CGI and preserves occluded and untouched real plate pixels");
             }
+            // An aligned depth resource is valid only at the recorded frame.
+            var depthAsset = new KiwiFootageDepthMap
+            {
+                Samples = measuredImage, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
+                FootagePath = plateLayer.source_path, SourceTime = 0, ValidFraction = .8,
+                DepthUnits = 1, HasAlignedCamera = true, CameraPose = Transform3D.Identity,
+                VerticalFov = 2 * Math.Atan(240.0 / 525) * 180 / Math.PI,
+                LensAspect = 4.0 / 3, Principal = new Vector2(.5f, .5f)
+            };
+            if (ResourceSaver.Save(depthAsset, depthPath) != Error.Ok)
+                throw new IOException("Could not store the measured aligned depth fixture.");
+            var aligned = NodeFor(graph, "Depth Map", new Settings
+                { ["path"] = depthPath, ["layer_id"] = plateLayer.id });
+            using (var firstDepth = await Render(evaluator, document, graph, aligned, 0))
+                Check(Math.Abs(firstDepth.image!.GetPixelv(nearPoint).R - values[nearPoint.Y * size.X + nearPoint.X]) < .001,
+                    "Aligned depth asset uses the measured source frame");
+            using (var staleDepth = await Render(evaluator, document, graph, aligned, .41))
+                Check(staleDepth.image!.GetPixelv(nearPoint).R == 0,
+                    "Aligned depth never claims the first-frame geometry at a later recorded camera frame");
+
+            // Exercise the production preset with actual footage and native scene.
+            var calibration = new MotionTrackingDocument
+            {
+                footage = plateLayer.source_path, metric_scale_known = true,
+                camera_fov = depthAsset.VerticalFov, camera_aspect = 4.0 / 3,
+                camera_principal = new Vector2(.5f, .5f), source_frame_rate = 5
+            };
+            calibration.camera_samples.Add(new Settings { ["time"] = 0.0, ["pose"] = Transform3D.Identity });
+            plateLayer.settings["tracking_document"] = calibration;
+            var matteLayer = (CompositeLayer)document.add_layer((int)CompositeLayer.Kind.Mask, "Original foreground holdout");
+            using var matteRaster = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
+            matteRaster.Fill(Colors.Transparent);
+            matteRaster.FillRect(new Rect2I(nearPoint - new Vector2I(20, 20), new Vector2I(41, 41)), Colors.White);
+            matteLayer.source_image = ImageTexture.CreateFromImage(matteRaster);
+            matteLayer.position = (Vector2)size * .5f;
+            matteLayer.settings[CompositeSubjectMatte.CanvasMatte] = true;
+            matteLayer.settings[CompositeRotoTiming.Property] = plateLayer.id;
+            var preset = System.Linq.Enumerable.Single(CompositeGraphPresets.Library,
+                entry => entry.Kind == CompositeGraphPresets.Kind.CalibratedShotMatte);
+            using var shot = CompositeGraphPresets.Build(preset, new[] { cgiLayer.id, plateLayer.id, matteLayer.id });
+            // Replace the unknown proxy pass with the recorded metric depth.
+            // This deliberately uses a measured still only at its own frame.
+            var proxy = System.Linq.Enumerable.Single(System.Linq.Enumerable.OfType<CompositeGraphNode>(shot.nodes),
+                n => n.kind == "Occlusion Proxy Depth");
+            proxy.kind = "Depth Map";
+            proxy.settings = new Settings { ["path"] = depthPath, ["layer_id"] = plateLayer.id };
+            var shotOutput = (CompositeGraphNode)shot.node(shot.output_node)!;
+            Check(shot.compile_errors().Length == 0, "The full calibrated shot accepts a measured real-world depth asset");
+            using (var original = await Render(evaluator, document, graph, plate, 0))
+            using (var held = await Render(evaluator, document, shot, shotOutput, 0))
+                Check(Difference(held.image!.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) < .005f &&
+                    Difference(held.image.GetPixelv(farPoint), original.image.GetPixelv(farPoint)) < .005f,
+                    "Original-plate holdout restores foreground pixels over the complete calibrated CGI graph");
+            matteLayer.opacity = 0;
+            using (var original = await Render(evaluator, document, graph, plate, 0))
+            using (var visible = await Render(evaluator, document, shot, shotOutput, 0))
+                Check(Difference(visible.image!.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) > .1f &&
+                    Difference(visible.image.GetPixelv(farPoint), original.image.GetPixelv(farPoint)) < .005f,
+                    "Editing foreground coverage reveals the visible CGI without exposing the measured occluded CGI");
             // The five recorded RGB frames are a fixture montage at 5 fps,
             // not a claim about the original capture cadence or a camera solve.
             using (var later = await Render(evaluator, document, graph, plate, .41))
@@ -234,6 +294,7 @@ public partial class CgiRealFootageTest : Node
             }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(scenePath));
+            Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(depthPath));
             GD.Print($"CGI_REAL checks={_checks} failures={_failures}");
             GetTree().Quit(_failures == 0 ? 0 : 1);
         }

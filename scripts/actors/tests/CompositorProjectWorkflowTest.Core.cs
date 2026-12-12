@@ -368,6 +368,7 @@ public partial class CompositorProjectWorkflowTest
         using var document = new CompositingDocument { canvas_size = new Vector2I(8, 6), duration = 5, frame_rate = 24 };
         using var evaluator = new CompositingEvaluator();
         var scene = Add(document, CompositeLayer.Kind.Cgi, "CGI");
+        scene.source_path = "user://shot_scene.tres";
         scene.settings["live_scene"] = true;
         scene.start_time = 2;
         scene.end_time = 3;

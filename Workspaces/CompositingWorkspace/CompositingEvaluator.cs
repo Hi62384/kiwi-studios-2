@@ -704,7 +704,7 @@ public partial class CompositingEvaluator : RefCounted
                 case CompositeDepthNodes.Merge: case CompositeDepthNodes.Remap:
                 case CompositeDepthNodes.Fog: case CompositeDepthNodes.Visualize: case CompositeDepthNodes.Edge:
                     result = EvaluateDepthNode(kind, settings, Input("depth"), Input); break;
-                case "Depth Map": result = DepthMap(settings, time); break;
+                case "Depth Map": result = DepthMap(document, settings, time); break;
                 case "Depth Range Matte":
                     if (Input("depth") is { } rangeDepth) result = DepthRangeMatte(rangeDepth, settings);
                     break;

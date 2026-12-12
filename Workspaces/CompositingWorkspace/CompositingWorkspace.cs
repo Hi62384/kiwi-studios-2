@@ -987,10 +987,16 @@ public partial class CompositingWorkspace : Control
     {
         if (_graph_by_id(Text(document, "active_graph_id")) is not CompositeGraph graph) return;
         var before = Snapshot();
-        using var result = _graphs.Arrange(graph);
+        var result = _graphs.Arrange(graph);
+        // ApplyGraph owns and disposes both the edit result and (on a no-op)
+        // the unused history snapshot. Read the flag before transferring them.
+        bool changed = result["changed"].AsBool();
         ApplyGraph(result, before);
-        if (result["changed"].AsBool()) Callable.From(() => _graphView.Frame(graph_edit, false)).CallDeferred();
-        else before.Dispose();
+        if (changed) Callable.From(() =>
+        {
+            if (GodotObject.IsInstanceValid(graph_edit) && graph_edit.IsInsideTree())
+                _graphView.Frame(graph_edit, false);
+        }).CallDeferred();
     }
     public void _frame_graph_selection() => _graphView.Frame(graph_edit, true);
     public void _add_graph_node(string kind) { var before = Snapshot(); var graph = _graph_by_id(Text(document, "active_graph_id")) ?? _graphs.create_graph(document, ""); ApplyGraph(_graphs.add_node(graph, kind, selected_id), before, true); }

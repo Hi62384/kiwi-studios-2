@@ -146,6 +146,24 @@ public partial class CompositingEvaluator
             }
             if (kind == "Depth Map")
             {
+                string timingId = Value(settings, "layer_id", "").AsString();
+                if (timingId.Length > 0)
+                {
+                    // A still depth observation may not be reused for a different
+                    // trim, speed, relink, or indexed presentation timestamp.
+                    key.Add(_sourceSignature ??= _evaluator._documents.SignatureWithGraph(_document, null,
+                        includeLayout: false, includeGraphs: false));
+                    if (_evaluator._documents.layer_resource(_document, timingId) is { } depthPlate)
+                    {
+                        string path = Text(depthPlate, "source_path");
+                        var footageStamp = TrackingFileStamp(path);
+                        key.Add(footageStamp.Modified);
+                        key.Add(footageStamp.Length);
+                        var index = _evaluator.FootageReader?.ReadyIndex(path);
+                        key.Add(index != null);
+                        if (index != null) key.Add(index.At(_evaluator.source_time_for_layer(depthPlate, time)));
+                    }
+                }
                 string depthPath = ResolveDepthPath(Value(settings, "path", "").AsString());
                 key.Add(depthPath);
                 var stamp = TrackingFileStamp(depthPath);

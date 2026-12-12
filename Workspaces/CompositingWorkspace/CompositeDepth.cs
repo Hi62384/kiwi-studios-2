@@ -18,7 +18,7 @@ public partial class CompositingEvaluator
         color_space = "data", depth_convention = "view_z", depth_units = "meters", camera_reference = camera
     };
 
-    private CompositeBuffer? DepthMap(Settings settings, double time)
+    private CompositeBuffer? DepthMap(Resource document, Settings settings, double time)
     {
         string path = ResolveDepthPath(Value(settings, "path", "").AsString());
         var property = Value(settings, "texture");
@@ -27,6 +27,34 @@ public partial class CompositingEvaluator
         var asset = texture == null ? KiwiFootageDepthMap.LoadAsset(path) : null;
         if (texture == null && asset == null && KiwiFootageDepthMap.IsResourcePath(path))
             return Fail("Choose a valid Kiwi depth resource.");
+        bool outsideMeasuredFrame = false;
+        string timingId = Value(settings, "layer_id", "").AsString();
+        if (timingId.Length > 0)
+        {
+            if (asset is not { HasAlignedCamera: true } || asset.FootagePath.Length == 0)
+                return Fail("Footage timing requires a Kiwi depth asset with its recorded camera and source frame.");
+            var plate = _documents.layer_resource(document, timingId);
+            if (plate == null || !CompositeRotoTiming.TryResolve(document, timingId, out var timing))
+                return Fail("Depth Map needs its linked footage timing layer.");
+            string footage = Text(plate, "source_path");
+            if (!CompositeFootageRelink.SameSource(asset.FootagePath, footage))
+                return Fail("Depth Map belongs to a different recorded footage source.");
+            double at = timing.SourceTime(time), measured = asset.SourceTime;
+            double tolerance = .0001;
+            if (FootageReader?.ReadyIndex(footage) is { } index)
+            {
+                at = index.At(at);
+                measured = index.At(measured);
+            }
+            else
+            {
+                using var media = ActorVideo.info(footage);
+                double fps = media.GetValueOrDefault("fps", 0.0).AsDouble();
+                if (double.IsFinite(fps) && fps > 0) tolerance = .49 / fps;
+            }
+            outsideMeasuredFrame = !timing.Contains(time) || !double.IsFinite(at) ||
+                !double.IsFinite(measured) || Math.Abs(at - measured) > tolerance;
+        }
         float pixelAspect = 1;
         using var source = texture != null ? texture.GetImage() : asset != null ? asset.CopySamples() : path.Length > 0 && Godot.FileAccess.FileExists(path)
             ? namedLayer.Length > 0 ? CompositeNamedExrReader.ReadLayer(path, namedLayer, out pixelAspect, redOnly: true) : Image.LoadFromFile(path) : null;
@@ -65,6 +93,7 @@ public partial class CompositingEvaluator
             }
             else if (data[i] < 0) data[i] = 0;
         }
+        if (outsideMeasuredFrame) Array.Clear(depthBytes);
         string camera = Value(settings, "camera_reference", "").AsString().Trim();
         if (camera.Length == 0) camera = asset?.FootagePath ?? "";
         if (asset is { HasAlignedCamera: true })
@@ -72,6 +101,14 @@ public partial class CompositingEvaluator
         var result = DepthBuffer(Image.CreateFromData(source.GetWidth(), source.GetHeight(), false, Image.Format.Rf, depthBytes),
             time, "depth:" + path, camera);
         result.pixel_aspect_ratio = pixelAspect;
+        if (timingId.Length > 0 && asset is { HasAlignedCamera: true })
+        {
+            var lens = asset.Lens;
+            if (lens.HasDistortion) result.LensMapping = (lens, !Value(settings, "rectified", false).AsBool());
+            result.InputInterpretation = outsideMeasuredFrame
+                ? "No measured depth at this source frame; unknown-depth policy applies."
+                : $"Depth aligned to measured source frame {asset.SourceTime:F3} s.";
+        }
         if (asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular || asset?.DepthUnits == 3)
             result.depth_units = "approximate";
         else if (asset?.DepthUnits == 2 || interpretation == 3)

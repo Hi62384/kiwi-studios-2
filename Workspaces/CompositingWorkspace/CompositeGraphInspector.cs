@@ -1214,7 +1214,15 @@ public partial class CompositeGraphInspector : RefCounted
                 };
                 bool kiwiDepthAsset = KiwiFootageDepthMap.IsResourcePath(resolvedDepthPath);
                 if (kiwiDepthAsset)
+                {
                     Number("Kiwi asset confidence cutoff", "asset_minimum_confidence", 0, 0, 1, .01);
+                    LayerField("Bind to measured footage frame (optional)", CompositeLayer.Kind.Video);
+                    if (Value("layer_id", "").AsString().Length > 0)
+                    {
+                        BooleanField("Depth raster is rectified", "rectified", false);
+                        Note("A depth observation is unknown at other source frames. It is not stretched across a moving shot.");
+                    }
+                }
                 int legacyDepth = Value("normalized", false).AsBool() ? 1 : 0;
                 int depthEncoding = Value("interpretation", legacyDepth).AsInt32();
                 if (!kiwiDepthAsset)

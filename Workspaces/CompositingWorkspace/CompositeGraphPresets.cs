@@ -185,11 +185,11 @@ internal static class CompositeGraphPresets
             case Kind.CalibratedShot:
             case Kind.CalibratedShotMatte:
             {
-                // The plate is never warped or shutter-sampled. Compare depth
+                // The shotSource is never warped or shutter-sampled. Compare depth
                 // before distorting the CGI, then restore the moving real
                 // foreground over every virtual contribution in plate space.
-                var plate = Layer(1);
-                plate.settings[CompositeCgiShot.Plate] = layers[1];
+                var shotSource = Layer(1);
+                shotSource.settings[CompositeCgiShot.Plate] = layers[1];
                 CompositeGraphNode Scene(string kind = "Layer Source")
                 {
                     var pass = Layer(0, kind);
@@ -209,17 +209,17 @@ internal static class CompositeGraphPresets
                     {
                         ["layer_id"] = layers[1], ["add_distortion"] = true
                     });
-                    Wire(plate, lens, "plate");
+                    Wire(shotSource, lens, "plate");
                     return lens;
                 }
                 var sceneDepth = Scene("Scene Depth");
-                var occlude = Apply(Scene(), "Depth Compare");
-                Wire(sceneDepth, occlude, "foreground_depth", "depth");
-                Wire(Scene("Occlusion Proxy Depth"), occlude, "depth", "depth");
-                var focus = Apply(occlude, "Depth of Field", new Settings { ["radius"] = 0 });
+                var shotOcclusion = Apply(Scene(), "Depth Compare");
+                Wire(sceneDepth, shotOcclusion, "foreground_depth", "depth");
+                Wire(Scene("Occlusion Proxy Depth"), shotOcclusion, "depth", "depth");
+                var focus = Apply(shotOcclusion, "Depth of Field", new Settings { ["radius"] = 0 });
                 Wire(sceneDepth, focus, "depth", "depth");
                 var beauty = Distort(Shutter(focus));
-                var shaded = Apply(plate, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
+                var shaded = Apply(shotSource, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
                 Wire(Distort(Shutter(Scene("Scene Shadows"))), shaded, "shadow");
                 var reflected = Apply(shaded, CompositeSurfaceNodes.Reflection, new Settings { ["fit_pass"] = true });
                 Wire(Distort(Shutter(Scene("Scene Reflections"))), reflected, "reflection");
@@ -229,7 +229,7 @@ internal static class CompositeGraphPresets
                 result = Over(beauty, lit);
                 if (preset.Kind == Kind.CalibratedShotMatte)
                 {
-                    var foreground = Apply(plate, "Mask", new Settings { ["fit_mask"] = true });
+                    var foreground = Apply(shotSource, "Mask", new Settings { ["fit_mask"] = true });
                     var matte = Layer(2, "Roto Matte");
                     matte.settings[CompositeCgiShot.Plate] = layers[1];
                     Wire(matte, foreground, "mask", "mask");
