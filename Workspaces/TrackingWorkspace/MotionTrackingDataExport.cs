@@ -124,8 +124,9 @@ public partial class MotionTrackingWorkspace
                     maximum_corner_movement = project.planar_smoothing_settings.GetValueOrDefault("limit", .05).AsDouble()
                 } : null,
                 samples = project.planar_samples.Select(row => new { time = row["time"].AsDouble(),
-                    matrix = row["matrix"].AsFloat64Array(), inliers = row.GetValueOrDefault("inliers", 0).AsInt32(),
-                    rms = row.GetValueOrDefault("rms", 0.0).AsDouble(),
+                    valid = Valid(row), matrix = Valid(row) ? row["matrix"].AsFloat64Array() : null,
+                    inliers = row.GetValueOrDefault("inliers", 0).AsInt32(),
+                    rms = Valid(row) ? row.GetValueOrDefault("rms", 0.0).AsDouble() : (double?)null,
                     smoothed = row.GetValueOrDefault("smoothed", false).AsBool(),
                     rms_basis = row.GetValueOrDefault("smoothed", false).AsBool() ? "original_solve" : "current_solve" })
             },

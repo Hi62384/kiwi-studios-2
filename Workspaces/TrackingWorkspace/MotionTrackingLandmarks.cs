@@ -200,7 +200,7 @@ public partial class MotionTrackingWorkspace
                 ? FootageFaceLandmarks.Analyze(model, source, width, height, regions!, operation.Token, headModel, headSamples)
                 : FootageBodyLandmarks.Analyze(model, source, width, height, region, confidence, operation.Token, regions), operation.Token);
             if (document != project || _work != operation) return;
-            if (results.All(track => track.All(sample => sample.Lost)))
+            if (previous.Count == 0 && results.All(track => track.All(sample => sample.Lost)))
             {
                 _status.Text = "No reliable landmarks found in this range.";
                 return;
@@ -223,8 +223,12 @@ public partial class MotionTrackingWorkspace
                 };
                 var samples = ReadSamples(track);
                 samples.RemoveAll(sample => !sample.Manual && sample.Time >= start - 1e-5 && sample.Time <= end + 1e-5);
+                // Keep user corrections at their authored times and suppress
+                // the corresponding decoded frame rather than adding two
+                // competing keys at slightly different source timestamps.
                 var corrected = samples.Where(sample => sample.Manual).ToArray();
-                samples.AddRange(results[index].Where(sample => corrected.All(item => Math.Abs(item.Time - sample.Time) >= 1e-5)));
+                var anchors = ManualFrameAnchors(source.Select(frame => frame.Seconds).ToArray(), corrected, shotCuts);
+                samples.AddRange(results[index].Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
                 Store(track, samples);
                 if (face && index == 4) MergeHeadPose(track, start, end, headSamples);
                 if (!exists) project.tracks.Add(track);
@@ -245,7 +249,7 @@ public partial class MotionTrackingWorkspace
 
     private static void MergeHeadPose(Settings track, double start, double end, List<FootageFaceLandmarks.HeadPose> source)
     {
-        if (source.Count == 0 && !track.ContainsKey("head_pose")) return;
+        if (source.Count == 0) return; // No head model was run; preserve the independent pose track.
         var samples = new Godot.Collections.Array<Settings>();
         if (track.TryGetValue("head_pose", out var existing))
         {

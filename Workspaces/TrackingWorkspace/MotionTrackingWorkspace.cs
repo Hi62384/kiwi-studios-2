@@ -40,8 +40,8 @@ public partial class MotionTrackingWorkspace : Control
     private readonly SpinBox _threshold = new() { MinValue = .3, MaxValue = .98, Step = .01, Value = .68 };
     private readonly CheckButton _recover = new()
     {
-        Text = "Recover short gaps", ButtonPressed = true,
-        TooltipText = "Look for a strong match after brief occlusion and keep intervening frames marked as lost."
+        Text = "Recover lost tracks", ButtonPressed = true,
+        TooltipText = "Search after occlusion, retry periodically during longer losses, and retain explicit lost frames."
     };
     private readonly CheckButton _adaptScale = new()
     {
@@ -198,6 +198,7 @@ public partial class MotionTrackingWorkspace : Control
             FootageShotCuts.Edit(this, project.cursor, info.GetValueOrDefault("duration", 0.0).AsDouble(), project.shot_cuts, cuts =>
             {
                 if (document != project) return;
+                Cancel(); // An in-flight worker must not commit observations using obsolete shot boundaries.
                 var before = project.Snapshot();
                 project.shot_cuts = cuts;
                 Commit(before, true);
@@ -858,24 +859,8 @@ public partial class MotionTrackingWorkspace : Control
         // Manual keys may have been placed at a subframe time. Preserve that
         // authored timestamp instead of creating a second key on the decoded frame.
         var samples = new List<Sample> { seed.Manual ? seed : seed with { Time = frames[first].Seconds } };
-        var anchors = new Dictionary<int, Sample>();
-        foreach (var correction in manual)
-        {
-            if (!correction.Manual || correction.Lost || !correction.Point.IsFinite() ||
-                !double.IsFinite(correction.Time)) continue;
-            int nearest = NearestFrameInShot(frames, correction.Time, shotCuts ?? Array.Empty<double>());
-            if (nearest < 0) continue;
-            // Do not pull a key from outside this bounded decode window.
-            double interval = double.PositiveInfinity;
-            if (nearest > 0) interval = Math.Min(interval, frames[nearest].Seconds - frames[nearest - 1].Seconds);
-            if (nearest + 1 < frames.Count) interval = Math.Min(interval, frames[nearest + 1].Seconds - frames[nearest].Seconds);
-            double tolerance = double.IsFinite(interval) ? Math.Max(.00001, interval * .5) : .00001;
-            double distance = Math.Abs(correction.Time - frames[nearest].Seconds);
-            if (distance > tolerance + .00001) continue;
-            if (!anchors.TryGetValue(nearest, out var existing) ||
-                distance < Math.Abs(existing.Time - frames[nearest].Seconds))
-                anchors[nearest] = correction;
-        }
+        var anchors = ManualFrameAnchors(frames.Select(frame => frame.Seconds).ToArray(), manual,
+            shotCuts ?? Array.Empty<double>());
         for (int index = first + direction; index >= 0 && index < frames.Count; index += direction)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -923,6 +908,40 @@ public partial class MotionTrackingWorkspace : Control
             samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, false));
         }
         return samples;
+    }
+
+    internal static Dictionary<int, Sample> ManualFrameAnchors(double[] times, Sample[] manual, double[] cuts)
+    {
+        var anchors = new Dictionary<int, Sample>();
+        if (times.Length == 0) return anchors;
+        foreach (var correction in manual)
+        {
+            if (!correction.Manual || correction.Lost || !correction.Point.IsFinite() ||
+                !double.IsFinite(correction.Time)) continue;
+            int at = Array.BinarySearch(times, correction.Time);
+            if (at < 0) at = ~at;
+            int nearest = -1;
+            foreach (int candidate in new[] { at - 1, at })
+            {
+                if (candidate < 0 || candidate >= times.Length ||
+                    !FootageShotCuts.SameShot(cuts, correction.Time, times[candidate])) continue;
+                if (nearest < 0 || Math.Abs(times[candidate] - correction.Time) < Math.Abs(times[nearest] - correction.Time))
+                    nearest = candidate;
+            }
+            if (nearest < 0) continue;
+            double time = times[nearest];
+            // Variable-rate footage needs the midpoint on the appropriate
+            // side, not a single nominal or minimum neighboring duration.
+            double interval = correction.Time < time
+                ? nearest > 0 ? time - times[nearest - 1] : nearest + 1 < times.Length ? times[nearest + 1] - time : 0
+                : nearest + 1 < times.Length ? times[nearest + 1] - time : nearest > 0 ? time - times[nearest - 1] : 0;
+            double tolerance = Math.Max(.00001, interval * .5);
+            double distance = Math.Abs(correction.Time - time);
+            if (distance > tolerance + .00001) continue;
+            if (!anchors.TryGetValue(nearest, out var existing) || distance < Math.Abs(existing.Time - time))
+                anchors[nearest] = correction;
+        }
+        return anchors;
     }
 
     private static bool StoppedAtShotCut(IReadOnlyList<FootageTrackingDecode.TimedFrame> frames, double time,

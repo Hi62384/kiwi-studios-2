@@ -36,7 +36,8 @@ internal sealed partial class MotionTrackingDiagnostics : Control
                 row.GetValueOrDefault("manual", false).AsBool() ? Quality.Anchor : Quality.Match)));
         var planeSource = document.planar_original_samples.Count > 0 ? document.planar_original_samples : document.planar_samples;
         var cameraSource = document.camera_original_samples.Count > 0 ? document.camera_original_samples : document.camera_samples;
-        Add(document.planar_original_samples.Count > 0 ? "Plane raw" : "Plane", true, planeSource.Select(row => new Sample(row["time"].AsDouble(), row["rms"].AsDouble(), Quality.Match)));
+        Add(document.planar_original_samples.Count > 0 ? "Plane raw" : "Plane", true, planeSource.Select(row => new Sample(row["time"].AsDouble(), row.GetValueOrDefault("rms", 0d).AsDouble(),
+            row.GetValueOrDefault("valid", true).AsBool() ? Quality.Match : Quality.Lost)));
         Add(document.camera_original_samples.Count > 0 ? "Cam raw" : "Camera", true, cameraSource.Select(row => new Sample(row["time"].AsDouble(), row["error"].AsDouble(),
             row.GetValueOrDefault("anchor", false).AsBool() ? Quality.Anchor : Quality.Match)));
         _lanes = lanes.ToArray();

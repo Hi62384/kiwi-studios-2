@@ -30,11 +30,46 @@ public partial class MotionTrackingTest
         var anchored = MotionTrackingWorkspace.TrackFrames(frames, 0, 1, offGrid, Array.Empty<MotionTrackingWorkspace.Sample>(),
             dimensions, 12, 18, .7, false, default);
         Check(anchored[0] == offGrid, "A manually authored source time is retained without a duplicate decoded key");
+        var variable = new[] { 0d, .1, .4, .45 };
+        var late = start with { Time = .22 };
+        var anchors = MotionTrackingWorkspace.ManualFrameAnchors(variable, new[] { late }, Array.Empty<double>());
+        Check(anchors.TryGetValue(1, out var preserved) && preserved == late,
+            "Variable-rate manual keys use the appropriate adjacent frame midpoint");
+        var across = MotionTrackingWorkspace.ManualFrameAnchors(variable, new[] { late }, new[] { .2 });
+        Check(across.Count == 0, "A correction cannot attach to a neighboring frame across a shot boundary");
+        CheckPlanarSafety();
         var malformed = new FootageLumaFrame(Width, Height, new byte[3]);
         Check(!FootagePointTracker.Track(malformed, images[0], Feature, Feature, 12, 18, .7).Found &&
             FootagePointTracker.Detect(malformed, 10).Length == 0 &&
             !FootagePointTracker.Track(images[0], images[0], Feature, Feature, 12, 18, double.NaN).Found,
             "Malformed frame buffers and invalid confidence thresholds cannot produce matches");
+    }
+
+    private void CheckPlanarSafety()
+    {
+        var region = new Rect2(.1f, .1f, .8f, .8f);
+        var identity = new[] { 1d, 0, 0, 0, 1, 0, 0, 0, 1 };
+        var scaled = identity.Select(value => value * 1e-14).ToArray();
+        var horizon = new[] { 1d, 0, 0, 0, 1, 0, 2, 0, -1 };
+        Check(FootagePlanarSolver.Inverse(scaled) != null &&
+            FootagePlanarSolver.Map(scaled, region.GetCenter()).DistanceTo(region.GetCenter()) < .0001f &&
+            FootagePlanarSolver.ProjectRegion(region, scaled).Length == 4,
+            "Homography validity is independent of the arbitrary coefficient scale");
+        Check(FootagePlanarSolver.Inverse(horizon) != null && MotionTrackingWorkspace.ObjectCorners(region, horizon).Length == 0,
+            "A projective horizon crossing a tracked rectangle is rejected");
+        var project = new MotionTrackingDocument { planar_reference = region };
+        project.planar_samples.Add(new Godot.Collections.Dictionary { ["time"] = 0d, ["matrix"] = identity, ["rms"] = 0d });
+        project.planar_samples.Add(new Godot.Collections.Dictionary { ["time"] = .1, ["valid"] = false });
+        project.planar_samples.Add(new Godot.Collections.Dictionary { ["time"] = .2, ["matrix"] = identity, ["rms"] = 0d });
+        Check(MotionTrackingWorkspace.ProjectionAt(project, .1, .15) == null &&
+            MotionTrackingWorkspace.ProjectionAt(project, .09, .15) == null &&
+            MotionTrackingWorkspace.ProjectionAt(project, .11, .15) == null &&
+            MotionTrackingWorkspace.ProjectionAt(project, .2, .15) != null,
+            "Planar playback cannot interpolate or hold through an explicit failed frame");
+        using var json = System.Text.Json.JsonDocument.Parse(MotionTrackingWorkspace.ExportTrackingJson(project));
+        var row = json.RootElement.GetProperty("plane").GetProperty("samples")[1];
+        Check(!row.GetProperty("valid").GetBoolean() && row.GetProperty("matrix").ValueKind == System.Text.Json.JsonValueKind.Null,
+            "Tracking JSON preserves planar failures without a fictitious transform");
     }
 
     // CI supplies a pinned, unmodified OpenCV sample of real outdoor footage.

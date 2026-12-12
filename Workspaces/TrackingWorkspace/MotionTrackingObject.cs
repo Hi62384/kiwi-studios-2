@@ -357,7 +357,7 @@ public partial class MotionTrackingWorkspace
             var tracked = await Task.Run(() => ObjectFrames(frames, first, direction, seedRegion, dimensions, model, radius,
                 search, confidence, recover, operation.Token, shotCuts), operation.Token);
             if (document != project || _work != operation) return;
-            if (tracked.Count(sample => sample.Fit.HasValue) < 2)
+            if (tracked.Length == 0 || tracked.Count(sample => sample.Fit.HasValue) < 2 && active.samples.Count == 0)
             {
                 _status.Text = "The object needs more visible detail to track with this motion model.";
                 return;
@@ -476,6 +476,8 @@ public partial class MotionTrackingWorkspace
             bool referenceSeed = i == first && !fit.HasValue && recover;
             if (referenceSeed)
                 fit = new FootagePlanarSolver.Result(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, seeds.Length, 0);
+            if (fit is { } candidate && FootagePlanarSolver.ProjectRegion(appearanceBounds, candidate.Matrix).Length != 4)
+                fit = null;
             var center = fit.HasValue ? FootagePlanarSolver.Map(fit.Value.Matrix, referenceCenter) : lastCenter;
             bool uncertain = false;
             double elapsed = time - lastTime;
@@ -506,12 +508,21 @@ public partial class MotionTrackingWorkspace
                 // predicted center if feature matching cannot confirm it.
                 if (!fit.HasValue || uncertain)
                 {
+                    // A long loss cannot justify a full appearance search on
+                    // every frame. Continue recording lost samples and retry
+                    // periodically; a credible new feature fit is still checked.
+                    if (!fit.HasValue && gap >= 8 && gap % 4 != 0)
+                    {
+                        gap++;
+                        result.Add(new ObjectSample(time, null, 0, uncertain));
+                        continue;
+                    }
                     bool rejectedFit = uncertain;
                     fit = null;
                     var recovered = FootageObjectAppearance.Recover(reference.Image, frames[i].Image,
                         appearanceBounds, prediction, reach, Math.Max(.86, matchThreshold), token, out uncertain,
                         lastProjection, model >= Model.Scale, model >= Model.Similarity);
-                    if (recovered is { } match)
+                    if (recovered is { } match && FootagePlanarSolver.ProjectRegion(appearanceBounds, match.Matrix).Length == 4)
                     {
                         fit = new FootagePlanarSolver.Result(match.Matrix, 0, 0);
                         center = FootagePlanarSolver.Map(match.Matrix, referenceCenter);
@@ -539,10 +550,7 @@ public partial class MotionTrackingWorkspace
 
     internal static Vector2[] ObjectCorners(Rect2 region, double[] matrix)
     {
-        if (matrix.Length != 9 || !region.HasArea()) return Array.Empty<Vector2>();
-        return new[] { region.Position, new Vector2(region.End.X, region.Position.Y), region.End,
-            new Vector2(region.Position.X, region.End.Y) }
-            .Select(point => FootagePlanarSolver.Map(matrix, point)).Where(point => point.IsFinite()).ToArray();
+        return FootagePlanarSolver.ProjectRegion(region, matrix);
     }
 
     internal static double[]? ObjectProjectionAt(MotionTrackingDocument document, double time, double tolerance, string id = "",
