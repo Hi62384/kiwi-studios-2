@@ -14,7 +14,10 @@ public partial class MotionTrackingWorkspace
         {
             document.footage, document.tracks, document.camera_samples, document.camera_fov,
             document.camera_aspect, document.camera_principal, document.camera_radial, document.camera_tangential, document.calibration_plane, document.camera_projection,
-            document.reconstructed_points, document.shot_cuts, document.metric_scale_known
+            document.reconstructed_points, document.shot_cuts, document.metric_scale_known,
+            document.source_bytes, document.source_modified, document.source_frame_size, document.source_duration,
+            document.source_frame_rate, document.calibration_size, document.object_region, document.object_reference_time,
+            document.object_samples, document.object_tracks.Select(track => track.Fingerprint()).ToArray()
         };
         return GD.Hash(values);
     }

@@ -279,10 +279,14 @@ public partial class MotionTrackingWorkspace
                 return;
             }
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
+            using var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select(input =>
+                new Godot.Collections.Dictionary { ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = input.Time,
+                    ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits, ["projection_mask"] = input.ProjectionMask }));
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
                 false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview,
-                expectedSource: sourceSignature);
+                expectedSource: sourceSignature, depthUnits: inputs.All(input => input.DepthUnits == 1) ? 1 : 2,
+                sources: sources);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }

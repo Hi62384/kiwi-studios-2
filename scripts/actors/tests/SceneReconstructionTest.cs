@@ -26,6 +26,7 @@ public partial class SceneReconstructionTest : Node
             CheckLargeRegistration();
             CheckShotRange();
             CheckSimplification();
+            CheckReconstructionPersistence();
             CheckMonocularCalibration();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
@@ -216,6 +217,34 @@ public partial class SceneReconstructionTest : Node
         }), "Mesh simplification does not bridge the measured hole");
         Check(ReferenceEquals(FootageSurfaceSimplifier.Simplify(cloud, 0, default), cloud),
             "Zero simplification error preserves the original reconstruction");
+    }
+
+    private void CheckReconstructionPersistence()
+    {
+        using var project = new MotionTrackingDocument { footage = "user://unavailable_source.mkv" };
+        const string mesh = "user://saved_reconstruction.res";
+        string id = project.ReconstructionAssetId(mesh);
+        project.RecordReconstructionAsset(id, mesh, "Room", "mesh", 1.25, 42, 1);
+        project.RecordReconstructionAsset(project.ReconstructionAssetId(mesh), mesh, "Room revised", "mesh", 1.5, 43, 1);
+        using var snapshot = project.Snapshot();
+        Check(snapshot.reconstruction_id == project.reconstruction_id && snapshot.reconstruction_assets.Count == 1 &&
+            snapshot.reconstruction_assets[0]["id"].AsString() == id &&
+            snapshot.reconstruction_assets[0]["title"].AsString() == "Room revised",
+            "Reconstruction asset identities survive snapshots and updating the same output");
+        string path = $"user://reconstruction_manifest_{Guid.NewGuid():N}.tres";
+        try
+        {
+            if (ResourceSaver.Save(project, path) != Error.Ok) { Check(false, "Reconstruction manifest save"); return; }
+            using var reopened = ResourceLoader.Load<MotionTrackingDocument>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            Check(reopened != null && reopened.reconstruction_id == project.reconstruction_id &&
+                reopened.reconstruction_assets.Count == 1 && reopened.reconstruction_assets[0]["path"].AsString() == mesh &&
+                reopened.reconstruction_assets[0]["source_signature"].AsInt64() == 43 &&
+                reopened.reconstruction_assets[0]["depth_units"].AsInt32() == 1,
+                "Manifest reopens with stable saved references even when footage and output files are offline");
+            snapshot.reconstruction_assets.Clear();
+            Check(project.reconstruction_assets.Count == 1, "Reference editing does not mutate prior reconstruction snapshots");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
     }
 
     private void CheckMonocularCalibration()

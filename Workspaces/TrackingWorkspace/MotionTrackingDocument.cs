@@ -6,6 +6,10 @@ using Settings = Godot.Collections.Dictionary;
 public partial class MotionTrackingDocument : Resource
 {
     [Export] public string title { get; set; } = "Untitled Tracking";
+    [Export] public string reconstruction_id { get; set; } = System.Guid.NewGuid().ToString("N");
+    [Export] public int reconstruction_schema { get; set; } = 1;
+    // Lightweight references only; dense maps/meshes stay in independent files.
+    [Export] public Godot.Collections.Array<Settings> reconstruction_assets { get; set; } = new();
     [Export] public string footage { get; set; } = "";
     [Export] public string source_scene_id { get; set; } = "";
     [Export] public string linked_actor_id { get; set; } = "";
@@ -49,6 +53,8 @@ public partial class MotionTrackingDocument : Resource
     {
         ResourceName = ResourceName, ResourceLocalToScene = ResourceLocalToScene,
         title = title, footage = footage, source_scene_id = source_scene_id, linked_actor_id = linked_actor_id,
+        reconstruction_id = reconstruction_id, reconstruction_schema = reconstruction_schema,
+        reconstruction_assets = reconstruction_assets.Duplicate(true),
         tracks = tracks.Duplicate(true), planar_samples = planar_samples.Duplicate(true), planar_original_samples = planar_original_samples.Duplicate(true), planar_smoothing_settings = planar_smoothing_settings.Duplicate(true), shot_cuts = (double[])shot_cuts.Clone(),
         planar_reference = planar_reference, object_region = object_region, object_reference_time = object_reference_time,
         object_model = object_model, object_samples = object_samples.Duplicate(true),
@@ -62,6 +68,33 @@ public partial class MotionTrackingDocument : Resource
         source_modified = source_modified, source_bytes = source_bytes, source_frame_size = source_frame_size,
         source_frame_rate = source_frame_rate, source_duration = source_duration
     };
+
+    internal string ReconstructionAssetId(string assetPath)
+    {
+        var existing = reconstruction_assets.FirstOrDefault(row => row.GetValueOrDefault("path", "").AsString() == assetPath);
+        return existing?.GetValueOrDefault("id", "").AsString() is { Length: > 0 } id
+            ? id : System.Guid.NewGuid().ToString("N");
+    }
+
+    internal void RecordReconstructionAsset(string id, string assetPath, string name, string kind,
+        double time, long signature, int units, Godot.Collections.Array<Settings>? sources = null)
+    {
+        var entry = new Settings
+        {
+            ["id"] = id, ["path"] = assetPath, ["title"] = name, ["kind"] = kind,
+            ["time"] = time, ["source_signature"] = signature, ["depth_units"] = units,
+            ["footage"] = footage, ["fov"] = camera_fov, ["aspect"] = camera_aspect,
+            ["principal"] = camera_principal, ["radial"] = camera_radial, ["tangential"] = camera_tangential,
+            ["projection"] = camera_projection, ["sources"] = sources?.Duplicate(true) ?? new Godot.Collections.Array<Settings>()
+        };
+        for (int i = 0; i < reconstruction_assets.Count; i++)
+        {
+            if (reconstruction_assets[i].GetValueOrDefault("id", "").AsString() != id) continue;
+            reconstruction_assets[i] = entry;
+            return;
+        }
+        reconstruction_assets.Add(entry);
+    }
 
     internal MotionObjectTrack? ObjectTrack(string id = "")
     {

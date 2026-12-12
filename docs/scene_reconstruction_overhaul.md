@@ -10,6 +10,8 @@ Scope: advanced real-world scene reconstruction specification in `docs/queued_re
 - Optional conservative pre-atlas simplification collapses only connected interior vertices within a user-defined error bound, retaining measured boundaries and reverting on invalid topology or flipped faces.
 - Shot-range reconstruction automatically selects up to eight overlapping reference regions within a shot, solves their camera groups, verifies independent depth and fuses them into one editable world-space result.
 - Optional learned-depth calibration robustly fits inverse-depth predictions to at least six distributed, depth-diverse static landmarks. Unsupported extrapolations remain unknown, and the output retains its approximate-source label and calibration provenance.
+- Reconstruction outputs now have stable asset identities and a lightweight tracking-document manifest. The library can inspect mesh outputs, identify changed inputs, relink missing compatible files, and remove references without deleting geometry. Source calibration and world-scale metadata remain with the saved result.
+- Quality presets select bounded analysis resolution, depth samples, reference region count, and spacing; the shot-range job reports stage progress.
 - Correct missing-residual diagnostics, stale resource ownership in graph arrangement, legacy homographies, zero-confidence compositing and camera calibration fixture assumptions.
 - Use least-squares scale for similarity alignment rather than the ratio of noisy point spreads. Reject invalid camera samples in the reconstruction dialogs.
 - Discard stale depth and mesh results when reconstruction inputs change or the operation is cancelled.

@@ -649,7 +649,8 @@ public partial class MotionTrackingWorkspace
     private async Task SaveReconstructedMesh(MotionTrackingDocument project, FootageDepthMesher.Geometry geometry,
         string title, bool textured, double time, Color[]? vertexColors = null, CancellationToken cancellation = default,
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
-        string? proxyRole = null, string? proxySource = null, long? expectedSource = null)
+        string? proxyRole = null, string? proxySource = null, long? expectedSource = null,
+        int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null)
     {
         bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
             !cancellation.IsCancellationRequested &&
@@ -748,7 +749,19 @@ public partial class MotionTrackingWorkspace
         using var result = answer.AsGodotDictionary();
         string path = result.GetValueOrDefault("path", "").AsString();
         if (result.GetValueOrDefault("cancelled", true).AsBool() || path.Length == 0) return;
+        string assetId = project.ReconstructionAssetId(path);
+        long signature = expectedSource ?? ReconstructionSource(project);
+        int units = depthUnits > 0 ? depthUnits : project.metric_scale_known ? 1 : 2;
+        mesh.SetMeta("reconstruction_asset_id", assetId);
+        mesh.SetMeta("reconstruction_document_id", project.reconstruction_id);
+        mesh.SetMeta("reconstruction_footage", project.footage);
+        mesh.SetMeta("reconstruction_time", time);
+        mesh.SetMeta("reconstruction_depth_units", units);
+        if (sources != null) mesh.SetMeta("reconstruction_sources", sources);
         var saveError = ResourceSaver.Save(mesh, path);
+        if (saveError == Error.Ok)
+            RecordSavedReconstruction(project, assetId, path, title, proxyRole != null ? "manual_proxy" : geometry.PointCloud ? "point_cloud" : "mesh",
+                time, signature, units, sources);
         int triangles = (geometry.Indices.Length > 0 ? geometry.Indices.Length : geometry.Vertices.Length) / 3;
         string count = geometry.PointCloud ? $"{geometry.Vertices.Length:N0} points" : $"{triangles:N0} triangles";
         _status.Text = saveError == Error.Ok ? $"Saved {count} · {path.GetFile()}" : "Could not save mesh · " + saveError;

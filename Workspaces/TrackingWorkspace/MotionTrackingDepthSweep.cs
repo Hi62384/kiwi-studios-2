@@ -41,8 +41,11 @@ public partial class MotionTrackingWorkspace
             .Where(distance => float.IsFinite(distance) && distance > .001f).OrderBy(distance => distance).ToArray();
         var dialog = new ConfirmationDialog { Name = "DepthSweepDialog", Title = "Estimate Depth from Footage", OkButtonText = "Estimate depth" };
         AddChild(dialog);
-        var form = new VBoxContainer { CustomMinimumSize = new Vector2(350, 0) };
-        dialog.AddChild(form);
+        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(470, 500),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        dialog.AddChild(scroll);
+        var form = new VBoxContainer { CustomMinimumSize = new Vector2(430, 0), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(form);
         form.AddChild(new Label { Text = $"Reference frame at {reference.Time:F3} s" });
         var near = new SpinBox { Name = "DepthSweepNear", MinValue = .001, MaxValue = 10000, Step = .001,
             Value = known.Length == 0 ? .5 : known[(known.Length - 1) / 10] * .65, Suffix = " units" };
@@ -100,6 +103,21 @@ public partial class MotionTrackingWorkspace
                 _ => "Estimate depth"
             };
         };
+        var preset = new OptionButton { Name = "ReconstructionQualityPreset",
+            TooltipText = "Apply a practical CPU budget; all settings can still be adjusted individually." };
+        foreach (string label in new[] { "Custom", "Fast preview", "Balanced", "Detailed", "Final" }) preset.AddItem(label);
+        preset.ItemSelected += choice =>
+        {
+            if (choice == 0) return;
+            size.Value = choice == 1 ? 128 : choice == 2 ? 256 : 384;
+            steps.Value = choice == 1 ? 32 : choice == 2 ? 64 : choice == 3 ? 80 : 96;
+            regions.Value = choice == 1 ? 2 : choice == 2 ? 4 : choice == 3 ? 6 : 8;
+            double baseSpacing = Math.Sqrt(near.Value * far.Value) / 200;
+            spacing.Value = baseSpacing * (choice == 1 ? 2 : choice == 2 ? 1 : choice == 3 ? .75 : .5);
+            simplify.Value = choice == 1 ? spacing.Value : 0;
+            crossCheck.ButtonPressed = true;
+        };
+        Setting(form, "Quality preset", preset);
         Setting(form, "Output", output);
         Setting(form, "Texture matching", balance);
         Setting(form, "Projection inset", projectionInset);
@@ -283,6 +301,11 @@ public partial class MotionTrackingWorkspace
             double tolerance = 1.1 / FrameRate();
             var exclusions = excludeMoving ? needed.ToDictionary(frame => frame.Time,
                 frame => SweepExclusionPolygons(project, frame.Time, tolerance)) : null;
+            var progress = new Progress<string>(message =>
+            {
+                if (_work == operation && IsInsideTree() && document == project && !operation.IsCancellationRequested)
+                    _status.Text = message;
+            });
             var (result, cloud, atlas) = await Task.Run(async () =>
             {
                 using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
@@ -319,9 +342,11 @@ public partial class MotionTrackingWorkspace
                 if (range)
                 {
                     var solved = new List<FootageDepthConsistency.DepthView>(needed.Length);
+                    int completed = 0;
                     foreach (var plan in plans)
                     {
                         operation.Token.ThrowIfCancellationRequested();
+                        ((IProgress<string>)progress).Report($"Estimating region {++completed}/{plans.Length} · {plan[0].Time:F2}s");
                         var group = new List<FootageDepthSweep.View>(3);
                         foreach (var frame in plan)
                             if (await Load(frame).ConfigureAwait(false) is { } view) group.Add(view);
@@ -342,6 +367,7 @@ public partial class MotionTrackingWorkspace
                         }
                     }
                     cache.Clear();
+                    ((IProgress<string>)progress).Report("Cross-checking depth and fusing points…");
                     var verified = FootageDepthFusion.VerifyViews(solved.ToArray(), size, lens, operation.Token);
                     var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token);
                     if (surfaceMesh && fused != null)
@@ -388,12 +414,14 @@ public partial class MotionTrackingWorkspace
             }
             if (voxelSize > 0)
             {
+                using var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(needed.Select(frame =>
+                    new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = frame.Time, ["pose"] = frame.Camera }));
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";
                 if (atlas != null) await SaveReconstructedMesh(project, atlas.Geometry, "Textured Footage Surface", false,
-                    reference.Time, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature);
+                    reference.Time, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature, sources: sources);
                 else if (cloud == null) _status.Text = "The views did not agree on enough depth for this output.";
                 else await SaveReconstructedMesh(project, cloud.Geometry, title, false, reference.Time, cloud.Colors, operation.Token,
-                    expectedSource: sourceSignature);
+                    expectedSource: sourceSignature, sources: sources);
                 return;
             }
             if (result == null || result.ValidPixels == 0)
@@ -527,6 +555,8 @@ public partial class MotionTrackingWorkspace
         using var result = answer.AsGodotDictionary();
         string path = result.GetValueOrDefault("path", "").AsString();
         if (result.GetValueOrDefault("cancelled", true).AsBool() || path.Length == 0) return;
+        string assetId = project.ReconstructionAssetId(path);
+        long signature = expectedSource ?? ReconstructionSource(project);
         Error saved;
         if (path.GetExtension().Equals("exr", StringComparison.OrdinalIgnoreCase))
             saved = image.SaveExr(ProjectSettings.GlobalizePath(path), !confidence);
@@ -548,9 +578,12 @@ public partial class MotionTrackingWorkspace
                 CalibrationRelativeRms = monocularCalibration?.RelativeRms ?? 0,
                 CalibrationMetricAnchors = monocularCalibration.HasValue && project.metric_scale_known
             };
+            asset.SetMeta("reconstruction_asset_id", assetId);
+            asset.SetMeta("reconstruction_document_id", project.reconstruction_id);
             saved = ResourceSaver.Save(asset, path, ResourceSaver.SaverFlags.Compress);
             if (saved == Error.Ok) FileOperationsNative.UpdateDepthThumbnail(path, asset);
         }
+        if (saved == Error.Ok) RecordSavedReconstruction(project, assetId, path, title, "depth", time, signature, depthUnits);
         string quality = method == KiwiFootageDepthMap.Method.Monocular ? "approximate single-frame estimate" :
             $"{coverage:P0} matched · {(depthUnits == 1 ? "meters" : "relative scale")}";
         _status.Text = saved == Error.Ok ? "Saved depth · " + quality : "Could not save depth · " + saved;
