@@ -1,0 +1,16 @@
+# CGI integration checkpoint — 2026-12-12
+
+Scope: CGI specification in `docs/queued_requirements.json` (ab051ba4 requirement family). Preserve existing compositor and tracking architecture; no application export.
+
+## Implemented in this branch
+
+- Vector-shutter rasterization expands moving transparent CGI silhouettes with bounded premultiplied accumulation, preserving HDR edge color and fixed physical exposure. Nonfinite motion is treated as stationary. Vector overlap is approximate; use temporal scene sampling where layer ordering or disocclusions matter.
+- Planar and object attachments hide on missing tracking, lost observations or gaps in matching footage rather than leaking their manual placement into unrelated shots. Manual placement remains available when tracking is disabled.
+- Detailed native reflections include depth-only foreground proxies in the original-camera occlusion test, exclude them from mirrored beauty and restore visibility on seek. Reject nonfinite reflection depth.
+- Regressions cover alpha conservation, missing resources, clip gaps, reflection proxy occlusion and tilted-receiver shadow geometry.
+
+## Verification
+
+The branch workflow builds with one MSBuild worker and runs compositor/tracking regressions sequentially. Forward+ uses two software Vulkan threads. No application export. Recorded fixtures are downloaded into the runner temporary directory; they are not committed or redistributed. The fixture uses Open3D SampleRedwoodRGBDImages (https://www.open3d.org/docs/latest/python_api/open3d.data.SampleRedwoodRGBDImages.html) and OpenCV 4.12.0 pedestrian sample vtest.avi (https://github.com/opencv/opencv/blob/4.12.0/samples/data/vtest.avi). Five RGB captures are encoded at an authored 5 fps for the fixture; the source capture cadence is not asserted. The measured first-frame depth is converted from uint16 millimeters to metric view-space depth without filling missing pixels. The C# test checks native calibrated projection, actual native CGI depth, two differently parameterized materials, near/far occlusion, plate preservation and indexed source seeking; the outdoor clip checks separate trim/retime and native resolution. It records measured cache sizes, elapsed time and peak RSS. Existing synthetic checks cover lighting, shadows, reflections, temporal sampling and track geometry.
+
+**Status:** new tests are authored, not yet confirmed passing. No requirement is upgraded to fully verified on the basis of implementation alone. This fixture does not establish automatic reconstruction, lighting matching or tracking on arbitrary handheld footage, temporal occlusion throughout a moving shot, lens distortion across all footage, or artist-reviewed realism. The full specification and 720p/1080p performance acceptance still require evidence.

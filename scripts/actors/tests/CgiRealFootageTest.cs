@@ -1,0 +1,233 @@
+using System;
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO;
+using System.Threading.Tasks;
+using Godot;
+using Settings = Godot.Collections.Dictionary;
+
+// This is a real-source integration test, not a synthetic substitute for footage.
+// CI stages the public recordings outside the repository. Only one live scene
+// and one compositor are used, and frames are evaluated sequentially.
+public partial class CgiRealFootageTest : Node
+{
+    private int _checks, _failures;
+    public override void _Ready() => Callable.From(Run).CallDeferred();
+
+    private void Check(bool condition, string label)
+    {
+        _checks++;
+        if (!condition) _failures++;
+        GD.Print(condition ? "PASS " : "FAIL ", label);
+    }
+
+    private async Task<CompositeBuffer> Render(CompositingEvaluator evaluator,
+        CompositingDocument document, CompositeGraph graph, CompositeGraphNode node, double time)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed.TotalSeconds < 55)
+        {
+            var buffer = evaluator.evaluate_node_output(document, graph, node.id, time);
+            if (buffer?.image != null) return buffer;
+            buffer?.Dispose();
+            if (!CompositeSceneRenderHost.Pending(evaluator.last_error))
+                throw new InvalidOperationException(node.kind + ": " + evaluator.last_error);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        throw new TimeoutException(node.kind + ": " + evaluator.last_error);
+    }
+
+    private static CompositeGraphNode NodeFor(CompositeGraph graph, string kind, Settings settings)
+    {
+        var node = new CompositeGraphNode { kind = kind, settings = settings };
+        graph.nodes.Add(node);
+        return node;
+    }
+
+    private static void Link(CompositeGraph graph, CompositeGraphNode from, string port,
+        CompositeGraphNode to, string input)
+    {
+        graph.connections.Add(new CompositeGraphConnection
+        {
+            from_node = from.id, from_port = port, to_node = to.id, to_port = input
+        });
+    }
+
+    private static float Difference(Color a, Color b) =>
+        Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+
+    private static Vector2I FindDepth(float[] values, int x0, int x1)
+    {
+        const int w = 640, h = 480;
+        // Only use measured, locally consistent depth. No hole filling or
+        // invented measurements are allowed in the acceptance fixture.
+        for (int y = 120; y < h - 100; y += 7)
+            for (int x = x0; x < x1; x += 7)
+            {
+                float z = values[y * w + x];
+                if (z < .7f || z > 4.5f) continue;
+                bool valid = true;
+                for (int dy = -3; dy <= 3 && valid; dy++)
+                    for (int dx = -3; dx <= 3; dx++)
+                        if (Math.Abs(values[(y + dy) * w + x + dx] - z) > .07f)
+                        { valid = false; break; }
+                if (valid) return new Vector2I(x, y);
+            }
+        throw new InvalidDataException("The RGB-D fixture has no suitable measured depth patch.");
+    }
+
+    private async void Run()
+    {
+        var clock = Stopwatch.StartNew();
+        CompositeSceneRenderHost? host = null;
+        string scenePath = "user://cgi_real_fixture_" + ActorData.new_id() + ".tres";
+        try
+        {
+            string fixture = OS.GetEnvironment("KIWI_CGI_FIXTURE_DIR");
+            if (fixture.Length == 0)
+                throw new InvalidOperationException("KIWI_CGI_FIXTURE_DIR must point to the staged real recordings.");
+            if (RenderingServer.GetCurrentRenderingMethod() != "forward_plus")
+                throw new InvalidOperationException("This fixture requires the native Forward+ depth pass.");
+            var size = new Vector2I(640, 480);
+            byte[] measured = File.ReadAllBytes(Path.Combine(fixture, "depth0.raw"));
+            if (measured.Length != size.X * size.Y * 2)
+                throw new InvalidDataException("Expected a 640x480 uint16 millimeter depth map.");
+            var values = new float[size.X * size.Y];
+            byte[] depthBytes = new byte[values.Length * sizeof(float)];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = BinaryPrimitives.ReadUInt16LittleEndian(measured.AsSpan(i * 2, 2)) * .001f;
+            System.Buffer.BlockCopy(values, 0, depthBytes, 0, depthBytes.Length);
+            Vector2I nearPoint = FindDepth(values, 140, 270), farPoint = FindDepth(values, 370, 500);
+            float nearZ = values[nearPoint.Y * size.X + nearPoint.X] * .65f;
+            float farZ = values[farPoint.Y * size.X + farPoint.X] * 1.4f;
+            using var scene = new ActorSceneData();
+            void AddActor(ActorData actor)
+            {
+                scene.actors.Add(actor);
+                scene.clips.Add(ActorClip.create(actor, 0, 2));
+            }
+            // Redwood PrimeSense calibration: fx=fy=525, cx=319.5, cy=239.5.
+            // The centered normalized principal point uses pixel centers.
+            var camera = new ActorData { id = ActorData.new_id(), type_id = "camera_3d", display_name = "RGB-D calibrated camera" };
+            camera.set_value("position", Vector3.Zero);
+            camera.set_value("rotation", Vector3.Zero);
+            camera.set_value("fov", 2 * Math.Atan(240.0 / 525) * 180 / Math.PI);
+            camera.set_value("lens_center", new Vector2(.5f, .5f));
+            AddActor(camera);
+            using var materialOperations = new ActorDataOperations();
+            void AddSubject(Vector2I p, float z, Color tint, float metal, float roughness)
+            {
+                var actor = new ActorData { id = ActorData.new_id(), type_id = "basic_shape", display_name = "Calibrated CGI" };
+                actor.set_value("position", new Vector3((p.X - 319.5f) * z / 525,
+                    (239.5f - p.Y) * z / 525, -z));
+                actor.set_value("box_size", Vector3.One * (z * .055f));
+                using var material = new ActorObjectData { type_id = "material" };
+                material.set_value("metallic", metal);
+                material.set_value("roughness", roughness);
+                material.set_value("emission_enabled", true);
+                material.set_value("emission_color", tint);
+                material.set_value("emission_energy", 3.0);
+                actor.set_value("material", materialOperations.from_object(material));
+                AddActor(actor);
+            }
+            AddSubject(nearPoint, nearZ, new Color(1, .02f, .03f), 0, .8f);
+            AddSubject(farPoint, farZ, new Color(.03f, .8f, 1), .8f, .2f);
+            var lamp = new ActorData { id = ActorData.new_id(), type_id = "directional_light", display_name = "CGI key" };
+            lamp.set_value("energy", 2.0);
+            lamp.set_value("rotation", new Vector3(-35, -25, 0));
+            AddActor(lamp);
+            if (ResourceSaver.Save(scene, scenePath) != Error.Ok)
+                throw new IOException("Could not save the temporary native CGI scene.");
+            host = new CompositeSceneRenderHost();
+            AddChild(host);
+            using var evaluator = new CompositingEvaluator { SceneRenderer = host };
+            using var document = new CompositingDocument { canvas_size = size, duration = 2, frame_rate = 5 };
+            using var graph = new CompositeGraph();
+            var plateLayer = (CompositeLayer)document.add_layer((int)CompositeLayer.Kind.Video, "Recorded indoor plate");
+            plateLayer.source_path = Path.Combine(fixture, "indoor.mp4");
+            var cgiLayer = (CompositeLayer)document.add_layer((int)CompositeLayer.Kind.Cgi, "Native CGI");
+            cgiLayer.source_path = scenePath;
+            cgiLayer.settings["live_scene"] = true;
+            var plate = NodeFor(graph, "Layer Source", new Settings { ["layer_id"] = plateLayer.id });
+            var beauty = NodeFor(graph, "Layer Source", new Settings { ["layer_id"] = cgiLayer.id });
+            var nativeDepth = NodeFor(graph, "Scene Depth", new Settings { ["layer_id"] = cgiLayer.id, ["camera_reference"] = "redwood-frame0" });
+            using var measuredImage = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, depthBytes);
+            using var texture = ImageTexture.CreateFromImage(measuredImage);
+            var realDepth = NodeFor(graph, "Depth Map", new Settings { ["texture"] = texture, ["camera_reference"] = "redwood-frame0" });
+            var compare = NodeFor(graph, "Depth Compare", new Settings { ["softness"] = 0.0, ["hide_unknown"] = true });
+            var over = NodeFor(graph, "Over", new Settings());
+            var output = NodeFor(graph, "Output", new Settings());
+            Link(graph, beauty, "image", compare, "image");
+            Link(graph, realDepth, "depth", compare, "depth");
+            Link(graph, nativeDepth, "depth", compare, "foreground_depth");
+            Link(graph, compare, "image", over, "foreground");
+            Link(graph, plate, "image", over, "background");
+            Link(graph, over, "image", output, "image");
+            graph.output_node = output.id;
+            Check(graph.compile_errors().Length == 0, "Real footage graph has compatible typed ports");
+            using (var decoded = await Render(evaluator, document, graph, plate, 0))
+            using (var rendered = await Render(evaluator, document, graph, beauty, 0))
+            using (var depth = await Render(evaluator, document, graph, nativeDepth, 0))
+            using (var masked = await Render(evaluator, document, graph, compare, 0))
+            using (var composite = await Render(evaluator, document, graph, output, 0))
+            {
+                var src = decoded.image!;
+                var b = rendered.image!;
+                var d = depth.image!;
+                var m = masked.image!;
+                var c = composite.image!;
+                Check(src.GetSize() == size && Math.Abs(decoded.FootageTime) < .001,
+                    "Recorded indoor frame decodes at source resolution and indexed PTS");
+                Check(b.GetPixelv(nearPoint).A > .8f && b.GetPixelv(farPoint).A > .8f &&
+                    b.GetPixel(0, 0).A < .05f, "Calibrated native camera projects both CGI subjects onto their measured pixels");
+                Check(depth.depth_units == "meters" && Math.Abs(d.GetPixelv(nearPoint).R - nearZ) < nearZ * .09f &&
+                    Math.Abs(d.GetPixelv(farPoint).R - farZ) < farZ * .09f,
+                    "Native scene depth matches the metric camera placement at both surfaces");
+                Check(m.GetPixelv(nearPoint).A > .8f && m.GetPixelv(farPoint).A < .02f,
+                    "Measured real depth keeps front CGI visible and hides CGI behind real surfaces");
+                Check(Difference(c.GetPixelv(nearPoint), src.GetPixelv(nearPoint)) > .1f &&
+                    Difference(c.GetPixelv(farPoint), src.GetPixelv(farPoint)) < .005f &&
+                    Difference(c.GetPixel(0, 0), src.GetPixel(0, 0)) < .005f,
+                    "Final composite changes only visible CGI and preserves occluded and untouched real plate pixels");
+            }
+            // The five recorded RGB frames are a fixture montage at 5 fps,
+            // not a claim about the original capture cadence or a camera solve.
+            using (var later = await Render(evaluator, document, graph, plate, .41))
+                Check(Math.Abs(later.FootageTime - .4) < .001, "Recorded indoor seek selects the correct indexed source frame");
+            using (var seekBack = await Render(evaluator, document, graph, plate, 0))
+                Check(Math.Abs(seekBack.FootageTime) < .001, "Reverse seek restores the first recorded frame");
+
+            // A separately recorded outdoor pedestrian clip exercises source
+            // trim and retime independently of the RGB-D capture.
+            plateLayer.source_path = Path.Combine(fixture, "outdoor.avi");
+            plateLayer.start_time = .2;
+            plateLayer.source_time_offset = .2;
+            plateLayer.playback_speed = 2;
+            document.canvas_size = new Vector2I(768, 576);
+            evaluator.clear_cache();
+            using (var outdoor = await Render(evaluator, document, graph, plate, .5))
+            {
+                Check(outdoor.image!.GetSize() == document.canvas_size &&
+                    Math.Abs(outdoor.FootageTime - .8) < .101 &&
+                    Math.Abs(evaluator.source_time_for_layer(plateLayer, .5) - .8) < .001,
+                    "Real outdoor video uses its own source dimensions, trim and playback speed");
+            }
+            Check(host.Footage.CachedBytes <= CompositeFootageFrames.Budget, "Recorded footage cache remains within its byte budget");
+            GD.Print($"CGI_REAL elapsed_ms={clock.ElapsedMilliseconds} footage_cache_bytes={host.Footage.CachedBytes} scene_cache_bytes={host.CachedBytes} peak_rss_bytes={Process.GetCurrentProcess().PeakWorkingSet64}");
+            evaluator.clear_cache();
+        }
+        catch (Exception ex)
+        {
+            _failures++;
+            GD.Print("FAIL CGI real footage: ", ex);
+        }
+        finally
+        {
+            host?.QueueFree();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(scenePath));
+            GD.Print($"CGI_REAL checks={_checks} failures={_failures}");
+            GetTree().Quit(_failures == 0 ? 0 : 1);
+        }
+    }
+}
