@@ -66,10 +66,10 @@ internal sealed partial class ParticleCpuMotion
         float amount = Math.Clamp(query.Amount, 0, 1);
         if (query.External is { } external)
         {
-            foreach (var birth in external.OrderByDescending(item => item.Time).ThenBy(item => item.Id).Take(MaximumEventBirths))
+            foreach (var birth in external.Where(item => double.IsFinite(item.Time) && item.Time >= earliest &&
+                item.Time <= final && item.Id >= 0 && item.Position.IsFinite() && item.Velocity.IsFinite())
+                .OrderByDescending(item => item.Time).ThenBy(item => item.Id).Take(MaximumEventBirths))
             {
-                if (!double.IsFinite(birth.Time) || birth.Time < earliest || birth.Time > final || birth.Id < 0 ||
-                    !birth.Position.IsFinite() || !birth.Velocity.IsFinite()) continue;
                 result.Add(new Candidate((int)(birth.Id & int.MaxValue), birth.Id, birth.Time, birth));
             }
             return result;

@@ -10,34 +10,55 @@ public partial class ParticleEmitterPreset : Resource
     [Export] public int version { get; set; } = 1;
     [Export] public bool canvas_space { get; set; }
     [Export] public bool single_emitter { get; set; }
+    [Export] public bool appearance_only { get; set; }
     [Export] public Settings stack { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorAnimationTrack> tracks { get; set; } = new();
 
     internal static bool IsEmitterTrack(ActorAnimationTrack track) =>
         track.path.Length >= 4 && track.path[0] == ParticleEmitterStack.Property && track.path[1] == "rows";
 
-    internal static ParticleEmitterPreset Capture(ActorData actor, Settings settings, string emitterId = "")
+    internal static ParticleEmitterPreset Capture(ActorData actor, Settings settings, string emitterId = "", bool appearanceOnly = false)
     {
         var preset = new ParticleEmitterPreset
         {
             canvas_space = actor.type_id.ToString() == "particles_2d",
             single_emitter = emitterId.Length > 0,
+            appearance_only = appearanceOnly,
             tracks = new Godot.Collections.Array<ActorAnimationTrack>(actor.animation_tracks.Where(track =>
-                IsEmitterTrack(track) && (emitterId.Length == 0 || track.path[2] == emitterId)).Select(track => track.copy_track()))
+                IsEmitterTrack(track) && (emitterId.Length == 0 || track.path[2] == emitterId) &&
+                (!appearanceOnly || IsStyleField(track.path[3])) && track.path[3] != ParticleCpuBake.Field).Select(track => track.copy_track()))
         };
-        if (!preset.single_emitter) preset.stack = settings.Duplicate(true);
+        if (!preset.single_emitter)
+        {
+            using var clean = ParticleCpuBakeDependencies.WithoutBakes(settings, false);
+            preset.stack = clean.Duplicate(true);
+        }
         else
         {
             using var sourceRows = settings.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
             if (sourceRows.TryGetValue(emitterId, out var row))
             {
                 using var settingsRow = row.AsGodotDictionary();
-                using var rows = new Settings { [emitterId] = settingsRow.Duplicate(true) };
+                using var savedRow = settingsRow.Duplicate(true);
+                savedRow.Remove(ParticleCpuBake.Field);
+                if (appearanceOnly)
+                    foreach (var key in savedRow.Keys.ToArray())
+                        if (!IsStyleField(key.AsString())) savedRow.Remove(key);
+                using var rows = new Settings { [emitterId] = savedRow };
                 preset.stack["rows"] = rows;
                 preset.stack["order"] = new[] { emitterId };
             }
         }
         return preset;
+    }
+
+    private static bool IsStyleField(string key) => key != "title" && ParticleCpuBakeDependencies.IsAppearanceField(key);
+
+    internal static bool PatchAppearance(Settings target, Settings style)
+    {
+        if (style.Count == 0 || style.Keys.Any(key => !IsStyleField(key.AsString()))) return false;
+        foreach (var (key, value) in style) target[key] = value;
+        return true;
     }
 
     internal bool CanApply(bool is2D)
@@ -50,13 +71,18 @@ public partial class ParticleEmitterPreset : Resource
         var order = orderValue.AsStringArray();
         if (order.Length is < 1 or > ParticleEmitterStack.MaximumEmitters || single_emitter && order.Length != 1) return false;
         var ids = new HashSet<string>(order, StringComparer.Ordinal);
-        return ids.Count == order.Length && rows.Count == order.Length &&
-            order.All(id => id.Length > 0 && rows.TryGetValue(id, out var row) && row.VariantType == Variant.Type.Dictionary) &&
-            tracks.All(track => track != null && IsEmitterTrack(track) && ids.Contains(track.path[2]) &&
-                track.keys.All(key => key != null));
+        if (ids.Count != order.Length || rows.Count != order.Length ||
+            !order.All(id => id.Length > 0 && rows.TryGetValue(id, out var row) && row.VariantType == Variant.Type.Dictionary) ||
+            !tracks.All(track => track != null && IsEmitterTrack(track) && ids.Contains(track.path[2]) &&
+                track.keys.All(key => key != null))) return false;
+        if (!appearance_only) return true;
+        if (!single_emitter || order.Length != 1) return false;
+        using var style = rows[order[0]].AsGodotDictionary();
+        return style.Count > 0 && style.Keys.All(key => IsStyleField(key.AsString())) &&
+            tracks.All(track => IsStyleField(track.path[3]) && style.ContainsKey(track.path[3]));
     }
 
-    internal bool Apply(ActorTimeline model, ActorData actor)
+    internal bool Apply(ActorTimeline model, ActorData actor, string selectedEmitter = "")
     {
         string type = actor.type_id.ToString();
         if (type is not ("particles_2d" or "particles_3d") || !CanApply(type == "particles_2d") ||
@@ -66,19 +92,38 @@ public partial class ParticleEmitterPreset : Resource
         using var original = existing.VariantType == Variant.Type.Dictionary ? existing.AsGodotDictionary() : new Settings();
         using var changed = single_emitter ? original.Duplicate(true) : stack.Duplicate(true);
         string targetId = "";
+        var patchedFields = new HashSet<string>(StringComparer.Ordinal);
         if (single_emitter)
         {
             var order = changed.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray();
-            if (order.Length >= ParticleEmitterStack.MaximumEmitters) return false;
-            targetId = ActorData.new_id();
             using var rows = changed.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
             using var importedRows = stack["rows"].AsGodotDictionary();
-            rows[targetId] = importedRows[stack["order"].AsStringArray()[0]];
+            using var imported = importedRows[stack["order"].AsStringArray()[0]].AsGodotDictionary();
+            if (appearance_only)
+            {
+                if (!order.Contains(selectedEmitter) || !rows.TryGetValue(selectedEmitter, out var existingRow) ||
+                    existingRow.VariantType != Variant.Type.Dictionary) return false;
+                targetId = selectedEmitter;
+                using var target = existingRow.AsGodotDictionary();
+                if (!PatchAppearance(target, imported)) return false;
+                foreach (var key in imported.Keys) patchedFields.Add(key.AsString());
+                rows[targetId] = target;
+            }
+            else
+            {
+                if (order.Length >= ParticleEmitterStack.MaximumEmitters) return false;
+                targetId = ActorData.new_id();
+                using var copy = imported.Duplicate(true);
+                copy.Remove(ParticleCpuBake.Field);
+                rows[targetId] = copy;
+                changed["order"] = order.Append(targetId).ToArray();
+            }
             changed["rows"] = rows;
-            changed["order"] = order.Append(targetId).ToArray();
         }
         var before = model.animation_snapshot(actor);
-        var after = new Godot.Collections.Array<ActorAnimationTrack>(before.Where(track => single_emitter || !IsEmitterTrack(track)));
+        var after = new Godot.Collections.Array<ActorAnimationTrack>(before.Where(track =>
+            !IsEmitterTrack(track) || single_emitter && (!appearance_only ||
+                track.path[2] != targetId || !patchedFields.Contains(track.path[3]))));
         foreach (var source in tracks)
         {
             var copy = source.copy_track();
@@ -92,7 +137,7 @@ public partial class ParticleEmitterPreset : Resource
             after.Add(copy);
         }
         model.replace_emitter_state(actor, original, changed, before, after,
-            single_emitter ? "Add emitter preset" : "Load emitter stack preset");
+            appearance_only ? "Apply emitter appearance preset" : single_emitter ? "Add emitter preset" : "Load emitter stack preset");
         return true;
     }
 }

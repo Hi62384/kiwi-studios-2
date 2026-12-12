@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Godot;
 using System;
 using System.Linq;
@@ -317,6 +318,84 @@ public partial class ParticleVfxRegressionTest : Node
         DirAccess.RemoveAbsolute(path);
     }
 
+    private async Task VerifyCpuAppearance()
+    {
+        var retained = new PriorityQueue<ParticleCpuMotion.Spawn, (double Time, long Tie)>();
+        for (int i = 0; i < ParticleCpuMotion.MaximumEventBirths + 30; i++)
+            ParticleEmitterStack.RetainCpuBirth(retained, new ParticleCpuMotion.Spawn(i, i, Vector3.Zero, Vector3.Zero));
+        ParticleEmitterStack.RetainCpuBirth(retained, new ParticleCpuMotion.Spawn(10000, 1, Vector3.Zero, Vector3.Zero));
+        ParticleEmitterStack.RetainCpuBirth(retained, new ParticleCpuMotion.Spawn(double.NaN, 0, Vector3.Zero, Vector3.Zero));
+        Check(retained.Count == ParticleCpuMotion.MaximumEventBirths &&
+            retained.UnorderedItems.Any(x => x.Element.Time == 10000) &&
+            retained.UnorderedItems.All(x => x.Element.Time >= 31),
+            "Secondary-effect budget keeps newer births across routes and ignores invalid data");
+
+        using var target = new Settings { ["velocity"] = 12.0, ["color"] = Colors.Red };
+        using var style = new Settings { ["color"] = Colors.Blue, ["trail_width"] = 2.0 };
+        Check(ParticleEmitterPreset.PatchAppearance(target, style) && target["color"].AsColor() == Colors.Blue &&
+            target["velocity"].AsDouble() == 12, "Appearance presets preserve motion");
+        using var invalid = new Settings { ["velocity"] = 99.0 };
+        Check(!ParticleEmitterPreset.PatchAppearance(target, invalid) && target["velocity"].AsDouble() == 12,
+            "Appearance preset rejects simulation fields without modifying target");
+
+        if (DisplayServer.GetName() == "headless") return;
+        const string sourcePath = "user://cpu_vfx_flipbook_source.res";
+        const string outputPath = "user://cpu_vfx_flipbook_bake.res";
+        using var atlas = Image.CreateEmpty(19, 27, false, Image.Format.Rgba8);
+        atlas.Fill(Colors.Transparent);
+        using var source = new KiwiSpriteSheet
+        {
+            FrameSize = new Vector2I(8, 12), Grid = new Vector2I(2, 2), Padding = 1,
+            FrameCount = 3, FramesPerSecond = 10, ColumnMajor = true, PlaybackMode = KiwiSpriteSheet.Playback.PingPong
+        };
+        atlas.FillRect(source.Region(0), Colors.Red);
+        atlas.FillRect(source.Region(1), Colors.Green);
+        atlas.FillRect(source.Region(2), Colors.Blue);
+        source.Atlas = ImageTexture.CreateFromImage(atlas);
+        Check(source.IsUsable && ParticleCpuAppearance.TileData(source, .25).R > 0 &&
+            ParticleCpuAppearance.TileData(source, .35).G > 0 &&
+            ParticleCpuAppearance.TileData(source, .45).R == 0,
+            "CPU flipbook selects column-major ping-pong tiles by reconstructed age");
+        Check(ResourceSaver.Save(source, sourcePath) == Error.Ok, "CPU flipbook source saves");
+        try
+        {
+            foreach (bool canvas in new[] { true, false })
+            {
+                using var data = new ActorData { id = "cpu_appearance", type_id = canvas ? "particles_2d" : "particles_3d" };
+                using var row = ParticleEmitterStack.NewEmitter(canvas, "Flipbook");
+                row["backend"] = 1; row["amount"] = 1; row["burst"] = true; row["lifetime"] = 2.0;
+                row["velocity"] = 0.0; row["speed_randomness"] = 0.0; row["gravity"] = Vector3.Zero;
+                row["size"] = canvas ? 14.0 : .25; row["fade"] = false; row["sprite_sheet"] = sourcePath;
+                using var rows = new Settings { ["sprite"] = row };
+                using var stack = new Settings { ["order"] = new[] { "sprite" }, ["rows"] = rows, ["base_enabled"] = false };
+                data.set_value(ParticleEmitterStack.Property, stack);
+                var options = new ParticleSpriteBakeJob.Options(.05, .35, 10, 64, canvas ? .7f : 2f, KiwiSpriteSheet.Playback.Once);
+                string error = await ParticleSpriteBakeJob.Run(this, data, options, outputPath, () => true, _ => { });
+                Check(error.Length == 0, $"CPU {(canvas ? "2D" : "3D")} flipbook renders into a sprite bake ({error})");
+                if (error.Length != 0) continue;
+                using var baked = ResourceLoader.Load<KiwiSpriteSheet>(outputPath, cacheMode: ResourceLoader.CacheMode.Ignore);
+                if (baked?.Atlas == null) { Check(false, "CPU flipbook bake reloads"); continue; }
+                using var image = baked.Atlas.GetImage();
+                bool correct = baked.FrameCount >= 3;
+                for (int frame = 0; correct && frame < 3; frame++)
+                {
+                    using var tile = image.GetRegion(baked.Region(frame));
+                    bool visible = false;
+                    for (int y = 0; y < tile.GetHeight() && !visible; y++)
+                        for (int x = 0; x < tile.GetWidth() && !visible; x++)
+                        {
+                            Color c = tile.GetPixel(x, y);
+                            visible = c.A > .2f && (frame == 0 ? c.R > c.G + .2f && c.R > c.B + .2f :
+                                frame == 1 ? c.G > c.R + .2f && c.G > c.B + .2f : c.B > c.R + .2f && c.B > c.G + .2f);
+                        }
+                    correct &= visible;
+                }
+                Check(correct, "CPU flipbook sprite bake shows the three authored tile colors in order");
+            }
+        }
+        finally { DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(outputPath); }
+    }
+
     private void VerifyEventNumbers()
     {
         using var nodes = new Settings
@@ -409,6 +488,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyCpuMotion();
             VerifyLinkedSurface();
             await VerifySpriteBake();
+            await VerifyCpuAppearance();
             foreach (bool canvas in new[] { false, true })
             {
                 var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };

@@ -12,6 +12,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly Node _node, _trailNode;
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
+    private readonly ParticleCpuAppearance _appearance = new();
     private ParticleCpuMotion? _motion;
     private ParticleCpuMotion.Query? _eventQuery;
     private Transform3D _eventPose;
@@ -99,8 +100,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _owner = owner;
         _canvas = owner is ActorUIRuntime;
         _seed = unchecked((uint)GD.Hash(id));
-        _mesh = new MultiMesh { TransformFormat = _canvas ? MultiMesh.TransformFormatEnum.Transform2D : MultiMesh.TransformFormatEnum.Transform3D, UseColors = true };
-        _trails = new MultiMesh { TransformFormat = _mesh.TransformFormat, UseColors = true };
+        _mesh = new MultiMesh { TransformFormat = _canvas ? MultiMesh.TransformFormatEnum.Transform2D : MultiMesh.TransformFormatEnum.Transform3D, UseColors = true, UseCustomData = true };
+        _trails = new MultiMesh { TransformFormat = _mesh.TransformFormat, UseColors = true, UseCustomData = true };
         if (owner is ActorUIRuntime ui)
         {
             var main = new MultiMeshInstance2D { Multimesh = _mesh, Visible = false };
@@ -166,7 +167,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _gradient = row.GetValueOrDefault("gradient", false).AsBool();
         _fade = row.GetValueOrDefault("fade", true).AsBool();
         _sprite = row.GetValueOrDefault("sprite", false).AsBool();
-        _streak = _canvas ? row.GetValueOrDefault("canvas_streak", false).AsBool() : _geometry == 3;
+        bool additive = row.GetValueOrDefault("additive", false).AsBool();
+        bool lighting = row.GetValueOrDefault("lighting", false).AsBool();
+        float depth = N(row, "depth_fade", 0, 0, 1000);
+        _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth);
+        if (_appearance.HasSheet && !_canvas) _geometry = 1;
+        _streak = !_appearance.HasSheet && (_canvas ? row.GetValueOrDefault("canvas_streak", false).AsBool() : _geometry == 3);
         _streakLength = N(row, "streak_length", 4, .5f, 100);
         _startColor = C(row, "color", Colors.White); _endColor = C(row, "end_color", Colors.White);
         _endSize = N(row, "end_size", 1, .01f, 4);
@@ -179,12 +185,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         // Only changes to simulation inputs invalidate reconstructed particle state.
         // Appearance animation must not regenerate mesh samples or particle arrays.
         using var inputs = row.Duplicate();
-        foreach (string key in new[] { "title", "enabled", "start", "end", "color", "end_color",
-            "gradient", "fade", "fade_start", "color_transition_speed", "end_size", "sprite",
-            "sprite_sheet", "additive", "mesh", "canvas_streak", "streak_length", "depth_fade",
-            "lighting", "trail_width", "trail_tail_width", "trail_taper", "trail_head_tint", "trail_tail_tint",
-            "dissolve_edge_width", "dissolve_edge_color", ParticleCpuBake.Field })
-            inputs.Remove(key);
+        ParticleCpuBakeDependencies.RemoveAppearance(inputs);
+        foreach (string key in new[] { "enabled", "start", "end", ParticleCpuBake.Field }) inputs.Remove(key);
         long motionSignature = unchecked((uint)GD.Hash(inputs)) * 257L + capacity;
         if (_motion == null || _motionSignature != motionSignature)
         {
@@ -213,16 +215,20 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _snapshot = 0;
         }
         var simulation = _motion!.Config;
-        bool additive = row.GetValueOrDefault("additive", false).AsBool();
+        _appearance.ConfigureTrail(_trailKind, _canvas, additive, lighting, depth,
+            row.GetValueOrDefault("trail_texture", "").AsString(), N(row, "trail_repeat", 1, .1f, 64),
+            _tailWidth, _taper, _trailHead, _trailTail);
         if (_canvas)
         {
             _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
             _trails.Mesh ??= new QuadMesh { Size = Vector2.One };
             var main = (MultiMeshInstance2D)_node;
-            main.Texture = _sprite ? ParticleEmitterStack.SoftSprite() : null;
-            if (additive && main.Material is not CanvasItemMaterial)
+            main.Texture = _appearance.HasSheet ? null : _sprite ? ParticleEmitterStack.SoftSprite() : null;
+            if (_appearance.HasSheet) main.Material = _appearance.SheetMaterial;
+            else if (additive && main.Material is not CanvasItemMaterial)
                 main.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
             else if (!additive && main.Material != null) main.Material = null;
+            ((MultiMeshInstance2D)_trailNode).Material = _appearance.TrailMaterial;
         }
         else
         {
@@ -240,8 +246,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
             _material.BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix;
             _trailMaterial!.BlendMode = _material.BlendMode;
-            _material.ShadingMode = row.GetValueOrDefault("lighting", false).AsBool() ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
-            float depth = N(row, "depth_fade", 0, 0, 1000);
+            _material.ShadingMode = lighting ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
+            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : _material;
+            ((MultiMeshInstance3D)_trailNode).MaterialOverride = _appearance.TrailMaterial ?? (Material)_trailMaterial;
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;
         }
@@ -560,6 +567,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                         _geometry == 3 && !p.Velocity.IsZeroApprox() ? AxisBasis(p.Velocity.Normalized()) : new Basis(Vector3.Up, angle);
                     _mesh.SetInstanceTransform(particles, _renderInverse * new Transform3D(b.Scaled(Vector3.One * scale), p.Position));
                 }
+                if (_appearance.HasSheet) _mesh.SetInstanceCustomData(particles, _appearance.FrameData(p.Age));
                 _mesh.SetInstanceColor(particles++, ColorAt(p));
             }
             if (_trailKind == 0 || p.TrailCount == 0) continue;
@@ -590,8 +598,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         Vector3 delta = b.Position - a.Position;
         float length = delta.Length();
         if (length < .00001f || !float.IsFinite(length)) return;
-        float weight = Math.Clamp(1 - (p.Age - (a.Age + b.Age) * .5f) / Math.Max(.001f, duration), 0, 1);
-        float width = p.Size * _trailWidth * Mathf.Lerp(_tailWidth, 1, MathF.Pow(weight, _taper));
+        float weightA = Math.Clamp(1 - (p.Age - a.Age) / Math.Max(.001f, duration), 0, 1);
+        float weightB = Math.Clamp(1 - (p.Age - b.Age) / Math.Max(.001f, duration), 0, 1);
+        float width = p.Size * _trailWidth;
         Vector3 mid = (a.Position + b.Position) * .5f;
         if (_canvas)
         {
@@ -611,8 +620,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             if (y.IsZeroApprox()) y = AxisBasis(x).X;
             _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(delta, y * width, x.Cross(y)), mid));
         }
-        Color color = _startColor * _tint * _trailTail.Lerp(_trailHead, weight);
-        _trails.SetInstanceColor(count++, color);
+        _trails.SetInstanceCustomData(count, new Color(weightA, weightB, 0, 1));
+        _trails.SetInstanceColor(count++, _startColor * _tint);
     }
 
     internal void RenderHistorical(byte[] frame)

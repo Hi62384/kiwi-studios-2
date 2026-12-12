@@ -70,6 +70,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Effect library…", "Browse and preview ready-to-use emitters",
             () => ParticleRecipeBrowser.Open(_dialog, _is2D, AddPreset));
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
+        Button(sidebar, "Save appearance preset…", "Save selected emitter styling without its motion or graph", () => SavePreset(true, true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", LoadStackPreset);
         Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
@@ -106,7 +107,7 @@ internal sealed class ParticleEmitterStackEditor
     private static string[] Order(Settings stack) => stack.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray();
     private static Settings Rows(Settings stack) => stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
 
-    private void SavePreset(bool selectedOnly)
+    private void SavePreset(bool selectedOnly, bool appearanceOnly = false)
     {
         using var stack = Read();
         string[] order = Order(stack);
@@ -116,13 +117,13 @@ internal sealed class ParticleEmitterStackEditor
             return;
         }
         string id = selectedOnly ? _selected : "";
-        var save = ActorProjectResourceSaveDialog.open(_dialog, selectedOnly ? "Save emitter preset" : "Save emitter stack preset", _actor.display_name,
+        var save = ActorProjectResourceSaveDialog.open(_dialog, appearanceOnly ? "Save appearance preset" : selectedOnly ? "Save emitter preset" : "Save emitter stack preset", _actor.display_name,
             "tres", false, Array.Empty<string>(), default);
         save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(result =>
         {
             if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
             using var authored = Read();
-            using var preset = ParticleEmitterPreset.Capture(_actor, authored, id);
+            using var preset = ParticleEmitterPreset.Capture(_actor, authored, id, appearanceOnly);
             if (!preset.CanApply(_is2D))
             {
                 _presetStatus.Text = "The stack changed. Reopen the save dialog to try again.";
@@ -147,7 +148,7 @@ internal sealed class ParticleEmitterStackEditor
             if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D))
                 _presetStatus.Text = $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
             else
-                _presetStatus.Text = preset.Apply(_model, _actor) ? "Preset loaded." : "The emitter stack is full.";
+                _presetStatus.Text = preset.Apply(_model, _actor, _selected) ? "Preset loaded." : "Select an emitter for the appearance preset or make room in the stack.";
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
     }
 
@@ -911,6 +912,8 @@ internal sealed class ParticleEmitterStackEditor
                     Number("trail_width", "Trail width multiplier", .01, 20, .01);
                     Number("trail_tail_width", "Tail width multiplier", 0, 1, .01);
                     Number("trail_taper", "Taper exponent", .1, 8, .05);
+                    TrailAsset("trail_texture", "Trail texture", image: true);
+                    Number("trail_repeat", "Texture repeats along trail", .1, 64, .1);
                     ColorField("trail_head_tint", "Trail head tint and opacity");
                     ColorField("trail_tail_tint", "Trail tail tint and opacity");
                 }
@@ -982,7 +985,7 @@ internal sealed class ParticleEmitterStackEditor
         ColorField("end_color", "End color");
         Number("color_transition_speed", "Color transition speed", .25, 4, .05);
         Toggle("sprite", "Soft sprite");
-        if (_is2D && !cpu)
+        if (_is2D || cpu)
         {
             string emitter = _selected;
             string sheet = Get("sprite_sheet").AsString();
@@ -990,7 +993,7 @@ internal sealed class ParticleEmitterStackEditor
             {
                 Text = sheet.Length == 0 ? "Choose sprite sheet…" : sheet.GetFile(),
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-                TooltipText = "Plays the sheet on a particle billboard from its birth."
+                TooltipText = "Plays the sheet from particle birth; CPU sheets use deterministic age and billboard geometry."
             };
             Row("Animated sprite").AddChild(source);
             source.Pressed += () =>

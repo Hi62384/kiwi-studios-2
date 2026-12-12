@@ -17,6 +17,12 @@ internal static class ParticleCpuBakeDependencies
         "trail_texture", "trail_material", "trail_repeat", "trail_ribbon_shape", "dissolve_edge_width", "dissolve_edge_color"
     };
 
+    internal static bool IsAppearanceField(string key) => Appearance.Contains(key);
+    internal static void RemoveAppearance(Settings row)
+    {
+        foreach (var key in Appearance) row.Remove(key);
+    }
+
     internal static Settings WithoutBakes(Settings original, bool appearance)
     {
         var copy = original.Duplicate();
@@ -28,7 +34,7 @@ internal static class ParticleCpuBakeDependencies
             using var row = value.AsGodotDictionary().Duplicate();
             row.Remove(ParticleCpuBake.Field);
             if (appearance && row.GetValueOrDefault("backend", 0).AsInt32() is 1 or 2)
-                foreach (var key in Appearance) row.Remove(key);
+                RemoveAppearance(row);
             cleanRows[id] = row;
         }
         copy["rows"] = cleanRows;

@@ -10,6 +10,16 @@ internal sealed partial class ParticleEmitterStack
     private const int MaximumCpuRoutes = 24;
     private const double MaximumChainHistory = 60;
 
+    internal static void RetainCpuBirth(PriorityQueue<ParticleCpuMotion.Spawn, (double Time, long Tie)> queue,
+        ParticleCpuMotion.Spawn birth)
+    {
+        if (!double.IsFinite(birth.Time) || birth.Id < 0 || !birth.Position.IsFinite() || !birth.Velocity.IsFinite()) return;
+        var priority = (birth.Time, -birth.Id);
+        if (queue.Count < ParticleCpuMotion.MaximumEventBirths) queue.Enqueue(birth, priority);
+        else if (queue.TryPeek(out _, out var oldest) && priority.CompareTo(oldest) > 0)
+            queue.EnqueueDequeue(birth, priority);
+    }
+
     private void SeekCpuLayers(double localTime, bool force, KiwiPhysicsCollisionWorld? world,
         Func<double, Transform3D>? authoredPose, long poseRevision, double sceneTime, Func<string>? dependency,
         bool ignoreBake, ParticleSceneColliders? colliders, Func<string, double, Transform3D>? linkedPose, Settings? historical)
@@ -92,7 +102,7 @@ internal sealed partial class ParticleEmitterStack
                 List<ParticleCpuMotion.Spawn>? births = null;
                 if (incoming.Length > 0)
                 {
-                    births = new List<ParticleCpuMotion.Spawn>();
+                    var retained = new PriorityQueue<ParticleCpuMotion.Spawn, (double Time, long Tie)>();
                     double latest = localTime - cpu.Start;
                     double earliest = latest - horizons[id];
                     foreach (var route in incoming)
@@ -104,14 +114,12 @@ internal sealed partial class ParticleEmitterStack
                             for (int ordinal = 0; ordinal < count; ordinal++)
                             {
                                 long identity = ParticleCpuMotion.EventIdentity(entry.Id, route.Index + 1, ordinal);
-                                births.Add(new ParticleCpuMotion.Spawn(entry.Time + cpu.Start, identity, entry.Position,
+                                RetainCpuBirth(retained, new ParticleCpuMotion.Spawn(entry.Time + cpu.Start, identity, entry.Position,
                                     route.Link.InheritVelocity ? entry.Velocity : Vector3.Zero));
-                                if (births.Count >= ParticleCpuMotion.MaximumEventBirths) break;
                             }
-                            if (births.Count >= ParticleCpuMotion.MaximumEventBirths) break;
                         }
-                        if (births.Count >= ParticleCpuMotion.MaximumEventBirths) break;
                     }
+                    births = retained.UnorderedItems.Select(item => item.Element).ToList();
                     births.Sort((a, b) => { int order = b.Time.CompareTo(a.Time); return order != 0 ? order : a.Id.CompareTo(b.Id); });
                 }
                 cpu.Evaluate(world, force, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, colliders, linkedPose, births, localTime);

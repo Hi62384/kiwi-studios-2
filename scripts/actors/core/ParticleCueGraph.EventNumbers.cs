@@ -130,8 +130,9 @@ internal sealed partial class ParticleCueGraph
 
     // The original static math operation indices are preserved. The last seven
     // operations provide numeric predicates and an explicit missing-data fallback.
-    internal static readonly string[] EventMathOperations =
-        [.. MathOperations, .. CompareOperations, "Use B if A is missing"];
+    private static readonly Lazy<string[]> EventOperationNames = new(() =>
+        [.. MathOperations, .. CompareOperations, "Use B if A is missing"]);
+    internal static string[] EventMathOperations => EventOperationNames.Value;
 
     private static double EventMath(int op, double a, double b)
     {
