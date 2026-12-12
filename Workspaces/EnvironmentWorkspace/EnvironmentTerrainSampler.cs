@@ -73,6 +73,24 @@ internal sealed class EnvironmentTerrainSampler : IDisposable
         Vector3 At(int x,int z)=>TerrainSurfaceSampling.Normal(_heights.grid_height(x-1,z),_heights.grid_height(x+1,z),_heights.grid_height(x,z-1),_heights.grid_height(x,z+1),x,z,N,Dimensions);
         int x=cell.X,z=cell.Y;return TerrainSurfaceSampling.BlendNormal(At(x,z),At(x+1,z),At(x,z+1),At(x+1,z+1),f);
     }
+    // Local normal variation separates smooth steep slopes from rough terrain.
+    // Evaluated only for an authored species restriction.
+    internal float Roughness(Vector2 point)
+    {
+        if(!Inside(point)||N<2)return float.NaN;
+        var center=Normal(point);
+        var cell=Dimensions/Math.Max(1,N-1);
+        float roughness=0;
+        for(int axis=0;axis<2;axis++)
+            for(int direction=-1;direction<=1;direction+=2)
+            {
+                var sample=point+(axis==0?new Vector2(cell.X*direction,0):new Vector2(0,cell.Y*direction));
+                if(!Inside(sample))continue;
+                float angle=Mathf.RadToDeg(MathF.Acos(Math.Clamp(center.Dot(Normal(sample)),-1,1)));
+                roughness=Math.Max(roughness,angle);
+            }
+        return roughness;
+    }
     internal Dictionary<string,double> Biome(Vector2 point)
     {
         var result=new Dictionary<string,double>(StringComparer.Ordinal);if(!Inside(point))return result;var p=(point/Dimensions+Vector2.One*.5f)*(N-1);var cell=(Vector2I)p.Floor();var f=p-(Vector2)cell;

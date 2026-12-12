@@ -82,6 +82,12 @@ public partial class WorldAuthoringTest
             Check(foliage.Length>0&&foliage.All(batch=>batch.Multimesh.UseCustomData&&Enumerable.Range(0,batch.Multimesh.Mesh.GetSurfaceCount()).All(surface=>
                 batch.Multimesh.Mesh.SurfaceGetMaterial(surface) is not ShaderMaterial shader||!shader.GetMeta("kiwi_natural_foliage",false).AsBool()||shader.Shader?.Code.Contains("instance uniform")==false)),
                 "Streamed forest uses custom-data climate shaders without per-batch uniform slots");
+            Check(foliage.Length>0&&foliage.All(batch=>
+            {
+                var ids=batch.GetMeta("kiwi_scatter_ids",Array.Empty<string>()).AsStringArray();
+                return ids.Length==batch.Multimesh.InstanceCount&&ids.All(value=>value.Length>0)&&
+                    ids.Distinct(StringComparer.Ordinal).Count()==ids.Length;
+            }),"Streamed climate foliage preserves stable editable and pickable vegetation identities");
             Check(ready&&runtime.errors.Length==0&&first.Length is >0 and <=4&&runtime.building_stream.cache_bytes<=32*1048576L&&logical==1536,
                 "Native renderer loads nearby building detail and vegetation within active/cache budgets");
             started=Time.GetTicksUsec();camera.Position=right+new Vector3(0,20,30);camera.LookAt(right);

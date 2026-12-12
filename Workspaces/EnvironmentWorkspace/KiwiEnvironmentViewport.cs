@@ -11,6 +11,7 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     private readonly EnvironmentViewportRuntime _environment = new();
 
     [Signal] public delegate void brush_settings_changedEventHandler();
+    [Signal] public delegate void scatter_instance_pickedEventHandler(string layer,string identity);
     [Signal] public delegate void asset_placedEventHandler(string path, Vector3 point, Vector3 normal);
     [Signal] public delegate void cave_replacedEventHandler(string terrain_id, KiwiTerrainCave cave);
     [Signal] public delegate void water_replacedEventHandler(string terrain_id, Resource source);
@@ -19,10 +20,13 @@ public partial class KiwiEnvironmentViewport : KiwiModelViewport
     public Node3D renderer { get; set; } = new KiwiEnvironmentRuntime();
     public string environment_tool { get; set; } = "Select";
     public string terrain_debug_mode { get; set; } = "Off";
+    public string scatter_debug_mode { get; set; } = "Off";
     public int terrain_preview_quality { get; set; } = 1;
     public double brush_radius { get; set; } = 2.0;
     public double brush_strength { get; set; } = .2;
     public double brush_falloff { get; set; } = 1.0;
+    public int scatter_density_species { get; set; } = -1;
+    public double scatter_density_target { get; set; } = .5;
     public double brush_spacing { get; set; } = .2;
     public int material_brush_mode { get; set; } = 0;
     public string material_brush_layer { get; set; } = "";

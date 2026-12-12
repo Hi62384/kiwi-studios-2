@@ -152,3 +152,87 @@ radius and a center above its root. The shade test projects those centers
 toward the authored sun, so the shaded area moves as the sun or source
 instances move. The existing background scatter job uses the same
 projection. Runtime verification was deferred.
+
+
+Vegetation continuation — 2026-12-10 (dev/vegetation-20261210)
+
+Reviewed the 264 procedural vegetation/natural object/scattering requirement
+rows in docs/queued_requirements.json. The specification remains partially
+verified: 242 not_audited and 22 verified_limited at the baseline. No blanket
+completion status has been assigned.
+
+Implemented checkpoints:
+- a1c4b862: independent seeded habitat rolls, sparse 64-bit placement grid,
+  volumetric cave spacing, deterministic ecological dependency validation;
+  native tests for root competition, canopy projection and stable choices.
+- e35fb4b6: editable crown profiles/dimensions/asymmetry/variation/density,
+  growth stages, pinnate compound leaves, input validation, and foliage
+  attachments following plant stems. Source UI and generator regression cases.
+- 4acd8a43: persistent authored scatter locks, position/rotation/scale and
+  palette replacement dialog, reset, save/reopen and undo/redo coverage,
+  mixed forest native performance fixture (512 trees, 2,048 understory
+  plants/rocks), and a dedicated sequential two-renderer Actions workflow.
+- Follow-up: correct the environment document type in the lock history fixture,
+  retain locks with zero procedural palette weights, interpolate climate fields,
+  and retain compact shrub defaults.
+
+Verification: first Actions run 48505189579 stopped at C# compilation with
+CS1061 in the new lock history fixture. The follow-up fixes those calls.
+The native suites must pass on the follow-up revision before acceptance.
+CI builds with one MSBuild worker; rendering tests run sequentially, with
+software renderer threads bounded. No application export is performed.
+
+Outstanding acceptance: validate the latest renderer results, visually review
+extreme species/branch junctions and canopy quality, finish distance-dependent
+foliage-density LOD (foliage is deliberately preserved to avoid vanishing
+leaves), richer multi-layer soil interactions, and audit all A–AI cases.
+
+2026-12-10 follow-up checkpoints (all pushed to dev/vegetation-20261210)
+- fb15d75c: foliage-aware hierarchical native LOD; detach collision diagnostic nodes
+  immediately; correct native collision fixture cleanup.
+- 8c36e87a: up to eight independent canopy, proximity, root competition and root
+  facilitation relationships; validate, remap, save, undo and asynchronously resolve
+  the dependency graph.
+- fd9e9f14: species-specific climate, slope, elevation, water, biome suitability,
+  soft transitions, growth scale, alignment and burial.
+- 86436d8d: stable viewport instance picking; preserve whole grass clumps;
+  checked 64-bit render clustering; rendered foliage LOD and picking fixtures.
+- 0284078f: bounded, sparse, ordered density masks with six brush modes,
+  per-species filtering, symmetry, deterministic reserve slots and gesture history.
+- Follow-up: resolve three compiler diagnostics in the brush integration, add
+  grass/shrub styles and controls, petal controls, mineral crystals, cave columns
+  and adjustable geometric rock faults and layering.
+
+Earlier confirmed native evidence: Actions 48505879356 passed 43 of 46 scene
+executions. Two collision fixture shutdown leaks and one collision diagnostics
+cleanup assertion failed. Runs 48690821857 and 48691241540 built/imported and
+passed the eight targeted fixtures (including multi-layer ecology on the
+latter revision); GL collision/LOD passed after cleanup. A grass primitive
+count regression was observed and addressed by preserving full blade clumps.
+The next complete run must establish whether these latest changes work.
+48693132787 stopped at three compile errors in the new density brush UI;
+corrected in the following revision. No app export or main merge.
+
+The separate vegetation_acceptance.md maps A–AI to fixtures and distinguishes
+verified baseline coverage, new tests, and still-unverified visual/scale goals.
+
+Placement follow-up
+- Added bounded implicit seeded jittered grids (stable cell IDs, no full grid allocation) and area-weighted captured mesh surfaces, embedded in the editable scatter resource. Native terrain-backed layer inspector captures a selected inline mesh in layer-local space. Placement uses true surface position and face normal with volumetric spacing; climate is sampled from underlying terrain, and mesh snapshots require explicit recapture. Added deterministic grid/mesh, budget, large-grid, invalid-surface and save/reopen fixtures to environment_scatter_test. Await CI on this checkpoint.
+- Previous revision 8a9b4f0e passed all targeted, comprehensive and Forward+ workflow steps in run 48693682428. No export.
+
+Structural variant follow-up
+- Generate up to 19 additional structural models from a single procedural natural palette source, with seed, correlated proportions and optional living growth stages. Sequential cancellable generation uses the existing worker, caps total new geometry at 200k vertices and 1m face corners, and publishes as one undoable action. Variants are independently editable, inherit habitat rules and split the original palette weight without changing existing slot identities. Added actual-topology, weighted placement, undo/redo and embedded persistence fixture. New fixture awaits native CI.
+
+Diagnostic follow-up
+- Previous e6705e07 passed complete two-renderer CI 48702833630 (13 targeted, 26 comprehensive and 14 Forward+ scene executions). Added fixed-size deterministic generation reservoirs and editor-only scatter overlays for density, habitat, masks, root/normal samples, mesh-part bounds, render batches, counts/seeds and sampled active collision triangles. No change to candidate RNG or saved scene geometry. New regression checks await CI.
+
+Habitat-driven structural pools
+- Generate correlated tree crown/height/radius/lean/foliage forms for dry/exposed and humid/sheltered locations. Existing habitat still controls suitability and total weight; the independent variant roll selects within the family, preserving unrelated palette species. Artist-editable form and influence plus detach. Shallow-copy palette entries and clone only habitat metadata to avoid discarded mesh copies. Added selection stability, affinity and persistence checks. Corrected diagnostic refresh throttling and viewport projection scaling. Await latest native CI.
+
+Blade LOD and species rendering follow-up
+- Grass uses native UV-ring ribbon decimation (six, three or two longitudinal segments) without deleting entire blades. Custom or ambiguous topology falls back to full detail. Actual MultiMesh render fixture compares reduced primitive and foliage pixel counts. Full-detail scatter still strips LODs when disabled.
+- Native per-source visual coverage renders all registered natural species plus four extreme tree cases sequentially; writes indexed contact sheets and reports generation time, estimated authored mesh payload, static allocation delta, measured viewport capture cost and peak process working set. No app export. Corrected the repeated environmental variant test to use identical parameters. Await CI.
+
+Ground and renderer integration follow-up
+- Species can independently restrict painted ground coverage, terrain-occluded direct light and local ground normal variation, with soft ranges. Terrain data is only sampled when restricted; cave light is zero and cave ground roughness/paint are unavailable. Mesh snapshot water suitability accounts for its actual height above the terrain. Added species selection and authored-sun invalidation checks.
+- Merged main adf381d1 into the vegetation branch (c30db722), retaining 51 main changes and 54 vegetation paths; main itself unchanged. Fixed CS0021 in diagnostic root-key sampling. Added terrain biome and environment accumulation regressions to integrated CI. No export.

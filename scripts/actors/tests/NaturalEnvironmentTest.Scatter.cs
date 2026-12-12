@@ -18,8 +18,44 @@ public partial class NaturalEnvironmentTest
     private static MultiMeshInstance3D ScatterBatch(KiwiEnvironmentRuntime runtime, string id) =>
         runtime.nodes[id].As<Node3D>().GetChild<MultiMeshInstance3D>(0);
 
+    private void ScatterEcologyKernels()
+    {
+        var graph=new System.Collections.Generic.Dictionary<string,string[]>
+        {["a"]=new[]{"b","c"},["b"]=new[]{"c"},["c"]=Array.Empty<string>()};
+        string[]? Links(string id)=>graph.TryGetValue(id,out var links)?links:null;
+        Check(ScatterDependencyGraph.Valid("a",Links),"Shared companion dependencies form a valid DAG");
+        graph["c"]=new[]{"a"};
+        Check(!ScatterDependencyGraph.Valid("a",Links)&&!ScatterDependencyGraph.Valid("c",Links),"Multi-layer cycles are rejected from every entry point");
+        var roots = new ScatterNeighbors(new[] { Vector3.Zero }, 2);
+        Check(roots.RootPressure(Vector3.Zero) == 1 && roots.RootPressure(Vector3.Right) > 0 &&
+            roots.RootPressure(Vector3.Right) < 1 && roots.RootPressure(Vector3.Right * 2) == 0,
+            "Root competition falls off continuously and ends at the authored radius");
+        var dense = new ScatterNeighbors(new[] { Vector3.Zero, Vector3.Zero }, 2);
+        Check(dense.RootPressure(Vector3.Right) > roots.RootPressure(Vector3.Right) &&
+            dense.RootPressure(Vector3.Zero) == 1, "Root pressure accumulates and saturates");
+        var canopy = new ScatterNeighbors(new[] { Vector3.Up * 3 }, 1, Vector3.Up);
+        Check(canopy.HasNearby(Vector3.Zero) && !canopy.HasNearby(Vector3.Right * 2) &&
+            !canopy.HasNearby(Vector3.Up * 4), "Canopy shade affects points below, not above or outside the projected crown");
+        var east = new ScatterNeighbors(new[] { Vector3.Up * 3 }, .5f, new Vector3(1, 1, 0));
+        Check(east.HasNearby(Vector3.Left * 3) && !east.HasNearby(Vector3.Zero),
+            "Angled sunlight displaces the canopy shade footprint");
+        var grid = new ScatterPlacementGrid(1, true);
+        grid.Add(Vector3.Zero);
+        grid.Add(new Vector3(.8f, .8f, .8f));
+        Check(grid.CanPlace(Vector3.Up * 2) && !grid.CanPlace(Vector3.One),
+            "Cave spacing distinguishes elevations and retains multiple entries per cell");
+        var planar = new ScatterPlacementGrid(1, false);
+        planar.Add(Vector3.Zero);
+        Check(!planar.CanPlace(Vector3.Up * 100), "Terrain spacing remains horizontal");
+        var far = new ScatterPlacementGrid(1, false);
+        far.Add(new Vector3(3e9f, 0, -3e9f));
+        Check(!far.CanPlace(new Vector3(3e9f, 0, -3e9f)) && far.CanPlace(new Vector3(-3e9f, 0, 3e9f)),
+            "Placement coordinates beyond 32-bit cells do not wrap");
+    }
+
     private async Task ScatterEcology()
     {
+        ScatterEcologyKernels();
         using var model = new KiwiModelDocument();
         model.components.Add(new KiwiModelComponent { title = "Plant", mesh = KiwiModelPrimitives.box(Vector3.One) });
         using var document = new KiwiEnvironmentDocument();
@@ -33,8 +69,10 @@ public partial class NaturalEnvironmentTest
         };
         using var trees = Rules(-1);
         using var grass = Rules(-4, -1, 1, 4);
+        using var shrubs=Rules(-4);
         var grassLayer = ScatterLayer(document, "Grass", grass);
         var treeLayer = ScatterLayer(document, "Trees", trees);
+        var shrubLayer=ScatterLayer(document,"Shrubs",shrubs);
         treeLayer.transform = new Transform3D(Basis.Identity, Vector3.Right * 2);
         grass.ecology_layer = treeLayer.id;
         grass.ecology_radius = 1.25f;
@@ -52,6 +90,67 @@ public partial class NaturalEnvironmentTest
             runtime.configure(document);
             Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }),
                 "A scatter layer avoids trees in a later layer and uses their composed positions");
+            Settings CurrentPlacements() => runtime.nodes[grassLayer.id].As<Node3D>()
+                .GetMeta("scatter_result").AsGodotDictionary()["placements"].AsGodotDictionary();
+            using var avoided = CurrentPlacements().Duplicate(true);
+            grass.ecology_strength = 0;
+            runtime.sync();
+            using var unrestricted = CurrentPlacements();
+            Check(avoided.All(pair => unrestricted.TryGetValue(pair.Key, out var value) &&
+                value.AsGodotDictionary().RecursiveEqual(pair.Value.AsGodotDictionary())),
+                "Changing habitat influence never rerolls surviving asset choices and transforms");
+            grass.ecology_strength = 1;
+            grass.ecology_mode = KiwiEnvironmentScatter.RootCompetition;
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }),
+                "Root competition suppresses planting directly at a linked tree root");
+            grass.ecology_mode = 2;
+            document.sunlight["rotation"] = new Vector3(-90, 0, 0);
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { 1f }), "Vertical sunlight selects the linked canopy footprint");
+            grass.ecology_mode = 3;
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[] { -4f, -1f, 4f }), "Avoiding canopy shade inverts the footprint");
+            grass.ecology_mode = 0;
+            grass.ecology_relations.Add(new Settings {["layer"]=shrubLayer.id,["mode"]=KiwiEnvironmentScatter.RootFacilitation,["radius"]=.75f,["strength"]=1f});
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[]{-4f}),"Root facilitation and avoiding trees combine across two source layers");
+            using var multiSession=new KiwiEnvironmentSession {document=document};
+            multiSession.begin();grass.ecology_relations.Clear();multiSession.commit("Remove soil relationship");
+            runtime.sync();
+            Check(Planted().SequenceEqual(new[]{-4f,-1f,4f}),"Removing a companion updates the scatter");
+            multiSession.undo();
+            var multiDocument=multiSession.environment()!;
+            runtime.configure(multiDocument);
+            Check(Planted().SequenceEqual(new[]{-4f}),"Undo restores combined companion effects");
+            string multiPath="user://scatter-multiple-relations.res";
+            try
+            {
+                Check(ResourceSaver.Save(multiDocument,multiPath)==Error.Ok,"Save multiple companion relationships");
+                using var multiSaved=ResourceLoader.Load<KiwiEnvironmentDocument>(multiPath,cacheMode:ResourceLoader.CacheMode.Ignore);
+                runtime.configure(multiSaved);
+                Check(Planted().SequenceEqual(new[]{-4f}),"Reopen multiple companion relationships and placement");
+                using var multiClipboard=new KiwiEnvironmentSession {document=multiSaved};
+                multiClipboard.select(grassLayer.id);
+                using var selectedMulti=multiClipboard.selected_environment()!;
+                using var multiDestination=new KiwiEnvironmentSession();
+                string multiError=multiDestination.insert_environment(selectedMulti,Vector3.Zero);
+                var pasted=multiDestination.environment()!;
+                var dependent=pasted.component_settings.Values.Select(value=>value.AsGodotDictionary())
+                    .Select(value=>value.GetValueOrDefault("scatter",default).AsGodotObject() as KiwiEnvironmentScatter)
+                    .FirstOrDefault(value=>value?.ecology_relations.Count>0);
+                Check(multiError.Length==0&&dependent!=null&&dependent.Dependencies().Length==2&&
+                    dependent.Dependencies().All(key=>key!=treeLayer.id&&key!=shrubLayer.id&&pasted.component(key)!=null),
+                    "Copying a dependent layer remaps every companion dependency");
+                multiClipboard.select(shrubLayer.id);multiClipboard.delete_selected();
+                var deleted=multiClipboard.environment()!.component_settings[grassLayer.id].AsGodotDictionary()["scatter"].As<KiwiEnvironmentScatter>();
+                Check(deleted.ecology_relations.Count==0&&deleted.ecology_layer==treeLayer.id,"Deleting a source clears only its companion relationship");
+            }
+            finally{DirAccess.RemoveAbsolute(multiPath);}
+            // Return to the original document for the existing single-layer
+            // history and asynchronous publication fixture.
+            grass.ecology_relations.Clear();
+            runtime.configure(document);
             using var session = new KiwiEnvironmentSession { document = document };
             session.begin();
             grass.ecology_mode = 1;
@@ -113,6 +212,13 @@ public partial class NaturalEnvironmentTest
             restored.sunlight["rotation"] = new Vector3(-22, -90, 0);
             runtime.sync();
             Check(east && Planted().SequenceEqual(new[] { -4f }), "Terrain relief casts habitat shade and changing the authored sun invalidates the scatter cache");
+            sensitive.sunlight_range=new Vector2(0,1);
+            sensitive.palette[0].AsGodotDictionary()["habitat"]=new Settings{["sunlight"]=new Vector2(.2f,1)};
+            runtime.sync();
+            bool west=Planted().SequenceEqual(new[]{-4f});
+            restored.sunlight["rotation"]=new Vector3(-22,90,0);
+            runtime.sync();
+            Check(west&&Planted().SequenceEqual(new[]{4f}),"Species sunlight independently invalidates scatter when authored sunlight moves");
         }
         finally
         {

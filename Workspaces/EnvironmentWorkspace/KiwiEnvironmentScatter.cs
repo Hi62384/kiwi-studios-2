@@ -1,4 +1,6 @@
 using Godot;
+using System.Collections.Generic;
+using System.Linq;
 using Settings = Godot.Collections.Dictionary;
 using GArray = Godot.Collections.Array;
 
@@ -11,6 +13,8 @@ public partial class KiwiEnvironmentScatter : Resource
     [Export] public GArray palette { get; set; } = new();
     [Export] public Rect2 region { get; set; } = new Rect2(-8,-8,16,16);
     [Export] public double density { get; set; } = .25;
+    [Export(PropertyHint.Range,"0,1,0.01")] public float density_base_weight { get; set; } = 1;
+    [Export] public GArray density_strokes { get; set; } = new();
     [Export] public double minimum_distance { get; set; } = 1.0;
     [Export] public long seed { get; set; } = 1;
     [Export] public Vector2 scale_range { get; set; } = new Vector2(.8f,1.2f);
@@ -51,14 +55,72 @@ public partial class KiwiEnvironmentScatter : Resource
     [Export] public float ground_coverage { get; set; } = .5f;
     [Export] public Vector2 sunlight_range { get; set; } = new(0, 1);
     [Export] public string ecology_layer { get; set; } = "";
-    [Export(PropertyHint.Enum, "Avoid nearby,Prefer nearby,Prefer canopy shade,Avoid canopy shade,Root competition")] public int ecology_mode { get; set; }
+    [Export(PropertyHint.Enum, "Avoid nearby,Prefer nearby,Prefer canopy shade,Avoid canopy shade,Root competition,Root facilitation")] public int ecology_mode { get; set; }
     internal const int RootCompetition = 4;
     internal bool UsesCanopy => ecology_mode is 2 or 3;
     [Export] public float ecology_radius { get; set; } = 2;
     [Export] public float canopy_height { get; set; } = 3;
     [Export] public float ecology_strength { get; set; } = 1;
+    // Keep the original single relationship fields for existing resources.
+    // Additional companion rules are independent and combined multiplicatively.
+    [Export] public GArray ecology_relations { get; set; } = new();
+    internal const int MaxExtraRelations = 7;
+    internal const int RootFacilitation = 5;
+    internal ScatterRelation PrimaryRelation => new(ecology_layer,ecology_mode,ecology_radius,ecology_strength,canopy_height);
+    internal IEnumerable<ScatterRelation> Relations(bool activeOnly=true)
+    {
+        var primary=PrimaryRelation;
+        if(activeOnly?primary.Active:primary.Layer.Length>0)yield return primary;
+        foreach(var value in ecology_relations)
+        {
+            if(value.VariantType!=Variant.Type.Dictionary)continue;
+            using var entry=value.AsGodotDictionary();
+            var rule=ScatterRelation.From(entry);
+            if(activeOnly?rule.Active:rule.Layer.Length>0)yield return rule;
+        }
+    }
+    internal string[] Dependencies(bool activeOnly=true) => Relations(activeOnly).Select(rule=>rule.Layer).Distinct(System.StringComparer.Ordinal).ToArray();
+    internal void RemapEcology(System.Func<string,string> remap)
+    {
+        ecology_layer=remap(ecology_layer);
+        var next=new GArray();
+        foreach(var value in ecology_relations)
+        {
+            if(value.VariantType!=Variant.Type.Dictionary)continue;
+            using var entry=value.AsGodotDictionary().Duplicate();
+            string layer=entry.GetValueOrDefault("layer","").AsString();
+            string mapped=remap(layer);
+            if(layer.Length>0&&mapped.Length==0)continue;
+            entry["layer"]=mapped;next.Add(entry);
+        }
+        ecology_relations=next;
+    }
     [Export] public Settings overrides { get; set; } = new();
-    [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall")] public int surface_domain { get; set; } = 0;
+    [Export(PropertyHint.Enum, "Terrain,Cave floor,Cave ceiling,Cave wall,Mesh snapshot")] public int surface_domain { get; set; } = 0;
+    [Export(PropertyHint.Enum, "Random / spaced,Jittered grid")] public int distribution_mode { get; set; }
+    [Export] public double grid_spacing { get; set; } = 2;
+    [Export(PropertyHint.Range,"0,1,0.01")] public float grid_jitter { get; set; } = .35f;
+    // Captured in layer-local coordinates, not a reference to mutable editor nodes.
+    [Export] public Vector3[] mesh_surface_faces { get; set; } = System.Array.Empty<Vector3>();
+    [Export] public string mesh_surface_name { get; set; } = "";
+    internal bool GridActive => distribution_mode == 1 && surface_domain == 0 && !use_anchors;
+    internal bool MeshSurface => surface_domain == 4;
+
+    // Called by the instance editor; the environment session owns undo history.
+    public bool lock_instance(string identity, Transform3D pose, int paletteIndex)
+    {
+        if (string.IsNullOrWhiteSpace(identity) || paletteIndex < 0 || paletteIndex >= palette.Count ||
+            !pose.IsFinite() || System.Math.Abs(pose.Basis.Determinant()) < 1e-8f) return false;
+        using var entry = overrides.GetValueOrDefault(identity, new Settings()).AsGodotDictionary().Duplicate();
+        if (entry.GetValueOrDefault("promotion_id", "").AsString().Length > 0) return false;
+        entry["transform"] = pose;
+        entry["palette"] = paletteIndex;
+        entry["locked"] = true;
+        entry.Remove("deleted");
+        entry.Remove("reserve_slot");
+        overrides[identity] = entry;
+        return true;
+    }
 
     public long signature() => Operations.signature(this);
 
