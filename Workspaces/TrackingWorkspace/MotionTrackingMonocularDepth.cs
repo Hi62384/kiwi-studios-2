@@ -55,14 +55,14 @@ public partial class MotionTrackingWorkspace
         var size = DecodeDimensions();
         using var operation = new CancellationTokenSource();
         _work = operation;
-        _playing = false;
-        _play.Text = "Play";
-        Refresh();
-        _status.Text = "Estimating relative depth with the local model…";
-        string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
-        string path = ProjectSettings.GlobalizePath(project.footage);
         try
         {
+            _playing = false;
+            _play.Text = "Play";
+            Refresh();
+            _status.Text = "Estimating relative depth with the local model…";
+            string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
+            string path = ProjectSettings.GlobalizePath(project.footage);
             var result = await Task.Run(async () =>
             {
                 using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);

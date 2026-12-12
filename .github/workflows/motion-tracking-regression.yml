@@ -67,6 +67,10 @@ jobs:
         if: always() && steps.tracking.outcome != 'skipped' && !cancelled()
         run: |
           xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 420 --report tracking_forward motion_tracking_test application_handoff_smoke_test
+      - name: Print failing assertions and errors
+        if: always() && !cancelled()
+        run: |
+          grep -H -E '^FAIL |^ERROR:|checks=.*failures=|^SCRIPT ERROR:|^SKIP real tracking' .godot/verification/tracking_*.log | head -n 160 || true
       - name: Retain tracking regression logs
         if: always()
         uses: actions/upload-artifact@v4

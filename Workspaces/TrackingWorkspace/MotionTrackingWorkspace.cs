@@ -707,8 +707,12 @@ public partial class MotionTrackingWorkspace : Control
 
     private void Cancel()
     {
-        _work?.Cancel();
+        var operation = _work;
         _work = null;
+        // Clear the editor reference before notifying callbacks. A failed
+        // or exiting worker may already have disposed its own token source.
+        try { operation?.Cancel(); }
+        catch (ObjectDisposedException) { }
         _canvas.CancelRegion();
         _objectModel.Disabled = false;
         _objectPicker.Disabled = document.object_tracks.Count == 0;

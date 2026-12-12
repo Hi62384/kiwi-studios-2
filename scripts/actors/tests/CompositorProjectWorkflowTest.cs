@@ -79,11 +79,14 @@ public partial class CompositorProjectWorkflowTest : Node
         workspace.open_document(document, new Settings());
         workspace.selected_id = video.id;
         workspace._refresh_inspector();
-        var add = workspace.inspector.GetChildren().OfType<Button>()
-            .FirstOrDefault(button => button.Text == "Add Deflicker" && !button.IsQueuedForDeletion());
-        add?.EmitSignal(Button.SignalName.Pressed);
+        var add = workspace.inspector.GetChildren().OfType<MenuButton>()
+            .FirstOrDefault(button => button.Text.StartsWith("Restore footage") && !button.IsQueuedForDeletion());
+        var menu = add?.GetPopup();
+        int operation = menu == null ? -1 : Enumerable.Range(0, menu.ItemCount)
+            .FirstOrDefault(index => menu.GetItemText(index) == "Exposure flicker", -1);
+        if (operation >= 0) menu!.EmitSignal(PopupMenu.SignalName.IdPressed, (long)menu.GetItemId(operation));
         var graph = workspace._graph_by_id(video.processing_graph_id) as CompositeGraph;
-        Check(add != null && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
+        Check(operation >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
             "The footage inspector inserts and connects Deflicker in one edit");
         workspace.undo();
         Check(workspace.document.Get("graphs").AsGodotArray().Count == 0, "Undo removes the Deflicker operation and its new graph");

@@ -620,8 +620,8 @@ public partial class MotionTrackingTest : Node
                 });
             }
             await workspace.SolveCameraAsync(cornerIds, physicalSize, 50, false, lens.Principal,
-                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2));
-            Check(workspace.document.camera_samples.Count == 5 &&
+                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2), measuredScale: true);
+            Check(workspace.document.metric_scale_known && workspace.document.camera_samples.Count == 5 &&
                 MotionTrackingWorkspace.CameraAt(workspace.document, .5, .01) is { } endCamera &&
                 endCamera.Origin.DistanceTo(cameraPosition + Vector3.Right * .3f) < .002f,
                 "Metric camera motion with an off-center distorted lens stays attached to the source timestamps");
