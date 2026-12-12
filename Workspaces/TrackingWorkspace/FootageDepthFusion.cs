@@ -8,6 +8,10 @@ internal static class FootageDepthFusion
 {
     internal sealed record Cloud(FootageDepthMesher.Geometry Geometry, Color[] Colors, int ViewsUsed);
 
+    // Explicit failure is preferable to exhausting RAM or silently dropping
+    // the far end of a scene. The UI can rerun with a larger voxel spacing.
+    internal const int MaxVoxels = 300_000;
+
     private struct Sample
     {
         public Vector3 Position, Normal;
@@ -18,14 +22,9 @@ internal static class FootageDepthFusion
     internal static FootageDepthConsistency.DepthView[] VerifyViews(FootageDepthConsistency.DepthView[] views,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, CancellationToken cancellation)
     {
-        var valid = views.Where(view =>
-        {
-            var dimensions = view.PixelSize ?? size;
-            long count = (long)dimensions.X * dimensions.Y;
-            return dimensions.X > 0 && dimensions.Y > 0 && count <= int.MaxValue &&
-                view.Result.Depth.LongLength == count && view.Result.Confidence.LongLength == count &&
-                view.Camera.IsFinite() && Math.Abs(view.Camera.Basis.Determinant()) > 1e-8f;
-        }).ToArray();
+        cancellation.ThrowIfCancellationRequested();
+        if (views.Length > 8) throw new InvalidOperationException("Fuse up to eight calibrated views at a time.");
+        var valid = views.Where(view => FootageDepthConsistency.ValidDepthView(view, size, lens)).ToArray();
         return valid.Select((view, index) => view with
         {
             Result = FootageDepthConsistency.VerifyView(view,
@@ -34,14 +33,20 @@ internal static class FootageDepthFusion
     }
 
     internal static Cloud? Fuse(FootageDepthConsistency.DepthView[] views, Vector2I size,
-        FootageCameraCalibration.Intrinsics lens, float voxelSize, CancellationToken cancellation)
+        FootageCameraCalibration.Intrinsics lens, float voxelSize, CancellationToken cancellation,
+        int voxelBudget = MaxVoxels)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (views.Length < 2 || !float.IsFinite(voxelSize) || voxelSize <= 0) return null;
+        if (views.Length > 8) throw new InvalidOperationException("Fuse up to eight calibrated views at a time.");
+        voxelBudget = Math.Clamp(voxelBudget, 1, MaxVoxels);
         var cells = new Dictionary<(long, long, long), Sample>();
         int used = 0;
         for (int index = 0; index < views.Length; index++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var view = views[index];
+            if (!FootageDepthConsistency.ValidDepthView(view, size, lens)) continue;
             var pixels = view.View.Rgba;
             var dimensions = view.PixelSize ?? size;
             var cameraLens = view.Calibration ?? lens;
@@ -127,7 +132,8 @@ internal static class FootageDepthFusion
                     // projects fewer source pixels onto the actual surface.
                     float incidence = Math.Clamp(normal.Dot(-ray), .05f, 1f);
                     float weight = Math.Max(1, (int)verified.Confidence[pixel]) * -cosine * incidence;
-                    cells.TryGetValue(key, out var sample);
+                    if (!cells.TryGetValue(key, out var sample) && cells.Count >= voxelBudget)
+                        throw new InvalidOperationException("The point cloud exceeds its voxel budget. Increase voxel spacing or reduce image size.");
                     sample.Position += position * weight;
                     sample.Normal += normal * weight;
                     // Projection masks and source alpha restrict color observations;
@@ -151,6 +157,7 @@ internal static class FootageDepthFusion
         int output = 0;
         foreach (var sample in cells.Values)
         {
+            if ((output & 2047) == 0) cancellation.ThrowIfCancellationRequested();
             points[output] = sample.Position / sample.Weight;
             normals[output] = sample.Normal.Normalized();
             confidence[output] = (byte)Math.Clamp(Mathf.RoundToInt(sample.WeightedConfidence / sample.Weight), 0, 255);

@@ -21,7 +21,8 @@ internal static class FootageSurfaceFusion
         {
             var dimensions = view.PixelSize ?? size;
             long pixels = (long)dimensions.X * dimensions.Y;
-            return dimensions.X > 0 && dimensions.Y > 0 && pixels <= int.MaxValue / 4 &&
+            return FootageDepthConsistency.ValidDepthView(view, size, lens) &&
+                pixels <= int.MaxValue / 4 &&
                 view.View.Rgba?.Length == pixels * 4 && view.Result.Depth.LongLength == pixels &&
                 view.Result.Confidence.LongLength == pixels && view.Result.ValidPixels > 0;
         }).ToArray();
@@ -51,12 +52,13 @@ internal static class FootageSurfaceFusion
                 int supporting = 0;
                 foreach (var view in sources)
                 {
-                    float expected = -(view.Inverse * world).Z;
-                    if (expected <= 0) continue;
-                    var uv = FootageCameraCalibration.Project(view.Calibration ?? lens, view.Camera, world);
+                    var cameraPoint = view.Inverse * world;
+                    float expected = -cameraPoint.Z;
+                    if (!float.IsFinite(expected) || expected <= 0) continue;
+                    var uv = FootageCameraCalibration.ProjectCameraSpace(view.Calibration ?? lens, cameraPoint);
                     if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1) continue;
                     var dimensions = view.PixelSize ?? size;
-                    int pixel = (int)(uv.Y * dimensions.Y) * dimensions.X + (int)(uv.X * dimensions.X);
+                    int pixel = FootageDepthConsistency.PixelIndex(uv, dimensions);
                     float distance = view.Result.Depth[pixel];
                     if (distance <= 0 || !float.IsFinite(distance) || view.Result.Confidence[pixel] == 0 ||
                         Math.Abs(distance - expected) > band) continue;

@@ -8,25 +8,59 @@ internal static class FootageDepthSweep
     internal sealed record Result(float[] Depth, byte[] Confidence, int ValidPixels);
     private const int Radius = 2, Width = 2 * Radius + 1, Area = Width * Width;
 
+    internal static bool ValidView(View view, Vector2I size)
+    {
+        long count = (long)size.X * size.Y;
+        return count > 0 && count <= int.MaxValue &&
+            view.Pixels.LongLength == count &&
+            (view.AnalysisMask == null || view.AnalysisMask.LongLength == count) &&
+            FootageCameraCalibration.ValidCamera(view.Camera);
+    }
+
+    // Count distinct translated viewpoints, not frames of a stationary camera.
+    internal static View[] SupportingViews(View reference, View[] matches, Vector2I size, float near, float far)
+    {
+        if (!float.IsFinite(near) || !float.IsFinite(far) || near <= 0 || far <= near)
+            return Array.Empty<View>();
+        float minimum = Math.Max(1e-7f, MathF.Sqrt(near) * MathF.Sqrt(far) * .001f);
+        float separation = minimum * minimum;
+        var distinct = new System.Collections.Generic.List<View>(4);
+        foreach (var match in matches)
+        {
+            if (!ValidView(match, size) ||
+                match.Camera.Origin.DistanceSquaredTo(reference.Camera.Origin) <= separation ||
+                distinct.Exists(other => other.Camera.Origin.DistanceSquaredTo(match.Camera.Origin) <= separation))
+                continue;
+            distinct.Add(match);
+            if (distinct.Count == 4) break;
+        }
+        return distinct.ToArray();
+    }
+
     internal static Result? Estimate(View reference, View[] matches, Vector2I size, FootageCameraCalibration.Intrinsics lens,
         float near, float far, int steps, CancellationToken cancellation)
     {
         int width = size.X, height = size.Y, count = width * height;
         if (width < 24 || height < 24 || width > 384 || height > 384 || matches.Length is < 2 or > 4 ||
-            reference.Pixels.Length != count || reference.AnalysisMask is { } mask && mask.Length != count ||
-            Array.Exists(matches, view => view.Pixels.Length != count || view.AnalysisMask is { } peerMask && peerMask.Length != count) ||
+            !FootageCameraCalibration.Valid(lens) || !ValidView(reference, size) ||
             !float.IsFinite(near) || !float.IsFinite(far) || near <= 0 || far <= near) return null;
+        matches = SupportingViews(reference, matches, size, near, far);
+        if (matches.Length < 2) return null;
         steps = Math.Clamp(steps, 16, 96);
         float nearInverse = 1 / near, farInverse = 1 / far;
+        if (!float.IsFinite(nearInverse) || nearInverse <= farInverse) return null;
         var focal = new Vector2((float)lens.Fx, (float)lens.Fy);
         var rays = new Vector3[count];
         for (int y = 0; y < height; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
             for (int x = 0; x < width; x++)
             {
                 var pixel = new Vector2((x + .5f) / width, (y + .5f) / height);
                 var undistorted = (FootageCameraCalibration.Undistort(lens, pixel) - lens.Principal) / focal;
                 rays[y * width + x] = new Vector3(undistorted.X, -undistorted.Y, -1);
             }
+        }
         var candidates = new ViewMatcher[matches.Length];
         for (int i = 0; i < matches.Length; i++)
             candidates[i] = new ViewMatcher(matches[i].Camera.AffineInverse() * reference.Camera, matches[i].Pixels, size,

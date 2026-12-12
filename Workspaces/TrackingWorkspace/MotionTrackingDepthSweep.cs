@@ -20,8 +20,12 @@ public partial class MotionTrackingWorkspace
         }
         var project = document;
         var frames = project.camera_samples.Select(row => new SweepFrame(row["time"].AsDouble(), row["pose"].AsTransform3D()))
-            .Where(frame => double.IsFinite(frame.Time) && frame.Camera.IsFinite()).ToArray();
-        if (frames.Length < 3) return;
+            .Where(frame => double.IsFinite(frame.Time) && FootageCameraCalibration.ValidCamera(frame.Camera)).ToArray();
+        if (frames.Length < 3)
+        {
+            _status.Text = "At least three valid, rigid calibrated camera poses are required.";
+            return;
+        }
         var reference = frames.MinBy(frame => Math.Abs(frame.Time - project.cursor));
         if (Math.Abs(reference.Time - project.cursor) > 1.1 / FrameRate())
         {

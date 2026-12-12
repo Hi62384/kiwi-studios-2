@@ -36,10 +36,8 @@ public partial class KiwiFootageDepthMap : Resource
         (HasConfidence ? image.GetFormat() == Image.Format.Rgbf : image.GetFormat() is Image.Format.Rf or Image.Format.Rgbf) &&
         SourceMethod is Method.Multiview or Method.Stereo or Method.Monocular &&
         double.IsFinite(SourceTime) && SourceTime >= 0 &&
-        VerticalFov is > 0 and < 180 && double.IsFinite(LensAspect) && LensAspect > 0 &&
-        Principal.IsFinite() && Radial.IsFinite() && Tangential.IsFinite() &&
-        (ProjectionModel == 0 || ProjectionModel == 1 && Tangential == Vector2.Zero) &&
-        (!HasAlignedCamera || CameraPose.IsFinite() && Math.Abs(CameraPose.Basis.Determinant()) > .00001f);
+        FootageCameraCalibration.Valid(Lens) &&
+        (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose));
 
     internal static bool IsResourcePath(string path) =>
         path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) ||

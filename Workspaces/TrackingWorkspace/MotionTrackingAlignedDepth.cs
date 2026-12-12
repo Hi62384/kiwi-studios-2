@@ -401,11 +401,13 @@ public partial class MotionTrackingWorkspace
         return ReadDepthChannels(image, input.Map, longest, asset.HasConfidence ? threshold : 0, asset.HasConfidence);
     }
 
-    private static (Vector2I Size, FootageDepthSweep.Result Depth) ReadDepthChannels(Image? image, string path, int longest,
+    internal static (Vector2I Size, FootageDepthSweep.Result Depth) ReadDepthChannels(Image? image, string path, int longest,
         float threshold, bool hasConfidence)
     {
         if (image == null || image.IsEmpty() || (long)image.GetWidth() * image.GetHeight() > 32_000_000)
             throw new InvalidDataException($"Could not read depth map {Path.GetFileName(path)} within the pixel budget.");
+        if (longest is < 16 or > 512 || !float.IsFinite(threshold) || threshold is < 0 or > 1)
+            throw new InvalidDataException("Depth resampling size or confidence threshold is invalid.");
         var size = image.GetSize();
         float scale = Math.Min(1, longest / (float)Math.Max(size.X, size.Y));
         size = (Vector2I)((Vector2)size * scale).Round();
@@ -421,7 +423,7 @@ public partial class MotionTrackingWorkspace
         for (int i = 0; i < depth.Length; i++)
         {
             float value = raw[i * stride], score = hasConfidence ? raw[i * stride + 1] : 1;
-            if (!float.IsFinite(value) || value <= .00001f || !float.IsFinite(score) || score < threshold) continue;
+            if (!float.IsFinite(value) || value <= .00001f || !float.IsFinite(score) || score <= 0 || score < threshold) continue;
             depth[i] = value;
             confidence[i] = (byte)Math.Clamp(Mathf.RoundToInt(score * 255), 1, 255);
             valid++;

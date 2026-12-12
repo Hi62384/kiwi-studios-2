@@ -22,13 +22,37 @@ internal static class FootageDepthConsistency
         Vector2I? PixelSize = null, FootageCameraCalibration.Intrinsics? Calibration = null, byte[]? ProjectionMask = null)
     {
         internal Transform3D Camera => View.Camera;
-        internal Transform3D Inverse { get; } = View.Camera.AffineInverse();
+        internal Transform3D Inverse { get; } = FootageCameraCalibration.ValidCamera(View.Camera)
+            ? View.Camera.AffineInverse() : Transform3D.Identity;
     }
+
+    internal static bool ValidDepthView(DepthView view, Vector2I fallbackSize,
+        FootageCameraCalibration.Intrinsics fallbackLens)
+    {
+        var size = view.PixelSize ?? fallbackSize;
+        long count = (long)size.X * size.Y;
+        return size.X > 0 && size.Y > 0 && count <= int.MaxValue &&
+            view.Result.Depth.LongLength == count && view.Result.Confidence.LongLength == count &&
+            view.Result.ValidPixels >= 0 && view.Result.ValidPixels <= count &&
+            float.IsFinite(view.InverseStep) && view.InverseStep >= 0 &&
+            FootageCameraCalibration.ValidCamera(view.Camera) &&
+            FootageCameraCalibration.Valid(view.Calibration ?? fallbackLens);
+    }
+
+    // Pixel-center convention is shared by unprojection and nearest depth lookup.
+    // Clamp the last pixel against float rounding of a UV just below one.
+    internal static int PixelIndex(Vector2 uv, Vector2I size) =>
+        Math.Min(size.Y - 1, (int)(uv.Y * size.Y)) * size.X +
+        Math.Min(size.X - 1, (int)(uv.X * size.X));
 
     internal static DepthView[] SolvePeers(FootageDepthSweep.View reference, FootageDepthSweep.View[] supports,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float near, float far, int steps,
         CancellationToken cancellation)
     {
+        if (!FootageCameraCalibration.Valid(lens) || !FootageDepthSweep.ValidView(reference, size))
+            return Array.Empty<DepthView>();
+        supports = FootageDepthSweep.SupportingViews(reference, supports, size, near, far);
+        if (supports.Length < 2) return Array.Empty<DepthView>();
         var witnesses = new List<DepthView>(2);
         for (int index = 0; index < Math.Min(2, supports.Length); index++)
         {
@@ -51,8 +75,23 @@ internal static class FootageDepthConsistency
     internal static FootageDepthSweep.Result VerifyView(DepthView referenceView, IReadOnlyList<DepthView> witnesses, Vector2I size,
         FootageCameraCalibration.Intrinsics lens, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
+        if (!ValidDepthView(referenceView, size, lens))
+            return new FootageDepthSweep.Result(Array.Empty<float>(), Array.Empty<byte>(), 0);
         var estimate = referenceView.Result;
         var reference = referenceView.View;
+        // Repeated samples from a single camera center are not independent
+        // witnesses. Ignore malformed peers instead of indexing their arrays.
+        var peers = new List<DepthView>(Math.Min(witnesses.Count, 8));
+        foreach (var witness in witnesses)
+        {
+            if (!ValidDepthView(witness, size, lens) ||
+                witness.Camera.Origin.DistanceSquaredTo(reference.Camera.Origin) <= 1e-12f ||
+                peers.Any(other => other.Camera.Origin.DistanceSquaredTo(witness.Camera.Origin) <= 1e-12f))
+                continue;
+            peers.Add(witness);
+            if (peers.Count == 8) break;
+        }
         var referenceSize = referenceView.PixelSize ?? size;
         var referenceLens = referenceView.Calibration ?? lens;
         var depth = new float[estimate.Depth.Length];
@@ -74,14 +113,15 @@ internal static class FootageDepthConsistency
                 var world = reference.Camera.Origin + ray * (measured / angle);
                 int agreeing = 0, conflicts = 0;
                 byte confidenceOfBestWitness = 0;
-                foreach (var witness in witnesses)
+                foreach (var witness in peers)
                 {
-                    float expected = -(witness.Inverse * world).Z;
+                    var cameraPoint = witness.Inverse * world;
+                    float expected = -cameraPoint.Z;
                     if (!float.IsFinite(expected) || expected <= 0) continue;
-                    var uv = FootageCameraCalibration.Project(witness.Calibration ?? lens, witness.Camera, world);
+                    var uv = FootageCameraCalibration.ProjectCameraSpace(witness.Calibration ?? lens, cameraPoint);
                     if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1) continue;
                     var peerSize = witness.PixelSize ?? size;
-                    int slot = (int)(uv.Y * peerSize.Y) * peerSize.X + (int)(uv.X * peerSize.X);
+                    int slot = PixelIndex(uv, peerSize);
                     float peerDepth = witness.Result.Depth[slot];
                     if (!float.IsFinite(peerDepth) || peerDepth <= 0 || witness.Result.Confidence[slot] == 0) continue;
                     float allowance = Math.Max(.002f, Math.Max(expected * .035f, expected * expected * witness.InverseStep * 1.1f));
