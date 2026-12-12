@@ -11,7 +11,7 @@ public partial class ActorRuntimeOperations:RefCounted
     public void set_active(Node3D owner,bool active)=>owner.Set("active",active);
     public void evaluate_clip(Node3D owner,Resource clip,double timelineTime,Settings overrides)
     {
-        var actor=owner.Get("actor").As<Resource>();if(actor==null||clip.Get("actor_id").AsString()!=actor.Get("id").AsString()){owner.Call("set_active",false);return;}double time=local_time(clip,timelineTime);actor.Set("animation_time",time);var evaluated=_animation.sampled_values(actor,time);evaluated.Merge(overrides,true);owner.Call("evaluate_transform",evaluated);owner.Call("set_active",contains_time(clip,timelineTime));if(!owner.Get("active").AsBool())return;owner.Call("evaluate",time,evaluated);owner.Call("set_timeline_time",timelineTime);
+        var actor=owner.Get("actor").As<Resource>();if(actor==null||clip.Get("actor_id").AsString()!=actor.Get("id").AsString()){owner.Call("set_active",false);return;}double time=local_time(clip,timelineTime);actor.Set("animation_time",time);var evaluated=_animation.sampled_values(actor,time);evaluated.Merge(overrides,true);owner.Call("evaluate_transform",evaluated);owner.Call("set_active",contains_time(clip,timelineTime));if(!owner.Get("active").AsBool())return;if(owner is EnvironmentActorRuntime environment)environment.SetClimateHistory(clip as ActorClip, overrides);owner.Call("evaluate",time,evaluated);owner.Call("set_timeline_time",timelineTime);
         if (owner is ActorRuntime runtime && evaluated.TryGetValue(ParticleEmitterStack.Property, out var stack)
             && stack.VariantType == Variant.Type.Dictionary)
         {

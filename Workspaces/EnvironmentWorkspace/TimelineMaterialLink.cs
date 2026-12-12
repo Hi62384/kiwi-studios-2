@@ -84,23 +84,31 @@ public partial class TimelineMaterialLink : RefCounted
     private static Prepared Prepare(Shader source,bool scatterClimate=false)
     {
         string code = ShaderIncludes.Expand(source);
-        // Migrate only Kiwi weather uniforms in render copies of older materials. The
-        // authored shader remains unchanged, and unrelated instance uniforms are retained.
-        bool wetting=source.GetMeta("kiwi_weather_wetting",false).AsBool()||code.Contains("instance uniform vec3 kiwi_wet_surface",StringComparison.Ordinal)||code.Contains("uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
+        // Only built-in natural weather materials use shared material uniforms.
+        // Retain the weather branch's terrain and custom opt-in instance contracts,
+        // including snow and seasonal tint, in timeline copies.
+        bool taggedWet=source.GetMeta("kiwi_weather_wetting",false).AsBool();
+        bool taggedSnow=source.GetMeta("kiwi_weather_snow",false).AsBool();
+        bool wetting=source.GetMeta("kiwi_weather_material_uniform",false).AsBool()||
+            taggedWet&&!taggedSnow&&code.Contains("instance uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
         if(wetting)code=code.Replace("instance uniform vec3 kiwi_wet_surface","uniform vec3 kiwi_wet_surface",StringComparison.Ordinal);
         bool customClimate=scatterClimate&&ScatterFoliageClimate.TryRewrite(ref code);
+        // Shader metadata is part of the runtime contract even for identical code.
+        string cacheKey=code+"\n// kiwi-weather-contract:"+taggedWet+":"+taggedSnow+":"+wetting+":"+customClimate;
         lock (CacheLock)
         {
-            if (PreparedShaders.TryGetValue(code, out var cached)) { Order.Remove(code); Order.AddLast(code); return cached; }
+            if (PreparedShaders.TryGetValue(cacheKey, out var cached)) { Order.Remove(cacheKey); Order.AddLast(cacheKey); return cached; }
             var transformed = new ActorShaderTimeOperations().prepare(code); string controlled = transformed["code"].AsString();
             var shader=new Shader {Code=controlled};
-            if(wetting){shader.SetMeta("kiwi_weather_wetting",true);shader.SetMeta("kiwi_weather_material_uniform",true);}
+            if(taggedWet||wetting)shader.SetMeta("kiwi_weather_wetting",true);
+            if(wetting)shader.SetMeta("kiwi_weather_material_uniform",true);
+            if(taggedSnow)shader.SetMeta("kiwi_weather_snow",true);
             if(customClimate)shader.SetMeta(ScatterFoliageClimate.CustomTag,true);
             var result = new Prepared(shader, transformed["uniform"].AsString(), source.GetShaderUniformList().Select(value => value.AsGodotDictionary()["name"].AsString()).Where(name=>!wetting||name!="kiwi_wet_surface").ToArray(), checked(code.Length * 2 + controlled.Length * 2));
             if (result.Bytes <= 4 * 1024 * 1024)
             {
                 while (Order.Count > 0 && (Order.Count >= 32 || _bytes + result.Bytes > 4 * 1024 * 1024)) { string oldest = Order.First!.Value; Order.RemoveFirst(); _bytes -= PreparedShaders[oldest].Bytes; PreparedShaders.Remove(oldest); }
-                PreparedShaders[code] = result; Order.AddLast(code); _bytes += result.Bytes;
+                PreparedShaders[cacheKey] = result; Order.AddLast(cacheKey); _bytes += result.Bytes;
             }
             return result;
         }

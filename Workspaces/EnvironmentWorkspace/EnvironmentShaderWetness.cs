@@ -77,18 +77,27 @@ internal sealed class EnvironmentShaderWetness
     private readonly HashSet<(ulong,int)> _active=new();
     private readonly HashSet<Entry> _synced=new();
     internal void Begin(){_active.Clear();_synced.Clear();}
+    // A negative surface index denotes GeometryInstance3D.MaterialOverride.
+    // This is needed for imported/generated objects with a whole-mesh finish.
+    private static Material? Override(MeshInstance3D mesh,int surface)
+        =>surface<0?mesh.MaterialOverride:mesh.GetSurfaceOverrideMaterial(surface);
+    private static void SetOverride(MeshInstance3D mesh,int surface,Material? material)
+    {
+        if(surface<0)mesh.MaterialOverride=material;
+        else mesh.SetSurfaceOverrideMaterial(surface,material);
+    }
     internal void Apply(MeshInstance3D mesh,int surface,Vector3 response)
     {
         var identity=(mesh.GetInstanceId(),surface);
         if(_slots.TryGetValue(identity,out var old))
         {
-            if(mesh.GetSurfaceOverrideMaterial(surface)==old.Entry.Material&&old.Key.Response==response&&old.Entry.Source.Shader==old.Entry.Material.Shader)
+            if(Override(mesh,surface)==old.Entry.Material&&old.Key.Response==response&&old.Entry.Source.Shader==old.Entry.Material.Shader)
             {
                 _active.Add(identity);if(_synced.Add(old.Entry))old.Entry.Sync();return;
             }
             Release(identity,old);
         }
-        if(mesh.GetActiveMaterial(surface) is not ShaderMaterial source||source.Shader==null||
+        if((surface<0?mesh.MaterialOverride:mesh.GetActiveMaterial(surface)) is not ShaderMaterial source||source.Shader==null||
            !source.Shader.GetMeta("kiwi_weather_material_uniform",false).AsBool())return;
         var key=new Key(source.GetInstanceId(),response);
         if(!_variants.TryGetValue(key,out var entry))
@@ -101,14 +110,14 @@ internal sealed class EnvironmentShaderWetness
             _synced.Remove(entry);
         }
         if(_synced.Add(entry))entry.Sync();
-        _slots.Add(identity,new Slot(mesh,surface,mesh.GetSurfaceOverrideMaterial(surface),key,entry));
-        entry.Users++;mesh.SetSurfaceOverrideMaterial(surface,entry.Material);_active.Add(identity);
+        _slots.Add(identity,new Slot(mesh,surface,Override(mesh,surface),key,entry));
+        entry.Users++;SetOverride(mesh,surface,entry.Material);_active.Add(identity);
     }
     private void Release((ulong,int) identity,Slot slot)
     {
-        if(GodotObject.IsInstanceValid(slot.Mesh)&&slot.Surface<(slot.Mesh.Mesh?.GetSurfaceCount()??0)&&
-            slot.Mesh.GetSurfaceOverrideMaterial(slot.Surface)==slot.Entry.Material)
-            slot.Mesh.SetSurfaceOverrideMaterial(slot.Surface,slot.Original);
+        if(GodotObject.IsInstanceValid(slot.Mesh)&&(slot.Surface<0||slot.Surface<(slot.Mesh.Mesh?.GetSurfaceCount()??0))&&
+            Override(slot.Mesh,slot.Surface)==slot.Entry.Material)
+            SetOverride(slot.Mesh,slot.Surface,slot.Original);
         _slots.Remove(identity);
         slot.Entry.Users--;
         // Delay disposal until Trim: another surface with the same weather may
