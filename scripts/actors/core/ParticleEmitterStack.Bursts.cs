@@ -48,7 +48,7 @@ internal sealed partial class ParticleEmitterStack
         _gpuBaseParticles = baseCount;
         foreach (string id in new List<string>(_burstPools.Keys))
         {
-            if (!_emitters.TryGetValue(id, out var emitter) || !emitter.OverlapBursts || emitter.IsSecondary ||
+            if (!_emitters.TryGetValue(id, out var emitter) || !emitter.OverlapBursts && !_cpuGpuTargets.Contains(id) || emitter.IsSecondary ||
                 emitter.Secondary != null || emitter.Route != null || !emitter.AuthoredEnabled ||
                 emitter.Signature != _burstPools[id].Signature || _gpuBaseParticles + _extraBurstParticles > MaximumGpuParticles)
                 ClearOverlap(id);
@@ -85,7 +85,7 @@ internal sealed partial class ParticleEmitterStack
         };
     }
 
-    private void SetBurst(Emitter emitter, ParticleCueGraph.WaveWindow window, double localTime)
+    private void SetBurst(Emitter emitter, ParticleCueGraph.WaveWindow window, double localTime, bool canvasWorld = false)
     {
         int identity = unchecked((int)GD.Hash(FormattableString.Invariant($"{window.Route}/{window.Start:R}/{window.EventId}")));
         uint seed = unchecked(emitter.AuthoredSeed ^ (uint)identity * 2654435761u);
@@ -98,7 +98,7 @@ internal sealed partial class ParticleEmitterStack
         }
         emitter.OverlapActive = true;
         ApplyCue(emitter, localTime, window.Start, window.Amount, window.Position, window.Offset, window.Direction,
-            window.ProjectionPoint, window.Tint, FormattableString.Invariant($"{window.Route}/{window.EventId}"), true);
+            window.ProjectionPoint, window.Tint, FormattableString.Invariant($"{window.Route}/{window.EventId}"), true, canvasWorld);
     }
 
     private bool ApplyOverlappingBursts(Emitter emitter, string id, double time,
@@ -110,13 +110,14 @@ internal sealed partial class ParticleEmitterStack
         double trail = emitter.Node.Get("trail_enabled").AsBool() ? Math.Max(0, emitter.Node.Get("trail_lifetime").AsDouble()) : 0;
         double retention = life * 2 + trail;
         if (!_graph.TryWaveWindows(id, time - retention, time, emitter.Start, retention, source, _burstWindows)) return false;
-        if (!emitter.AuthoredEnabled)
-        {
-            ClearOverlap(id); RestoreBurstSeed(emitter); SetEnabled(emitter, false); return true;
-        }
         var windows = _burstWindows.Where(window => time >= window.Start && time - window.Start < retention &&
             (emitter.End < 0 || window.Start < emitter.End)).Reverse().Take(MaximumBurstInstances).ToArray();
-        if (windows.Length == 0)
+        return ApplyBurstWindows(emitter, id, time, windows);
+    }
+
+    private bool ApplyBurstWindows(Emitter emitter, string id, double time, ParticleCueGraph.WaveWindow[] windows, bool canvasWorld = false)
+    {
+        if (!emitter.AuthoredEnabled || windows.Length == 0)
         {
             ClearOverlap(id); RestoreBurstSeed(emitter); SetEnabled(emitter, false); return true;
         }
@@ -129,7 +130,7 @@ internal sealed partial class ParticleEmitterStack
             if (wanted.Contains(key)) continue;
             RemoveBurst(pool.Instances[key]); pool.Instances.Remove(key);
         }
-        SetBurst(emitter, windows[0], time);
+        SetBurst(emitter, windows[0], time, canvasWorld);
         for (int i = 1; i < windows.Length; i++)
         {
             var window = windows[i];
@@ -140,7 +141,7 @@ internal sealed partial class ParticleEmitterStack
                 if (instance == null) break;
                 pool.Instances[key] = instance;
             }
-            SetBurst(instance, window, time);
+            SetBurst(instance, window, time, canvasWorld);
         }
         return true;
     }

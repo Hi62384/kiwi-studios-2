@@ -373,9 +373,10 @@ internal sealed partial class ParticleEmitterStack
         }
 
         ApplyNativeLinks();
+        ConfigureCpuGpuRoutes();
         PrepareOverlapBudget(16384 - budget);
         foreach (var (id, emitter) in _emitters)
-            if (!emitter.IsSecondary && _graph?.HasSceneSource(id) != true) ApplyWindow(emitter, id, localTime, null);
+            if (!emitter.IsSecondary && !_cpuGpuTargets.Contains(id) && _graph?.HasSceneSource(id) != true) ApplyWindow(emitter, id, localTime, null);
     }
 
     private static uint RuntimeGraphKey(Settings graph)
@@ -403,7 +404,7 @@ internal sealed partial class ParticleEmitterStack
         Func<string, ActorRuntime?>? lookup = null)
     {
         foreach (var (id, emitter) in _emitters)
-            if (!emitter.IsSecondary && _graph?.HasSceneSource(id) == true) ApplyWindow(emitter, id, localTime, source);
+            if (!emitter.IsSecondary && !_cpuGpuTargets.Contains(id) && _graph?.HasSceneSource(id) == true) ApplyWindow(emitter, id, localTime, source);
         foreach (var (id, layer) in _visualLayers)
         {
             if (layer is ParticleCpuLayer cpu) cpu.ResolveSource(lookup);
@@ -466,7 +467,7 @@ internal sealed partial class ParticleEmitterStack
     }
 
     private void ApplyCue(Emitter emitter, double localTime, double start, float amount, Vector3? point,
-        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail)
+        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail, bool canvasWorld = false)
     {
         SetAmount(emitter, amount);
         var color = emitter.AuthoredColor * (tint ?? Colors.White);
@@ -502,8 +503,14 @@ internal sealed partial class ParticleEmitterStack
             // canvas position and direction.
             var camera = _owner.GetViewport()?.GetCamera3D();
             Vector3? projectionOrigin = point ?? projectionPoint;
-            bool project = projectionOrigin is { } hit && hit.IsFinite() && camera != null && !camera.IsPositionBehind(hit);
-            if (project && point.HasValue)
+            bool project = !canvasWorld && projectionOrigin is { } hit && hit.IsFinite() && camera != null && !camera.IsPositionBehind(hit);
+            if (canvasWorld && point is { } canvasHit && canvasHit.IsFinite())
+            {
+                var localOffset = new Vector2(position.X, position.Y);
+                var transformedOffset = ui.anchor.ToGlobal(localOffset) - ui.anchor.GlobalPosition;
+                canvas.GlobalPosition = new Vector2(canvasHit.X, canvasHit.Y) + transformedOffset;
+            }
+            else if (project && point.HasValue)
             {
                 Vector2 localOffset = new(position.X, position.Y);
                 Vector2 transformedOffset = ui.anchor.ToGlobal(localOffset) - ui.anchor.GlobalPosition;
@@ -1281,6 +1288,7 @@ internal sealed partial class ParticleEmitterStack
         Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null)
     {
         SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose, historical);
+        ApplyCpuGpuRoutes(localTime);
         foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force);
         foreach (var pool in _burstPools.Values)
             foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force);

@@ -928,6 +928,32 @@ public partial class ParticleVfxRegressionTest : Node
                 stack.Update(values, .6); stack.Seek(.6, false);
                 Check(Batch("secondary").VisibleInstanceCount == 4 && Batch("descendant").VisibleInstanceCount == 4,
                     $"{canvas}: CPU secondary events replay without duplication");
+
+                // CPU parent -> terminal native GPU burst in both renderers.
+                graphNodes.Remove("b"); graphNodes.Remove("c");
+                rows.Remove("descendant");
+                arrangement["order"] = new[] { "test", "secondary" };
+                secondary["backend"] = 0; secondary["burst"] = true;
+                secondary["amount"] = 8; secondary["start"] = .1; secondary["seed"] = 10;
+                stack.Update(values, .65); stack.Seek(.65, false);
+                var gpu = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == "secondary");
+                Node[] MixedInstances() => parent.GetChildren().Where(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "secondary").ToArray();
+                float GpuX(Node node) => node is GpuParticles2D canvasNode ? canvasNode.GlobalPosition.X : ((GpuParticles3D)node).GlobalPosition.X;
+                Check(gpu.Get("visible").AsBool() && MixedInstances().Length == 1 &&
+                    Math.Abs(GpuX(gpu) - 3) < .001f && Math.Abs(GpuX(MixedInstances()[0]) - 3) < .001f &&
+                    Math.Abs(gpu.Get("amount_ratio").AsSingle() - .25f) < .0001f,
+                    $"{canvas}: CPU death events position independent native GPU bursts with per-event count");
+                uint firstMixedSeed = gpu.Get("seed").AsUInt32();
+                stack.Update(values, .1); stack.Seek(.1, false);
+                Check(!gpu.Get("visible").AsBool() && MixedInstances().Length == 0,
+                    $"{canvas}: rewind before CPU event removes GPU secondary bursts");
+                stack.Update(values, .65); stack.Seek(.65, false);
+                Check(gpu.Get("visible").AsBool() && MixedInstances().Length == 1 && gpu.Get("seed").AsUInt32() == firstMixedSeed,
+                    $"{canvas}: mixed secondary burst identity and count replay deterministically");
+                using var converted = arrangement.Duplicate(true);
+                Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 1 &&
+                    ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 0,
+                    $"{canvas}: explicit graph conversion uses authoritative CPU backend and is idempotent");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

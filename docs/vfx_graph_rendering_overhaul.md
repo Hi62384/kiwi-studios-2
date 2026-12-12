@@ -49,3 +49,8 @@ The queued graph and rendering specifications contain 377 and 354 requirement en
 ## Main integration
 
 Integrated main 9360840e5cccc01960ac6d53acead1407df604d5 without replacing the development branch's particle/VFX implementation. The only overlapping file was the wave regression fixture; retained the main version's expanded contact/cache/undo checks plus the earlier development sample. Combined regression tests pending.
+
+## Checkpoint 7 — mixed secondary effect workflows
+
+- Snapshot CPU spawn, death, collision and interval events can drive terminal native GPU single-burst emitters, including native 2D positions and 3D world positions. Child delay and bounded per-event amount are retained; at most five recent burst instances per target share the existing GPU particle/node budget. Rewind removes future bursts and recreates stable seeds. Native GPU readback and GPU-origin CPU events are not fabricated. Mixed inherited velocity and downstream GPU chains are not supported by this bridge.
+- An explicit, undoable CPU graph-route conversion changes GPU members of connected components to the compatible CPU backend for authoritative event data and baking. It preserves authored settings (CPU caps apply); components already mixing historical and snapshot CPU backends require manual selection. Compatibility renderer can now create the secondary node in the palette. Runtime tests pending.

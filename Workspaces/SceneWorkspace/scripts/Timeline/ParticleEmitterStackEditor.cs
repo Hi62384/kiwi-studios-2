@@ -74,6 +74,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", () => LoadStackPreset());
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
+        Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
         Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
@@ -171,6 +172,16 @@ internal sealed class ParticleEmitterStackEditor
         try { _model.edit_property(_actor, _definition, ParticleEmitterStack.Property, changed); }
         finally { _editing = false; }
         if (rebuild) Refresh();
+    }
+
+    private void ConvertRoutes()
+    {
+        if (_actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend"]))
+        { _presetStatus.Text = "Remove animated backend switches before converting graph routes."; return; }
+        int changedCount = 0;
+        Change(stack => changedCount = ParticleEmitterStack.ConvertGraphRoutesToCpu(stack, _is2D), true);
+        _presetStatus.Text = changedCount > 0 ? $"Converted {changedCount} GPU emitter(s). CPU capacity and lifetime limits apply." :
+            "No compatible GPU routes to convert. Snapshot and historical CPU components must use one backend.";
     }
 
     private void Add(bool duplicate)
@@ -733,7 +744,7 @@ internal sealed class ParticleEmitterStackEditor
             _fields.AddChild(new Label
             {
                 Text = historical ? "Timeline physics: world-space particles use fixed-step collider and wind history. 128 particles per layer, 512 across the scene; use the scene physics bake for coupled motion. Enable physics on target colliders. Positive-speed clips; historical CPU-to-CPU graph routes support spawn, death, collision and interval events. Linked source dissolve uses the other CPU backend." :
-                    "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. Native flipbooks are GPU-only.",
+                    "CPU: up to 128 particles per layer (512 per actor), 8 s lifetime; collision and history trails. 3D world-space emission samples authored birth poses. Moving colliders and wind use scene snapshots. CPU flipbooks and history trails can render together.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             });
         }

@@ -78,7 +78,7 @@ internal sealed partial class ParticleCueGraphEditor
                         list.SetItemCustomFgColor(title, new Color("83adbf"));
                         heading = true;
                     }
-                    bool available = kind != ParticleCueGraph.NativeSubEmitterKind || ParticleCueGraph.SupportsSubEmitters;
+                    bool available = true; // CPU secondary routes also work on Compatibility
                     int item = list.AddItem(name, selectable: available);
                     list.SetItemMetadata(item, kind);
                     if (!available)
