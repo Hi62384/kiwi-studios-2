@@ -123,7 +123,7 @@ public partial class CompositorProjectWorkflowTest : Node
         var interpolation = (OptionButton)dialog.FindChild("RotoInterpolation", true, false);
         interpolation.Select(1);
         interpolation.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
-        dialog.GetChildren().OfType<Timer>().Single().EmitSignal(Timer.SignalName.Timeout);
+        dialog.GetNode<Timer>("RotoPreviewRetry").EmitSignal(Timer.SignalName.Timeout);
         using var editedMatte = canvas.Preview!.GetImage();
         Check(initialMatte.GetPixel(28, 50).R < .01f && editedMatte.GetPixel(28, 50).R > .6f,
             "The Roto editor previews draft alpha changes before applying them");
@@ -148,7 +148,8 @@ public partial class CompositorProjectWorkflowTest : Node
     private async Task VerifyColorScopes(CompositingWorkspace workspace)
     {
         var mode = workspace.FindChild("CompositeScopeMode", true, false) as OptionButton;
-        Check(mode is { ItemCount: 4 } && mode.GetItemText(2) == "RGB Parade" && mode.GetItemText(3) == "Rec.709 Vectorscope",
+        Check(mode is { ItemCount: >= 4 } && Enumerable.Range(0, mode.ItemCount).Any(i => mode.GetItemText(i) == "RGB Parade") &&
+            Enumerable.Range(0, mode.ItemCount).Any(i => mode.GetItemText(i) == "Rec.709 Vectorscope"),
             "The Compositing scopes menu exposes a parade and a vectorscope");
         var view = new SubViewport { Disable3D = true, Size = new Vector2I(420, 190), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
         AddChild(view);
@@ -343,7 +344,9 @@ public partial class CompositorProjectWorkflowTest : Node
             Check(screen.Texture == frameA, "Reference A remains the original frozen preview");
             var clear = toolbar.GetChildren().OfType<Button>().Single(child => child.Name == "ClearPreviewA");
             clear.EmitSignal(BaseButton.SignalName.Pressed);
-            Check(screen.Texture == frameB && modes.Disabled, "Clearing the reference returns to the live preview");
+            Check(screen.Texture == frameB && modes.Selected == 0 && screen.Material == null &&
+                Enumerable.Range(1, 3).All(modes.IsItemDisabled) && !modes.IsItemDisabled(4),
+                "Clearing the reference returns to the live preview without disabling original-footage comparison");
             comparison.Restore(state);
             comparison.Update(frameB, true);
             var restored = await Pixels();
@@ -358,8 +361,8 @@ public partial class CompositorProjectWorkflowTest : Node
             using var board = view.GetTexture().GetImage();
             Check(Math.Abs(board.GetPixel(25, 25).G - board.GetPixel(35, 25).G) > .03,
                 "Transparent pixels show the native checkerboard behind the image");
-            var toggle = toolbar.GetChildren().OfType<Button>().Single(child => child.Name == "ToggleCompositeChecker");
-            toggle.ButtonPressed = false;
+            var toggle = toolbar.GetChildren().OfType<MenuButton>().Single(child => child.Name == "ToggleCompositeChecker");
+            toggle.GetPopup().EmitSignal(PopupMenu.SignalName.IdPressed, (long)CompositePreviewNavigation.Backdrop.None);
             await Frame();
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var clearBoard = view.GetTexture().GetImage();

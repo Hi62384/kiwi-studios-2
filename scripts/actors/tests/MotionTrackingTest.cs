@@ -1207,6 +1207,18 @@ public partial class MotionTrackingTest : Node
             string proxyFile = folder.PathJoin("reference_plane.tres");
             written.Add(proxyFile);
             proxyDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+            ulong previewDeadline = Time.GetTicksMsec() + 50_000;
+            ConfirmationDialog? proxyPreview = null;
+            while (Time.GetTicksMsec() < previewDeadline)
+            {
+                proxyPreview = workspace.GetChildren().OfType<ConfirmationDialog>()
+                    .FirstOrDefault(window => window.Visible && !window.IsQueuedForDeletion() && window.Title == "Reconstruction Preview");
+                if (proxyPreview != null) break;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(proxyPreview != null, "The fitted proxy opens its editable reconstruction preview");
+            if (proxyPreview == null) throw new InvalidOperationException("The proxy preview did not open.");
+            proxyPreview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
             (await MeshPicker())._resolve(proxyFile);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var proxyMesh = ResourceLoader.Load<ArrayMesh>(proxyFile, cacheMode: ResourceLoader.CacheMode.Ignore);
@@ -1220,7 +1232,14 @@ public partial class MotionTrackingTest : Node
         finally
         {
             if (GodotObject.IsInstanceValid(workspace)) workspace!.QueueFree();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            // Let dialog continuations and native deferred deletions finish
+            // before the renderer and its subviewports are shut down.
+            for (int cleanup = 0; cleanup < 4; cleanup++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
             foreach (string path in written) DirAccess.RemoveAbsolute(path);
             DirAccess.RemoveAbsolute(folder);
             GD.Print($"MOTION_TRACKING checks={_checks} failures={_failures}");
