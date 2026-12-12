@@ -36,9 +36,15 @@ internal sealed partial class MotionTrackingDiagnostics : Control
                 row.GetValueOrDefault("manual", false).AsBool() ? Quality.Anchor : Quality.Match)));
         var planeSource = document.planar_original_samples.Count > 0 ? document.planar_original_samples : document.planar_samples;
         var cameraSource = document.camera_original_samples.Count > 0 ? document.camera_original_samples : document.camera_samples;
-        Add(document.planar_original_samples.Count > 0 ? "Plane raw" : "Plane", true, planeSource.Select(row => new Sample(row["time"].AsDouble(), row["rms"].AsDouble(), Quality.Match)));
-        Add(document.camera_original_samples.Count > 0 ? "Cam raw" : "Camera", true, cameraSource.Select(row => new Sample(row["time"].AsDouble(), row["error"].AsDouble(),
-            row.GetValueOrDefault("anchor", false).AsBool() ? Quality.Anchor : Quality.Match)));
+        // Imported/manual calibrated cameras can have a valid pose but no
+        // residual measurement. Missing keys must not abort a reconstruction.
+        Add(document.planar_original_samples.Count > 0 ? "Plane raw" : "Plane", true, planeSource.Select(row =>
+            new Sample(row.GetValueOrDefault("time", double.NaN).AsDouble(), row.GetValueOrDefault("rms", double.NaN).AsDouble(),
+                !row.GetValueOrDefault("valid", true).AsBool() ? Quality.Lost : Quality.Match)));
+        Add(document.camera_original_samples.Count > 0 ? "Cam raw" : "Camera", true, cameraSource.Select(row =>
+            new Sample(row.GetValueOrDefault("time", double.NaN).AsDouble(), row.GetValueOrDefault("error", double.NaN).AsDouble(),
+                !row.GetValueOrDefault("valid", true).AsBool() ? Quality.Lost :
+                row.GetValueOrDefault("anchor", false).AsBool() ? Quality.Anchor : Quality.Match)));
         _lanes = lanes.ToArray();
         Visible = _lanes.Length > 0 && double.IsFinite(duration) && duration > 0;
         CustomMinimumSize = new Vector2(0, _lanes.Length * RowHeight);
@@ -149,6 +155,8 @@ internal sealed partial class MotionTrackingDiagnostics : Control
             Quality.Anchor => $"Solve anchor · residual {sample.Value:P2}",
             _ => lane.Error ? $"Residual {sample.Value:P2}" : $"Confidence {sample.Value:P0}"
         };
+        if (lane.Error && !double.IsFinite(sample.Value) && sample.Kind != Quality.Lost)
+            state = "Residual not measured";
         return $"{lane.Title} at {sample.Time:0.###} s · {state}";
     }
 

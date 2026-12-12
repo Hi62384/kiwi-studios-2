@@ -244,13 +244,13 @@ public partial class MotionTrackingWorkspace
         }
         using var operation = new CancellationTokenSource();
         _work = operation;
-        _playing = false;
-        _play.Text = "Play";
-        Refresh();
-        _status.Text = "Checking overlapping depth and fusing calibrated views…";
-        string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
         try
         {
+            _playing = false;
+            _play.Text = "Play";
+            Refresh();
+            _status.Text = "Checking overlapping depth and fusing calibrated views…";
+            string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             var (result, atlas) = await Task.Run(async () =>
             {
                 var views = new List<FootageDepthConsistency.DepthView>();
@@ -278,7 +278,14 @@ public partial class MotionTrackingWorkspace
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
-        finally { if (_work == operation && IsInsideTree()) { _work = null; Refresh(); } }
+        finally
+        {
+            if (_work == operation)
+            {
+                _work = null;
+                if (IsInsideTree()) Refresh();
+            }
+        }
     }
 
     internal static (FootageDepthFusion.Cloud? Cloud, FootageTextureAtlas.Atlas? Atlas) FuseAlignedViews(

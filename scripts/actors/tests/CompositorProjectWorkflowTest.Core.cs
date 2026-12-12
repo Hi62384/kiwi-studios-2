@@ -389,7 +389,9 @@ public partial class CompositorProjectWorkflowTest
 
     private void VerifyRollingShutter()
     {
-        using var tracking = new MotionTrackingDocument();
+        // Readout must be associated with a named footage source, not two
+        // empty paths. The image fixture supplies the actual pixels.
+        using var tracking = new MotionTrackingDocument { footage = "user://rolling_shutter_fixture.mkv" };
         foreach (double time in new[] { .46, .5, .54 })
             tracking.planar_samples.Add(new Settings
             {
@@ -401,6 +403,7 @@ public partial class CompositorProjectWorkflowTest
         video.start_time = .2;
         video.source_time_offset = .4;
         video.playback_speed = 2;
+        video.source_path = tracking.footage;
         video.settings["tracking_document"] = tracking;
         using var skewed = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
         skewed.Fill(Colors.Black);
@@ -424,7 +427,7 @@ public partial class CompositorProjectWorkflowTest
         using var evaluator = new CompositingEvaluator();
         using var corrected = evaluator.evaluate_node_output(document, graph, shutter.id, .25);
         Check(corrected?.image?.GetPixel(40, 3).R > .9f && corrected.image.GetPixel(40, 36).R > .9f &&
-            skewed.GetPixel(40, 3).R < .01f, "Rolling shutter straightens a skewed stripe at the trimmed and retimed video timestamp");
+            skewed.GetPixel(40, 3).R < .01f, "Rolling shutter straightens a skewed stripe at the trimmed and retimed video timestamp · " + evaluator.last_error);
         var reverse = CompositingEvaluator.ReadoutMap(tracking, .5, .041, .08, 1, 8);
         var horizontal = CompositingEvaluator.ReadoutMap(tracking, .5, .041, .08, 2, 8);
         Check(reverse != null && reverse(new Vector2(.5f, 0)).X > .58f && horizontal != null &&
