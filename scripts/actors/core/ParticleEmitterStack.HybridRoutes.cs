@@ -14,12 +14,7 @@ internal sealed partial class ParticleEmitterStack
 
     private void ConfigureCpuGpuRoutes()
     {
-        if (_cpuGpuTargets.Count > 0)
-        {
-            foreach (string id in _cpuGpuTargets)
-                if (_emitters.TryGetValue(id, out var prior) && !prior.IsSecondary && prior.Secondary == null)
-                    prior.Node.Set("local_coords", prior.AuthoredLocal);
-        }
+        string[] previous = _cpuGpuTargets.Count > 0 ? _cpuGpuTargets.ToArray() : Array.Empty<string>();
         _cpuGpuRoutes.Clear(); _cpuGpuTargets.Clear();
         for (int index = 0; index < _nativeLinks.Length && _cpuGpuRoutes.Count < MaximumCpuRoutes; index++)
         {
@@ -30,8 +25,14 @@ internal sealed partial class ParticleEmitterStack
                 _nativeLinks.Any(next => next.Source == link.Target) || _cpuGpuRoutes.Any(existing => existing.Link == link)) continue;
             _cpuGpuRoutes.Add((link, index));
             _cpuGpuTargets.Add(link.Target);
-            target.Node.Set("local_coords", false);
+            if (target.Node.Get("local_coords").AsBool()) target.Node.Set("local_coords", false);
         }
+        foreach (string id in previous)
+            if (!_cpuGpuTargets.Contains(id) && _emitters.TryGetValue(id, out var prior) && !prior.IsSecondary && prior.Secondary == null)
+            {
+                ClearOverlap(id); RestoreBurstSeed(prior);
+                if (prior.Node.Get("local_coords").AsBool() != prior.AuthoredLocal) prior.Node.Set("local_coords", prior.AuthoredLocal);
+            }
     }
 
     private void ApplyCpuGpuRoutes(double localTime)

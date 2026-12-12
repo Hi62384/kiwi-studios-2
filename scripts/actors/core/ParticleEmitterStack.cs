@@ -60,7 +60,7 @@ internal sealed partial class ParticleEmitterStack
         public Texture2D? CanvasStreakTexture;
         public string SpriteSheetPath = "";
         public KiwiSpriteSheet? SpriteSheet;
-        public ShaderMaterial? SpatialSheetMaterial;
+        public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
         public Curve? TrailCurve;
@@ -167,6 +167,8 @@ internal sealed partial class ParticleEmitterStack
         ["cpu_fluid_actor"] = "", ["cpu_fluid_drag"] = 0.0, ["cpu_fluid_buoyancy"] = 0.0, ["cpu_fluid_feedback"] = false,
         ["cpu_powder_actor"] = "", ["cpu_powder_feedback"] = false,
         ["cpu_deformable_actor"] = "", ["cpu_deformable_feedback"] = false,
+        ["appearance_style"] = 0, ["style_outline"] = new Color(.08f, .08f, .13f, 1), ["style_outline_width"] = .1, ["style_detail"] = .6,
+        ["style_bands"] = 3.0, ["style_pixel_grid"] = 12.0, ["style_emission"] = 0.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
@@ -322,6 +324,7 @@ internal sealed partial class ParticleEmitterStack
                 simulation.Remove("color_transition_speed");
                 simulation.Remove("fade_start");
                 simulation.Remove("streak_length");
+                foreach (string key in ParticleRenderStyle.Fields) simulation.Remove(key);
                 long simulationSignature = unchecked((uint)GD.Hash(simulation)) * 4097L + amount;
                 using var appearance = new Godot.Collections.Array
                 {
@@ -342,6 +345,11 @@ internal sealed partial class ParticleEmitterStack
                 }
                 if (emitter.DrawMaterial is { } defaultMaterial)
                     ApplyParticleAppearance(emitter, row, defaultMaterial);
+                else if (emitter.Node is GpuParticles2D canvas && emitter.SpriteSheet == null && ParticleRenderStyle.Mode(row) != 0)
+                {
+                    emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
+                    canvas.Material = emitter.StylizedMaterial;
+                }
                 emitter.Signature = signature;
             }
             else if (emitter.DrawMaterial is { UseParticleTrails: true } trailMaterial &&
@@ -630,7 +638,8 @@ internal sealed partial class ParticleEmitterStack
                 emitter.Node.Set("sub_emitter", path);
                 emitter.LastSeek = double.NaN;
             }
-            bool local = emitter.AuthoredLocal && !(supported && (routed || secondary));
+            bool local = emitter.AuthoredLocal && !(supported && (routed || secondary)) &&
+                !_cpuGpuTargets.Any(id => _emitters.TryGetValue(id, out var child) && child == emitter);
             if (emitter.Node.Get("local_coords").AsBool() != local) emitter.Node.Set("local_coords", local);
             var material = emitter.Material;
             material.SubEmitterMode = routed && supported && link.Target.AuthoredEnabled ? link.Data.Mode : 0;
@@ -878,6 +887,7 @@ internal sealed partial class ParticleEmitterStack
             emitter.SpriteSheet = sheet is { IsUsable: true } ? sheet : null;
             changedStyle = true;
         }
+        int style = ParticleRenderStyle.Mode(row);
         if (node is GpuParticles2D canvas)
         {
             if (emitter.SpriteSheet is { } spriteSheet)
@@ -893,8 +903,18 @@ internal sealed partial class ParticleEmitterStack
                 process.AnimSpeedMin = process.AnimSpeedMax = (float)(spriteSheet.FramesPerSecond * lifetime);
                 trail = 0;
             }
+            else if (style != 0)
+            {
+                canvas.Texture = null;
+                process.ParticleFlagAlignY = false;
+                process.ScaleMax = size; process.ScaleMin = size * scaleRatio;
+                process.AnimSpeedMin = process.AnimSpeedMax = 0;
+                trail = 0;
+            }
             else
             {
+                if (emitter.StylizedMaterial != null) changedStyle = true;
+                emitter.StylizedMaterial = null;
                 bool canvasStreakEnabled = canvasStreak && trail == 0;
                 process.ParticleFlagAlignY = canvasStreakEnabled;
                 if (canvasStreakEnabled)
@@ -953,6 +973,7 @@ internal sealed partial class ParticleEmitterStack
             emitter.SpatialSheetMaterial = null;
             spatial.MaterialOverride = null;
         }
+        if (style != 0) trail = 0;
         spatial.Position = offset;
         spatial.Amount = amount;
         spatial.Lifetime = lifetime;
@@ -966,7 +987,7 @@ internal sealed partial class ParticleEmitterStack
         spatial.TrailEnabled = trail > 0;
         spatial.VisibilityAabb = new Aabb(-Vector3.One * range, Vector3.One * range * 2);
         process.AttractorInteractionEnabled = Value(row, "use_attractors", true).AsBool();
-        int meshKind = emitter.SpriteSheet != null ? 1 : Math.Clamp(Value(row, "mesh", 0).AsInt32(), 0, 3);
+        int meshKind = emitter.SpriteSheet != null ? 1 : style == 5 ? 4 : style != 0 ? 1 : Math.Clamp(Value(row, "mesh", 0).AsInt32(), 0, 3);
         process.ParticleFlagAlignY = meshKind == 3 && trail == 0;
         var selectedTrail = trail > 0 ? (trail, sections, trailWidth) : (0, 0, 0f);
         if (meshKind == 3 && trail == 0 && emitter.MeshKind == 3 && spatial.DrawPass1 is CapsuleMesh streak && streak.Height != streakLength)
@@ -999,6 +1020,7 @@ internal sealed partial class ParticleEmitterStack
             1 => new QuadMesh { Size = Vector2.One * 2, Material = material },
             2 => new BoxMesh { Size = Vector3.One * 2, Material = material },
             3 => new CapsuleMesh { Radius = .25f, Height = streakLength, RadialSegments = 6, Rings = 2, Material = material },
+            4 => ParticleRenderStyle.FacetedMesh(),
             _ => new SphereMesh { Radius = 1, Height = 2, RadialSegments = 6, Rings = 3, Material = material }
         };
     }
@@ -1016,6 +1038,20 @@ internal sealed partial class ParticleEmitterStack
         {
             emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade, emitter.SpatialSheetMaterial);
             spatial.MaterialOverride = emitter.SpatialSheetMaterial;
+            emitter.StylizedMaterial = null;
+        }
+        else if (emitter.Node is GpuParticles3D styled)
+        {
+            int style = ParticleRenderStyle.Mode(row);
+            emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, false, true, emitter.StylizedMaterial);
+            styled.MaterialOverride = style == 5 ? basis : emitter.StylizedMaterial;
+            if (style == 5)
+            {
+                basis.ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel;
+                basis.EmissionEnabled = Number(row, "style_emission", 0, 0, 8) > 0;
+                basis.Emission = Colors.White; basis.EmissionEnergyMultiplier = Number(row, "style_emission", 0, 0, 8);
+            }
+            else basis.EmissionEnabled = false;
         }
     }
 

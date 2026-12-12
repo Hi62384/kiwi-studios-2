@@ -478,6 +478,60 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(outputPath); }
     }
 
+    private async Task VerifyRenderingStyles()
+    {
+        Check(ParticleRenderStyle.FacetedMesh().GetFaces().Length == 24 &&
+            ParticleRenderStyle.FacetedMesh().GetAabb().Size.IsEqualApprox(Vector3.One * 2),
+            "Faceted rendering uses shared eight-face 3D geometry");
+        using var row = ParticleEmitterStack.NewEmitter(true, "Style");
+        using var motion = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(motion);
+        row["appearance_style"] = 3; row["style_detail"] = .9;
+        using var after = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(after);
+        Check(GD.Hash(motion) == GD.Hash(after), "Stylized appearance does not invalidate CPU motion");
+        if (DisplayServer.GetName() == "headless") return;
+
+        const string path = "user://vfx_render_style_test.res";
+        try
+        {
+            foreach (var (canvas, backend) in new[] { (true, 1), (false, 0) })
+            {
+                using var data = new ActorData { id = "render_style_fixture", type_id = canvas ? "particles_2d" : "particles_3d" };
+                using var emitter = ParticleEmitterStack.NewEmitter(canvas, "Stylized fixture");
+                emitter["backend"] = backend; emitter["amount"] = 1; emitter["burst"] = true; emitter["seed"] = 2;
+                emitter["lifetime"] = 2.0; emitter["velocity"] = 0.0; emitter["gravity"] = Vector3.Zero;
+                emitter["size"] = canvas ? 24.0 : .65; emitter["fade"] = false;
+                emitter["color"] = Colors.Orange; emitter["style_outline_width"] = .12; emitter["style_detail"] = .8;
+                using var rows = new Settings { ["style"] = emitter };
+                using var stack = new Settings { ["order"] = new[] { "style" }, ["rows"] = rows, ["base_enabled"] = false };
+                var masks = new List<byte[]>();
+                for (int mode = 1; mode <= 5; mode++)
+                {
+                    emitter["appearance_style"] = mode;
+                    data.set_value(ParticleEmitterStack.Property, stack);
+                    var options = new ParticleSpriteBakeJob.Options(.15, .25, 10, 64, canvas ? .8f : 2f, KiwiSpriteSheet.Playback.Once);
+                    string error = await ParticleSpriteBakeJob.Run(this, data, options, path, () => true, _ => { });
+                    Check(error.Length == 0, $"{canvas}: style {mode} renders ({error})");
+                    if (error.Length != 0) continue;
+                    using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+                    if (sheet?.Atlas == null) { Check(false, "Stylized bake loads"); continue; }
+                    using var image = sheet.Atlas.GetImage();
+                    using var tile = image.GetRegion(sheet.Region(0));
+                    var mask = new byte[64 * 64];
+                    for (int y = 0; y < 64; y++)
+                        for (int x = 0; x < 64; x++)
+                            mask[y * 64 + x] = tile.GetPixel(x, y).A > .3f ? (byte)1 : (byte)0;
+                    Check(mask.Any(x => x != 0) && mask.Any(x => x == 0), $"{canvas}: style {mode} produces visible silhouette with transparency");
+                    masks.Add(mask);
+                }
+                Check(masks.Count == 5 && masks.Skip(1).All(m => !m.SequenceEqual(masks[0])),
+                    $"{canvas}: render styles change actual silhouettes, not just tint");
+            }
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifyEventNumbers()
     {
         using var nodes = new Settings
@@ -719,6 +773,7 @@ public partial class ParticleVfxRegressionTest : Node
             await VerifySpriteBake();
             VerifyAppearanceLinks();
             await VerifyCpuAppearance();
+            await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
             {
                 var view = new SubViewport { Size = new Vector2I(96, 96), OwnWorld3D = true, World2D = new World2D() };

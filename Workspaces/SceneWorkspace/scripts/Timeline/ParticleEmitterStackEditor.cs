@@ -557,7 +557,7 @@ internal sealed class ParticleEmitterStackEditor
             var row = Row(label);
             row.AddChild(input);
             AddKey(row, key, label, true);
-            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend" or "dissolve_mode");
+            input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend" or "dissolve_mode" or "appearance_style");
             return input;
         }
         if (ParticleAppearanceLinks.IsLinked(authoredValues))
@@ -1034,6 +1034,21 @@ internal sealed class ParticleEmitterStackEditor
         Toggle("gradient", "Color over lifetime");
         ColorField("end_color", "End color");
         Number("color_transition_speed", "Color transition speed", .25, 4, .05);
+        Choice("appearance_style", "Rendering style", ParticleRenderStyle.Names);
+        int style = Get("appearance_style").AsInt32();
+        if (style != 0)
+        {
+            if (_is2D || style != 5)
+            {
+                ColorField("style_outline", "Outline tint");
+                Number("style_outline_width", "Outline thickness", 0, .4, .005);
+                Number("style_detail", "Silhouette and internal detail", 0, 1, .01);
+                Number("style_bands", "Shading bands", 2, 8, 1);
+                if (style == 4) Number("style_pixel_grid", "Pixel grid resolution", 4, 64, 1);
+            }
+            if (!_is2D) Number("style_emission", "Emissive strength", 0, 8, .05);
+            _fields.AddChild(new Label { Text = "An assigned sprite sheet takes precedence. Native GPU styles replace native trail geometry; CPU styles retain motion history trails.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        }
         Toggle("sprite", "Soft sprite");
         {
             string emitter = _selected;

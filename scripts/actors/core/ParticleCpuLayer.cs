@@ -13,6 +13,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private readonly ParticleCpuAppearance _appearance = new();
+    private ShaderMaterial? _styled;
     private ParticleCpuMotion? _motion;
     private ParticleCpuMotion.Query? _eventQuery;
     private Transform3D _eventPose;
@@ -172,8 +173,10 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         bool lighting = row.GetValueOrDefault("lighting", false).AsBool();
         float depth = N(row, "depth_fade", 0, 0, 1000);
         _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth);
-        if (_appearance.HasSheet && !_canvas) _geometry = 1;
-        _streak = !_appearance.HasSheet && (_canvas ? row.GetValueOrDefault("canvas_streak", false).AsBool() : _geometry == 3);
+        int style = _appearance.HasSheet ? 0 : ParticleRenderStyle.Mode(row);
+        _styled = _appearance.HasSheet ? null : ParticleRenderStyle.Configure(row, _canvas, false, _styled);
+        if (!_canvas && (_appearance.HasSheet || style != 0)) _geometry = style == 5 ? 4 : 1;
+        _streak = !_appearance.HasSheet && style == 0 && (_canvas ? row.GetValueOrDefault("canvas_streak", false).AsBool() : _geometry == 3);
         _streakLength = N(row, "streak_length", 4, .5f, 100);
         _startColor = C(row, "color", Colors.White); _endColor = C(row, "end_color", Colors.White);
         _endSize = N(row, "end_size", 1, .01f, 4);
@@ -224,8 +227,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
             _trails.Mesh ??= new QuadMesh { Size = Vector2.One };
             var main = (MultiMeshInstance2D)_node;
-            main.Texture = _appearance.HasSheet ? null : _sprite ? ParticleEmitterStack.SoftSprite() : null;
+            main.Texture = _appearance.HasSheet || _styled != null ? null : _sprite ? ParticleEmitterStack.SoftSprite() : null;
             if (_appearance.HasSheet) main.Material = _appearance.SheetMaterial;
+            else if (_styled != null) main.Material = _styled;
             else if (additive && main.Material is not CanvasItemMaterial)
                 main.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
             else if (!additive && main.Material != null) main.Material = null;
@@ -239,6 +243,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 1 => new QuadMesh { Size = Vector2.One * 2 },
                 2 => new BoxMesh { Size = Vector3.One * 2 },
                 3 => new CapsuleMesh { Radius = .25f, Height = _streakLength, RadialSegments = 6, Rings = 2 },
+                4 => ParticleRenderStyle.FacetedMesh(),
                 _ => new SphereMesh { Radius = 1, Height = 2, RadialSegments = 6, Rings = 3 }
             };
             if (_trails.Mesh == null || previousTrail != _trailKind || previousProfile != _trailProfile)
@@ -247,8 +252,12 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
             _material.BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix;
             _trailMaterial!.BlendMode = _material.BlendMode;
-            _material.ShadingMode = lighting ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
-            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : _material;
+            _material.ShadingMode = lighting || style == 5 ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
+            float emission = style == 5 ? N(row, "style_emission", 0, 0, 8) : 0;
+            _material.EmissionEnabled = emission > 0;
+            _material.Emission = Colors.White;
+            _material.EmissionEnergyMultiplier = emission;
+            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : (Material?)_styled ?? _material;
             ((MultiMeshInstance3D)_trailNode).MaterialOverride = _appearance.TrailMaterial ?? (Material)_trailMaterial;
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;
