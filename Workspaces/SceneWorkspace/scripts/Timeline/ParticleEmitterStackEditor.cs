@@ -563,8 +563,8 @@ internal sealed class ParticleEmitterStackEditor
         if (ParticleAppearanceLinks.IsLinked(authoredValues))
         {
             string shared = authoredValues.GetValueOrDefault(ParticleAppearanceLinks.PathField, "").AsString();
-            using var style = ParticleAppearanceLinks.Source(authoredValues, _is2D);
-            _fields.AddChild(new Label { Text = (style == null ? "Missing preset (using local snapshot): " : "Linked appearance: ") + shared.GetFile(),
+            using var linkedStyle = ParticleAppearanceLinks.Source(authoredValues, _is2D);
+            _fields.AddChild(new Label { Text = (linkedStyle == null ? "Missing preset (using local snapshot): " : "Linked appearance: ") + shared.GetFile(),
                 AutowrapMode = TextServer.AutowrapMode.WordSmart });
             var overrides = authoredValues.GetValueOrDefault(ParticleAppearanceLinks.OverridesField, Array.Empty<string>()).AsStringArray();
             _fields.AddChild(new Label { Text = $"{overrides.Length} local style overrides; local keyframes take precedence." });
