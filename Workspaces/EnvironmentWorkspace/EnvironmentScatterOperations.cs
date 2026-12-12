@@ -20,6 +20,8 @@ public partial class EnvironmentScatterOperations : RefCounted
             if (scatter.UsesCanopy) values.Add(scatter.canopy_height);
             values.Add(scatter.ecology_strength);
         }
+        if (owner is KiwiEnvironmentScatter additional && additional.ecology_relations.Count>0)
+            values.Add(additional.ecology_relations);
         if (owner is KiwiEnvironmentScatter { ground_filter: > 0 } ground)
         {
             values.Add(ground.ground_filter);
@@ -29,6 +31,13 @@ public partial class EnvironmentScatterOperations : RefCounted
             values.Add(habitat.sunlight_range);
         if (owner is KiwiEnvironmentScatter { terrain_erosion_filter: > 0 } erosion)
         { values.Add(erosion.terrain_erosion_filter); values.Add(erosion.terrain_erosion_range); values.Add(erosion.terrain_erosion_falloff); }
+        if(owner is KiwiEnvironmentScatter brush&&(brush.density_base_weight!=1||brush.density_strokes.Count>0))
+        { values.Add(brush.density_base_weight); values.Add(brush.density_strokes); }
+        if(owner is KiwiEnvironmentScatter placement)
+        {
+            if(placement.GridActive){values.Add("grid");values.Add(placement.grid_spacing);values.Add(placement.grid_jitter);}
+            if(placement.MeshSurface)values.Add(placement.mesh_surface_faces);
+        }
         return Hash(values);}
     public long render_signature(Resource owner)=>Hash(new GArray {owner.Get("render_cluster_size"),owner.Get("render_distance"),owner.Get("lod_enabled"),owner.Get("lod_bias"),owner.Get("stream_instances")});
     public int unique_anchor_count(Resource owner)=>owner.Get("anchor_ids").AsStringArray().Distinct(StringComparer.Ordinal).Count();
@@ -56,14 +65,21 @@ public partial class EnvironmentScatterOperations : RefCounted
         foreach (string key in new[] { "scale_range", "yaw_range", "height_range", "slope_range", "temperature_range", "humidity_range", "shore_range", "water_depth_range" })
             if (!owner.Get(key).AsVector2().IsFinite()) errors.Add("Scatter ranges must be finite.");
         if(!double.IsFinite(D("render_cluster_size"))||D("render_cluster_size")<0||D("render_cluster_size")>4096||!double.IsFinite(D("render_distance"))||D("render_distance")<0||!double.IsFinite(D("lod_bias"))||D("lod_bias")<.05||D("lod_bias")>16)errors.Add("Scatter rendering needs a valid cluster size, distance and detail bias.");
-        if (owner is KiwiEnvironmentScatter { ecology_layer.Length: > 0 } scatter &&
-            (scatter.ecology_mode is < 0 or > KiwiEnvironmentScatter.RootCompetition || !float.IsFinite(scatter.ecology_radius) || scatter.ecology_radius is < .01f or > 10000 ||
-             scatter.UsesCanopy && (!float.IsFinite(scatter.canopy_height) || scatter.canopy_height is < 0 or > 1000) ||
-             !float.IsFinite(scatter.ecology_strength) || scatter.ecology_strength is < 0 or > 1))
-            errors.Add("Choose a valid layer relationship, radius and strength.");
-        if (owner is KiwiEnvironmentScatter { ecology_layer.Length: > 0, ecology_strength: > 0, surface_domain: not 0 } habitatRules &&
-            (habitatRules.UsesCanopy || habitatRules.ecology_mode == KiwiEnvironmentScatter.RootCompetition))
-            errors.Add("Canopy shade and root competition relationships use terrain surfaces.");
+        if (owner is KiwiEnvironmentScatter ecology)
+        {
+            if(ecology.ecology_relations.Count>KiwiEnvironmentScatter.MaxExtraRelations)
+                errors.Add("A scatter layer supports up to eight companion relationships.");
+            if(ecology.ecology_layer.Length>0&&!ecology.PrimaryRelation.Valid)
+                errors.Add("Choose a valid layer relationship, radius and strength.");
+            foreach(var value in ecology.ecology_relations)
+            {
+                if(value.VariantType!=Variant.Type.Dictionary){errors.Add("Companion rules must be dictionaries.");continue;}
+                using var entry=value.AsGodotDictionary();
+                if(!ScatterRelation.From(entry).Valid)errors.Add("Choose valid companion relationship parameters.");
+            }
+            if(ecology.surface_domain!=0&&ecology.Relations().Any(rule=>rule.Canopy||rule.Roots))
+                errors.Add("Canopy shade and root relationships use terrain surfaces.");
+        }
         if (owner is KiwiEnvironmentScatter { ground_filter: not 0 } ground &&
             (ground.ground_filter is < 1 or > 2 || !float.IsFinite(ground.ground_coverage) || ground.ground_coverage is < 0 or > 1))
             errors.Add("Choose a valid ground coverage filter.");
@@ -71,6 +87,34 @@ public partial class EnvironmentScatterOperations : RefCounted
             habitat.sunlight_range.X < 0 || habitat.sunlight_range.Y > 1 || habitat.sunlight_range.X > habitat.sunlight_range.Y))
             errors.Add("Sunlight limits must be ordered between 0 and 1.");
         if(D("density")<0||!double.IsFinite(D("density")))errors.Add("Scatter density must be a finite positive value.");var palette=owner.Get("palette").AsGodotArray();if(palette.Count==0)errors.Add("Choose at least one scatter asset.");
+        if(owner is KiwiEnvironmentScatter brush)
+        {
+            if(!float.IsFinite(brush.density_base_weight)||brush.density_base_weight<0||brush.density_base_weight>1)
+                errors.Add("Density base weight must be between zero and one.");
+            if(brush.density_strokes.Count>ScatterDensityField.MaxStrokes)errors.Add("Density brush stroke budget exceeded.");
+            else foreach(var value in brush.density_strokes)
+            {
+                if(value.VariantType!=Variant.Type.Dictionary){errors.Add("Invalid density brush stroke.");break;}
+                using var row=value.AsGodotDictionary();
+                if(!ScatterDensityField.Stroke.Read(row).Valid(palette.Count)){errors.Add("Invalid density brush parameters.");break;}
+            }
+        }
+        if(owner is KiwiEnvironmentScatter placement)
+        {
+            if(placement.surface_domain is < 0 or > 4 || placement.distribution_mode is < 0 or > 1)
+                errors.Add("Choose a valid scatter surface and distribution.");
+            if(!double.IsFinite(placement.grid_spacing)||placement.grid_spacing<.001||
+                !float.IsFinite(placement.grid_jitter)||placement.grid_jitter is <0 or >1)
+                errors.Add("Grid spacing must be finite and positive; jitter must be between zero and one.");
+            else if(placement.GridActive&&!ScatterCandidateGrid.TryCreate(region.Abs(),placement.grid_spacing,placement.seed,out _))
+                errors.Add("The grid contains too many cells or has invalid dimensions.");
+            if(placement.MeshSurface)
+            {
+                if(placement.use_anchors)errors.Add("Mesh snapshot placement cannot also use path anchors.");
+                if(!ScatterMeshSurface.Valid(placement.mesh_surface_faces))
+                    errors.Add("Capture a nondegenerate mesh with no more than 100,000 triangles.");
+            }
+        }
         var anchors=owner.Get("anchor_points").AsGodotArray();var ids=owner.Get("anchor_ids").AsStringArray();if(anchors.Count>20000||(ids.Length>0&&ids.Length!=anchors.Count))errors.Add("Anchor placement needs matching IDs and no more than 20,000 points.");if(ids.Length>0&&unique_anchor_count(owner)!=ids.Length)errors.Add("Placement anchor IDs must be unique.");
         if(ids.Any(string.IsNullOrWhiteSpace))errors.Add("Placement anchor IDs cannot be empty.");
         foreach(var value in anchors)
@@ -92,17 +136,32 @@ public partial class EnvironmentScatterOperations : RefCounted
         {
             var source=Get(value.AsGodotDictionary(),"source", "");bool path=source.VariantType is Variant.Type.String or Variant.Type.StringName&&source.AsString().Length>0;var resource=source.VariantType==Variant.Type.Object?source.AsGodotObject() as Resource:null;
             if(resource!=null&&ScriptType(resource,"res://Workspaces/EnvironmentWorkspace/environment_document.gd")||!(resource!=null&&ScriptType(resource,"res://Workspaces/ModelWorkspace/model_document.gd")||path))errors.Add("Scatter palette contains an empty or unsupported source.");
-            var weight = Get(value.AsGodotDictionary(), "weight", 1.0);
+            using var paletteEntry=value.AsGodotDictionary();
+            if(paletteEntry.TryGetValue("habitat",out var profile))
+            {
+                if(profile.VariantType!=Variant.Type.Dictionary)errors.Add("Species habitat settings must be a dictionary.");
+                else
+                {
+                    using var data=profile.AsGodotDictionary();
+                    if(!new ScatterSpeciesHabitat(data).Valid)errors.Add("Species habitat ranges, growth and placement values are invalid.");
+                }
+            }
+            if(!ScatterVariantGroups.Valid(paletteEntry))errors.Add("Structural variant family, form or influence is invalid.");
+            var weight = Get(paletteEntry, "weight", 1.0);
             if (weight.VariantType is not (Variant.Type.Int or Variant.Type.Float) ||
                 !double.IsFinite(weight.AsDouble()) || weight.AsDouble() < 0)
                 errors.Add("Scatter palette weights must be finite and nonnegative.");
         }
         using var overrides = owner.Get("overrides").AsGodotDictionary();
+        int lockedCount = 0;
         foreach (var entry in overrides)
         {
             if (entry.Value.VariantType != Variant.Type.Dictionary)
             { errors.Add("Scatter instance overrides must be dictionaries."); break; }
             using var replacement = entry.Value.AsGodotDictionary();
+            bool locked = Get(replacement,"locked",false).AsBool() && !Get(replacement,"deleted",false).AsBool();
+            if (locked && (++lockedCount > 20000 || string.IsNullOrWhiteSpace(entry.Key.AsString()) || !replacement.ContainsKey("transform")))
+            { errors.Add("Locked instances need unique identities, transforms, and no more than 20,000 live entries."); break; }
             if (!replacement.TryGetValue("transform", out var transform)) continue;
             if (transform.VariantType != Variant.Type.Transform3D || !transform.AsTransform3D().IsFinite() ||
                 Math.Abs(transform.AsTransform3D().Basis.Determinant()) < 1e-8f)

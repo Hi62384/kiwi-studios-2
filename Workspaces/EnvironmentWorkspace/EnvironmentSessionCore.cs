@@ -56,7 +56,7 @@ public partial class EnvironmentSessionOperations
             if (Scatter(session, id) is KiwiEnvironmentScatter scatter)
             {
                 Include(scatter.terrain_id);
-                Include(scatter.ecology_layer);
+                foreach(string dependency in scatter.Dependencies(false))Include(dependency);
             }
             if (lookup.TryGetValue(id, out var item) && Get(Dict(item, "parameters"), "world_source").As<Resource>() is Resource world && world.GetScript().As<Script>()?.ResourcePath == "res://Workspaces/EnvironmentWorkspace/world/WorldSource.cs")
             { string terrainId = world.Get("terrain_id").AsString(); if (source.Call("terrain", terrainId).As<Resource>() != null) included.Add(terrainId); }
@@ -73,7 +73,7 @@ public partial class EnvironmentSessionOperations
     {
         if (scatter == null) return;
         scatter.terrain_id = Get(ids, scatter.terrain_id, scatter.terrain_id).AsString();
-        scatter.ecology_layer = Get(ids, scatter.ecology_layer, isolated ? "" : scatter.ecology_layer).AsString();
+        scatter.RemapEcology(id=>id.Length==0?"":Get(ids,id,isolated?"":id).AsString());
     }
 
     public string insert_environment(RefCounted session, Resource? source, Vector3 origin)
