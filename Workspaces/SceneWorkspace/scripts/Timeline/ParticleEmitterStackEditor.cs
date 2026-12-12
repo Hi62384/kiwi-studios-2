@@ -72,7 +72,8 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
         Button(sidebar, "Save appearance preset…", "Save selected emitter styling without its motion or graph", () => SavePreset(true, true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
-        Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", LoadStackPreset);
+        Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", () => LoadStackPreset());
+        Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
@@ -107,7 +108,7 @@ internal sealed class ParticleEmitterStackEditor
     private static string[] Order(Settings stack) => stack.GetValueOrDefault("order", Array.Empty<string>()).AsStringArray();
     private static Settings Rows(Settings stack) => stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
 
-    private void SavePreset(bool selectedOnly, bool appearanceOnly = false)
+    private void SavePreset(bool selectedOnly, bool appearanceOnly = false, bool variant = false)
     {
         using var stack = Read();
         string[] order = Order(stack);
@@ -117,25 +118,33 @@ internal sealed class ParticleEmitterStackEditor
             return;
         }
         string id = selectedOnly ? _selected : "";
-        var save = ActorProjectResourceSaveDialog.open(_dialog, appearanceOnly ? "Save appearance preset" : selectedOnly ? "Save emitter preset" : "Save emitter stack preset", _actor.display_name,
+        var save = ActorProjectResourceSaveDialog.open(_dialog, variant ? "Save linked appearance variant" : appearanceOnly ? "Save appearance preset" : selectedOnly ? "Save emitter preset" : "Save emitter stack preset", _actor.display_name,
             "tres", false, Array.Empty<string>(), default);
         save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(result =>
         {
             if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
             using var authored = Read();
-            using var preset = ParticleEmitterPreset.Capture(_actor, authored, id, appearanceOnly);
+            using var preset = ParticleEmitterPreset.Capture(_actor, authored, id, appearanceOnly, variant);
             if (!preset.CanApply(_is2D))
             {
                 _presetStatus.Text = "The stack changed. Reopen the save dialog to try again.";
                 return;
             }
-            Error error = ResourceSaver.Save(preset, result["path"].AsString());
+            string destination = result["path"].AsString();
+            if (variant)
+            {
+                using var resolved = ParticleAppearanceLinks.ResolveStyle(preset, _is2D, true, destination);
+                if (preset.base_appearance_path.Length == 0 || resolved == null)
+                { _presetStatus.Text = "Cannot save a recursive or unresolved appearance variant."; return; }
+            }
+            Error error = ResourceSaver.Save(preset, destination);
+            if (error == Error.Ok) ParticleAppearanceLinks.Invalidate(destination);
             _presetStatus.Text = error == Error.Ok ? "Preset saved." : $"Preset could not be saved ({error}).";
             if (error == Error.Ok) LocalProjectFilesystem.update_root_folder();
         }), (uint)GodotObject.ConnectFlags.OneShot);
     }
 
-    private void LoadStackPreset()
+    private void LoadStackPreset(bool link = false)
     {
         using var property = ActorProperty.create("emitter_preset", "Particle preset", "");
         property.options["extensions"] = new[] { "tres", "res" };
@@ -145,10 +154,10 @@ internal sealed class ParticleEmitterStackEditor
         {
             if (!ProjectFileThumbnailRequest.Current(_dialog) || path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
             using var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
-            if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D))
-                _presetStatus.Text = $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
+            if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D) || link && (!preset.appearance_only || preset.tracks.Count > 0))
+                _presetStatus.Text = link ? "Choose a compatible static appearance preset (copy animated presets instead)." : $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
             else
-                _presetStatus.Text = preset.Apply(_model, _actor, _selected) ? "Preset loaded." : "Select an emitter for the appearance preset or make room in the stack.";
+                _presetStatus.Text = preset.Apply(_model, _actor, _selected, link ? picker._godot_resource_path(path) : "") ? "Preset loaded." : "Select an emitter, check preset dependencies, or make room in the stack.";
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
     }
 
@@ -262,6 +271,7 @@ internal sealed class ParticleEmitterStackEditor
             if (!rows.TryGetValue(_selected, out var item)) return;
             using var row = item.AsGodotDictionary();
             row[key] = value;
+            ParticleAppearanceLinks.Override(row, key);
         }, rebuild);
     }
 
@@ -444,7 +454,8 @@ internal sealed class ParticleEmitterStackEditor
         using var stack = Read();
         using var rows = Rows(stack);
         if (!rows.TryGetValue(_selected, out var item)) return;
-        using var values = item.AsGodotDictionary();
+        using var authoredValues = item.AsGodotDictionary();
+        using var values = ParticleAppearanceLinks.EffectiveRow(authoredValues, _is2D);
         using var defaults = ParticleEmitterStack.NewEmitter(_is2D, "Emitter");
         Variant Get(string key) => ActorAnimation.sampled_value(_actor, FieldPath(key), LocalTime(),
             values.GetValueOrDefault(key, defaults[key]));
@@ -537,6 +548,28 @@ internal sealed class ParticleEmitterStackEditor
             AddKey(row, key, label, true);
             input.ItemSelected += index => Set(key, input.GetItemId((int)index), key is "trail" or "collision" or "render_mode" or "mesh" or "shape" or "backend" or "dissolve_mode");
             return input;
+        }
+        if (ParticleAppearanceLinks.IsLinked(authoredValues))
+        {
+            string shared = authoredValues.GetValueOrDefault(ParticleAppearanceLinks.PathField, "").AsString();
+            using var style = ParticleAppearanceLinks.Source(authoredValues, _is2D);
+            _fields.AddChild(new Label { Text = (style == null ? "Missing preset (using local snapshot): " : "Linked appearance: ") + shared.GetFile(),
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            var overrides = authoredValues.GetValueOrDefault(ParticleAppearanceLinks.OverridesField, Array.Empty<string>()).AsStringArray();
+            _fields.AddChild(new Label { Text = $"{overrides.Length} local style overrides; local keyframes take precedence." });
+            void EditLink(Action<Settings> action) => Change(current =>
+            {
+                using var all = Rows(current);
+                if (!all.TryGetValue(_selected, out var raw)) return;
+                using var row = raw.AsGodotDictionary();
+                action(row);
+            }, true);
+            Button(_fields, "Reset appearance overrides", "Follow the current source values again; preserve local keyframes",
+                () => EditLink(row => row[ParticleAppearanceLinks.OverridesField] = Array.Empty<string>()));
+            Button(_fields, "Make appearance unique", "Copy the effective style and detach its source",
+                () => EditLink(row => ParticleAppearanceLinks.MakeUnique(row, _is2D)));
+            Button(_fields, "Save linked appearance variant…", "Save only local style overrides with a shared base",
+                () => SavePreset(true, true, true));
         }
         var name = new LineEdit { Text = Get("title").AsString(), MaxLength = 64, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _fields.AddChild(name);

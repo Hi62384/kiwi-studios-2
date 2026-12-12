@@ -318,6 +318,70 @@ public partial class ParticleVfxRegressionTest : Node
         DirAccess.RemoveAbsolute(path);
     }
 
+    private void VerifyAppearanceLinks()
+    {
+        const string sourcePath = "user://kiwi_vfx_style_source.tres", variantPath = "user://kiwi_vfx_style_variant.tres";
+        using var sourceStyle = new Settings { ["color"] = Colors.Red, ["trail_width"] = 2.0 };
+        using var sourceRows = new Settings { ["style"] = sourceStyle };
+        using var sourceStack = new Settings { ["rows"] = sourceRows, ["order"] = new[] { "style" } };
+        using var source = new ParticleEmitterPreset { appearance_only = true, single_emitter = true, canvas_space = true, stack = sourceStack };
+        using var variantStyle = new Settings { ["trail_width"] = 4.0 };
+        using var variantRows = new Settings { ["style"] = variantStyle };
+        using var variantStack = new Settings { ["rows"] = variantRows, ["order"] = new[] { "style" } };
+        using var variant = new ParticleEmitterPreset { appearance_only = true, single_emitter = true, canvas_space = true,
+            base_appearance_path = sourcePath, stack = variantStack };
+        try
+        {
+            Check(ResourceSaver.Save(source, sourcePath) == Error.Ok && ResourceSaver.Save(variant, variantPath) == Error.Ok,
+                "Shared appearance source and sparse variant save");
+            using var actorA = ParticleEmitterStack.NewEmitter(true, "A");
+            using var actorB = ParticleEmitterStack.NewEmitter(true, "B");
+            actorA["backend"] = actorB["backend"] = 1;
+            Check(ParticleAppearanceLinks.TryLink(actorA, variant, variantPath, true) &&
+                ParticleAppearanceLinks.TryLink(actorB, variant, variantPath, true), "Two emitters link one inherited appearance");
+            using var motionBefore = actorA.Duplicate();
+            ParticleCpuBakeDependencies.RemoveAppearance(motionBefore);
+            actorA["color"] = Colors.Green; ParticleAppearanceLinks.Override(actorA, "color");
+            sourceStyle["color"] = Colors.Blue;
+            Check(ResourceSaver.Save(source, sourcePath) == Error.Ok, "Shared appearance source updates");
+            ParticleAppearanceLinks.Invalidate(sourcePath);
+            using var a = ParticleAppearanceLinks.EffectiveRow(actorA, true);
+            using var b = ParticleAppearanceLinks.EffectiveRow(actorB, true);
+            using var motionAfter = a.Duplicate();
+            ParticleCpuBakeDependencies.RemoveAppearance(motionAfter);
+            Check(a["color"].AsColor() == Colors.Green && b["color"].AsColor() == Colors.Blue &&
+                a["trail_width"].AsDouble() == 4 && b["trail_width"].AsDouble() == 4 &&
+                GD.Hash(motionBefore) == GD.Hash(motionAfter), "Source update preserves sparse overrides and CPU simulation inputs");
+            using var actor = new ActorData { id = "vfx_linked_appearance", type_id = "particles_2d" };
+            using var rows = new Settings { ["A"] = actorA, ["B"] = actorB };
+            using var stack = new Settings { ["rows"] = rows, ["order"] = new[] { "A", "B" } };
+            actor.set_value(ParticleEmitterStack.Property, stack);
+            using var sampled = ActorAnimation.sampled_values(actor, .5);
+            using var sampledStack = sampled[ParticleEmitterStack.Property].AsGodotDictionary();
+            using var sampledRows = sampledStack["rows"].AsGodotDictionary();
+            using var sampledB = sampledRows["B"].AsGodotDictionary();
+            Check(sampledB["color"].AsColor() == Colors.Blue && !ParticleAppearanceLinks.IsLinked(sampledB) &&
+                ParticleAppearanceLinks.IsLinked(actorB), "Timeline samples linked style without modifying authored row");
+            ParticleAppearanceLinks.MakeUnique(actorB, true);
+            sourceStyle["color"] = Colors.Yellow;
+            ResourceSaver.Save(source, sourcePath); ParticleAppearanceLinks.Invalidate(sourcePath);
+            using var detached = ParticleAppearanceLinks.EffectiveRow(actorB, true);
+            Check(detached["color"].AsColor() == Colors.Blue && !ParticleAppearanceLinks.IsLinked(actorB),
+                "Make Unique freezes current appearance and detaches source");
+            Check(ParticleAppearanceLinks.ResolveStyle(variant, true, true, sourcePath) == null,
+                "Saving a variant over its own base would be rejected");
+            DirAccess.RemoveAbsolute(sourcePath); ParticleAppearanceLinks.Invalidate(sourcePath);
+            using var fallback = ParticleAppearanceLinks.EffectiveRow(actorA, true);
+            Check(fallback["color"].AsColor() == Colors.Green && fallback["trail_width"].AsDouble() == 4,
+                "Missing source uses authored fallback without damaging the link");
+        }
+        finally
+        {
+            ParticleAppearanceLinks.Invalidate(sourcePath); ParticleAppearanceLinks.Invalidate(variantPath);
+            DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(variantPath);
+        }
+    }
+
     private async Task VerifyCpuAppearance()
     {
         var retained = new PriorityQueue<ParticleCpuMotion.Spawn, (double Time, long Tie)>();
@@ -653,6 +717,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyCpuMotion();
             VerifyLinkedSurface();
             await VerifySpriteBake();
+            VerifyAppearanceLinks();
             await VerifyCpuAppearance();
             foreach (bool canvas in new[] { false, true })
             {

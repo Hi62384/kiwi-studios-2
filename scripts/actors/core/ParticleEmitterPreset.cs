@@ -11,13 +11,14 @@ public partial class ParticleEmitterPreset : Resource
     [Export] public bool canvas_space { get; set; }
     [Export] public bool single_emitter { get; set; }
     [Export] public bool appearance_only { get; set; }
+    [Export] public string base_appearance_path { get; set; } = "";
     [Export] public Settings stack { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorAnimationTrack> tracks { get; set; } = new();
 
     internal static bool IsEmitterTrack(ActorAnimationTrack track) =>
         track.path.Length >= 4 && track.path[0] == ParticleEmitterStack.Property && track.path[1] == "rows";
 
-    internal static ParticleEmitterPreset Capture(ActorData actor, Settings settings, string emitterId = "", bool appearanceOnly = false)
+    internal static ParticleEmitterPreset Capture(ActorData actor, Settings settings, string emitterId = "", bool appearanceOnly = false, bool linkedVariant = false)
     {
         var preset = new ParticleEmitterPreset
         {
@@ -39,11 +40,22 @@ public partial class ParticleEmitterPreset : Resource
             if (sourceRows.TryGetValue(emitterId, out var row))
             {
                 using var settingsRow = row.AsGodotDictionary();
-                using var savedRow = settingsRow.Duplicate(true);
+                using var savedRow = appearanceOnly ? ParticleAppearanceLinks.EffectiveRow(settingsRow, preset.canvas_space) : settingsRow.Duplicate(true);
                 savedRow.Remove(ParticleCpuBake.Field);
                 if (appearanceOnly)
+                {
+                    if (linkedVariant)
+                    {
+                        preset.base_appearance_path = settingsRow.GetValueOrDefault(ParticleAppearanceLinks.PathField, "").AsString();
+                        preset.tracks.Clear(); // variants inherit static style; local animation stays on the actor
+                        var overrides = new HashSet<string>(settingsRow.GetValueOrDefault(ParticleAppearanceLinks.OverridesField,
+                            Array.Empty<string>()).AsStringArray(), StringComparer.Ordinal);
+                        foreach (var key in savedRow.Keys.ToArray())
+                            if (!overrides.Contains(key.AsString())) savedRow.Remove(key);
+                    }
                     foreach (var key in savedRow.Keys.ToArray())
                         if (!IsStyleField(key.AsString())) savedRow.Remove(key);
+                }
                 using var rows = new Settings { [emitterId] = savedRow };
                 preset.stack["rows"] = rows;
                 preset.stack["order"] = new[] { emitterId };
@@ -52,7 +64,7 @@ public partial class ParticleEmitterPreset : Resource
         return preset;
     }
 
-    private static bool IsStyleField(string key) => key != "title" && ParticleCpuBakeDependencies.IsAppearanceField(key);
+    internal static bool IsStyleField(string key) => key != "title" && ParticleCpuBakeDependencies.IsAppearanceField(key);
 
     internal static bool PatchAppearance(Settings target, Settings style)
     {
@@ -75,18 +87,19 @@ public partial class ParticleEmitterPreset : Resource
             !order.All(id => id.Length > 0 && rows.TryGetValue(id, out var row) && row.VariantType == Variant.Type.Dictionary) ||
             !tracks.All(track => track != null && IsEmitterTrack(track) && ids.Contains(track.path[2]) &&
                 track.keys.All(key => key != null))) return false;
-        if (!appearance_only) return true;
+        if (!appearance_only) return base_appearance_path.Length == 0;
         if (!single_emitter || order.Length != 1) return false;
         using var style = rows[order[0]].AsGodotDictionary();
-        return style.Count > 0 && style.Keys.All(key => IsStyleField(key.AsString())) &&
+        return (style.Count > 0 || base_appearance_path.Length > 0) && (base_appearance_path.Length == 0 || tracks.Count == 0) &&
+            style.Keys.All(key => IsStyleField(key.AsString())) &&
             tracks.All(track => IsStyleField(track.path[3]) && style.ContainsKey(track.path[3]));
     }
 
-    internal bool Apply(ActorTimeline model, ActorData actor, string selectedEmitter = "")
+    internal bool Apply(ActorTimeline model, ActorData actor, string selectedEmitter = "", string linkedPath = "")
     {
         string type = actor.type_id.ToString();
         if (type is not ("particles_2d" or "particles_3d") || !CanApply(type == "particles_2d") ||
-            model.actor_for_id(actor.id) != actor)
+            model.actor_for_id(actor.id) != actor || linkedPath.Length > 0 && !appearance_only)
             return false;
         var existing = actor.get_value(ParticleEmitterStack.Property);
         using var original = existing.VariantType == Variant.Type.Dictionary ? existing.AsGodotDictionary() : new Settings();
@@ -105,8 +118,18 @@ public partial class ParticleEmitterPreset : Resource
                     existingRow.VariantType != Variant.Type.Dictionary) return false;
                 targetId = selectedEmitter;
                 using var target = existingRow.AsGodotDictionary();
-                if (!PatchAppearance(target, imported)) return false;
-                foreach (var key in imported.Keys) patchedFields.Add(key.AsString());
+                if (linkedPath.Length > 0)
+                {
+                    if (!ParticleAppearanceLinks.TryLink(target, this, linkedPath, type == "particles_2d")) return false;
+                }
+                else
+                {
+                    using var style = ParticleAppearanceLinks.ResolveStyle(this, type == "particles_2d");
+                    if (style == null) return false;
+                    ParticleAppearanceLinks.MakeUnique(target, type == "particles_2d");
+                    if (!PatchAppearance(target, style)) return false;
+                    foreach (var key in style.Keys) patchedFields.Add(key.AsString());
+                }
                 rows[targetId] = target;
             }
             else
@@ -126,6 +149,7 @@ public partial class ParticleEmitterPreset : Resource
                 track.path[2] != targetId || !patchedFields.Contains(track.path[3]))));
         foreach (var source in tracks)
         {
+            if (linkedPath.Length > 0) break;
             var copy = source.copy_track();
             if (single_emitter)
             {
@@ -137,7 +161,7 @@ public partial class ParticleEmitterPreset : Resource
             after.Add(copy);
         }
         model.replace_emitter_state(actor, original, changed, before, after,
-            appearance_only ? "Apply emitter appearance preset" : single_emitter ? "Add emitter preset" : "Load emitter stack preset");
+            linkedPath.Length > 0 ? "Link emitter appearance preset" : appearance_only ? "Apply emitter appearance preset" : single_emitter ? "Add emitter preset" : "Load emitter stack preset");
         return true;
     }
 }

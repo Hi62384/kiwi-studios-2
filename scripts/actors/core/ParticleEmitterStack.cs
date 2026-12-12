@@ -256,7 +256,8 @@ internal sealed partial class ParticleEmitterStack
             if (live.Count + liveVisuals.Count >= MaximumEmitters) break;
             if (!rows.TryGetValue(id, out var item) || item.VariantType != Variant.Type.Dictionary ||
                 live.Contains(id) || liveVisuals.Contains(id)) continue;
-            using var row = item.AsGodotDictionary();
+            using var authoredRow = item.AsGodotDictionary();
+            using var row = ParticleAppearanceLinks.IsLinked(authoredRow) ? ParticleAppearanceLinks.EffectiveRow(authoredRow, _is2D) : item.AsGodotDictionary();
             int kind = row.GetValueOrDefault("render_mode", 0).AsInt32();
             if (kind == 0 && Value(row, "backend", 0).AsInt32() is 1 or 2)
             {

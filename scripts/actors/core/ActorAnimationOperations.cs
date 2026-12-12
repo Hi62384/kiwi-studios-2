@@ -43,6 +43,7 @@ public partial class ActorAnimationOperations:RefCounted
     }
     public Variant value_at_path(Resource actor,string[] path)
     {
+        if(actor is ActorData linked && ParticleAppearanceLinks.TryValue(linked,path,out var effective))return effective;
         Variant value=actor.Get("values");foreach(string part in path){if(value.VariantType==Variant.Type.Object&&value.AsGodotObject() is Resource resource){if(ActorDataOperations.ScriptIs(resource,"res://scripts/actors/core/actor_object_reference.gd")){var resolved=resolve_reference(resource);value=resolved!=null?Variant.From(resolved):default;}if(value.VariantType==Variant.Type.Object&&value.AsGodotObject() is Resource data&&ActorDataOperations.ScriptIs(data,"res://scripts/actors/core/actor_object_data.gd"))value=data.Get("values");}if(value.VariantType!=Variant.Type.Dictionary)return default;value=Get(value.AsGodotDictionary(),part);}return value;
     }
     internal static Variant Component(Variant value,int index)=>value.VariantType switch{Variant.Type.Vector2=>Variant.From(value.AsVector2()[index]),Variant.Type.Vector3=>Variant.From(value.AsVector3()[index]),Variant.Type.Vector4=>Variant.From(value.AsVector4()[index]),Variant.Type.Vector2I=>Variant.From(value.AsVector2I()[index]),Variant.Type.Vector3I=>Variant.From(value.AsVector3I()[index]),Variant.Type.Vector4I=>Variant.From(value.AsVector4I()[index]),Variant.Type.Color=>Variant.From(value.AsColor()[index]),_=>throw new ArgumentException("Separated track base must have numeric components.")};
@@ -131,6 +132,8 @@ public partial class ActorAnimationOperations:RefCounted
     public Settings sampled_values(Resource actor,double time)
     {
         var values=actor.Get("values").AsGodotDictionary().Duplicate();
+        if(actor is ActorData linked && linked.type_id.ToString() is "particles_2d" or "particles_3d")
+            ParticleAppearanceLinks.ResolveStack(values,linked.type_id.ToString()=="particles_2d");
         var tracks=actor.Get("animation_tracks").AsGodotArray();
         var bones=Get(values,"rig_bones",new Godot.Collections.Array()).AsGodotArray();
         Dictionary<string,int>? boneIds=null;

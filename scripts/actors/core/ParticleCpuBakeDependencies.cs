@@ -21,6 +21,7 @@ internal static class ParticleCpuBakeDependencies
     internal static void RemoveAppearance(Settings row)
     {
         foreach (var key in Appearance) row.Remove(key);
+        row.Remove(ParticleAppearanceLinks.PathField); row.Remove(ParticleAppearanceLinks.OverridesField);
     }
 
     internal static Settings WithoutBakes(Settings original, bool appearance)
