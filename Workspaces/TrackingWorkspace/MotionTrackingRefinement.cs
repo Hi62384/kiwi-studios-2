@@ -36,7 +36,7 @@ public partial class MotionTrackingWorkspace
         if (anchors.Count(anchored => anchored) < 2) anchors[0] = anchors[^1] = true;
         var landmarks = points.Select(row => row["position"].AsVector3()).ToArray();
         var tracks = project.tracks.Where(IsStaticTrack).DistinctBy(track => track["id"].AsString()).ToDictionary(track => track["id"].AsString(),
-            track => ReadSamples(track).Where(sample => !sample.Lost && sample.Point.IsFinite() && double.IsFinite(sample.Time))
+            track => ReadCameraSamples(project, track).Where(sample => double.IsFinite(sample.Time))
                 .OrderBy(sample => sample.Time).ToArray());
         var observations = new List<FootageBundleRefinement.Observation>();
         double frameTolerance = .45 / FrameRate();
@@ -46,7 +46,7 @@ public partial class MotionTrackingWorkspace
             for (int frame = 0; frame < times.Length; frame++)
             {
                 int index = Nearest(source, times[frame], frameTolerance);
-                if (index >= 0 && FootageShotCuts.SameShot(project.shot_cuts, times[frame], source[index].Time))
+                if (index >= 0 && source[index].Observed && FootageShotCuts.SameShot(project.shot_cuts, times[frame], source[index].Time))
                     observations.Add(new FootageBundleRefinement.Observation(frame, point, source[index].Point));
             }
         }

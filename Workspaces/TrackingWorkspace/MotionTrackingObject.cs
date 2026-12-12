@@ -75,6 +75,7 @@ public partial class MotionTrackingWorkspace
             }
             _playing = false;
             _play.Text = "Play";
+            _featureDrawMode = 0;
             _correctObjectFrame = correction;
             _canvas.DrawObjectRegion = true;
             _status.Text = correction ? "Drag the corrected bounds on this frame." : "Drag a rectangle around the object.";
@@ -99,6 +100,7 @@ public partial class MotionTrackingWorkspace
         });
         _canvas.ObjectRegionSelected = rect =>
         {
+            if (_featureDrawMode != 0) { FinishFeatureRegion(rect); return; }
             if (_correctObjectFrame) CorrectObjectFrame(rect);
             else SetObjectRegion(rect);
         };
@@ -609,6 +611,7 @@ public partial class MotionTrackingWorkspace
     {
         if (!_canvas.DrawObjectRegion || input is not InputEventKey { Pressed: true, Keycode: Key.Escape }) return;
         _canvas.CancelRegion();
+        _featureDrawMode = 0;
         GetViewport().SetInputAsHandled();
     }
 }

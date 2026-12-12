@@ -62,7 +62,11 @@ public partial class MotionTrackingWorkspace : Control
     private readonly CheckButton _showReconstruction = new() { Text = "Show 3D reprojection", Disabled = true };
     private double _previewRetry;
 
-    internal readonly record struct Sample(double Time, Vector2 Point, float Quality, bool Manual, bool Lost, bool Uncertain = false);
+    internal readonly record struct Sample(double Time, Vector2 Point, float Quality, bool Manual, bool Lost,
+        bool Uncertain = false, bool Estimated = false, float ForwardBackwardError = -1)
+    {
+        internal bool Observed => !Lost && !Uncertain && !Estimated && Point.IsFinite() && double.IsFinite(Time);
+    }
 
     public override void _Ready()
     {
@@ -123,6 +127,7 @@ public partial class MotionTrackingWorkspace : Control
         };
         sidebar.AddChild(_staticTrack);
         _staticTrack.Toggled += SetStaticTrack;
+        Button(sidebar, "Point tools…", OpenPointTools);
         Button(sidebar, "Smooth point copy…", OpenSmoothPointCopy);
         Button(sidebar, "Delete track", DeleteTrack);
         content.AddChild(_canvas);
@@ -141,6 +146,8 @@ public partial class MotionTrackingWorkspace : Control
         _trackingDetail.TooltipText = "Higher detail uses shorter tracking windows to preserve the frame memory limit. Feature and search radii are measured in analysis pixels.";
         Setting(settings, "Analysis detail", _trackingDetail);
         Setting(settings, "Feature radius", _radius);
+        Setting(settings, "New feature limit", _featureLimit);
+        Button(settings, "Feature regions…", OpenFeatureRegions);
         Setting(settings, "Search radius", _search);
         Setting(settings, "Minimum match", _threshold);
         settings.AddChild(_recover);
@@ -289,7 +296,7 @@ public partial class MotionTrackingWorkspace : Control
     private long Fingerprint() => unchecked((uint)GD.Hash(new Godot.Collections.Array
     {
         document.title, document.footage, document.source_bytes, document.source_modified, document.source_frame_size,
-        document.source_frame_rate, document.source_duration, document.tracks, document.planar_samples, document.planar_original_samples, document.planar_smoothing_settings, document.planar_reference, document.camera_samples, document.camera_original_samples, document.camera_original_points, document.camera_smoothing_settings, document.shot_cuts,
+        document.source_frame_rate, document.source_duration, document.feature_region, document.camera_exclusion_regions, document.tracks, document.planar_samples, document.planar_original_samples, document.planar_smoothing_settings, document.planar_reference, document.camera_samples, document.camera_original_samples, document.camera_original_points, document.camera_smoothing_settings, document.shot_cuts,
         document.camera_fov, document.camera_aspect, document.camera_principal, document.camera_radial, document.camera_tangential, document.camera_projection,
         document.calibration_size, document.calibration_plane, document.calibration_report, document.planar_proxy_draft, document.reconstructed_points,
         document.metric_scale_known,
@@ -399,6 +406,8 @@ public partial class MotionTrackingWorkspace : Control
         if (document.footage != input) document.shot_cuts = Array.Empty<double>();
         document.footage = input;
         document.tracks.Clear();
+        document.feature_region = default;
+        document.camera_exclusion_regions = Array.Empty<Rect2>();
         document.object_region = default;
         document.object_reference_time = 0;
         document.object_samples.Clear();
@@ -425,12 +434,7 @@ public partial class MotionTrackingWorkspace : Control
         {
             document.planar_samples.Clear();
             document.planar_original_samples.Clear();
-            document.camera_samples.Clear();
-            document.camera_original_samples.Clear();
-            document.camera_original_points.Clear();
-            document.metric_scale_known = false;
-            document.calibration_report = new Settings();
-            document.reconstructed_points.Clear();
+            InvalidateCameraSolve();
         }
         _undo.Add(before);
         if (_undo.Count > 24) _undo.RemoveAt(0);
@@ -517,11 +521,13 @@ public partial class MotionTrackingWorkspace : Control
         Vector2[] positions = track.GetValueOrDefault("points", Array.Empty<Vector2>()).AsVector2Array();
         float[] quality = track.GetValueOrDefault("quality", Array.Empty<float>()).AsFloat32Array();
         int[] flags = track.GetValueOrDefault("flags", Array.Empty<int>()).AsInt32Array();
-        var samples = new List<Sample>();
+        float[] errors = track.GetValueOrDefault("fb_error", Array.Empty<float>()).AsFloat32Array();
+        var samples = new List<Sample>(Math.Min(times.Length, positions.Length));
         for (int i = 0; i < Math.Min(times.Length, positions.Length); i++)
         {
             int flag = i < flags.Length ? flags[i] : 0;
-            samples.Add(new Sample(times[i], positions[i], i < quality.Length ? quality[i] : 1, (flag & 1) != 0, (flag & 2) != 0, (flag & 4) != 0));
+            samples.Add(new Sample(times[i], positions[i], i < quality.Length ? quality[i] : 1, (flag & 1) != 0, (flag & 2) != 0, (flag & 4) != 0, (flag & 8) != 0,
+                i < errors.Length ? errors[i] : -1));
         }
         return samples;
     }
@@ -532,7 +538,8 @@ public partial class MotionTrackingWorkspace : Control
         track["times"] = samples.Select(sample => sample.Time).ToArray();
         track["points"] = samples.Select(sample => sample.Point).ToArray();
         track["quality"] = samples.Select(sample => sample.Quality).ToArray();
-        track["flags"] = samples.Select(sample => (sample.Manual ? 1 : 0) | (sample.Lost ? 2 : 0) | (sample.Uncertain ? 4 : 0)).ToArray();
+        track["flags"] = samples.Select(SampleFlags).ToArray();
+        track["fb_error"] = samples.Select(sample => sample.ForwardBackwardError).ToArray();
     }
 
     private void AddPoint(Vector2 point, double time)
@@ -546,22 +553,21 @@ public partial class MotionTrackingWorkspace : Control
 
     internal void ClickPoint(Vector2 point)
     {
-        if (_video.Count == 0 || _work != null) return;
+        if (_video.Count == 0 || _work != null || !point.IsFinite() ||
+            point.X < 0 || point.X > 1 || point.Y < 0 || point.Y > 1) return;
         if (_correcting && Current() is { } selected)
         {
+            if (TrackLocked(selected)) { _status.Text = "Unlock this track before correcting it."; return; }
             var before = document.Snapshot();
-            var samples = ReadSamples(selected);
-            samples.RemoveAll(sample => Math.Abs(sample.Time - document.cursor) < .5 / FrameRate());
-            samples.Add(new Sample(document.cursor, point, 1, true, false));
-            Store(selected, samples);
+            ApplyPointOverride(selected, new Sample(document.cursor, point, 1, true, false), .5 / FrameRate());
             _correcting = false;
-            Commit(before);
+            CommitPointEdit(before, selected);
             return;
         }
         if (!_adding)
         {
             var near = document.tracks
-                .Where(track => ReadSamples(track).Any(s => Math.Abs(s.Time - document.cursor) < .75 / FrameRate()
+                .Where(track => !track.GetValueOrDefault("hidden", false).AsBool() && ReadSamples(track).Any(s => Math.Abs(s.Time - document.cursor) < .75 / FrameRate()
                     && point.DistanceSquaredTo(s.Point) < .0016f)).FirstOrDefault();
             if (near != null)
             {
@@ -579,12 +585,12 @@ public partial class MotionTrackingWorkspace : Control
 
     private void DeleteTrack()
     {
-        if (Current() is not { } track) return;
+        if (Current() is not { } track || TrackLocked(track)) return;
         Cancel();
         var before = document.Snapshot();
         document.tracks.Remove(track);
         document.selected_track = "";
-        Commit(before);
+        CommitPointEdit(before, track);
     }
 
     private void Seek(double time)
@@ -613,7 +619,10 @@ public partial class MotionTrackingWorkspace : Control
         foreach (var track in document.tracks)
         {
             int index = _tracks.ItemCount;
-            _tracks.AddItem(track.GetValueOrDefault("title", "Point").AsString() + (IsStaticTrack(track) ? "" : " · moving"));
+            string group = track.GetValueOrDefault("track_group", "").AsString();
+            _tracks.AddItem((group.Length > 0 ? group + " / " : "") + track.GetValueOrDefault("title", "Point").AsString() +
+                (IsStaticTrack(track) ? "" : " · moving") + (TrackLocked(track) ? " · locked" : "") +
+                (track.GetValueOrDefault("hidden", false).AsBool() ? " · hidden" : ""));
             _tracks.SetItemMetadata(index, track["id"]);
             if (document.selected_track == track["id"].AsString()) _tracks.Select(index);
         }
@@ -637,6 +646,8 @@ public partial class MotionTrackingWorkspace : Control
     private void RefreshOverlay()
     {
         var markers = new List<(Vector2 Point, bool Selected, bool Lost)>();
+        _canvas.FeatureRegion = document.feature_region;
+        _canvas.CameraExclusions = document.camera_exclusion_regions;
         var observations = new Dictionary<string, Vector2>();
         using var active = Current();
         bool face = (active?.GetValueOrDefault("face_group", "").AsString() ?? "").Length > 0;
@@ -656,12 +667,13 @@ public partial class MotionTrackingWorkspace : Control
             bool selected = track["id"].AsString() == document.selected_track;
             if (Math.Abs(sample.Time - document.cursor) < tolerance)
             {
-                markers.Add((sample.Point, selected, sample.Lost));
+                if (sample.Point.IsFinite() && (!track.GetValueOrDefault("hidden", false).AsBool() || selected))
+                    markers.Add((sample.Point, selected, sample.Lost));
                 int joint = track.GetValueOrDefault(jointField, -1).AsInt32();
                 if (group.Length > 0 && joint >= 0 && joint < joints.Length && !sample.Lost && sample.Point.IsFinite() &&
                     track.GetValueOrDefault(groupField, "").AsString() == group)
                     joints[joint] = sample.Point;
-                if (reproject && !sample.Lost && sample.Point.IsFinite()) observations[track["id"].AsString()] = sample.Point;
+                if (reproject && sample.Observed) observations[track["id"].AsString()] = sample.Point;
             }
             if (!selected) continue;
             var trail = new List<Vector2[]>();
@@ -675,8 +687,11 @@ public partial class MotionTrackingWorkspace : Control
             if (segment.Count > 0) trail.Add(segment.ToArray());
             _canvas.Trail = trail;
             _quality.Text = Math.Abs(sample.Time - document.cursor) >= tolerance ? "Point · no sample at this time" :
-                sample.Lost ? "Lost · correct this frame" : sample.Manual ? "Manual key" : face ? "Face landmark" :
+                sample.Uncertain ? "Identity uncertain · lost" : sample.Lost ? "Lost · correct this frame" :
+                sample.Estimated ? "Interpolated estimate · not measured" : sample.Manual ? "Manual key" : face ? "Face landmark" :
                 group.Length > 0 ? $"Model score {sample.Quality:P0}" : $"Match {sample.Quality:P0}";
+            if (sample.Observed && float.IsFinite(sample.ForwardBackwardError) && sample.ForwardBackwardError >= 0)
+                _quality.Text += $" · FB {sample.ForwardBackwardError:F2} analysis px";
             if (track.GetValueOrDefault("derived_from_track", "").AsString().Length > 0 &&
                 track.GetValueOrDefault("smoothing_strength", 0d).AsDouble() > 0)
                 _quality.Text += " · smoothed (original score)";
@@ -722,6 +737,7 @@ public partial class MotionTrackingWorkspace : Control
         try { operation?.Cancel(); }
         catch (ObjectDisposedException) { }
         _canvas.CancelRegion();
+        _featureDrawMode = 0;
         _objectModel.Disabled = false;
         _objectPicker.Disabled = document.object_tracks.Count == 0;
         _objectName.Editable = true;
@@ -741,10 +757,10 @@ public partial class MotionTrackingWorkspace : Control
         var selected = Current();
         var originalSamples = selected != null ? ReadSamples(selected) : new List<Sample>();
         bool detect = direction == 0 || detectAndTrack;
-        if (!detect && originalSamples.Count == 0) return;
+        if (!detect && (originalSamples.Count == 0 || selected == null || TrackLocked(selected))) return;
         double cursor = document.cursor;
         // Never seed a new shot from a nearby observation in another shot.
-        var candidates = originalSamples.Where(item => !item.Lost && item.Point.IsFinite() &&
+        var candidates = originalSamples.Where(item => item.Observed &&
             FootageShotCuts.SameShot(document.shot_cuts, item.Time, cursor)).ToArray();
         if (!detect && candidates.Length == 0)
         { _status.Text = "Correct a point in this shot before tracking this section."; return; }
@@ -769,6 +785,9 @@ public partial class MotionTrackingWorkspace : Control
         string decoder = ActorVideo.executable("ffmpeg"), input = ProjectSettings.GlobalizePath(document.footage);
         int radius = (int)_radius.Value, search = (int)_search.Value;
         double threshold = _threshold.Value;
+        Rect2 featureRegion = project.feature_region;
+        Rect2[] masks = (Rect2[])project.camera_exclusion_regions.Clone();
+        int detectionLimit = (int)_featureLimit.Value;
         bool recover = _recover.ButtonPressed;
         bool adaptScale = _adaptScale.ButtonPressed;
         bool adaptRotation = _adaptRotation.ButtonPressed;
@@ -792,10 +811,13 @@ public partial class MotionTrackingWorkspace : Control
                 var existing = project.tracks.Select(track => ReadSamples(track)
                     .FirstOrDefault(sample => !sample.Lost && Math.Abs(sample.Time - at) <= .35 / fps))
                     .Where(sample => sample.Quality > 0).Select(sample => sample.Point * dimensions).ToArray();
-                int count = Math.Min(18, 64 - FeatureTrackCount(project));
+                int count = Math.Min(detectionLimit, 64 - FeatureTrackCount(project));
                 var batches = await Task.Run(() =>
                 {
-                    var points = FootagePointTracker.Detect(frames[first].Image, 48, cancellation: operation.Token)
+                    Rect2I? region = featureRegion.HasArea() ? new Rect2I((Vector2I)(featureRegion.Position * dimensions),
+                        (Vector2I)(featureRegion.Size * dimensions)) : null;
+                    var points = FootagePointTracker.Detect(frames[first].Image, Math.Min(80, Math.Max(48, count * 2)),
+                            region, operation.Token, point => FeatureAllowed(point / dimensions, featureRegion, masks))
                         .Where(point => point.X >= radius + 1 && point.Y >= radius + 1 &&
                             point.X < width - radius - 1 && point.Y < height - radius - 1 &&
                             existing.All(other => other.DistanceSquaredTo(point) >= 36))
@@ -830,24 +852,19 @@ public partial class MotionTrackingWorkspace : Control
                 Commit(snapshot);
                 return;
             }
-            var manual = originalSamples.Where(sample => sample.Manual && !sample.Lost).ToArray();
+            var manual = originalSamples.Where(sample => sample.Manual).ToArray();
             var tracked = await Task.Run(() => TrackFrames(frames, first, direction, seed, manual, dimensions,
                 radius, search, threshold, recover, operation.Token, adaptScale, adaptRotation, shotCuts), operation.Token);
             if (project != document || _work != operation || selected == null) return;
             var before = document.Snapshot();
-            double lower = tracked.Min(sample => sample.Time), upper = tracked.Max(sample => sample.Time);
-            originalSamples.RemoveAll(sample => !sample.Manual && sample.Time >= lower - .00001 && sample.Time <= upper + .00001);
-            foreach (var sample in tracked)
-                if (!originalSamples.Any(original => original.Manual && Math.Abs(original.Time - sample.Time) < .00001))
-                    originalSamples.Add(sample);
-            Store(selected, originalSamples);
+            MergeTrackingResult(selected, originalSamples, tracked, frames.Select(frame => frame.Seconds).ToArray(), shotCuts);
             document.cursor = Math.Clamp(tracked[^1].Time, 0, Duration());
             int lost = tracked.Count(sample => sample.Lost);
             _status.Text = tracked[^1].Lost ? "Track lost · correct the highlighted frame and continue."
                 : lost > 0 ? $"Tracked {tracked.Count - lost} frames · {lost} marked lost." : $"Tracked {tracked.Count} source frames.";
             if (!tracked[^1].Lost && StoppedAtShotCut(frames, tracked[^1].Time, direction, shotCuts))
                 _status.Text += " · stopped at shot cut";
-            Commit(before);
+            CommitPointEdit(before, selected);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
@@ -882,6 +899,12 @@ public partial class MotionTrackingWorkspace : Control
             if (shotCuts is { Length: > 0 } && !FootageShotCuts.SameShot(shotCuts, frames[first].Seconds, frame.Seconds)) break;
             if (anchors.TryGetValue(index, out var anchor))
             {
+                if (!anchor.Observed)
+                {
+                    samples.Add(anchor);
+                    lost++;
+                    continue; // Never use an occluded or interpolated key as an image template.
+                }
                 point = anchor.Point * dimensions;
                 velocity = Vector2.Zero;
                 trusted = index;
@@ -917,7 +940,8 @@ public partial class MotionTrackingWorkspace : Control
             point = match.Position;
             trusted = index;
             lost = 0;
-            samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, false));
+            samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, false,
+                ForwardBackwardError: double.IsFinite(match.ReprojectionError) ? (float)match.ReprojectionError : -1));
         }
         return samples;
     }
@@ -928,7 +952,7 @@ public partial class MotionTrackingWorkspace : Control
         if (times.Length == 0) return anchors;
         foreach (var correction in manual)
         {
-            if (!correction.Manual || correction.Lost || !correction.Point.IsFinite() ||
+            if (!correction.Manual || !correction.Point.IsFinite() ||
                 !double.IsFinite(correction.Time)) continue;
             int at = Array.BinarySearch(times, correction.Time);
             if (at < 0) at = ~at;

@@ -8,7 +8,7 @@ public partial class MotionTrackingWorkspace
 {
     private void OpenSmoothPointCopy()
     {
-        if (Current() is not { } track || ReadSamples(track).Count == 0)
+        if (Current() is not { } track || TrackLocked(track) || ReadSamples(track).Count == 0)
         { _status.Text = "Select a point track with samples."; return; }
         var project = document;
         string targetId = track["id"].AsString();
@@ -52,7 +52,7 @@ public partial class MotionTrackingWorkspace
             if (document != project || _work != null || !update && FeatureTrackCount(project) >= 64) { dialog.QueueFree(); return; }
             var current = project.tracks.FirstOrDefault(item => item.GetValueOrDefault("id", "").AsString() == sourceId);
             var target = update ? project.tracks.FirstOrDefault(item => item.GetValueOrDefault("id", "").AsString() == targetId) : null;
-            if (current == null || update && target == null) { _status.Text = "The source or smoothed track is no longer available."; dialog.QueueFree(); return; }
+            if (current == null || update && (target == null || TrackLocked(target))) { _status.Text = "The source or smoothed track is no longer available."; dialog.QueueFree(); return; }
             var before = project.Snapshot();
             var input = ReadSamples(current);
             if (target != null) input = PreserveManualSamples(input, ReadSamples(target));

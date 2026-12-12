@@ -28,7 +28,7 @@ internal sealed partial class MotionTrackingDiagnostics : Control
         var lanes = new List<Lane>(4);
         if (selected != null)
             Add("Point", false, MotionTrackingWorkspace.ReadSamples(selected).Select(row =>
-                new Sample(row.Time, row.Quality, row.Uncertain ? Quality.Uncertain : row.Lost ? Quality.Lost : row.Manual ? Quality.Anchor : Quality.Match)));
+                new Sample(row.Time, row.Quality, row.Uncertain || row.Estimated ? Quality.Uncertain : row.Lost ? Quality.Lost : row.Manual ? Quality.Anchor : Quality.Match)));
         Add("Object", false, (document.ObjectTrack()?.samples ?? document.object_samples).Select(row =>
             new Sample(row.GetValueOrDefault("time", 0.0).AsDouble(), row.GetValueOrDefault("confidence", 0.0).AsDouble(),
                 row.GetValueOrDefault("identity_uncertain", false).AsBool() ? Quality.Uncertain :

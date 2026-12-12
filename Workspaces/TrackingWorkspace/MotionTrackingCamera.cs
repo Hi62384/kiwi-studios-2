@@ -254,7 +254,7 @@ public partial class MotionTrackingWorkspace
                 _status.Text = "Choose four included tracks from the static reference surface.";
                 return;
             }
-            cornerTracks.Add(ReadSamples(track).Where(sample => double.IsFinite(sample.Time)).OrderBy(sample => sample.Time).ToArray());
+            cornerTracks.Add(ReadCameraSamples(document, track).Where(sample => double.IsFinite(sample.Time)).OrderBy(sample => sample.Time).ToArray());
         }
         var lens = new FootageCameraCalibration.Intrinsics(fov, FootageAspect(), principal ?? Vector2.One / 2,
             radial.X, radial.Y, tangential.X, tangential.Y, projection);
@@ -306,7 +306,7 @@ public partial class MotionTrackingWorkspace
                     for (int i = 0; i < corners.Length; i++)
                     {
                         int index = Nearest(cornerTracks[i], at, tolerance);
-                        if (index < 0 || cornerTracks[i][index].Lost || !cornerTracks[i][index].Point.IsFinite() ||
+                        if (index < 0 || !cornerTracks[i][index].Observed ||
                             !FootageShotCuts.SameShot(cuts, at, cornerTracks[i][index].Time)) { valid = false; break; }
                         corners[i] = cornerTracks[i][index].Point;
                     }

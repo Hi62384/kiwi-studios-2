@@ -52,6 +52,8 @@ public partial class MotionTrackingWorkspace
         double from=Math.Max(Math.Max(0,cursor-.5/fps),shot.Start),to=Math.Min(Math.Min(Duration(),shot.End),from+Math.Min(_span.Value,limit/fps));
         if(to<=from)return;
         var seeds=new List<FootageMultiPose.Subject>();
+        if (session.Length > 0 && project.tracks.Any(t => t.GetValueOrDefault("body_session","").AsString()==session && TrackLocked(t)))
+        { _status.Text="Unlock the subject tracks before continuing this session."; return; }
         if(session.Length>0)
         {
             var groups=project.tracks.Where(t=>t.GetValueOrDefault("body_session","").AsString()==session).GroupBy(t=>t.GetValueOrDefault("body_group","").AsString());

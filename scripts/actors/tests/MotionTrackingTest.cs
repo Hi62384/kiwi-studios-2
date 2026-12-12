@@ -155,6 +155,7 @@ public partial class MotionTrackingTest : Node
             CheckShadowLight();
             CheckObjectRecovery();
             CheckLongPointRecovery();
+            CheckPointEdits();
             CheckMultiPose();
             await CheckRealTrackingFootage();
             var before = Frame(0, 0);

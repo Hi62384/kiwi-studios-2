@@ -26,7 +26,7 @@ public partial class MotionTrackingWorkspace
             // valid observation for an explicitly lost frame.
             var samples = ReadSamples(track).Where(sample => double.IsFinite(sample.Time)).OrderBy(sample => sample.Time).ToArray();
             int reference = Nearest(samples, time, tolerance);
-            if (reference >= 0 && !samples[reference].Lost && samples[reference].Point.IsFinite() &&
+            if (reference >= 0 && samples[reference].Observed &&
                 FootageShotCuts.SameShot(cuts, time, samples[reference].Time))
                 positions.Add((samples[reference], samples));
         }
@@ -59,7 +59,7 @@ public partial class MotionTrackingWorkspace
                     foreach (var item in positions)
                     {
                         int candidate = Nearest(item.Track, at, tolerance);
-                        if (candidate >= 0 && !item.Track[candidate].Lost && item.Track[candidate].Point.IsFinite() &&
+                        if (candidate >= 0 && item.Track[candidate].Observed &&
                             FootageShotCuts.SameShot(cuts, at, item.Track[candidate].Time))
                             pairs.Add(new(item.Reference.Point, item.Track[candidate].Point));
                     }
