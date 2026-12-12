@@ -127,6 +127,14 @@ public partial class WorldAuthoringTest
         foreach (var portal in portals)
             Check(portal.mesh?.faces.Count > 0, "Tunnel portal has native open architectural geometry");
         Check(portals.Length > 0, "Portals are generated at actual road ends");
+        var lining=session.document.components.SingleOrDefault(part=>part.title=="Tunnel lining");
+        Check(lining?.mesh!=null&&lining.mesh.validate().Length==0&&KiwiDestructionGeometry.closed(lining.mesh),
+            "Excavation includes a closed editable tunnel wall and ceiling lining");
+        if(lining?.mesh!=null)
+        {
+            var bounds=lining.mesh.bounds();
+            Check(bounds.Size.Y>3&&bounds.Size.X>0&&bounds.Size.Z>4,"Lining encloses the usable road passage");
+        }
 
         WorldSource CurrentSource() => Source(session.document.component(id)!);
         session.undo();
@@ -155,6 +163,8 @@ public partial class WorldAuthoringTest
         Check(!ErrorsEmpty(result) && Current().caves.Count == 0, "Buried entrances are rejected atomically");
         await AutomaticWaterCrossing();
         await AutomaticRoadOverpass();
+        await DiamondInterchange();
+        await Roundabout();
     }
 
     private async Task AutomaticRoadOverpass()
@@ -191,6 +201,79 @@ public partial class WorldAuthoringTest
         session.redo();
         Check(removed && session.document.components.Any(item => item.title == "Supports"),
             "Undo and redo includes the entire generated overpass");
+    }
+
+    private async Task DiamondInterchange()
+    {
+        using var session=new KiwiEnvironmentSession();
+        var ground=session.add_terrain()!;var terrain=Terrain(session,ground.id);
+        terrain.resolution=65;terrain.dimensions=new Vector2(256,256);terrain.amplitude=0;terrain.prepare();
+        var world=KiwiWorldSession.add(session)!;var source=Source(world).copy();source.terrain_id=ground.id;
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(-110,6.03f,0),new Vector3(110,6.03f,0));
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(0,.03f,-110),new Vector3(0,.03f,110));
+        source.roads[0]["mode"]="Bridge";
+        using var operations=new WorldTerrainOperations();
+        using var planned=operations.diamond_interchange(session,world.id,source,0,1);
+        var next=planned.TryGetValue("source",out var value)?value.As<WorldSource>():null;
+        Check(next?.roads.Count==10&&source.roads.Count==2,"Diamond planning adds four ramps and four main-road sections without mutating its input");
+        if(next==null)return;
+        var ramps=next.roads.Where(road=>road.ContainsKey("interchange_id")).ToArray();
+        Check(ramps.Length==4&&ramps.All(ramp=>next.nodes.ContainsKey(ramp["from"])&&next.nodes.ContainsKey(ramp["to"])&&
+            Points(ramp).Zip(Points(ramp).Skip(1)).All(pair=>Math.Abs(pair.First.Y-pair.Second.Y)<=.121f*
+                new Vector2(pair.First.X-pair.Second.X,pair.First.Z-pair.Second.Z).Length())),
+            "Every ramp shares authored junction nodes and obeys its maximum grade");
+        var initial=(await WorldEdit.Request(session,world.id,source,"Install crossing")).AsGodotDictionary();
+        var report=(await WorldEdit.Request(session,world.id,next,"Build diamond interchange")).AsGodotDictionary();
+        Check(ErrorsEmpty(initial)&&ErrorsEmpty(report)&&session.document.components.Any(part=>part.title=="Supports"),
+            "Interchange builds native road meshes and supports");
+        if(ErrorsEmpty(report))Check(Connected(session.document.component(world.id)!.parameters["world_graph"].AsGodotDictionary(),source.roads[0]["from"].AsString(),source.roads[1]["to"].AsString()),
+            "The two grade-separated main roads become one connected graph through the ramps");
+        session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"One undo restores the original crossing");
+        session.redo();Check(Source(session.document.component(world.id)!).roads.Count==10,"Redo restores the editable interchange");
+        using var curved=source.copy();
+        curved.roads[0]["points"]=new[]{new Vector3(-110,12.03f,0),new Vector3(-65,12.03f,-5),new Vector3(0,12.03f,0),new Vector3(65,12.03f,5),new Vector3(110,12.03f,0)};
+        curved.roads[1]["points"]=new[]{new Vector3(0,6.03f,-110),new Vector3(5,6.03f,-65),new Vector3(0,6.03f,0),new Vector3(-5,6.03f,65),new Vector3(0,6.03f,110)};
+        foreach(var main in curved.roads){main["mode"]="Bridge";main["linear_profile"]=true;main["follow_terrain"]=false;var controls=Points(main);curved.nodes[main["from"]]=controls[0];curved.nodes[main["to"]]=controls[^1];}
+        using var multi=operations.PlanDiamond(curved,0,1,point=>new Settings {["height"]=.03f});
+        var stacked=multi.TryGetValue("source",out var stackedValue)?stackedValue.As<WorldSource>():null;
+        Check(stacked?.roads.Count==10&&stacked.roads.Where(road=>road.ContainsKey("interchange_group")).Any(road=>Points(road).Length>2),
+            "Curved, stacked bridge roads retain their original bends when split into editable sections");
+        if(stacked!=null)
+        {
+            using var meshResult=KiwiRoadNetwork.generate(stacked);
+            Check(ErrorsEmpty(meshResult)&&Connected(meshResult["document"].As<KiwiModelDocument>().component(world.id)!.parameters["world_graph"].AsGodotDictionary(),
+                curved.roads[0]["from"].AsString(),curved.roads[1]["to"].AsString()),"Stacked interchange generates a connected native graph with collision-ready decks");
+        }
+        using var protectedSource=source.copy();protectedSource.exclusions.Add(new Settings {["id"]="protected-ramp",["protected"]=true,
+            ["polygon"]=new Vector2[]{new(-40,-40),new(40,-40),new(40,40),new(-40,40)}});
+        Check(operations.PlanDiamond(protectedSource,0,1,point=>new Settings {["height"]=.03f})["error"].AsString().Length>0,
+            "Interchange rejects a protected ramp footprint");
+    }
+
+    private async Task Roundabout()
+    {
+        using var session=new KiwiEnvironmentSession();
+        var world=KiwiWorldSession.add(session)!;var source=Source(world).copy();
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(-80,.03f,0),new Vector3(80,.03f,0));
+        source=(WorldSource)KiwiWorldSession.add_road(source,new Vector3(0,.03f,-80),new Vector3(0,.03f,80));
+        using var operations=new WorldTerrainOperations();
+        using var plan=operations.roundabout(session,world.id,source,0,1);
+        using var obstructed=operations.PlanRoundabout(source,0,1,point=>new Settings
+            {["height"]=point.X>45&&Math.Abs(point.Y)<10?4.0:.03,["water"]=false});
+        Check(HasError(obstructed),"Roundabout planning checks terrain along the retained approaches, not just the ring");
+        var next=plan.TryGetValue("source",out var value)?value.As<WorldSource>():null;
+        Check(next?.roads.Count==8&&source.roads.Count==2,"A four-way crossing converts to four approaches and four editable ring arcs");
+        if(next==null)return;
+        var ring=next.roads.Where(road=>road.GetValueOrDefault("one_way",false).AsBool()).ToArray();
+        Check(ring.Length==4&&ring.All(road=>Points(road).All(point=>new Vector2(point.X,point.Z).Length()>10)),
+            "Roundabout arcs form a one-way ring without occupying the center island");
+        var initial=(await WorldEdit.Request(session,world.id,source,"Install crossroad")).AsGodotDictionary();
+        var report=(await WorldEdit.Request(session,world.id,next,"Build roundabout")).AsGodotDictionary();
+        var root=session.document.component(world.id)!;
+        Check(ErrorsEmpty(initial)&&ErrorsEmpty(report)&&Connected(root.parameters["world_graph"].AsGodotDictionary(),
+            source.roads[0]["from"].AsString(),source.roads[1]["to"].AsString()),"Roundabout integrates into the native graph and junction geometry");
+        session.undo();Check(Source(session.document.component(world.id)!).roads.Count==2,"Roundabout is a single undoable edit");
+        session.redo();Check(Source(session.document.component(world.id)!).roads.Count==8,"Redo restores the ring and approaches");
     }
 
     private async Task AutomaticWaterCrossing()

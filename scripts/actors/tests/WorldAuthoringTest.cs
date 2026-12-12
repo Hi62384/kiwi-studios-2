@@ -6,7 +6,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class WorldAuthoringTest : Node
 {
-    [Export(PropertyHint.Enum, "Seed,Sites,Owned Terrain,Terrain Field,Mesh Overrides,Large Buildings,Recipes,Parent Overrides,Water Routing,Editable Buildings,Road Editing,Road Grading,Settlement Terrain,Road Cross Sections,Bridges and Tunnels,Incremental Generation,Streaming,Prop Library,Visual Overrides,Custom Props,World Identity,Automatic Connections,Object Occupancy,Road Network,Blocks,Districts,Rendering,City Layout,Forest Layers")] public int Suite { get; set; }
+    [Export(PropertyHint.Enum, "Seed,Sites,Owned Terrain,Terrain Field,Mesh Overrides,Large Buildings,Recipes,Parent Overrides,Water Routing,Editable Buildings,Road Editing,Road Grading,Settlement Terrain,Road Cross Sections,Bridges and Tunnels,Incremental Generation,Streaming,Prop Library,Visual Overrides,Custom Props,World Identity,Automatic Connections,Object Occupancy,Road Network,Blocks,Districts,Rendering,City Layout,Forest Layers,Mixed World Scale")] public int Suite { get; set; }
     private int _checks;
     private int _failures;
 
@@ -54,6 +54,7 @@ public partial class WorldAuthoringTest : Node
                 case 26: await WorldRendering(); break;
                 case 27: await CityLayout(); break;
                 case 28: await ForestLayers(); break;
+                case 29: await MixedWorldScale(); break;
                 default: throw new InvalidOperationException("Unknown world authoring fixture.");
             }
         }

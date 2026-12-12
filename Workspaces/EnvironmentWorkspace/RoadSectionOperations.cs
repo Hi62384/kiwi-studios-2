@@ -50,7 +50,45 @@ public partial class RoadSectionOperations : RefCounted
     {return Build(points,road,()=>WorldGenerationCallbacks.Cancelled(cancellation));}
     internal Settings Build(Vector3[] points,Settings road,Func<bool> cancelled)
     {
-        points=StableSectionSamples(points);double width=F(road,"width");var sections=Get(road,"_cross_sections",new Settings()).AsGodotDictionary();var parts=new Dictionary<string,Topology>(StringComparer.Ordinal) {["surface"]=_geometry.Strip(points,width,0,sections)};if(!Get(road,"section",false).AsBool())return BuildParts(parts,true);double thickness=F(road,"thickness",.12);if(thickness>0)parts["surface"]=Solid(parts["surface"],thickness);double shoulder=F(road,"shoulder"),walk=F(road,"sidewalk"),curb=F(road,"curb_height"),curbWidth=curb>0?F(road,"curb_width",.14):0;
+        if(cancelled())return new Settings {["cancelled"]=true};
+        points=StableSectionSamples(points);
+        // Reuse independent editable copies of unchanged road sections, sharing
+        // the existing 64 MiB / 256-entry architecture mesh budget.
+        if(points.Length>2048)return BuildUncached(points,road,cancelled);
+        using var cache=new BuildingMeshCache();
+        using var fields=new GArray {points,F(road,"width"),Get(road,"section",false),F(road,"thickness",.12),F(road,"shoulder"),
+            F(road,"sidewalk"),F(road,"curb_height"),F(road,"curb_width",.14),Get(road,"markings",false),
+            Get(road,"lanes",2),Mathf.PosMod(F(road,"distance_start"),6),Get(road,"_cross_sections",new Settings())};
+        var roles=new List<string>{"surface"};
+        if(Get(road,"section",false).AsBool())
+        {
+            if(F(road,"shoulder")>0)roles.Add("shoulders");
+            if(F(road,"sidewalk")>0)roles.Add("sidewalks");
+            if(F(road,"curb_height")>0)roles.Add("curbs");
+            if(Get(road,"markings",false).AsBool()&&Get(road,"lanes",2).AsInt32()>1)roles.Add("markings");
+        }
+        var cached=new Settings();var keys=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(string role in roles)
+        {
+            using var found=cache.lookup("world-road-section-v1:"+role,fields);
+            keys[role]=found["key"].AsString();
+            if(found["mesh"].As<Resource>() is Resource mesh)cached[role]=mesh;
+        }
+        if(cached.Count==roles.Count)
+        {
+            if(cancelled())return new Settings {["cancelled"]=true};
+            cached["errors"]=Array.Empty<string>();return cached;
+        }
+        foreach(var value in cached.Values)value.As<Resource>()?.Dispose();cached.Clear();
+        var output=BuildUncached(points,road,cancelled);
+        if(!Get(output,"cancelled",false).AsBool()&&Get(output,"errors",Array.Empty<string>()).AsStringArray().Length==0)
+            foreach(string role in roles)
+                if(output.TryGetValue(role,out var value)&&value.As<Resource>() is Resource mesh)cache.store(keys[role],mesh);
+        return output;
+    }
+    private Settings BuildUncached(Vector3[] points,Settings road,Func<bool> cancelled)
+    {
+        double width=F(road,"width");var sections=Get(road,"_cross_sections",new Settings()).AsGodotDictionary();var parts=new Dictionary<string,Topology>(StringComparer.Ordinal) {["surface"]=_geometry.Strip(points,width,0,sections)};if(!Get(road,"section",false).AsBool())return BuildParts(parts,true);double thickness=F(road,"thickness",.12);if(thickness>0)parts["surface"]=Solid(parts["surface"],thickness);double shoulder=F(road,"shoulder"),walk=F(road,"sidewalk"),curb=F(road,"curb_height"),curbWidth=curb>0?F(road,"curb_width",.14):0;
         foreach(double side in new[]{-1.0,1.0}){if(shoulder>0)Append(parts,"shoulders",Band(points,shoulder,side*(width+shoulder)*.5,0,Math.Max(.04,thickness),sections));if(curb>0)Append(parts,"curbs",Band(points,curbWidth,side*(width*.5+shoulder+curbWidth*.5),curb,curb+Math.Max(.04,thickness),sections));if(walk>0)Append(parts,"sidewalks",Band(points,walk,side*(width*.5+shoulder+curbWidth+walk*.5),curb,Math.Max(.06,thickness),sections));}
         if(Get(road,"markings",false).AsBool())
         {
@@ -60,7 +98,7 @@ public partial class RoadSectionOperations : RefCounted
         return BuildParts(parts,true);
     }
     public Vector3[] slice(Vector3[] points,float[] cumulative,double start,double end)
-    {var result=new List<Vector3>();if(end-start<.01)return result.ToArray();for(int index=0;index<points.Length-1;index++){double a=cumulative[index],b=cumulative[index+1];if(b<=start||a>=end||b-a<.00001)continue;var first=points[index].Lerp(points[index+1],(float)Math.Clamp((start-a)/(b-a),0,1));var last=points[index].Lerp(points[index+1],(float)Math.Clamp((end-a)/(b-a),0,1));if(result.Count==0||!result[^1].IsEqualApprox(first))result.Add(first);if(!result[^1].IsEqualApprox(last))result.Add(last);}return result.ToArray();}
+    {var result=new List<Vector3>();if(end-start<.01)return result.ToArray();int low=1,high=cumulative.Length;while(low<high){int middle=low+(high-low)/2;if(cumulative[middle]<=start)low=middle+1;else high=middle;}for(int index=Math.Max(0,low-1);index<points.Length-1;index++){double a=cumulative[index],b=cumulative[index+1];if(a>=end)break;if(b<=start||b-a<.00001)continue;var first=points[index].Lerp(points[index+1],(float)Math.Clamp((start-a)/(b-a),0,1));var last=points[index].Lerp(points[index+1],(float)Math.Clamp((end-a)/(b-a),0,1));if(result.Count==0||!result[^1].IsEqualApprox(first))result.Add(first);if(!result[^1].IsEqualApprox(last))result.Add(last);}return result.ToArray();}
     public void append(Settings result,string key,Resource mesh)
     {var data=new Topology(new ModelMeshOperations.Snapshot(mesh));if(result.TryGetValue(key,out var existing)){var combined=new Topology(new ModelMeshOperations.Snapshot(existing.As<Resource>()));combined.Append(data,Transform3D.Identity);var resource=existing.As<Resource>();resource.Set("vertices",combined.Points.ToArray());resource.Set("faces",new Godot.Collections.Array<int[]>(combined.Faces));resource.Set("uv",new Godot.Collections.Array<Vector2[]>(combined.Uv));resource.Set("materials",combined.Materials.ToArray());}else result[key]=data.Build();}
 }

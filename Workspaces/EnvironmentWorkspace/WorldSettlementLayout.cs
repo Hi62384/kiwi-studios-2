@@ -29,7 +29,29 @@ public partial class WorldSettlementOperations
                 {var a=center+new Vector3((float)-radius,0,(float)-radius);var b=a;if(axis==0){a.X+=(float)(step*line);b=new Vector3(a.X,center.Y,(float)(center.Z+radius));}else{a.Z+=(float)(step*line);b=new Vector3((float)(center.X+radius),center.Y,a.Z);}string roadId=prefix+":street:"+axis+":"+line,from=roadId+":a",to=roadId+":b";nodes[from]=a;nodes[to]=b;roads.Add(road(roadId,from,to,new[]{a,b},roadWidth,prefix));}
                 for(int z=0;z<count;z++)for(int x=0;x<count;x++)
                 {
-                    var position=center+new Vector3((float)(-radius+step*(x+.5)),0,(float)(-radius+step*(z+.5)));string blockId=prefix+":block:"+x+":"+z,district=profile=="City"&&x==count/2&&z==count/2?"Downtown":profile=="City"&&z==count-1?"Industrial":"Residential";double usable=step-roadWidth-2*Get(settlement,"setback",2.0).AsDouble();if(usable<6){warnings.Add(Get(settlement,"name",prefix).AsString()+": blocks are too small for usable buildings.");continue;}var pose=new Transform3D(Basis.Identity,position);var polygon=rectangle(pose,usable,usable);blocks.Add(new Settings {["id"]=blockId,["settlement"]=prefix,["polygon"]=polygon,["district"]=district});plots.Add(new Settings {["id"]=blockId+":plot",["settlement"]=prefix,["block"]=blockId,["polygon"]=polygon,["pose"]=pose,["width"]=usable*rng.RandfRange(.65f,.85f),["depth"]=usable*rng.RandfRange(.65f,.85f),["frontage"]=prefix+":street:1:"+z,["district"]=district,["reserved"]=false});
+                    var position=center+new Vector3((float)(-radius+step*(x+.5)),0,(float)(-radius+step*(z+.5)));string blockId=prefix+":block:"+x+":"+z,district=profile=="City"&&x==count/2&&z==count/2?"Downtown":profile=="City"&&z==count-1?"Industrial":"Residential";double usable=step-roadWidth-2*Get(settlement,"setback",2.0).AsDouble();if(usable<6){warnings.Add(Get(settlement,"name",prefix).AsString()+": blocks are too small for usable buildings.");continue;}var pose=new Transform3D(Basis.Identity,position);var polygon=rectangle(pose,usable,usable);blocks.Add(new Settings {["id"]=blockId,["settlement"]=prefix,["polygon"]=polygon,["district"]=district});
+                    int frontageLots=Math.Clamp(Get(settlement,"frontage_lots",0).AsInt32(),0,6);
+                    if(frontageLots>0)
+                    {
+                        // Two outward-facing rows; no landlocked interior lots.
+                        using var street=_section.defaults(Get(settlement,"road_type","Residential Street").AsString());street["width"]=roadWidth;
+                        double actualUsable=Math.Min(usable,step-2*(_section.outer_half(street)+Get(settlement,"setback",2.0).AsDouble()));
+                        if(actualUsable<11){warnings.Add("Block "+blockId+" is too small for two frontage rows.");continue;}
+                        int columns=Math.Clamp(frontageLots,1,Math.Max(1,(int)(actualUsable/5.5)));
+                        double cellWidth=actualUsable/columns,cellDepth=actualUsable*.5;
+                        for(int side=0;side<2;side++)for(int column=0;column<columns;column++)
+                        {
+                            var lotCenter=position+new Vector3((float)(-actualUsable*.5+cellWidth*(column+.5)),0,(float)((side==0?-1:1)*actualUsable*.25));
+                            var lotPose=new Transform3D(side==0?Basis.Identity:new Basis(Vector3.Up,Mathf.Pi),lotCenter);
+                            double lotWidth=cellWidth-.25,lotDepth=cellDepth-.25;
+                            plots.Add(new Settings {["id"]=blockId+":lot:"+side+":"+column,["settlement"]=prefix,["block"]=blockId,
+                                ["polygon"]=rectangle(lotPose,lotWidth,lotDepth),["pose"]=lotPose,
+                                ["width"]=lotWidth*rng.RandfRange(.7f,.85f),["depth"]=lotDepth*rng.RandfRange(.7f,.85f),
+                                ["frontage"]=prefix+":street:1:"+(z+side),["district"]=district,["reserved"]=false});
+                        }
+                        continue;
+                    }
+                    plots.Add(new Settings {["id"]=blockId+":plot",["settlement"]=prefix,["block"]=blockId,["polygon"]=polygon,["pose"]=pose,["width"]=usable*rng.RandfRange(.65f,.85f),["depth"]=usable*rng.RandfRange(.65f,.85f),["frontage"]=prefix+":street:1:"+z,["district"]=district,["reserved"]=false});
                 }
             }
         }
