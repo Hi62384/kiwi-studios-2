@@ -31,6 +31,8 @@ public partial class SceneReconstructionTest : Node
                 foreach (string name in new[] { "cones", "teddy" })
                     await CheckCapturedSequence(fixtures, name);
             else GD.Print("Captured sequence benchmarks not requested.");
+            string? tum = System.Environment.GetEnvironmentVariable("KIWI_TUM_FIXTURES");
+            if (!string.IsNullOrEmpty(tum)) await CheckMovingSequence(tum);
         }
         catch (Exception error) { Check(false, error.ToString()); }
         GD.Print($"Scene reconstruction checks={_checks} failures={_failures}");

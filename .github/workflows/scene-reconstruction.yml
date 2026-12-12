@@ -75,6 +75,29 @@ jobs:
         if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         run: |
           /usr/bin/time -v xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 420 --report reconstruction_captured scene_reconstruction_test
+      - name: Continuous moving-camera RGB-D validation (TUM Freiburg 3)
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/reconstruction-tum"
+          mkdir -p "$root"
+          failures=0
+          for scene in freiburg3_nostructure_texture_far freiburg3_nostructure_notexture_far; do
+            name="rgbd_dataset_$scene"
+            if curl -fL --retry 1 --connect-timeout 20 --max-time 240 --max-filesize 350000000 \
+                "https://cvg.cit.tum.de/rgbd/dataset/freiburg3/$name.tgz" -o "$root/$name.tgz" &&
+                tar -xzf "$root/$name.tgz" -C "$root" &&
+                test -f "$root/$name/rgb.txt"; then
+              KIWI_TUM_FIXTURES="$root/$name" /usr/bin/time -v xvfb-run -a -s "-screen 0 1600x1200x24" \
+                python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 420 \
+                --report "reconstruction_$scene" scene_reconstruction_test || failures=1
+            else
+              echo "TUM fixture unavailable: $scene"
+              failures=1
+            fi
+            rm -rf "$root/$name" "$root/$name.tgz"
+          done
+          exit "$failures"
       - name: Integration regressions
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
@@ -86,7 +109,7 @@ jobs:
           for log in .godot/verification/reconstruction_*.log; do
             [ -f "$log" ] || continue
             echo "== $log =="
-            grep -E '^(FAIL |ERROR:|SCRIPT ERROR:|Scene reconstruction checks=|MOTION_TRACKING |COMPOSITOR_WORKFLOW |PASS (cones:|teddy:))' "$log" | head -n 40 || true
+            grep -E '^(FAIL |ERROR:|SCRIPT ERROR:|Scene reconstruction checks=|MOTION_TRACKING |COMPOSITOR_WORKFLOW |PASS (cones:|teddy:|rgbd_dataset_))' "$log" | head -n 40 || true
           done
       - name: Retain reconstruction test reports
         if: always()
