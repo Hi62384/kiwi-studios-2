@@ -43,6 +43,16 @@ public partial class ModelNaturalUi : RefCounted
             FoliageControls(workspace, id, kind, groups["Foliage"], parameters, defaults);
         }
         AdditionalNaturalControls(workspace,id,kind,groups["Form"],parameters,defaults);
+        if(kind=="Plant / Flower")
+        {
+            var row=new HBoxContainer();groups["Form"].AddChild(row);row.AddChild(new Label{Text="Petal color",SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var color=new ColorPickerButton{Color=parameters.GetValueOrDefault("flower_color",defaults["flower_color"]).AsColor(),EditAlpha=false};row.AddChild(color);
+            color.PopupClosed+=()=>appearance(workspace,id,"flower_color",color.Color);
+            var variationRow=new HBoxContainer();groups["Form"].AddChild(variationRow);variationRow.AddChild(new Label{Text="Seeded color variation",SizeFlagsHorizontal=Control.SizeFlags.ExpandFill});
+            var variation=Number(variationRow,0,1,.01,parameters.GetValueOrDefault("flower_color_variation",defaults["flower_color_variation"]).AsDouble());
+            variation.Connect("value_changed",Callable.From<double>(value=>{if(!variation.Get("dragging").AsBool())appearance(workspace,id,"flower_color_variation",value);}));
+            variation.Connect("drag_committed",Callable.From<double>(value=>appearance(workspace,id,"flower_color_variation",value)));
+        }
         var bake = new Button { Text = "Make editable mesh" }; parent.AddChild(bake); bake.Pressed += () => { var session = Session(workspace); session.Call("begin"); var current = Component(workspace, id); current?.Set("generator", ""); session.Call("commit", "Make natural mesh editable"); };
         if (kind == "Plant / Vine") { var path = new Button { Text = "Edit growth path / attachment…" }; parent.AddChild(path); path.Pressed += () => open_path(workspace, id); }
         var materials = item.Get("surface_materials").AsGodotArray();
@@ -84,8 +94,16 @@ public partial class ModelNaturalUi : RefCounted
             Choice("shrub_style",new[]{"Authored shrub","Rounded","Dense upright","Spreading","Sparse thorny","Tropical","Dry scrub"});
         else if(kind=="Plant / Flower")
         {
-            Field("petal_count","Petals",3,32,1);Field("petal_size","Petal size",.1,3,.05);Field("petal_curvature","Petal curvature",-3,3,.05);
+            Field("petal_count","Petals",3,32,1);Field("petal_size","Petal length",.1,3,.05);Field("petal_width","Petal width",.1,1.5,.05);Field("petal_curvature","Petal curvature",-3,3,.05);
+            Field("stem_curve","Stem curvature",0,1,.05);Field("center_size","Flower center",.2,2,.05);Field("bud_count","Buds per stem",0,4,1);
         }
+        else if(kind is "Prop / Broken branch" or "Prop / Branch pile" or "Prop / Fallen tree" or "Prop / Leaf litter" or "Prop / Dead plant")
+        {
+            Field("branches","Pieces / branches",1,16,1);
+            if(kind=="Prop / Leaf litter")Field("leaf_size","Leaf length",.01,2,.01);
+            if(kind=="Prop / Fallen tree")Field("levels","Branch levels",0,3,1);
+        }
+        else if(kind is "Prop / Root cluster" or "Prop / Stump")Field("roots","Roots",0,16,1);
         else if(kind=="Rock / Crystal")Field("crystal_count","Crystal count",1,12,1);
         else if(kind.StartsWith("Rock",StringComparison.Ordinal))
         {
@@ -227,7 +245,15 @@ public partial class ModelNaturalUi : RefCounted
     {
         var session = Session(workspace); session.Call("begin"); var item = Component(workspace, id); if (item != null)
         {
-            var materials = item.Get("surface_materials").AsGodotArray(); if (materials.Count >= 2) { item.Get("parameters").AsGodotDictionary()[key] = value; if (materials[1].As<Material>()?.Duplicate(false) is ShaderMaterial material) { if (key is "wind_strength" or "leaf_color_variation") material.SetShaderParameter(key, value); else material.SetShaderParameter("leaf_color", new[] { new Color(.14f, .38f, .055f), new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[Mathf.Clamp(value.AsInt32(), 0, 3)]); materials[1] = material; } }
+            var materials = item.Get("surface_materials").AsGodotArray();
+            if(key is "flower_color" or "flower_color_variation")
+            {
+                var parameters=item.Get("parameters").AsGodotDictionary();parameters[key]=value;
+                if(materials.Count>2&&materials[2].As<Material>()?.Duplicate(false) is StandardMaterial3D petal)
+                {petal.AlbedoColor=ModelNaturalSettings.FlowerTint(parameters);materials[2]=petal;}
+                session.Call("commit","Change natural "+key);return;
+            }
+            if (materials.Count >= 2) { item.Get("parameters").AsGodotDictionary()[key] = value; if (materials[1].As<Material>()?.Duplicate(false) is ShaderMaterial material) { if (key is "wind_strength" or "leaf_color_variation") material.SetShaderParameter(key, value); else material.SetShaderParameter("leaf_color", new[] { new Color(.14f, .38f, .055f), new Color(.45f, .65f, .12f), new Color(.72f, .22f, .025f), new Color(.52f, .43f, .24f) }[Mathf.Clamp(value.AsInt32(), 0, 3)]); materials[1] = material; } }
         }
         session.Call("commit", "Change natural " + key);
     }

@@ -64,7 +64,10 @@ public partial class NaturalEditCoordinator : Node
             if(stale||Stale(state)){_workspace!.SetMeta("natural_edit",new Settings());restore_dirty(state);if(Same(owned.Get("document").As<Resource>(),document))owned.Call("cancel");else owned.EmitSignal("changed");return;}
             if(!result.TryGetValue("mesh",out var mesh)||mesh.VariantType!=Variant.Type.Object||mesh.AsGodotObject()==null)
             {_workspace!.Get("status").As<Label>().Text=Value(result,"error","Could not generate geometry.").AsString();_workspace.SetMeta("natural_edit",new Settings());restore_dirty(state);owned.Call("cancel");return;}
-            var source=state["source"].As<Resource>();source.Set("parameters",state["parameters"]);source.Set("mesh",mesh);state["applied"]=true;_workspace!.Get("canvas").As<Control>().Call("request_sync");
+            var source=state["source"].As<Resource>();source.Set("parameters",state["parameters"]);source.Set("mesh",mesh);
+            if(source is KiwiModelComponent flower&&flower.generator=="Plant / Flower"&&flower.surface_materials.Count==3)
+                flower.surface_materials.Add(ModelNaturalSettings.FlowerCenter());
+            state["applied"]=true;_workspace!.Get("canvas").As<Control>().Call("request_sync");
             if(state["finished"].AsBool()){owned.Call("commit",state["label"]);_workspace.SetMeta("natural_edit",new Settings());}
         }
         catch(Exception error)

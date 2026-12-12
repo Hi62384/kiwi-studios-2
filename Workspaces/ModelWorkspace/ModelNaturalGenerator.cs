@@ -63,6 +63,7 @@ public partial class ModelNaturalGenerator : RefCounted
             ("crown_asymmetry", 0, .8), ("crown_direction", -360, 360), ("crown_variation", 0, .6),
             ("crown_density", 0, 2), ("canopy_clump_size", .25, 2),
             ("blade_width", .1, 4), ("petal_size", .1, 3), ("petal_curvature", -3, 3),
+            ("petal_width", .1, 1.5), ("stem_curve", 0, 1), ("center_size", .2, 2), ("flower_color_variation", 0, 1),
             ("angularity", 0, 1), ("fracture_depth", 0, .4), ("layering", 0, .5)
         })
         {
@@ -73,7 +74,7 @@ public partial class ModelNaturalGenerator : RefCounted
         }
         p["height"] = Math.Clamp(p["height"].AsDouble(), .02, 200); p["radius"] = Math.Clamp(p["radius"].AsDouble(), .005, 30);
         foreach (var (key, minimum, maximum) in new[] { ("segments", 4, 16), ("levels", 0, 3), ("branches", 1, kind=="Plant / Grass"?64:16), ("detail", 6, 32), ("roots", 0, 16),
-            ("shrub_style",0,6),("grass_style",0,4),("petal_count",3,32),("crystal_count",1,12),("fracture_count",0,8) }) p[key] = Mathf.Clamp(I(p, key), minimum, maximum);
+            ("shrub_style",0,6),("grass_style",0,4),("petal_count",3,32),("bud_count",0,4),("crystal_count",1,12),("fracture_count",0,8) }) p[key] = Mathf.Clamp(I(p, key), minimum, maximum);
         long keyHash = new EnvironmentDataHash().value( new Godot.Collections.Array { kind, p });
         lock (CacheLock) if (Cache.TryGetValue(keyHash, out var cached)) { var copy = Copy(cached.Result); return cancel() ? Cancelled() : copy; }
         using var rng = new RandomNumberGenerator { Seed = (ulong)p["seed"].AsInt64() }; var build = new Build(cancel); string name = kind.Contains(" / ") ? kind.Split(" / ")[1] : "";
@@ -87,6 +88,7 @@ public partial class ModelNaturalGenerator : RefCounted
         }
         if(name=="Crystal") Crystal(build,p,rng);
         else if(name=="Cave column") CaveColumn(build,p,rng);
+        else if(name is "Broken branch" or "Fallen tree" or "Branch pile" or "Leaf litter" or "Dead plant") Debris(build,name,p,rng);
         else if (kind.StartsWith("Rock", StringComparison.Ordinal) || name == "Stalactite" || name == "Stalagmite") Rock(build, build.Mesh, name, p, rng);
         else if (kind.StartsWith("Plant", StringComparison.Ordinal)) Plant(build, name, p, rng); else Tree(build, name, p, rng);
         if (p.TryGetValue("_error", out var error)) return new Settings { ["mesh"] = default(Variant), ["cancelled"] = false, ["error"] = error };

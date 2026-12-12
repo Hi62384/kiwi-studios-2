@@ -102,12 +102,18 @@ public partial class ModelNaturalGenerator
             Vector3 lean = new((float)(p["lean"].AsDouble() * height * t * t), 0, (float)(Math.Sin(t * 3) * curve * height * .15 + (Math.Sin(t * 6 + phase) - Math.Sin(phase)) * height * .03 * p["irregularity"].AsDouble()));
             path[i] = !fallen ? new Vector3(0, (float)(height * t), 0) + lean : new Vector3((float)(height * t), (float)(preciseRadius + (Math.Sin(t * 3 + phase) - Math.Sin(phase)) * preciseRadius * .12), (float)((Math.Sin(t * 4 + phase) - Math.Sin(phase)) * height * curve * .4)); radii[i] = (float)(preciseRadius * (1 - p["taper"].AsDouble() * t) * (1 + .7 * Math.Pow(1 - t, 8)));
         }
-        var topology = Geometry.Tube(build.Mesh, path, radii, I(p, "segments")); build.Graph.Add(new Settings { ["id"] = "trunk", ["parent"] = "", ["points"] = path, ["radii"] = radii, ["level"] = 0, ["topology"] = topology }); if (fallen || stump) return;
+        var topology = Geometry.Tube(build.Mesh, path, radii, I(p, "segments")); build.Graph.Add(new Settings { ["id"] = "trunk", ["parent"] = "", ["points"] = path, ["radii"] = radii, ["level"] = 0, ["topology"] = topology }); if (fallen || stump || name=="Root cluster")
+        {
+            build.Mesh.Materials[topology["cap"].AsInt32()]=2;
+            build.Mesh.Materials[topology["face_end"].AsInt32()-1]=2;
+        }
+        if(fallen)return;
         for (int root = 0; root < I(p, "roots"); root++)
         {
-            float angle = Mathf.Tau * root / Math.Max(1, I(p, "roots")); Vector3 d = new(Mathf.Cos(angle), 0, Mathf.Sin(angle)); float reach = radius * (name == "Mangrove" ? 6 : 3); var points = new[] { path[1], d * reach * .45f + Vector3.Up * radius * .3f, d * reach + Vector3.Down * radius * .5f }; Vector3 direction = (points[1] - points[0]).Normalized(); var junction = Geometry.Junction(build.Mesh, build.Graph, "trunk", points[0], direction, reach); if (junction.Count > 0) points[0] = junction["point"].AsVector3() + direction * radius * .1f;
+            float angle = Mathf.Tau * root / Math.Max(1, I(p, "roots")); Vector3 d = new(Mathf.Cos(angle), 0, Mathf.Sin(angle)); float reach = radius * (name is "Mangrove" or "Root cluster" ? 6 : 3); var points = new[] { path[1], d * reach * .45f + Vector3.Up * radius * .3f, d * reach + Vector3.Down * radius * .5f }; Vector3 direction = (points[1] - points[0]).Normalized(); var junction = Geometry.Junction(build.Mesh, build.Graph, "trunk", points[0], direction, reach); if (junction.Count > 0) points[0] = junction["point"].AsVector3() + direction * radius * .1f;
             var rootTopology = Geometry.Tube(build.Mesh, points, new[] { radius * .8f, radius * .35f, .005f }, I(p, "segments")); Geometry.Stitch(build.Mesh, junction, rootTopology, (points[1] - points[0]).Normalized());
         }
+        if(stump||name=="Root cluster")return;
         for (int j = 0; j < I(p, "branches"); j++)
         {
             if (build.Stop()) return; bool conifer = Conifer(name), palm = name == "Palm", acacia = name == "Acacia";

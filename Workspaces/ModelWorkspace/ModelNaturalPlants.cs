@@ -43,6 +43,11 @@ public partial class ModelNaturalGenerator
             }
             if (name == "Succulent") { Geometry.Leaf(build.Mesh, origin, Vector3.Up + d * .4f, h, .17f); continue; }
             if (name == "Vine") { path = new[] { origin, origin + Vector3.Up * h * .3f + d * h * .2f, origin + Vector3.Up * h * .7f - d * h * .2f, origin + Vector3.Up * h }; radii = new[] { h * .012f, h * .01f, h * .008f, .002f }; }
+            if(name=="Flower")
+            {
+                float bend=F(p,"stem_curve",.25f);path[1]=origin+Vector3.Up*h*.5f+d*h*bend*.25f;path[2]=origin+Vector3.Up*h+d*h*bend;
+                radii[2]=Math.Max(.0001f,h*.006f);
+            }
             Geometry.Tube(build.Mesh, path, radii, 6);
             if (name == "Mushroom")
             {
@@ -52,9 +57,27 @@ public partial class ModelNaturalGenerator
             else if(name=="Flower")
             {
                 int count=I(p,"petal_count",7);
+                float petalLength=h*.23f*F(p,"petal_size",1), center=Math.Max(.0001f,petalLength*.18f*F(p,"center_size",1));
+                Vector3 head=path[^1];
+                Geometry.Tube(build.Mesh,new[]{head,head+Vector3.Up*center*.5f,head+Vector3.Up*center*.85f},new[]{center*.7f,center,center*.55f},10,3);
                 for(int petal=0;petal<count;petal++)
-                    Geometry.Leaf(build.Mesh,path[^1],new Vector3(Mathf.Cos(Mathf.Tau*petal/count),.1f,Mathf.Sin(Mathf.Tau*petal/count)),
-                        h*.23f*F(p,"petal_size",1),.6f,2,0,F(p,"petal_curvature",1));
+                {
+                    float a=Mathf.Tau*petal/count;var outward=new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
+                    Geometry.Leaf(build.Mesh,head+outward*center*.45f+Vector3.Up*center*.25f,outward+Vector3.Up*.1f,
+                        petalLength,F(p,"petal_width",.6f),2,3,F(p,"petal_curvature",1));
+                }
+                for(int leaf=0;leaf<3;leaf++)
+                {
+                    float t=(leaf+1)*.22f;var anchor=t<.5f?path[0].Lerp(path[1],2*t):path[1].Lerp(path[2],2*t-1);
+                    Geometry.Leaf(build.Mesh,anchor,d*(leaf%2==0?1:-1)+Vector3.Up*.35f,h*.18f,.32f,1,3);
+                }
+                for(int bud=0;bud<I(p,"bud_count",1);bud++)
+                {
+                    float t=.45f+.11f*bud;var anchor=path[1].Lerp(head,t);var side=Basis.FromEuler(new Vector3(0,bud*2.39996f,0))*d;
+                    var tip=anchor+side*h*.13f+Vector3.Up*h*.12f;float size=Math.Max(.0001f,petalLength*.15f);
+                    Geometry.Tube(build.Mesh,new[]{anchor,anchor.Lerp(tip,.5f)+Vector3.Up*h*.025f,tip},new[]{h*.006f,h*.004f,h*.002f},6);
+                    Geometry.Tube(build.Mesh,new[]{tip,tip+Vector3.Up*size,tip+Vector3.Up*size*2},new[]{size*.45f,size,size*.08f},8,2);
+                }
             }
             else if (name != "Reed") for (int k = 0; k < 12; k++) { float t = (k + 1) / 13f; float segment = t * (path.Length - 1); int at = Math.Min(path.Length - 2, Mathf.FloorToInt(segment)); Vector3 center = path[at].Lerp(path[at+1], segment-at); float width = Mathf.Sin(t * Mathf.Pi) * h * .3f; foreach (float sign in new[] { -1f, 1f }) Geometry.Leaf(build.Mesh, center, d * sign + Vector3.Up * .2f, width, name == "Fern" ? .13f : .4f); }
         }

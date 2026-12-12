@@ -380,8 +380,34 @@ public partial class NaturalEnvironmentTest
             using var reduced=await Capture(view,6);
             int far=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
             int a=Green(full),b=Green(reduced);
-            GD.Print($"Grass LOD primitives={near}/{far} green_samples={a}/{b}");
-            Check(near>far&&far>=36*8*2&&a>25&&b>a*.4,"Native instanced grass reduces detail without losing clumps");
+            // Godot's native MultiMesh LOD statistics can report the selected
+            // index buffer's primitive count once rather than multiplying it
+            // by the visible instance count. Independently render the exact
+            // far index buffer as a mesh without native LOD and compare pixels.
+            var farIndices=lod.Values.Select(v=>v.AsInt32Array()).OrderBy(v=>v.Length).First();
+            using var referenceArrays=arrays.Duplicate();
+            referenceArrays[(int)Mesh.ArrayType.Index]=farIndices;
+            using var referenceMesh=new ArrayMesh();
+            referenceMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,referenceArrays);
+            referenceMesh.SurfaceSetMaterial(0,native.SurfaceGetMaterial(surface));
+            multi.Mesh=referenceMesh;view.MeshLodThreshold=0;
+            using var reference=await Capture(view,6);
+            int referencePrimitives=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+            bool GreenPixel(Color c)=>c.G>.03f&&c.G>c.R*1.08f&&c.G>c.B*1.08f;
+            int intersection=0,union=0;
+            for(int y=0;y<reference.GetHeight();y++)
+                for(int x=0;x<reference.GetWidth();x++)
+                {
+                    bool actual=GreenPixel(reduced.GetPixel(x,y)),expected=GreenPixel(reference.GetPixel(x,y));
+                    if(actual&&expected)intersection++;
+                    if(actual||expected)union++;
+                }
+            double overlap=union==0?0:intersection/(double)union;
+            int farPerClump=farIndices.Length/3,expectedFar=farPerClump*multi.InstanceCount;
+            GD.Print($"Grass LOD primitives={near}/{far} explicit_reference={referencePrimitives} expected={expectedFar} green_samples={a}/{b} mask_overlap={overlap:F4}");
+            Check(near==indices.Length/3*multi.InstanceCount&&near>expectedFar&&farPerClump==8*4&&
+                referencePrimitives==expectedFar&&(far==expectedFar||far==farPerClump)&&
+                a>25&&b>a*.4&&overlap>.95,"Native instanced grass reduces detail without losing clumps");
         }
         finally{view.QueueFree();await Frames();}
     }

@@ -112,6 +112,17 @@ public partial class NaturalEnvironmentTest
         using var flower=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_count"]=5});
         using var manyPetals=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_count"]=12,["petal_size"]=1.7,["petal_curvature"]=-1});
         Check(manyPetals["mesh"].As<KiwiModelMesh>().faces.Count>flower["mesh"].As<KiwiModelMesh>().faces.Count&&manyPetals["mesh"].As<KiwiModelMesh>().validate().Length==0,"Flower petal count, size and curvature produce editable geometry");
+        var blossomMesh=manyPetals["mesh"].As<KiwiModelMesh>();
+        Check(new[]{0,1,2,3}.All(slot=>blossomMesh.materials.Contains(slot)),"Flower stem, leaves, petals, buds and center use editable material slots");
+        using var narrow=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_width"]=.2,["bud_count"]=0,["stem_curve"]=0.0});
+        using var broad=KiwiNaturalGenerator.generate("Plant / Flower",new Settings{["branches"]=1,["petal_width"]=1.1,["bud_count"]=3,["stem_curve"]=.8});
+        Check(broad["mesh"].As<KiwiModelMesh>().faces.Count>narrow["mesh"].As<KiwiModelMesh>().faces.Count&&!broad["mesh"].As<KiwiModelMesh>().vertices.SequenceEqual(narrow["mesh"].As<KiwiModelMesh>().vertices),"Flower controls alter real blossom and stem geometry");
+        using var fallenTree=KiwiNaturalGenerator.generate("Prop / Fallen tree",new Settings());
+        var fallenPoints=fallenTree["mesh"].As<KiwiModelMesh>().vertices;
+        Check(fallenTree["branches"].AsGodotArray().Count>1&&fallenPoints.Min(v=>v.Y)>=-.0001f&&fallenPoints.Max(v=>v.X)-fallenPoints.Min(v=>v.X)>fallenPoints.Max(v=>v.Y),"Fallen tree keeps real branches and rests on its lowest geometry");
+        using var litter=KiwiNaturalGenerator.generate("Prop / Leaf litter",new Settings{["branches"]=5});
+        using var moreLitter=KiwiNaturalGenerator.generate("Prop / Leaf litter",new Settings{["branches"]=12});
+        Check(moreLitter["mesh"].As<KiwiModelMesh>().faces.Count>litter["mesh"].As<KiwiModelMesh>().faces.Count,"Leaf litter exposes deterministic coverage geometry");
         using var shortGrass=KiwiNaturalGenerator.generate("Plant / Grass",new Settings{["branches"]=24,["grass_style"]=1});
         using var tallGrass=KiwiNaturalGenerator.generate("Plant / Grass",new Settings{["branches"]=24,["grass_style"]=2,["blade_width"]=1.5});
         Check(shortGrass["mesh"].As<KiwiModelMesh>().vertices.Length==24*14&&tallGrass["mesh"].As<KiwiModelMesh>().vertices.Max(v=>v.Y)>shortGrass["mesh"].As<KiwiModelMesh>().vertices.Max(v=>v.Y)*2,"Dense grass presets create actual short and tall blades");

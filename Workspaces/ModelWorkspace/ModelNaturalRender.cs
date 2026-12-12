@@ -14,7 +14,7 @@ public partial class ModelNaturalRender : RefCounted
         if(!kind.StartsWith("Plant",System.StringComparison.Ordinal))
         {
             var topology=_modifiers.evaluate(item);var data=new ModelMeshOperations.Snapshot(topology);
-            for(int face=0;face<data.Faces.Length;face++) if(data.Materials[face]==0)
+            for(int face=0;face<data.Faces.Length;face++) if(data.Materials[face]==0||(data.Materials[face]==2&&ModelNaturalSettings.IsWoodProp(kind)))
                 foreach(int index in data.Triangles(face)) collision.Add(data.Vertices[data.Faces[face][index]]);
         }
         source.SetMeta("kiwi_collision_faces",collision.ToArray());
