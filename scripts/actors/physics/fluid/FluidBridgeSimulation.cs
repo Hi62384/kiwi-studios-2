@@ -7,7 +7,7 @@ using Settings=Godot.Collections.Dictionary;
 public partial class FluidBridgeOperations
 {
     private static readonly HashSet<string> FluidEmissionTiming = new(StringComparer.Ordinal)
-    { "position", "rotation", "scale", "fluid_source_mode", "fluid_emit_rate", "fluid_emit_start", "fluid_emit_end", "fluid_supply", "fluid_budget", "fluid_emit_shape",
+    { "position", "rotation", "scale", "fluid_source_mode", "fluid_weather_emission", "fluid_emit_rate", "fluid_emit_start", "fluid_emit_end", "fluid_supply", "fluid_budget", "fluid_emit_shape",
       "fluid_emit_direction", "fluid_emit_radius", "fluid_emit_speed", "fluid_spread", "fluid_spacing", "fluid_quality", "fluid_density",
       "fluid_emission_mesh", "fluid_emission_mask", "fluid_emission_threshold", "fluid_emission_region",
       "fluid_region_center", "fluid_region_size", "fluid_mesh_normals" };
@@ -206,8 +206,21 @@ public partial class FluidBridgeOperations
             int shape = Get(sourceValues, "fluid_emit_shape", 0).AsInt32();
             if (shape is 3 or 4)
                 EmitFromMesh(owner, controller, id, state, sourceValues, sourceConfig, shape, end, sceneEnd, duration, clipSpeed, time);
-            else KiwiFluidSolver.EmitMoving(state, sourceValues, currentPose, priorPose, sourceConfig["velocity"].AsVector3(), end, duration,
-                sourceConfig["inherit_velocity"].AsBool());
+            else
+            {
+                int channel=Get(sourceValues,"fluid_weather_emission",0).AsInt32();
+                if(channel==0)
+                    KiwiFluidSolver.EmitMoving(state,sourceValues,currentPose,priorPose,sourceConfig["velocity"].AsVector3(),end,duration,sourceConfig["inherit_velocity"].AsBool());
+                else if(channel==1)
+                {
+                    double strength=controller.WeatherEmission(currentPose.Origin.Lerp(priorPose.Origin,.5f),
+                        sceneEnd-duration/(2*clipSpeed),channel,id);
+                    if(strength<=0)return;
+                    using var modulated=sourceValues.Duplicate(false);
+                    modulated["fluid_emit_rate"]=sourceValues["fluid_emit_rate"].AsDouble()*strength;
+                    KiwiFluidSolver.EmitMoving(state,modulated,currentPose,priorPose,sourceConfig["velocity"].AsVector3(),end,duration,sourceConfig["inherit_velocity"].AsBool());
+                }
+            }
         }
         if (cuts.Length == 0 && !sourceAnimated) EmitSlice(settings, config, at, dt, time, pose, previous);
         else

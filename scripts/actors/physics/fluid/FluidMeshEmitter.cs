@@ -32,6 +32,17 @@ public partial class FluidBridgeOperations
         at -= (time - sampledEnd) * clipSpeed;
         dt = (sampledEnd - first) * clipSpeed;
         time = sampledEnd;
+        int weatherChannel=Get(settings,"fluid_weather_emission",0).AsInt32();
+        using var weatherSettings=weatherChannel!=0?settings.Duplicate(false):null;
+        if(weatherSettings!=null)
+        {
+            if(weatherChannel!=1)return;
+            double midpoint=time-dt/(2*clipSpeed);
+            double strength=controller.WeatherEmission(controller.animated_world(source,midpoint,true).Origin,midpoint,weatherChannel,source);
+            if(strength<=0)return;
+            weatherSettings["fluid_emit_rate"]=settings["fluid_emit_rate"].AsDouble()*strength;
+            settings=weatherSettings;
+        }
         Aabb? region = null;
         if (shape == 3 && Get(settings, "fluid_emission_region", false).AsBool())
         {

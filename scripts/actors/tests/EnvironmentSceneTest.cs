@@ -144,6 +144,7 @@ public partial class EnvironmentSceneTest : Node
             await VerifyBakedWeatherShelter(editor,cube,clip,Content());
             await VerifyTimelineWind(editor,actor,cube);
             await AnimatedTerrainScene(editor,folder,Content(),id);
+            await VerifyWeatherEmitters(editor,actor);
             int count = tabs.documents.Count;
             tabs._filesystem_resource_opened(file);
             await Frames();

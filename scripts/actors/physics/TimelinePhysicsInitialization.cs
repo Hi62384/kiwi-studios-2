@@ -7,12 +7,14 @@ public partial class TimelinePhysicsOperations
 {
     private readonly GrowthPhysicsOperations _growth=new();
     public Vector3 gravity(Settings config)=>config["gravity_direction"].AsVector3().Normalized()*config["gravity"].AsSingle();
-    // Evaluate the environment at the simulation tick, not the viewport's current pose.
-    public Vector3 environment_wind(KiwiTimelinePhysics owner,Resource? actor,double time,Vector3? simulationPosition=null)
+    private readonly record struct PhysicalEnvironmentSample(EnvironmentClimate Climate,KiwiEnvironmentRuntime Content,
+        Transform3D Pose,Vector3 Point,Settings State);
+
+    // The authored transform and clock, not the live viewport pose, define
+    // both physical wind and precipitation source rates.
+    private PhysicalEnvironmentSample? SamplePhysicalEnvironment(KiwiTimelinePhysics owner,Vector3 position,double time)
     {
-        if(actor==null||!double.IsFinite(time))return Vector3.Zero;
-        Vector3 position=simulationPosition??animated_world(owner,actor.Get("id").AsString(),time,true,new Settings()).Origin;
-        if(!position.IsFinite())return Vector3.Zero;
+        if(!double.IsFinite(time)||!position.IsFinite())return null;
         foreach(var environment in SceneSources(owner,true))
         {
             string id=environment.Get("id").AsString();
@@ -25,17 +27,66 @@ public partial class TimelinePhysicsOperations
             if(!Get(values,"include_atmosphere",false).AsBool())continue;
             if(!source.GlobalTransform.IsFinite()||Math.Abs(source.GlobalBasis.Determinant())<1e-7f)continue;
             var relative=source.GlobalTransform.AffineInverse()*content.GlobalTransform;
-            var pose=animated_world(owner,id,time,true,new Settings())*relative;
+            using var visited=new Settings();
+            var pose=animated_world(owner,id,time,true,visited)*relative;
             if(!pose.IsFinite()||Math.Abs(pose.Basis.Determinant())<1e-7f)continue;
-            var localPoint=pose.AffineInverse()*position;
+            var point=pose.AffineInverse()*position;
             using var overrides=EnvironmentActorOperations.ClimateOverrides(values);
-            using var weather=climate.evaluate(localPoint,time,double.NaN,overrides);
-            var wind=Get(weather,"wind_velocity",Vector3.Zero).AsVector3();
-            if(content.IsInsideTree())wind=content.TerrainWind.Sample(content,content.GlobalTransform*localPoint,wind);
-            var result=pose.Basis.Orthonormalized()*wind;
-            if(result.IsFinite())return result;
+            return new PhysicalEnvironmentSample(climate,content,pose,point,climate.evaluate(point,time,double.NaN,overrides));
         }
-        return Vector3.Zero;
+        return null;
+    }
+
+    public Vector3 environment_wind(KiwiTimelinePhysics owner,Resource? actor,double time,Vector3? simulationPosition=null)
+    {
+        if(actor==null||!double.IsFinite(time))return Vector3.Zero;
+        using var visited=new Settings();
+        Vector3 position=simulationPosition??animated_world(owner,actor.Get("id").AsString(),time,true,visited).Origin;
+        if(SamplePhysicalEnvironment(owner,position,time) is not { } sample)return Vector3.Zero;
+        using var weather=sample.State;
+        var wind=Get(weather,"wind_velocity",Vector3.Zero).AsVector3();
+        if(sample.Content.IsInsideTree())wind=sample.Content.TerrainWind.Sample(sample.Content,sample.Content.GlobalTransform*sample.Point,wind);
+        var result=sample.Pose.Basis.Orthonormalized()*wind;
+        return result.IsFinite()?result:Vector3.Zero;
+    }
+
+    internal double WeatherEmission(KiwiTimelinePhysics owner,Vector3 position,double time,int channel,string sourceId)
+    {
+        if(channel==0)return 1;
+        if(channel is <1 or >4||SamplePhysicalEnvironment(owner,position,time) is not { } sample)return 0;
+        using var weather=sample.State;
+        string key=channel switch{1=>"rain",2=>"snow",3=>"hail",_=>"dust"};
+        double amount=Get(weather,key,0.0).AsDouble();
+        if(!double.IsFinite(amount)||amount<=0)return 0;
+        // Apply the same authored moving shelter masks as visual precipitation.
+        double exposure=1;
+        foreach(var region in sample.Climate.regions)
+            if(EnvironmentPrecipitationShelters.TryRead(region,out var track))
+                exposure=Math.Min(exposure,1-track.At(time).Weight(sample.Point));
+        if(exposure<=0)return 0;
+        // Dust follows the shared local field and authored shelter, like the
+        // visual dust batch. Falling precipitation can also query the existing
+        // isolated physics world once per source slice (never per particle).
+        if(channel!=4&&sample.Climate.precipitation_geometry_occlusion&&owner.world.space.IsValid)
+        {
+            using var excluded=new Godot.Collections.Array<Rid>();
+            if(owner.world.bodies.TryGetValue(sourceId,out var raw))
+            {
+                using var body=raw.AsGodotDictionary();
+                var rid=Get(body,"rid").AsRid();
+                if(rid.IsValid)excluded.Add(rid);
+            }
+            using var query=new PhysicsRayQueryParameters3D{From=position+Vector3.Up*4096,To=position,
+                CollisionMask=EnvironmentPrecipitationSurfaces.CollisionMask,CollideWithAreas=false,Exclude=excluded};
+            var space=PhysicsServer3D.SpaceGetDirectState(owner.world.space);
+            if(space!=null)
+            {
+                using var hit=space.IntersectRay(query);
+                owner.world.query_count++;
+                if(hit.Count>0)return 0;
+            }
+        }
+        return Math.Clamp(amount,0,1)*exposure;
     }
     public Settings events(Settings config,double time,double h){var impulse=Vector3.Zero;var force=Vector3.Zero;foreach(var value in config["forces"].AsGodotArray()){var item=value.AsGodotDictionary();double at=Get(item,"time",0).AsDouble();if(time-h<at&&time>=at)impulse+=Get(item,"impulse",Vector3.Zero).AsVector3();if(time>=at&&time<at+Get(item,"duration",0).AsDouble())force+=Get(item,"force",Vector3.Zero).AsVector3();}return new Settings{["impulse"]=impulse,["force"]=force};}
     public void initialize(KiwiTimelinePhysics owner,string id,Settings state,Settings config,double time)

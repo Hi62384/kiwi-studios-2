@@ -93,6 +93,72 @@ public partial class EnvironmentSceneTest
         }
     }
 
+    private async Task VerifyWeatherEmitters(ActorTimelineEditor editor,ActorData environment)
+    {
+        var physics=editor.physics;
+        var environmentClip=editor.model.clip_for_actor_id(environment.id)!;
+        var duration=environmentClip.duration;
+        var atmosphere=environment.get_value("include_atmosphere",false);
+        var intensity=environment.get_value("climate_intensity",-1.0);
+        using var track=new ActorAnimationTrack{path=new[]{"climate_weather"}};
+        track.keys.Add(new ActorKeyframe{time=0,value=1,interpolation=ActorKeyframe.Interpolation.STEP});
+        track.keys.Add(new ActorKeyframe{time=.3,value=3,interpolation=ActorKeyframe.Interpolation.STEP});
+        track.keys.Add(new ActorKeyframe{time=.8,value=7,interpolation=ActorKeyframe.Interpolation.STEP});
+        ActorData Emitter(string type,int channel,Vector3 position)
+        {
+            editor.model.selected_layer=editor.model.clips.Count;
+            using var settings=new Settings{["position"]=position,[type+"_source_mode"]=1,[type+"_weather_emission"]=channel,
+                [type+"_emit_rate"]=18.0,[type+"_budget"]=32,[type+"_emit_end"]=1.3,
+                [type+"_spacing"]=.2,[type+"_emit_radius"]=.15,
+                ["physics"]=new Settings{["enabled"]=true,["mode"]=1,["gravity"]=0.0,["collision"]=false}};
+            var clip=editor.model.create_actor(editor.registry.get_definition(type)!,0,settings)!;
+            clip.start_time=0;clip.duration=1.5;
+            return editor.model.actor_for_id(clip.actor_id)!;
+        }
+        try
+        {
+            environmentClip.duration=Math.Max(duration,2);
+            environment.set_value("include_atmosphere",true);
+            environment.set_value("climate_intensity",1.0);
+            environment.animation_tracks.Add(track);
+            var liquid=Emitter("fluid",1,new Vector3(6,6,0));
+            var dust=Emitter("powder",4,new Vector3(-6,6,0));
+            editor.model.EmitSignal("changed");
+            physics.mark_dirty();
+            await Frames(5);
+            int Emitted(ActorData actor,string kind)
+            {
+                if(!physics.display_states.TryGetValue(actor.id,out var raw))return -1;
+                using var state=raw.AsGodotDictionary();
+                return state.GetValueOrDefault(kind+"_emitted",-1).AsInt32();
+            }
+            await Seek(editor,.2);
+            Check(Emitted(liquid,"fluid")==0&&Emitted(dust,"powder")==0,
+                "Weather-linked physical liquid and powder emitters stay idle under clear skies");
+            await Seek(editor,.7);
+            int rain=Emitted(liquid,"fluid");
+            Check(rain>0&&rain<=12&&Emitted(dust,"powder")==0,
+                "Rain feeds the existing bounded fluid emitter but not the dust emitter");
+            await Seek(editor,1.2);
+            int liquidEnd=Emitted(liquid,"fluid"),dustEnd=Emitted(dust,"powder");
+            Check(liquidEnd>=rain&&liquidEnd<=12&&dustEnd>0&&dustEnd<=12,
+                "Dust weather switches emission to real granular particles and stops further rain emission");
+            await Seek(editor,.2);
+            await Seek(editor,1.2);
+            Check(Emitted(liquid,"fluid")==liquidEnd&&Emitted(dust,"powder")==dustEnd,
+                "Weather-driven source counts reproduce after rewind");
+        }
+        finally
+        {
+            environment.animation_tracks.Remove(track);
+            environment.set_value("include_atmosphere",atmosphere);
+            environment.set_value("climate_intensity",intensity);
+            environmentClip.duration=duration;
+            editor.model.EmitSignal("changed");
+            physics.mark_dirty();
+        }
+    }
+
     private async Task AnimatedTerrainScene(ActorTimelineEditor editor,string folder,KiwiEnvironmentRuntime terrainRuntime,string terrainId)
     {
         string modelPath=folder.PathJoin("Terrain Character.tres");
