@@ -111,6 +111,7 @@ public partial class EnvironmentAccumulationTest : Node
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
             HistoricalShapeCoverage();
+            BakedShelterTracks();
             SolarAndRainMelt();
             RoadDrainage();
             WindFieldsAndDirectedClimate();
@@ -366,6 +367,63 @@ public partial class EnvironmentAccumulationTest : Node
         Check(restored.validate().Length==0 && Math.Abs(restoredState["snow"].AsSingle()-.5f)<.001f,
             "Saved painted masks and custom volumes restore their spatial behavior");
         DirAccess.RemoveAbsolute(path);
+    }
+
+    private void BakedShelterTracks()
+    {
+        using var physics=new KiwiTimelinePhysics{signature="weather-physics-test"};
+        using var bake=new Settings{["signature"]=physics.signature,["from"]=0.0,["to"]=4.0,["rate"]=1.0};
+        using var frames=new Godot.Collections.Array();
+        var triangle=new[]{new Vector3(-2,5,-2),new Vector3(2,5,-2),new Vector3(-2,5,2)};
+        for(int index=0;index<5;index++)
+        {
+            Vector3 offset=Vector3.Right*index*2;
+            frames.Add(new Settings{["initialized"]=true,["active"]=true,["pose"]=new Transform3D(Basis.Identity,Vector3.Up*5+offset),
+                ["points"]=System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(triangle,p=>p+offset)),
+                ["velocities"]=Array.Empty<Vector3>(),["bones"]=new Settings()});
+        }
+        bake["frames"]=frames;
+        using var actor=new ActorData{id="baked-roof"};
+        using var clip=new ActorClip{actor_id=actor.id,start_time=0,duration=4};
+        var cache=new EnvironmentBakedShelterCache();
+        try
+        {
+            cache.Begin();var track=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(track!=null&&track.TrySample(1.5,out var at)&&Math.Abs(at.Pose.Origin.X-3)<.001f,
+                "Existing physics bake frames provide interpolated historical poses");
+            if(track==null)return;
+            int[] faces={0,1,2};
+            EnvironmentAnimatedOcclusion.BoxFrame[] At(double time)
+            {
+                if(!track.TrySample(time,out var sample))return Array.Empty<EnvironmentAnimatedOcclusion.BoxFrame>();
+                var frame=EnvironmentBakedShelterTrack.TriangleFrame(sample,faces,Transform3D.Identity,Vector3.Up);
+                return frame is { } shape?new[]{shape}:Array.Empty<EnvironmentAnimatedOcclusion.BoxFrame>();
+            }
+            Check(At(0)[0].Covers(new Vector3(-1,0,-1))&&!At(0)[0].Covers(new Vector3(1,0,1))&&
+                !At(4)[0].Covers(new Vector3(-1,0,-1))&&At(4)[0].Covers(new Vector3(7,0,-1)),
+                "Baked deforming cloth triangles preserve the changing actual opening and footprint");
+            using var climate=new EnvironmentClimate{weather=2,weather_intensity=1,ground_wetness_enabled=true,ground_wetting_rate=.5,ground_drying_rate=0};
+            using var overrides=new Settings();
+            var history=new EnvironmentAccumulationHistory();
+            var occlusion=new EnvironmentAnimatedOcclusion(track.Signature,track.Times,At,Array.Empty<Rid>());
+            history.Prepare(climate,4,overrides,animatedOcclusion:occlusion);
+            var early=history.Sample(climate,new Vector3(-1,0,-1),1);
+            var outside=history.Sample(climate,new Vector3(0,0,8),1);
+            Check(early.X>0&&early.X<outside.X,"Baked moving cloth reduces rainfall only during its historical coverage");
+            history.Prepare(climate,1,overrides,animatedOcclusion:occlusion);
+            history.Prepare(climate,4,overrides,animatedOcclusion:occlusion);
+            Check(history.Sample(climate,new Vector3(-1,0,-1),1).IsEqualApprox(early),"Baked deformation exposure reproduces on rewind");
+            cache.Begin();var reused=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(ReferenceEquals(track,reused),"Compact bake samples are reused instead of reading the original cache each weather update");
+            actor.EmitChanged();cache.Begin();var rebuilt=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(rebuilt!=null&&!ReferenceEquals(track,rebuilt)&&rebuilt.Signature==track.Signature,
+                "Authored bake changes invalidate and rebuild compact historical geometry");
+            bake["signature"]="stale";cache.Begin();var stale=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(stale==null,"Stale physics bakes never substitute historical weather occlusion");
+            bake["signature"]=physics.signature;clip.duration=6;cache.Begin();var partial=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(partial==null,"Incomplete bake intervals retain the current-geometry fallback");
+        }
+        finally{cache.Clear();physics.dispose();}
     }
 
     private void HistoricalShapeCoverage()

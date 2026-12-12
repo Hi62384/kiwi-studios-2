@@ -6,6 +6,49 @@ using Settings=Godot.Collections.Dictionary;
 
 public partial class EnvironmentSceneTest
 {
+    private async Task VerifyBakedWeatherShelter(ActorTimelineEditor editor,ActorData cube,ActorClip clip,KiwiEnvironmentRuntime runtime)
+    {
+        var physics=editor.physics;
+        using var original=KiwiPhysicsSettings.authored(cube);
+        var originalPosition=cube.get_value("position",Vector3.Zero);
+        double originalDuration=clip.duration;
+        var cache=new EnvironmentBakedShelterCache();
+        try
+        {
+            clip.duration=.5;
+            cube.set_value("position",new Vector3(0,5,0));
+            using var config=original.Duplicate(true);
+            config["gravity"]=0.0;config["velocity"]=Vector3.Right*12;config["damping"]=0.0;
+            KiwiPhysicsSettings.assign(editor.model,cube,config);
+            editor.model.EmitSignal("changed");
+            physics.mark_dirty();
+            await Seek(editor,.1);
+            var result=await Resolve(physics.bake(editor,cube,0,.5));
+            Check(result.AsString()=="","Timeline produces a real completed moving rigid-body bake for weather");
+            await Seek(editor,.25);
+            using var saved=KiwiPhysicsSettings.authored(cube);
+            using var bake=saved["bake"].AsGodotDictionary();
+            using var first=physics._baked(bake,.05);
+            using var last=physics._baked(bake,.4);
+            var captured=EnvironmentAnimatedOcclusion.Capture(runtime,Array.Empty<PhysicsBody3D>(),cache);
+            if(first.Count==0||last.Count==0||captured==null||editor.runtime_holder==null)
+            {Check(false,"Weather captures the actual isolated physics-world bake and collision shape");return;}
+            var a=runtime.ToLocal(editor.runtime_holder.GlobalTransform*first["pose"].AsTransform3D().Origin)-Vector3.Up*3;
+            var b=runtime.ToLocal(editor.runtime_holder.GlobalTransform*last["pose"].AsTransform3D().Origin)-Vector3.Up*3;
+            captured.Prepare(new[]{.05,.4});
+            Check(a.DistanceTo(b)>1&&captured.Covers(0,a)&&!captured.Covers(1,a)&&!captured.Covers(0,b)&&captured.Covers(1,b),
+                "Weather captures historical rigid collision coverage directly from the real timeline bake");
+        }
+        finally
+        {
+            cache.Clear();
+            clip.duration=originalDuration;cube.set_value("position",originalPosition);
+            KiwiPhysicsSettings.assign(editor.model,cube,original);
+            editor.model.EmitSignal("changed");physics.mark_dirty();
+            await Seek(editor,1.5);
+        }
+    }
+
     private async Task AnimatedTerrainScene(ActorTimelineEditor editor,string folder,KiwiEnvironmentRuntime terrainRuntime,string terrainId)
     {
         string modelPath=folder.PathJoin("Terrain Character.tres");

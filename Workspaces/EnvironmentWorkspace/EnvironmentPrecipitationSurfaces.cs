@@ -16,7 +16,8 @@ internal sealed class EnvironmentPrecipitationSurfaces
     private ulong _worldId;
     private int _obstacleSignature;
     private int _historicalSignature;
-    internal EnvironmentAnimatedOcclusion? CaptureAnimated(KiwiEnvironmentRuntime runtime) => EnvironmentAnimatedOcclusion.Capture(runtime, _obstacles);
+    private readonly EnvironmentBakedShelterCache _bakedShelters=new();
+    internal EnvironmentAnimatedOcclusion? CaptureAnimated(KiwiEnvironmentRuntime runtime) => EnvironmentAnimatedOcclusion.Capture(runtime,_obstacles,_bakedShelters);
     internal void SetHistoricalMode(int signature)
     {
         if (_historicalSignature == signature) return;
@@ -137,6 +138,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
 
     internal void Detach()
     {
+        _bakedShelters.Clear();
         if (_tree == null) return;
         if (GodotObject.IsInstanceValid(_tree))
         {

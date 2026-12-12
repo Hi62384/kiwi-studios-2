@@ -652,6 +652,9 @@ public partial class EnvironmentRuntimeNativeTest : Node
         document.climate=climate;
         var viewport=runtime.GetViewport() as SubViewport;
         var update=viewport?.RenderTargetUpdateMode??SubViewport.UpdateMode.WhenVisible;
+        bool rendered=DisplayServer.GetName()!="headless";
+        async Task Frame(){if(rendered)await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+            else await ToSignal(GetTree(),SceneTree.SignalName.ProcessFrame);}
         try
         {
             if(viewport!=null)viewport.RenderTargetUpdateMode=SubViewport.UpdateMode.Always;
@@ -664,7 +667,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
             {
                 using var state=climate.evaluate(runtime.ToLocal(camera.GlobalPosition),i*.1);
                 runtime.update_weather_particles(state,camera);
-                await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+                await Frame();
             }
             long allocatedBefore=GC.GetAllocatedBytesForCurrentThread();
             ulong start=Time.GetTicksUsec();
@@ -677,7 +680,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
                 var m=runtime.WeatherMetrics;
                 field+=m.FieldMs;surface+=m.SurfaceMs;particle+=m.ParticleMs;total+=m.TotalMs;
                 maxParticles=Math.Max(maxParticles,m.Visible);maxCapacity=Math.Max(maxCapacity,m.Capacity);
-                await ToSignal(RenderingServer.Singleton,RenderingServer.SignalName.FramePostDraw);
+                await Frame();
             }
             double elapsed=(Time.GetTicksUsec()-start)/1000.0;
             long allocated=GC.GetAllocatedBytesForCurrentThread()-allocatedBefore;
@@ -687,7 +690,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
                 "Mixed-weather world respects particle, region and persistent surface cache budgets");
             Check(runtime.WeatherBatches.TryGetValue("dust",out var dust)&&dust.VisibleCount>0,
                 "Mixed-weather world instantiates visible dust through the shared runtime");
-            GD.Print($"WEATHER_WORLD_PROFILE regions=32 frames={frames} world_instances={runtime.instances} visible={maxParticles} capacity={maxCapacity} "+
+            GD.Print($"WEATHER_WORLD_PROFILE regions=32 rendered={rendered} frames={frames} world_instances={runtime.instances} visible={maxParticles} capacity={maxCapacity} "+
                 $"eval_ms={evaluation/frames:F3} fields_wind_ms={field/frames:F3} surface_ms={surface/frames:F3} particle_ms={particle/frames:F3} "+
                 $"cpu_update_ms={total/frames:F3} frame_ms={elapsed/frames:F3} observed_fps={frames*1000/Math.Max(1,elapsed):F2} "+
                 $"managed_thread_allocated_bytes={allocated} working_set_bytes={process.WorkingSet64} peak_working_set_bytes={process.PeakWorkingSet64}");

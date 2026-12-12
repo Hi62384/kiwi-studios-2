@@ -47,11 +47,11 @@ internal sealed class EnvironmentRainSplashes
         float age = elapsed / duration;
         if(_hail)
         {
-            float radius=.037f*Mathf.Lerp(.65f,1.4f,variation);
+            float pelletRadius=.037f*Mathf.Lerp(.65f,1.4f,variation);
             float angle=variation*Mathf.Tau*3.17f;
             float rise=Math.Max(0,4*age*(1-age)*.23f*strength);
-            var offset=new Vector3(Mathf.Cos(angle)*elapsed*.9f,rise+radius,Mathf.Sin(angle)*elapsed*.9f);
-            _mesh.SetInstanceTransform(_count,new Transform3D(Basis.FromScale(Vector3.One*radius),impact-Node.GlobalPosition+offset));
+            var offset=new Vector3(Mathf.Cos(angle)*elapsed*.9f,rise+pelletRadius,Mathf.Sin(angle)*elapsed*.9f);
+            _mesh.SetInstanceTransform(_count,new Transform3D(Basis.FromScale(Vector3.One*pelletRadius),impact-Node.GlobalPosition+offset));
             _mesh.SetInstanceColor(_count++,new Color(1,1,1,Math.Clamp(strength,0,1)*(1-age)));
             return;
         }
