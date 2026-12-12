@@ -244,11 +244,12 @@ internal sealed partial class ParticleCueGraph
         }
     }
 
-    internal readonly record struct EventCondition(EventNumberProgram Program, bool Accepted)
+    internal readonly record struct EventCondition(EventNumberProgram Program, bool Accepted, EventStage? Stage = null)
     {
-        internal bool Matches(double occurrence, int repetition, SceneCue? context)
+        internal bool Matches(double occurrence, int repetition, SceneCue? context, double? origin = null)
         {
-            double value = Program.Evaluate(occurrence, repetition, context);
+            double value = Program.Evaluate(Stage is { } stage && origin.HasValue ? stage.Occurrence(origin.Value, repetition) : occurrence,
+                Stage?.Repetition(repetition) ?? repetition, context);
             // Missing or invalid payloads do not fire either branch. An explicit
             // fallback math node can supply a value when that behavior is desired.
             return double.IsFinite(value) && (value > 0) == Accepted;

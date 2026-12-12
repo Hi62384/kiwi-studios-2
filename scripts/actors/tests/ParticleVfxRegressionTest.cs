@@ -558,12 +558,80 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyStateGates()
+    {
+        using var nodes = new Settings
+        {
+            ["a"] = new Settings { ["kind"] = 6, ["source_actor"] = "A", ["event_kind"] = "impact" },
+            ["b"] = new Settings { ["kind"] = 6, ["source_actor"] = "B", ["event_kind"] = "impact" },
+            ["merge"] = new Settings { ["kind"] = ParticleCueGraph.MergeEventsKind },
+            ["once"] = new Settings { ["kind"] = ParticleCueGraph.OnceKind },
+            ["cool"] = new Settings { ["kind"] = ParticleCueGraph.CooldownKind, ["seconds"] = .5 },
+            ["counter"] = new Settings { ["kind"] = ParticleCueGraph.CounterKind, ["count"] = 5 },
+            ["limit"] = new Settings { ["kind"] = ParticleCueGraph.RateLimitKind, ["seconds"] = .5, ["count"] = 2 },
+            ["repeat"] = new Settings { ["kind"] = 2, ["count"] = 3, ["seconds"] = .1 },
+            ["delay"] = new Settings { ["kind"] = 1, ["seconds"] = .5 },
+            ["once_emit"] = new Settings { ["kind"] = 3, ["emitter"] = "once", ["seconds"] = .15 },
+            ["cool_emit"] = new Settings { ["kind"] = 3, ["emitter"] = "cool", ["seconds"] = .15 },
+            ["counter_emit"] = new Settings { ["kind"] = 3, ["emitter"] = "counter", ["seconds"] = .15 },
+            ["limit_emit"] = new Settings { ["kind"] = 3, ["emitter"] = "limit", ["seconds"] = .15 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("a", 0, "merge", 0), new("b", 0, "merge", 1),
+            new("merge", 0, "once", 0), new("merge", 0, "cool", 0),
+            new("merge", 0, "counter", 0), new("merge", 0, "limit", 0),
+            new("once", 0, "repeat", 0), new("repeat", 0, "delay", 0), new("delay", 0, "once_emit", 0),
+            new("cool", 0, "cool_emit", 0), new("counter", 0, "counter_emit", 0), new("limit", 0, "limit_emit", 0)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        foreach (var edge in edges)
+        {
+            Check(ParticleCueGraph.CanConnect(nodes, accepted, edge), "State gate event port validates");
+            accepted.Add(edge);
+        }
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        double[] a = [2.2, .3, 1.3, .2, 2.1, 1.0, .2], b = [2.0, 1.2, .25, .8];
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
+            (query.Source.Actor == "A" ? a : b).Where(at => at >= query.Earliest && at <= query.Latest)
+            .Select(at => new ParticleCueGraph.SceneCue(at, Vector3.Zero, 1, Info: new ParticleCueGraph.SceneEventInfo(
+                at.ToString("R", System.Globalization.CultureInfo.InvariantCulture), query.Source.Actor, "", "impact", null))).ToArray();
+        bool Sequence(ParticleCueGraph plan, string id, params double[] times)
+        {
+            var windows = new List<ParticleCueGraph.WaveWindow>();
+            return plan.TryWaveWindows(id, -.01, 3, 0, 3, Query, windows) && windows.Count == times.Length &&
+                windows.Select(w => w.Start).Zip(times).All(pair => Math.Abs(pair.First - pair.Second) < 1e-8);
+        }
+        bool CounterAt(ParticleCueGraph plan, double at, double expected) =>
+            plan.TryWindow("counter", at, 0, Query, out var start, out _, out _, out var amount, out _, out _, out _) &&
+            amount > 0 && Math.Abs(start - expected) < 1e-8;
+        bool All(ParticleCueGraph plan) => Sequence(plan, "once", .7, .8, .9) &&
+            Sequence(plan, "cool", .2, .8, 1.3, 2) && Sequence(plan, "counter", 1, 2.2) &&
+            Sequence(plan, "limit", .2, .25, .8, 1, 1.3, 2, 2.1) &&
+            CounterAt(plan, 2.25, 2.2) && CounterAt(plan, 1.05, 1) && CounterAt(plan, 2.25, 2.2);
+        var live = ParticleCueGraph.Compile(graph);
+        Check(Sequence(live, "once", .7, .8, .9), "Once selects first merged event before downstream delay and repeat");
+        Check(Sequence(live, "cool", .2, .8, 1.3, 2), "Cooldown considers all sources in chronological order");
+        Check(Sequence(live, "counter", 1, 2.2), "Counter fires every fifth distinct merged event");
+        Check(Sequence(live, "limit", .2, .25, .8, 1, 1.3, 2, 2.1), "Sliding rate limiter handles merged and duplicate arrivals");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = baked;
+        Check(ParticleCueGraph.HasCurrentBake(graph) && All(ParticleCueGraph.Compile(graph)),
+            "State gate bake reproduces live sequences and reverse seeks");
+        using var counter = nodes["counter"].AsGodotDictionary();
+        counter["count"] = 3;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Sequence(ParticleCueGraph.Compile(graph), "counter", .3, 1.2, 2.1),
+            "State gate configuration edits invalidate baked schedules");
+    }
+
     private async void Run()
     {
         try
         {
             VerifyEventNumbers();
             VerifyEventTuples();
+            VerifyStateGates();
             VerifyCpuMotion();
             VerifyLinkedSurface();
             await VerifySpriteBake();

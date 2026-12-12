@@ -35,6 +35,7 @@ internal sealed partial class ParticleCueGraph
         EventVectorRerouteKind = 95, EventColorRerouteKind = 96, EventVectorInputKind = 97, EventVectorOutputKind = 98,
         EventColorInputKind = 99, EventColorOutputKind = 100, StaticToEventNumberKind = 101,
         SplitEventVectorKind = 102, SplitEventColorKind = 103,
+        OnceKind = 104, CooldownKind = 105, CounterKind = 106, RateLimitKind = 107,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -48,7 +49,7 @@ internal sealed partial class ParticleCueGraph
         "Event Value", "Event Math", "Event Branch", "Reroute Event Number", "Subgraph event number input", "Subgraph event number output",
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
-        "Number to Event Number", "Split Event Vector", "Split Event Color" };
+        "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -98,6 +99,7 @@ internal sealed partial class ParticleCueGraph
         if (!_emitters.TryGetValue(id, out var cues)) return false;
         if (!double.IsFinite(before) || !double.IsFinite(after) || after < before ||
             !double.IsFinite(startOffset) || !double.IsFinite(lifetime) || lifetime <= 0) return true;
+        var state = _statePlans.Count == 0 ? null : new StateEvaluation(this, sceneEvents, after - startOffset);
         const int maxWindows = 128;
         double oldest = double.NegativeInfinity;
         static int CompareWindow(WaveWindow a, WaveWindow b)
@@ -146,7 +148,8 @@ internal sealed partial class ParticleCueGraph
                     // Repetitions are visited newest first. Once all retained
                     // windows are newer, older repetitions cannot displace one.
                     if (windows.Count == maxWindows && start < oldest) break;
-                    float ratio = level * cue.EventFactor(eventTime, repeat, entry);
+                    if (state != null && !state.Accepts(cue, origin, repeat, entry)) continue;
+                    float ratio = level * cue.EventFactor(eventTime, repeat, entry, origin);
                     if (!float.IsFinite(ratio) || ratio <= 0) continue;
                     var tint = cue.TintAt(eventTime, repeat, entry);
                     var offset = cue.OffsetAt(eventTime, repeat, entry) ?? Vector3.Zero;
@@ -164,8 +167,10 @@ internal sealed partial class ParticleCueGraph
                 double earliest = before - startOffset - cue.Time - duration - cue.Interval * (cue.Count - 1);
                 double latest = after - startOffset - cue.Time;
                 if (!double.IsFinite(earliest) || !double.IsFinite(latest) || earliest > latest) continue;
+                HashSet<StateOccurrence>? seen = cue.StateChecks != null ? new() : null;
                 foreach (var entry in sceneEvents(new SceneQuery(source, earliest, latest, false)))
                 {
+                    if (seen != null && !seen.Add(StateKey(route, entry.Time, 0, entry))) continue;
                     if (!source.Accepts(entry.Energy) || source.Speed is { } speed && !speed.Accepts(entry.ImpactSpeed)) continue;
                     Include(entry.Time, entry, source.UsePosition);
                 }
@@ -191,10 +196,11 @@ internal sealed partial class ParticleCueGraph
             return Mathf.Lerp(Response[index], Response[index + 1], (float)(position - index));
         }
     }
-    internal readonly record struct ProbabilityGate(ulong Seed, double Chance)
+    internal readonly record struct ProbabilityGate(ulong Seed, double Chance, EventStage? Stage = null)
     {
-        internal bool Accepts(double occurrence, int repetition, SceneEventInfo? context = null) =>
-            EventRandom(Seed ^ ContextSeed(context), occurrence, repetition) < Chance;
+        internal bool Accepts(double occurrence, int repetition, SceneEventInfo? context = null, double? origin = null) =>
+            EventRandom(Seed ^ ContextSeed(context), Stage is { } stage && origin.HasValue ? stage.Occurrence(origin.Value, repetition) : occurrence,
+                Stage?.Repetition(repetition) ?? repetition) < Chance;
     }
 
     internal readonly record struct RandomAmount(ulong Seed, double Minimum, double Maximum, int Levels = 0)
@@ -327,16 +333,17 @@ internal sealed partial class ParticleCueGraph
         ProbabilityGate[]? Gates = null, Color? Tint = null, RandomAmount? Variation = null,
         DirectionSource Direction = DirectionSource.Authored, RandomCone? Cone = null, CuePath? Path = null, RandomTint? TintVariation = null,
         RandomOffset? OffsetVariation = null, EventNumberProgram? EventAmount = null, EventCondition[]? EventConditions = null,
-        EventTupleProgram? EventOffset = null, EventTupleProgram? EventTint = null, EventTupleProgram? EventHeading = null)
+        EventTupleProgram? EventOffset = null, EventTupleProgram? EventTint = null, EventTupleProgram? EventHeading = null, StateCheck[]? StateChecks = null)
     {
-        internal float EventFactor(double occurrence, int repetition, SceneCue? context)
+        internal EventStage Stage => new(Time, Interval, Count);
+        internal float EventFactor(double occurrence, int repetition, SceneCue? context, double? origin = null)
         {
             if (Gates != null)
                 foreach (var gate in Gates)
-                    if (!gate.Accepts(occurrence, repetition, context?.Info)) return 0;
+                    if (!gate.Accepts(occurrence, repetition, context?.Info, origin ?? occurrence - Time - Interval * repetition)) return 0;
             if (EventConditions != null)
                 foreach (var condition in EventConditions)
-                    if (!condition.Matches(occurrence, repetition, context)) return 0;
+                    if (!condition.Matches(occurrence, repetition, context, origin ?? occurrence - Time - Interval * repetition)) return 0;
             double factor = EventAmount?.Evaluate(occurrence, repetition, context) ?? 1;
             if (!double.IsFinite(factor) || factor <= 0) return 0;
             if (Variation is { } variation) factor = Math.Clamp(factor, 0, 1) * variation.Evaluate(occurrence, repetition, context?.Info);
@@ -393,7 +400,7 @@ internal sealed partial class ParticleCueGraph
                 if (Duration >= 0 && time >= occurrence + Duration) break;
                 bool accepted = true;
                 foreach (var gate in Gates)
-                    if (!gate.Accepts(origin + occurrence, step, context)) { accepted = false; break; }
+                    if (!gate.Accepts(origin + occurrence, step, context, origin)) { accepted = false; break; }
                 if (accepted)
                 {
                     repetition = step;
@@ -430,7 +437,8 @@ internal sealed partial class ParticleCueGraph
         (EventVectorRerouteKind or EventVectorOutputKind or SplitEventVectorKind, 0) or (3, 11 or 13) or (LinkedGraphKind, 13) => 14,
         (EventColorRerouteKind or EventColorOutputKind or SplitEventColorKind, 0) or (3, 12) or (LinkedGraphKind, 14) => 15,
         (StaticToEventNumberKind, 0) => 3,
-        (EventBranchKind, 0) => 1,
+        (EventBranchKind or OnceKind or CooldownKind or CounterKind or RateLimitKind, 0) => 1,
+        (CooldownKind or RateLimitKind, 1) => 2,
         (RandomTintRerouteKind, 0) => 11,
         (TintOutputKind, 0) or (LinkedGraphKind, 2) => 11,
         (RandomOffsetRerouteKind, 0) or (OffsetOutputKind, 0) or (LinkedGraphKind, 3) => 12,
@@ -613,6 +621,8 @@ internal sealed partial class ParticleCueGraph
     {
         internal readonly HashSet<string> Parents = new(StringComparer.OrdinalIgnoreCase);
         internal int Remaining = MaximumLinkedNodes;
+        internal readonly List<StatePlan> StatePlans = new();
+        internal int StateRoutes;
         internal bool TrackPaths;
         internal bool InspectPorts;
     }
@@ -741,9 +751,24 @@ internal sealed partial class ParticleCueGraph
         Cue[] ApplyEventBranch(string id, Settings node, Cue[] prior, int port)
         {
             var program = ConnectedEventNumber(id, 1) ?? EventNumberProgram.Constant(node.GetValueOrDefault("event_value", 1.0).AsDouble());
-            var condition = new EventCondition(program, port == 0);
             return prior.Where(cue => (cue.EventConditions?.Sum(item => item.Program.Count) ?? 0) + program.Count <= EventNumberProgram.MaximumConditionInstructions)
-                .Select(cue => cue with { EventConditions = [.. cue.EventConditions ?? [], condition] }).ToArray();
+                .Select(cue => cue with { EventConditions = [.. cue.EventConditions ?? [], new EventCondition(program, port == 0, cue.Stage)] }).ToArray();
+        }
+
+        Cue[] ApplyStateGate(string id, Settings node, Cue[] input, int kind)
+        {
+            if (input.Length == 0) return [];
+            if (compilation.StatePlans.Count >= 64 || compilation.StateRoutes + input.Length > MaximumLinkedNodes)
+            {
+                GD.PushWarning("VFX state gate compilation exceeded the bounded route budget.");
+                return [];
+            }
+            var plan = new StatePlan((StateMode)(kind - OnceKind), Math.Clamp(Seconds(id, node, 1), .016, 86400),
+                Math.Clamp(node.GetValueOrDefault("count", 1).AsInt32(), 1, 4096), input);
+            int index = compilation.StatePlans.Count;
+            compilation.StatePlans.Add(plan);
+            compilation.StateRoutes += input.Length;
+            return input.Select((cue, route) => cue with { StateChecks = [.. cue.StateChecks ?? [], new StateCheck(index, route)] }).ToArray();
         }
 
         double Seconds(string id, Settings node, double fallback)
@@ -1011,17 +1036,16 @@ internal sealed partial class ParticleCueGraph
             return colors[id] = ValidTint(authored) ? authored : Colors.White;
         }
 
-        static Cue[] ApplyProbability(Cue[] input, string id, Settings node)
+        Cue[] ApplyProbability(Cue[] input, string id, Settings node)
         {
             if (input.Length == 0) return input;
             double chance = Math.Clamp(Finite(node.GetValueOrDefault("chance", .5).AsDouble(), .5), 0, 1);
             if (chance == 0) return [];
             if (chance == 1) return input;
-            ulong seed = SeedFor(id, node.GetValueOrDefault("seed", 1L).AsInt64());
-            var gate = new ProbabilityGate(seed, chance);
+            ulong seed = SeedFor(eventSeedScope + id, node.GetValueOrDefault("seed", 1L).AsInt64());
             return input.Select(cue => cue with
             {
-                Gates = (cue.Gates ?? Array.Empty<ProbabilityGate>()).Append(gate).ToArray()
+                Gates = (cue.Gates ?? Array.Empty<ProbabilityGate>()).Append(new ProbabilityGate(seed, chance, cue.Stage)).ToArray()
             }).ToArray();
         }
 
@@ -1402,6 +1426,7 @@ internal sealed partial class ParticleCueGraph
                 5 when node.GetValueOrDefault("enabled", true).AsBool() => prior,
                 BranchKind when Condition(id, node) == (port == 0) => prior,
                 EventBranchKind => ApplyEventBranch(id, node, prior, port),
+                OnceKind or CooldownKind or CounterKind or RateLimitKind => ApplyStateGate(id, node, prior, kind),
                 ProbabilityGateKind => ApplyProbability(prior, id, node),
                 ImpactSpeedGateKind => FilterImpactSpeed(id, node, prior),
                 6 => [new Cue(0, Trigger: new Source(
@@ -1479,6 +1504,7 @@ internal sealed partial class ParticleCueGraph
                 });
             }
         }
+        result._statePlans = compilation.StatePlans;
         int remaining = MaximumLinkedNodes;
         foreach (var (id, list) in cues)
         {
@@ -1602,6 +1628,7 @@ internal sealed partial class ParticleCueGraph
         trigger = null;
         context = null;
         if (!_emitters.TryGetValue(id, out var cues)) return false;
+        var state = _statePlans.Count == 0 ? null : new StateEvaluation(this, sceneEvents, localTime - startOffset);
         double best = start, window = duration;
         // Connected routes with no surviving cue must report no emission.
         // Unconnected emitters retain the authored fallback ratio of one.
@@ -1630,7 +1657,8 @@ internal sealed partial class ParticleCueGraph
             double eventTime = origin + cue.Time + cue.Interval * repetition;
             double time = eventTime + startOffset;
             if (time <= best || cue.Duration >= 0 && localTime >= time + cue.Duration) break;
-            float level = baseLevel * cue.EventFactor(eventTime, repetition, recorded);
+            if (state != null && !state.Accepts(cue, origin, repetition, recorded)) continue;
+            float level = baseLevel * cue.EventFactor(eventTime, repetition, recorded, origin);
             if (!float.IsFinite(level) || level <= 0) continue;
             best = time;
             window = cue.Duration;
@@ -1674,7 +1702,7 @@ internal sealed partial class ParticleCueGraph
                 // still-active event, so inspect the available event range when
                 // an amount node is connected.
                 bool latestIsEnough = cue.Count == 1 && cue.Gates == null && cue.Variation == null &&
-                    cue.Energy?.Response == null && source.Speed == null && cue.EventAmount == null && cue.EventConditions == null;
+                    cue.Energy?.Response == null && source.Speed == null && cue.EventAmount == null && cue.EventConditions == null && cue.StateChecks == null;
                 foreach (var entry in sceneEvents(new SceneQuery(source, earliest, latest, latestIsEnough)))
                 {
                     if (source.Speed is { } filter && !filter.Accepts(entry.ImpactSpeed)) continue;

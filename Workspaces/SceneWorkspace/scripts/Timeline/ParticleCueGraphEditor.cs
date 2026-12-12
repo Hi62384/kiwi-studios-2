@@ -1305,6 +1305,15 @@ internal sealed partial class ParticleCueGraphEditor
             Number(Row("B · unconnected default", 13), "b", 1, -100000, 100000, .001);
             return;
         }
+        if (kind is ParticleCueGraph.OnceKind or ParticleCueGraph.CooldownKind or ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind)
+        {
+            Row("Event", 1, 1);
+            if (kind is ParticleCueGraph.CooldownKind or ParticleCueGraph.RateLimitKind)
+                Number(Row("Interval (seconds)", 2), "seconds", 1, .016, 86400, .016);
+            if (kind is ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind)
+                Number(Row(kind == ParticleCueGraph.CounterKind ? "Every N events" : "Max events per interval", 0), "count", 1, 1, 4096, 1);
+            return;
+        }
         if (kind == ParticleCueGraph.EventBranchKind)
         {
             Row("Event / true (> 0)", 1, 1);
