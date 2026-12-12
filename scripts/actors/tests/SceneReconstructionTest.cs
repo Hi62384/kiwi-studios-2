@@ -24,6 +24,7 @@ public partial class SceneReconstructionTest : Node
             CheckValidation();
             CheckExposure();
             CheckLargeRegistration();
+            CheckShotRange();
             CheckMonocularCalibration();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
@@ -167,6 +168,20 @@ public partial class SceneReconstructionTest : Node
                 return a.DistanceTo(b) < .3f && a.DistanceTo(c) < .3f;
             }), "Sparse tiled meshing keeps distant observed surfaces without bridging the gaps");
         Check(FootageDepthFusion.BoundedSide(512, 24) <= 354, "Multi-shot analysis stays within the total raster budget");
+    }
+
+    private void CheckShotRange()
+    {
+        var frames = Enumerable.Range(0, 100).Select(i => new MotionTrackingWorkspace.SweepFrame(
+            i * .1, new Transform3D(Basis.Identity, Vector3.Right * (i * .08f)))).ToArray();
+        var groups = MotionTrackingWorkspace.PlanShotSweeps(frames, frames[40], new[] { 6.0 },
+            4, 2, 12, 8);
+        Check(groups.Length >= 4 && groups.Length <= 8 && groups.SelectMany(g => g).DistinctBy(f => f.Time).Count() <= 24 &&
+            groups.All(g => g.Length == 3 && g.All(f => f.Time < 6) && g.Select(f => f.Camera.Origin).Distinct().Count() == 3),
+            "Shot range selects distinct overlapping regions without crossing a cut or the raster budget");
+        var rotationOnly = frames.Select(f => f with { Camera = Transform3D.Identity }).ToArray();
+        Check(MotionTrackingWorkspace.PlanShotSweeps(rotationOnly, rotationOnly[40], Array.Empty<double>(), 4, 2, 12, 8).Length == 0,
+            "Shot range cannot invent geometry from stationary camera centers");
     }
 
     private void CheckMonocularCalibration()

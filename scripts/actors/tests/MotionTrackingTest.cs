@@ -137,7 +137,8 @@ public partial class MotionTrackingTest : Node
         var calibrationPoints = points.Concat(Enumerable.Range(1, 21).Select(index =>
             points[0] + new Vector3(index % 6 * .13f, -(index / 6) * .14f, 0))).ToArray();
         var exposure = FootageTextureAtlas.Bake(new FootageDepthFusion.Cloud(
-            geometry with { Vertices = calibrationPoints }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
+            geometry with { Vertices = calibrationPoints, Normals = Enumerable.Repeat(Vector3.Back, calibrationPoints.Length).ToArray(),
+                UV = new Vector2[calibrationPoints.Length] }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
             new[] { View(Vector3.Zero, 4, -1, 120), View(Vector3.Right * .15f, 4, -1, 150) }, size, calibration, .07f, default);
         Check(Math.Abs(exposure.Pixels[texel] - 120) <= 1 && exposure.Pixels[texel] == exposure.Pixels[texel + 1] &&
             exposure.Pixels[texel] == exposure.Pixels[texel + 2],
