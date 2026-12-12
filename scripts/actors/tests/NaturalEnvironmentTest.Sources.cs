@@ -321,6 +321,43 @@ public partial class NaturalEnvironmentTest
         Check(new ScatterDensityField(scatter).Evaluate(Vector2.Zero,0)==0,"Palette removal remaps species density strokes");
     }
 
+    private void ScatterDiagnosticRules(KiwiEnvironmentTerrain ground)
+    {
+        using var rules=new KiwiEnvironmentScatter
+        {
+            palette=new GArray{new Settings{["source"]="tree.tres"}},region=new Rect2(-8,-8,16,16),
+            distribution_mode=1,grid_spacing=.5,grid_jitter=0,density=4,minimum_distance=.1,budget=1024,
+            slope_range=new Vector2(0,90),density_base_weight=0
+        };
+        using var removed=rules.generate(ground);
+        using var trace=removed["diagnostics"].AsGodotDictionary();
+        Check(removed["count"].AsInt32()==0&&removed["density_masked"].AsInt32()==1024&&
+            trace["density_points"].AsVector3Array().Length==ScatterDiagnosticTrace.Limit&&
+            trace["density_scores"].AsFloat32Array().All(v=>v==0),"Density diagnostics retain a bounded sample of rejected candidates");
+        rules.density_base_weight=1;
+        using var placed=rules.generate(ground);using var repeated=rules.generate(ground);
+        using var trace2=placed["diagnostics"].AsGodotDictionary();
+        Check(placed["count"].AsInt32()==1024&&trace2.RecursiveEqual(repeated["diagnostics"].AsGodotDictionary())&&
+            trace2["normals"].AsVector3Array().All(v=>v.IsEqualApprox(Vector3.Up)),
+            "Diagnostic reservoir is deterministic and captures actual surface normals");
+        Check(ScatterViewportDiagnostics.SampleIndices(20000,128).Distinct().Count()==128&&
+            ScatterViewportDiagnostics.SampleIndices(0,128).Length==0,"Viewport diagnostic sampling remains bounded for large layers");
+        var layer=new Node3D();AddChild(layer);
+        try
+        {
+            var debug=new ScatterViewportDiagnostics();
+            debug.Build(layer,rules,placed,"Root positions",ground,null);
+            Check(debug.PointCount==ScatterViewportDiagnostics.PointBudget&&debug.Summary.Contains("seed"),"Root diagnostic samples live placements and reports seed");
+            debug.Build(layer,rules,placed,"Surface normals",ground,null);
+            Check(debug.LineCount==ScatterDiagnosticTrace.Limit,"Surface diagnostic draws actual normal samples");
+            rules.exclude_polygons.Add(new Vector2[]{new(-1,-1),new(1,-1),new(1,1),new(-1,1)});
+            debug.Build(layer,rules,placed,"Placement masks & exclusions",ground,null);
+            Check(debug.LineCount>=8&&debug.LineCount<=ScatterViewportDiagnostics.LineBudget,"Placement diagnostics outline region and authored exclusions");
+            debug.Reset();Check(debug.LineCount==0&&debug.PointCount==0&&debug.Summary.Length==0,"Disabling diagnostics releases preview data");
+        }
+        finally{layer.Free();}
+    }
+
     private void NaturalVariantPools(KiwiEnvironmentTerrain ground)
     {
         using var model=new KiwiModelDocument();
@@ -500,6 +537,7 @@ public partial class NaturalEnvironmentTest
             Batches(unpainted).Values.SelectMany(Transforms).Single().Origin.X == -4,
             "Scatter uses painted or base material coverage to distinguish habitat on the same terrain");
 
+        ScatterDiagnosticRules(ground);
         GridAndMeshScatter(ground);
         NaturalVariantPools(ground);
         SpeciesHabitatRules(ground);

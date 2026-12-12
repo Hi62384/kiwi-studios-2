@@ -145,6 +145,7 @@ public partial class EnvironmentScatterOperations
         }
         if(totalWeight<=0 && count==0)return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a positive total for procedural placement."};
         desired = Math.Max(desired,count);
+        var diagnostics=new ScatterDiagnosticTrace();
         int reserved = 0, densityMasked=0;
         var reservedIds = new GArray();
         while(totalWeight>0&&count+reserved<desired&&attempts<maxAttempts)
@@ -212,10 +213,13 @@ public partial class EnvironmentScatterOperations
             Dictionary<string,double>? biome=null;
             if(speciesBiomes||biomeIds.Length>0)
                 biome=caveDomain?sampler.CaveBiome(surfaceHit!.Value.Position):sampler.Biome(point);
+            var diagnosticPoint=new Vector3(point.X,(float)elevation,point.Y);
+            double layerSuitability=1;
             if(biomeIds.Length>0)
             {
-                double suitability=0;foreach(string id in biomeIds)if(biome!.TryGetValue(id,out double value))suitability+=value;
-                if(suitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(suitability,0,1))continue;
+                layerSuitability=0;foreach(string id in biomeIds)if(biome!.TryGetValue(id,out double value))layerSuitability+=value;
+                if(layerSuitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(layerSuitability,0,1))
+                {diagnostics.Biome(diagnosticPoint,(float)Math.Clamp(layerSuitability,0,1));continue;}
             }
             var sample=new ScatterHabitatSample(temperature,humidity,shore,(float)waterDepth,(float)elevation,(float)slope,biome);
             double localWeight=totalWeight;var localWeights=weights;
@@ -228,9 +232,11 @@ public partial class EnvironmentScatterOperations
                     if(baseWeights[i]>0)best=Math.Max(best,suitability);
                     localWeight+=baseWeights[i]*suitability;eligibleWeights[i]=localWeight;
                 }
+                diagnostics.Biome(diagnosticPoint,(float)Math.Clamp(layerSuitability*best,0,1));
                 if(localWeight<=0||FilterRoll(candidateSeed,6)>best)continue;
                 localWeights=eligibleWeights;
             }
+            else diagnostics.Biome(diagnosticPoint,(float)Math.Clamp(layerSuitability,0,1));
             double choice=Math.Min(rng.Randf(),.99999994f)*localWeight;int selected=0;
             while(selected<localWeights.Length-1&&choice>=localWeights[selected])selected++;
             selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
@@ -255,11 +261,13 @@ public partial class EnvironmentScatterOperations
             if(densityField is {Active:true}&&!replacement.ContainsKey("transform"))
             {
                 float weight=densityField.Evaluate(point,selected);
+                diagnostics.Density(surfacePosition,weight);
                 if(weight<=0||(weight<1&&FilterRoll(candidateSeed,7)>=weight))
                 {
                     occupied.Add(spacingPosition);reserved++;densityMasked++;continue;
                 }
             }
+            else diagnostics.Density(surfacePosition,1);
             float alignment=profile is {Alignment:>=0}?profile.Alignment:align?1:0;
             var rotation=new Quaternion(Vector3.Up,normal);
             var basis=alignment<=0?Basis.Identity:alignment>=1?new Basis(rotation):new Basis(Quaternion.Identity.Slerp(rotation,alignment));
@@ -269,8 +277,9 @@ public partial class EnvironmentScatterOperations
             basis*=Basis.FromScale((profile?.GrowthScale(sample)??Vector3.One)*scale);
             var pose=Get(replacement,"transform",new Transform3D(basis,surfacePosition)).AsTransform3D();
             Publish(identity,selected,pose);
+            if(!replacement.ContainsKey("transform"))diagnostics.Normal(surfacePosition,normal);
         }
         int remaining = desired - reserved;
-        return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["density_masked"]=densityMasked,["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};
+        return new Settings {["batches"]=batches,["ids"]=ids,["placements"]=placements,["reserved_ids"]=reservedIds,["density_masked"]=densityMasked,["diagnostics"]=diagnostics.Export(),["count"]=count,["requested"]=remaining,["attempts"]=attempts,["milliseconds"]=(Time.GetTicksUsec()-started)/1000.0,["error"]="",["warning"]=count==remaining?"":$"Placed {count} / {remaining}: spacing or habitat rules prevented denser placement."};
     }
 }

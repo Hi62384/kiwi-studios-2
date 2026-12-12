@@ -222,3 +222,6 @@ Placement follow-up
 
 Structural variant follow-up
 - Generate up to 19 additional structural models from a single procedural natural palette source, with seed, correlated proportions and optional living growth stages. Sequential cancellable generation uses the existing worker, caps total new geometry at 200k vertices and 1m face corners, and publishes as one undoable action. Variants are independently editable, inherit habitat rules and split the original palette weight without changing existing slot identities. Added actual-topology, weighted placement, undo/redo and embedded persistence fixture. New fixture awaits native CI.
+
+Diagnostic follow-up
+- Previous e6705e07 passed complete two-renderer CI 48702833630 (13 targeted, 26 comprehensive and 14 Forward+ scene executions). Added fixed-size deterministic generation reservoirs and editor-only scatter overlays for density, habitat, masks, root/normal samples, mesh-part bounds, render batches, counts/seeds and sampled active collision triangles. No change to candidate RNG or saved scene geometry. New regression checks await CI.

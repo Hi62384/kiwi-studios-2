@@ -103,6 +103,14 @@ public partial class EnvironmentScatterInspector : RefCounted
         foreach(var spec in new[]{("Scale","scale_range",.01,100.0,.01),("Yaw","yaw_range",-360.0,360.0,1.0),("Elevation","height_range",-10000.0,10000.0,.1),("Slope","slope_range",0.0,90.0,1.0)})for(int axis=0;axis<2;axis++)Range(spec.Item1+(axis==0?" min":" max"),spec.Item2,axis,spec.Item3,spec.Item4,spec.Item5,"Change scatter range");
         foreach(var spec in new[]{("Region X","region_position",0,-10000.0,10000.0),("Region Z","region_position",1,-10000.0,10000.0),("Region width","region_size",0,.1,10000.0),("Region length","region_size",1,.1,10000.0)})Range(spec.Item1,spec.Item2,spec.Item3,spec.Item4,spec.Item5,.1,"Change scatter range");
         Toggle(parent,"Follow surface normal",scatter.Get("align_normal").AsBool(),value=>Edit(owner,scatter,"Align scatter",()=>scatter.Set("align_normal",value)));Toggle(parent,"Object collisions",scatter.Get("collisions").AsBool(),value=>Edit(owner,scatter,"Toggle scatter collision",()=>scatter.Set("collisions",value)));
+        Heading(parent,"Scatter diagnostics");
+        if(canvas is KiwiEnvironmentViewport editor)
+        {
+            var modes=ScatterViewportDiagnostics.Modes;
+            Choice(parent,modes,Math.Max(0,Array.IndexOf(modes,editor.scatter_debug_mode)),value=>
+            {editor.scatter_debug_mode=modes[value];editor.overlay.QueueRedraw();});
+            parent.AddChild(new Label{Text="Editor-only, sampled from the generated result and active render batches. No diagnostic objects are saved or added to scene physics.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        }
         Heading(parent, "Weighted asset palette");
         using var palette = scatter.Get("palette").AsGodotArray();
         for (int index = 0; index < palette.Count; index++)
