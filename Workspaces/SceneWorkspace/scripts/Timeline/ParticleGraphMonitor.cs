@@ -464,6 +464,7 @@ internal sealed partial class ParticleCueGraphEditor
             (amount.Levels >= 2 ? $" · {amount.Levels} levels" : " · continuous"),
         ParticleCueGraph.RandomTint tint => $"Per-event {(tint.Independent ? "independent RGBA" : "color blend")} #{tint.First.ToHtml()} → #{tint.Last.ToHtml()}",
         ParticleCueGraph.RandomOffset offset => $"Per-event local {(offset.Shape == 1 ? "ellipsoid" : offset.Shape == 2 ? "ellipse" : offset.Shape == 3 ? "ellipsoid shell" : offset.Shape == 4 ? "ellipse outline" : offset.Shape == 5 ? "box surface" : "box")} ({FormatVector(offset.First)}) → ({FormatVector(offset.Last)})",
+        ParticleCueGraph.EventNumberProgram program => $"Per-event scalar program · {program.Count} instructions",
         ParticleCueGraph.EnergyMapping energy => $"{(energy.UseSpeed ? "Impact speed" : "Event energy")} {energy.Minimum:G3}–{energy.Maximum:G3}" +
             (energy.Response == null ? $" · exponent {energy.Exponent:G3}" : " · custom curve"),
         ValueTuple<ParticleCueGraph.DirectionSource, ParticleCueGraph.RandomCone?> direction =>

@@ -134,7 +134,8 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.SelectEnergyKind or ParticleCueGraph.SelectAmountVariationKind
             or ParticleCueGraph.SelectTintVariationKind or ParticleCueGraph.SelectOffsetVariationKind => "Timing and Flow",
         >= ParticleCueGraph.EventRerouteKind and <= ParticleCueGraph.LastRerouteKind => "Reroutes",
-        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind => "Reroutes",
+        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind => "Reroutes",
+        ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind => "Per-event Logic",
         >= ParticleCueGraph.LinkedGraphKind and <= ParticleCueGraph.SecondsOutputKind => "Subgraphs",
         ParticleCueGraph.TintInputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetInputKind or ParticleCueGraph.OffsetOutputKind
             or ParticleCueGraph.AmountInputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberInputKind or ParticleCueGraph.NumberOutputKind

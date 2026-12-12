@@ -1,0 +1,176 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using Settings = Godot.Collections.Dictionary;
+
+internal sealed partial class ParticleCueGraph
+{
+    // A compiled, topologically ordered scalar program. Each instruction is four
+    // doubles: opcode, operand/register (or seed low), operand (or seed high),
+    // literal. It is deliberately independent of Godot objects during evaluation.
+    internal sealed class EventNumberProgram
+    {
+        private const int Stride = 4;
+        internal const int MaximumInstructions = MaximumNodes * 3;
+        internal const int MaximumConditionInstructions = MaximumNodes * 4;
+        private readonly double[] _code;
+        internal int Count => _code.Length / Stride;
+        internal double[] ToData() => (double[])_code.Clone();
+        private EventNumberProgram(double[] code) => _code = code;
+
+        internal static EventNumberProgram? Read(double[] code)
+        {
+            if (code.Length == 0 || code.Length % Stride != 0 || code.Length / Stride > MaximumInstructions) return null;
+            for (int index = 0; index < code.Length; index += Stride)
+            {
+                double op = code[index], a = code[index + 1], b = code[index + 2], value = code[index + 3];
+                if (!double.IsFinite(op) || !double.IsFinite(a) || !double.IsFinite(b) || !double.IsFinite(value) ||
+                    op != Math.Truncate(op) || a != Math.Truncate(a) || b != Math.Truncate(b)) return null;
+                if (op >= 32 && op < 32 + EventMathOperations.Length)
+                {
+                    int count = index / Stride;
+                    if (a < 0 || a >= count || b < 0 || b >= count) return null;
+                }
+                else if (op == 5)
+                {
+                    if (a < 0 || a > uint.MaxValue || b < 0 || b > uint.MaxValue) return null;
+                }
+                else if (op < 0 || op >= EventMetrics.Length || a != 0 || b != 0) return null;
+            }
+            return new EventNumberProgram((double[])code.Clone());
+        }
+
+        internal static EventNumberProgram Constant(double value) =>
+            new([0, 0, 0, double.IsFinite(value) ? value : 0]);
+
+        internal double Evaluate(double occurrence, int repetition, SceneCue? scene)
+        {
+            Span<double> registers = stackalloc double[Count];
+            for (int index = 0; index < Count; index++)
+            {
+                int at = index * Stride, op = (int)_code[at];
+                double value;
+                if (op >= 32)
+                    value = EventMath(op - 32, registers[(int)_code[at + 1]], registers[(int)_code[at + 2]]);
+                else value = op switch
+                {
+                    0 => _code[at + 3],
+                    1 => scene?.Energy ?? double.NaN,
+                    2 => scene?.ImpactSpeed ?? double.NaN,
+                    3 => repetition,
+                    4 => occurrence,
+                    5 => EventRandom(((ulong)(uint)_code[at + 2] << 32 | (uint)_code[at + 1]) ^
+                        ContextSeed(scene?.Info), occurrence, repetition),
+                    6 => (double?)scene?.Point.X ?? double.NaN,
+                    7 => (double?)scene?.Point.Y ?? double.NaN,
+                    8 => (double?)scene?.Point.Z ?? double.NaN,
+                    9 => (double?)scene?.Normal?.X ?? double.NaN,
+                    10 => (double?)scene?.Normal?.Y ?? double.NaN,
+                    11 => (double?)scene?.Normal?.Z ?? double.NaN,
+                    12 => (double?)scene?.Velocity?.X ?? double.NaN,
+                    13 => (double?)scene?.Velocity?.Y ?? double.NaN,
+                    14 => (double?)scene?.Velocity?.Z ?? double.NaN,
+                    15 => scene?.Time ?? occurrence,
+                    _ => double.NaN
+                };
+                registers[index] = double.IsFinite(value) ? value : double.NaN;
+            }
+            return registers[Count - 1];
+        }
+
+        internal static EventNumberProgram? Compile(Settings nodes, Edge root, Func<string, int, Edge?> input)
+        {
+            var code = new List<double>();
+            var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+            int Append(int op, double a = 0, double b = 0, double literal = 0)
+            {
+                if (code.Count / Stride >= MaximumInstructions) return -1;
+                int index = code.Count / Stride;
+                code.Add(op); code.Add(a); code.Add(b); code.Add(literal);
+                return index;
+            }
+            int Visit(string id)
+            {
+                if (indices.TryGetValue(id, out int known)) return known;
+                if (!nodes.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) return -1;
+                using var node = raw.AsGodotDictionary();
+                int kind = node.GetValueOrDefault("kind", -1).AsInt32();
+                // Mark in-progress nodes as invalid, even though graph compilation
+                // normally rejects cyclic edges before reaching this method.
+                indices[id] = -1;
+                int result = -1;
+                if (kind == EventValueKind)
+                {
+                    int metric = Math.Clamp(node.GetValueOrDefault("event_metric", 0).AsInt32(), 0, EventMetrics.Length - 1);
+                    ulong seed = SeedFor(id, node.GetValueOrDefault("seed", 1L).AsInt64());
+                    result = metric == 5 ? Append(metric, (uint)seed, (uint)(seed >> 32)) :
+                        Append(metric, literal: Finite(node.GetValueOrDefault("event_value", 1.0).AsDouble(), 1));
+                }
+                else if (kind == EventMathKind)
+                {
+                    int Operand(int port, string key, double fallback) => input(id, port) is { } wire
+                        ? Visit(wire.From) : Append(0, literal: Finite(node.GetValueOrDefault(key, fallback).AsDouble(), fallback));
+                    int a = Operand(0, "a", 0), b = Operand(1, "b", 1);
+                    int op = Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0, EventMathOperations.Length - 1);
+                    if (a >= 0 && b >= 0) result = Append(32 + op, a, b);
+                }
+                indices[id] = result;
+                return result;
+            }
+            return Visit(root.From) >= 0 ? Read(code.ToArray()) : null;
+        }
+    }
+
+    internal static readonly string[] EventMetrics =
+    [
+        "Constant", "Event energy", "Impact speed", "Repetition index", "Occurrence time (s)", "Seeded random 0–1",
+        "Position X", "Position Y", "Position Z", "Normal X", "Normal Y", "Normal Z",
+        "Velocity X", "Velocity Y", "Velocity Z", "Source event time (s)"
+    ];
+
+    // The original static math operation indices are preserved. The last seven
+    // operations provide numeric predicates and an explicit missing-data fallback.
+    internal static readonly string[] EventMathOperations =
+        [.. MathOperations, .. CompareOperations, "Use B if A is missing"];
+
+    private static double EventMath(int op, double a, double b)
+    {
+        if (op == 33) return double.IsFinite(a) ? a : b;
+        if (!double.IsFinite(a)) return double.NaN;
+        bool unary = op is 7 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 18 or 19 or 20 or 24 or 25 or 26;
+        if (!unary && !double.IsFinite(b)) return double.NaN;
+        static double WrapValue(double x, double y)
+        {
+            double period = Math.Abs(y);
+            if (period <= 0 || !double.IsFinite(period)) return double.NaN;
+            double result = x % period;
+            return result < 0 ? result + period : result;
+        }
+        static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
+        return op switch
+        {
+            0 => a + b, 1 => a - b, 2 => a * b, 3 => b == 0 ? double.NaN : a / b,
+            4 => Math.Min(a, b), 5 => Math.Max(a, b), 6 => Math.Pow(a, b), 7 => Math.Abs(a),
+            8 => b == 0 ? double.NaN : a % b, 9 => a < 0 ? double.NaN : Math.Sqrt(a),
+            10 => a <= 0 ? double.NaN : Math.Log(a), 11 => Math.Sin(a), 12 => Math.Cos(a),
+            13 => Math.Floor(a), 14 => Math.Ceiling(a), 15 => Math.Round(a, MidpointRounding.AwayFromZero),
+            16 => Math.Tan(a), 17 => Math.Atan2(a, b), 18 => Math.Exp(a), 19 => a - Math.Floor(a), 20 => Math.Sign(a),
+            21 => WrapValue(a, b), 22 => Math.Abs(b) - Math.Abs(Math.Abs(b) - WrapValue(a, Math.Abs(b) * 2)),
+            23 => a >= b ? 1 : 0, 24 => Smooth(a), 25 => a * (Math.PI / 180), 26 => a * (180 / Math.PI),
+            27 => a < b ? 1 : 0, 28 => a <= b ? 1 : 0, 29 => a > b ? 1 : 0, 30 => a >= b ? 1 : 0,
+            31 => a == b ? 1 : 0, 32 => a != b ? 1 : 0,
+            _ => double.NaN
+        };
+    }
+
+    internal readonly record struct EventCondition(EventNumberProgram Program, bool Accepted)
+    {
+        internal bool Matches(double occurrence, int repetition, SceneCue? context)
+        {
+            double value = Program.Evaluate(occurrence, repetition, context);
+            // Missing or invalid payloads do not fire either branch. An explicit
+            // fallback math node can supply a value when that behavior is desired.
+            return double.IsFinite(value) && (value > 0) == Accepted;
+        }
+    }
+}

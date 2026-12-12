@@ -70,6 +70,19 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
                 input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
             }
+            if (kind == EventValueKind)
+            {
+                input.Write(node.GetValueOrDefault("event_metric", 0).AsInt32());
+                input.Write(node.GetValueOrDefault("event_value", 1.0).AsDouble());
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+            }
+            if (kind == EventMathKind)
+            {
+                input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
+                input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
+                input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
+            }
+            if (kind == EventBranchKind) input.Write(node.GetValueOrDefault("event_value", 1.0).AsDouble());
             if (kind == ClampKind) input.Write(node.GetValueOrDefault("c", 1.0).AsDouble());
             if (kind is CombineVectorKind or VectorInputKind)
             {
@@ -279,6 +292,17 @@ internal sealed partial class ParticleCueGraph
                     ["time"] = cue.Time, ["interval"] = cue.Interval, ["count"] = cue.Count, ["duration"] = cue.Duration
                 };
                 if (cue.Amount != 1) entry["amount_ratio"] = cue.Amount;
+                if (cue.EventAmount is { } program) entry["event_amount"] = program.ToData();
+                if (cue.EventConditions is { Length: > 0 } conditions)
+                {
+                    using var saved = new GArray();
+                    foreach (var condition in conditions)
+                    {
+                        using var item = new Settings { ["program"] = condition.Program.ToData(), ["accepted"] = condition.Accepted };
+                        saved.Add(item);
+                    }
+                    entry["event_conditions"] = saved;
+                }
                 if (cue.LocalOffset is { } offset) entry["local_offset"] = offset;
                 if (cue.OffsetVariation is { } offsetVariation)
                 {
@@ -562,7 +586,33 @@ internal sealed partial class ParticleCueGraph
                     cone = new RandomCone(unchecked((ulong)coneSeed.AsInt64()), new Vector3(x, y, z), cosine);
                     if (!cone.Value.Valid) return null;
                 }
-                cues[index] = new Cue(time, interval, count, duration, trigger, amount, localOffset, mapping, gates, tint, variation, direction, cone, TintVariation: tintVariation, OffsetVariation: offsetVariation);
+                EventNumberProgram? eventAmount = null;
+                if (cue.TryGetValue("event_amount", out var rawAmount))
+                {
+                    if (rawAmount.VariantType != Variant.Type.PackedFloat64Array ||
+                        (eventAmount = EventNumberProgram.Read(rawAmount.AsFloat64Array())) == null) return null;
+                }
+                EventCondition[]? conditions = null;
+                if (cue.TryGetValue("event_conditions", out var rawConditions))
+                {
+                    if (rawConditions.VariantType != Variant.Type.Array) return null;
+                    using var dataConditions = rawConditions.AsGodotArray();
+                    if (dataConditions.Count is < 1 or > MaximumLinkedNodes) return null;
+                    conditions = new EventCondition[dataConditions.Count];
+                    int instructions = 0;
+                    for (int slot = 0; slot < conditions.Length; slot++)
+                    {
+                        if (dataConditions[slot].VariantType != Variant.Type.Dictionary) return null;
+                        using var item = dataConditions[slot].AsGodotDictionary();
+                        if (!item.TryGetValue("program", out var rawProgram) || rawProgram.VariantType != Variant.Type.PackedFloat64Array ||
+                            EventNumberProgram.Read(rawProgram.AsFloat64Array()) is not { } program ||
+                            !item.TryGetValue("accepted", out var accepted) || accepted.VariantType != Variant.Type.Bool ||
+                            (instructions += program.Count) > EventNumberProgram.MaximumConditionInstructions) return null;
+                        conditions[slot] = new EventCondition(program, accepted.AsBool());
+                    }
+                }
+                cues[index] = new Cue(time, interval, count, duration, trigger, amount, localOffset, mapping, gates, tint, variation, direction, cone,
+                    TintVariation: tintVariation, OffsetVariation: offsetVariation, EventAmount: eventAmount, EventConditions: conditions);
             }
             result._emitters[key.AsString()] = cues;
         }

@@ -1,7 +1,7 @@
 name: Particle and VFX regression
 on:
   push:
-    branches: [dev/vfx-completion-20261209]
+    branches: [dev/vfx-completion-20261209, dev/vfx-graph-rendering-20261212]
   workflow_dispatch:
 permissions:
   contents: read

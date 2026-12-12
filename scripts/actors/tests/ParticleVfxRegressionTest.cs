@@ -317,10 +317,95 @@ public partial class ParticleVfxRegressionTest : Node
         DirAccess.RemoveAbsolute(path);
     }
 
+    private void VerifyEventNumbers()
+    {
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "destruction_impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["speed"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 2 },
+            ["product"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2 },
+            ["scale"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2, ["b"] = .01 },
+            ["threshold"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 29, ["b"] = .25 },
+            ["branch"] = new Settings { ["kind"] = ParticleCueGraph.EventBranchKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = 3 },
+            ["secondary"] = new Settings { ["kind"] = 3, ["emitter"] = "secondary", ["seconds"] = 3 }
+        };
+        using var edges = new Godot.Collections.Array();
+        var wires = new (string From, int Output, string To, int Input)[]
+        {
+            ("event", 0, "branch", 0), ("energy", 0, "product", 0), ("speed", 0, "product", 1),
+            ("product", 0, "scale", 0), ("scale", 0, "threshold", 0), ("threshold", 0, "branch", 1),
+            ("branch", 0, "emit", 0), ("branch", 1, "secondary", 0), ("scale", 0, "emit", 10)
+        };
+        var accepted = new System.Collections.Generic.List<ParticleCueGraph.Edge>();
+        foreach (var wire in wires)
+        {
+            var edge = new ParticleCueGraph.Edge(wire.From, wire.Output, wire.To, wire.Input);
+            Check(ParticleCueGraph.CanConnect(nodes, accepted, edge), "Per-event typed wire validates");
+            accepted.Add(edge);
+            edges.Add(edge.ToData());
+        }
+        Check(!ParticleCueGraph.CanConnect(nodes, accepted, new("event", 0, "scale", 1)),
+            "Event streams cannot connect to per-event number inputs");
+        using var graph = new Settings { ["nodes"] = nodes, ["edges"] = edges };
+        var events = new ParticleCueGraph.SceneCue[]
+        {
+            new(1, Vector3.One, 10, Speed: 5),
+            new(2, Vector3.Zero, 2, Speed: 2),
+            new(3, Vector3.Zero, 20) // missing speed: neither branch may fire
+        };
+        System.Collections.Generic.IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
+            System.Array.FindAll(events, e => e.Time >= query.Earliest && e.Time <= query.Latest);
+        bool Sample(ParticleCueGraph plan, string id, double at, double expectedStart, float expectedAmount) =>
+            plan.TryWindow(id, at, 0, Query, out var start, out _, out _, out var amount) &&
+            Math.Abs(start - expectedStart) < .000001 && Math.Abs(amount - expectedAmount) < .000001;
+        var live = ParticleCueGraph.Compile(graph);
+        Check(Sample(live, "effect", 3.1, 1, .5f) && Sample(live, "secondary", 3.1, 2, 1),
+            "Per-event math and true/false routing preserve an earlier overlapping accepted event");
+        var windows = new System.Collections.Generic.List<ParticleCueGraph.WaveWindow>();
+        Check(live.TryWaveWindows("effect", .5, 3.1, 0, 3, Query, windows) && windows.Count == 1 &&
+            Math.Abs(windows[0].Amount - .5f) < .000001, "Overlap and physical-wave evaluation share per-event calculations");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = baked;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Sample(replay, "effect", 3.1, 1, .5f) &&
+            Sample(replay, "effect", 1.1, 1, .5f) && Sample(replay, "secondary", 2.1, 2, 1),
+            "Compiled event math survives bake and reverse seek");
+        using var scale = nodes["scale"].AsGodotDictionary();
+        scale["b"] = .02;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Sample(ParticleCueGraph.Compile(graph), "effect", 3.1, 1, 1),
+            "Changing event arithmetic invalidates the schedule");
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[] { 32, 0, 0, 0 }) == null,
+            "Malformed bytecode referencing a future register is rejected");
+
+        // A rejected newest repetition must not mask an earlier active one.
+        using var repeatNodes = new Settings
+        {
+            ["start"] = new Settings { ["kind"] = 0 },
+            ["repeat"] = new Settings { ["kind"] = 2, ["seconds"] = 1, ["count"] = 4 },
+            ["index"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 3 },
+            ["even"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 8, ["b"] = 2 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "repeat", ["seconds"] = 4 }
+        };
+        using var repeatEdges = new Godot.Collections.Array
+        {
+            new ParticleCueGraph.Edge("start", 0, "repeat", 0).ToData(),
+            new ParticleCueGraph.Edge("repeat", 0, "emit", 0).ToData(),
+            new ParticleCueGraph.Edge("index", 0, "even", 0).ToData(),
+            new ParticleCueGraph.Edge("even", 0, "emit", 10).ToData()
+        };
+        using var repeatGraph = new Settings { ["nodes"] = repeatNodes, ["edges"] = repeatEdges };
+        var repeat = ParticleCueGraph.Compile(repeatGraph);
+        Check(repeat.TryWindow("repeat", 2.1, 0, null, out var prior, out _, out _, out float ratio) &&
+            Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
+    }
+
     private async void Run()
     {
         try
         {
+            VerifyEventNumbers();
             VerifyCpuMotion();
             VerifyLinkedSurface();
             await VerifySpriteBake();

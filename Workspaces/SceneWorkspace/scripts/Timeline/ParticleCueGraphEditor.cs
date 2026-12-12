@@ -16,7 +16,7 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -1247,6 +1247,34 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Return event energy to parent", 6);
             return;
         }
+        if (kind == ParticleCueGraph.EventValueKind)
+        {
+            var picker = new OptionButton();
+            Row("Per-event value", 0, 13).AddChild(picker);
+            foreach (string label in ParticleCueGraph.EventMetrics) picker.AddItem(label);
+            picker.Select(Math.Clamp(data.GetValueOrDefault("event_metric", 0).AsInt32(), 0, ParticleCueGraph.EventMetrics.Length - 1));
+            picker.ItemSelected += index => Set(id, "event_metric", (int)index);
+            Number(Row("Constant value"), "event_value", 1, -100000, 100000, .001);
+            Number(Row("Random seed"), "seed", 1, 0, int.MaxValue, 1);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventMathKind)
+        {
+            var picker = new OptionButton();
+            Row("Per-event operation", 0, 13).AddChild(picker);
+            foreach (string label in ParticleCueGraph.EventMathOperations) picker.AddItem(label);
+            picker.Select(Math.Clamp(data.GetValueOrDefault("operation", 0).AsInt32(), 0, ParticleCueGraph.EventMathOperations.Length - 1));
+            picker.ItemSelected += index => Set(id, "operation", (int)index);
+            Number(Row("A · unconnected default", 13), "a", 0, -100000, 100000, .001);
+            Number(Row("B · unconnected default", 13), "b", 1, -100000, 100000, .001);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventBranchKind)
+        {
+            Row("Event / true (> 0)", 1, 1);
+            Number(Row("Condition / false (≤ 0)", 13, 1), "event_value", 1, -100000, 100000, .001);
+            return;
+        }
         if (kind == ParticleCueGraph.ScalarKind)
         {
             Number(Row("Number", 0, 3), "a", 0, -100000, 100000, .001);
@@ -1817,6 +1845,7 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Emission direction", 9).TooltipText = "Connect Impact Direction or Random Direction to steer a 3D emitter.";
             Row("Random tint", 11).TooltipText = "Multiply the emitter, wave, or bolt tint by a stable random color per event.";
             Row("Random offset", 12).TooltipText = "Add a stable local-space random offset per event.";
+            Row("Per-event amount", 13).TooltipText = "Evaluate event data and math at every occurrence; multiply the existing emission amount (0–1).";
             EmitterPicker("Emitter", "emitter");
         }
         if (kind == 5)
