@@ -12,16 +12,45 @@ internal sealed class EnvironmentShaderWetness
     private sealed class Entry
     {
         internal ShaderMaterial Source,Material;
-        internal string[] Uniforms;
+        internal string[] Uniforms=Array.Empty<string>();
         internal int Users;
         internal Entry(ShaderMaterial source,Vector3 response)
         {
             Source=source;
-            Material=(ShaderMaterial)source.Duplicate(false);
-            // A duplicate must not inherit the source's weak timeline binding.
-            if(Material.HasMeta("kiwi_timeline_link"))Material.RemoveMeta("kiwi_timeline_link");
-            Uniforms=source.Shader!.GetShaderUniformList().Select(value=>value.AsGodotDictionary()["name"].AsString())
-                .Where(name=>name!="kiwi_wet_surface").ToArray();
+            // Resource.Duplicate enumerates ShaderMaterial's dynamic properties.
+            // In Godot 4.6 that populates the ORIGINAL material's previously
+            // unset uniform cache, including kiwi_wet_surface. Build the preview
+            // explicitly instead: share its shader/textures, preserve rendering
+            // settings and metadata, and read only actual parameter values.
+            Material=new ShaderMaterial
+            {
+                Shader=source.Shader,
+                ResourceName=source.ResourceName,
+                RenderPriority=source.RenderPriority,
+                NextPass=source.NextPass
+            };
+            foreach(StringName name in source.GetMetaList())
+            {
+                if(name.ToString()=="kiwi_timeline_link")continue;
+                using var value=source.GetMeta(name);
+                Material.SetMeta(name,value);
+            }
+            BindShader(response);
+        }
+        internal void BindShader(Vector3 response)
+        {
+            var shader=Source.Shader!;
+            if(Material.Shader!=shader)Material.Shader=shader;
+            Uniforms=shader.GetShaderUniformList().Select(value=>value.AsGodotDictionary()["name"].AsString())
+                .Where(name=>name.Length>0&&name!="kiwi_wet_surface").ToArray();
+            // Subsequent timeline evaluation drives the active wet material.
+            // Seed its clock from the authored render copy at creation/rebind.
+            string clock=Source.GetMeta("kiwi_time_uniform","").AsString();
+            if(Array.IndexOf(Uniforms,clock)>=0)
+            {
+                using var time=Source.GetShaderParameter(clock);
+                Material.SetShaderParameter(clock,time);
+            }
             Material.SetShaderParameter("kiwi_wet_surface",response);
         }
         internal void Sync()
@@ -33,7 +62,12 @@ internal sealed class EnvironmentShaderWetness
                 if(uniform==clock)continue;
                 using var value=Source.GetShaderParameter(uniform);
                 using var previous=Material.GetShaderParameter(uniform);
-                if(!previous.Equals(value))Material.SetShaderParameter(uniform,value);
+                // Godot.Variant is a native storage wrapper, not a semantic
+                // equality comparer. Compare actual managed values; packed
+                // uniform arrays need content equality rather than identity.
+                if(previous.VariantType!=value.VariantType||
+                    !System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(previous.Obj,value.Obj))
+                    Material.SetShaderParameter(uniform,value);
             }
         }
     }
@@ -63,9 +97,7 @@ internal sealed class EnvironmentShaderWetness
         // Refresh a shared variant in place so every holder sees the new shader.
         if(entry.Material.Shader!=source.Shader)
         {
-            entry.Material.Shader=source.Shader;
-            entry.Uniforms=source.Shader.GetShaderUniformList().Select(value=>value.AsGodotDictionary()["name"].AsString()).Where(name=>name!="kiwi_wet_surface").ToArray();
-            entry.Material.SetShaderParameter("kiwi_wet_surface",response);
+            entry.BindShader(response);
             _synced.Remove(entry);
         }
         if(_synced.Add(entry))entry.Sync();

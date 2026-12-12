@@ -498,21 +498,51 @@ public partial class EnvironmentRuntimeNativeTest : Node
             var peer = new MeshInstance3D { Mesh = visual.Mesh, Position = Vector3.Right * 8 };
             peer.SetSurfaceOverrideMaterial(0, slate);
             visual.GetParent().AddChild(peer);
-            using var authoredWetness = slate.GetShaderParameter("kiwi_wet_surface");
             climate.weather = 2;
             climate.roof_wetness_enabled = true;
             climate.ground_wetness_enabled = true;
             climate.ground_wetting_rate = 5;
             climate.ground_wet_darkening = .8;
             var dry = await Sample(0);
+            // Exercise the real implicit-default case: enumerating a Godot
+            // ShaderMaterial's properties during Duplicate() changes an unset
+            // parameter into an explicit cached default on the source.
+            slate.SetShaderParameter("kiwi_wet_surface",default(Variant));
+            using var authoredWetness = slate.GetShaderParameter("kiwi_wet_surface");
+            using var authoredRoughness = slate.GetShaderParameter("roughness");
             var wet = await Sample(1);
             var wetSlate = visual.GetActiveMaterial(0) as ShaderMaterial;
             using var unchangedWetness = slate.GetShaderParameter("kiwi_wet_surface");
-            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f &&
-                wetSlate != null && wetSlate != slate && wetSlate.Shader == slate.Shader &&
-                peer.GetActiveMaterial(0) == wetSlate && authoredWetness.Equals(unchangedWetness) &&
-                wetSlate.GetShaderParameter("kiwi_wet_surface").AsVector3().X > .9f,
-                $"Rain darkens procedural slate using one shared shader variant while preserving its authored material ({dry} to {wet})");
+            using var wetResponse = wetSlate != null ? wetSlate.GetShaderParameter("kiwi_wet_surface") : default(Variant);
+            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f,
+                $"Rain visibly darkens the procedural slate ({dry} to {wet})");
+            Check(wetSlate != null && wetSlate != slate && wetSlate.Shader == slate.Shader,
+                "Wet slate uses a separate material sharing the exact authored shader");
+            Check(wetSlate != null && peer.GetActiveMaterial(0) == wetSlate,
+                "Equal weather and source share a single wet material across two roofs");
+            Check(authoredWetness.VariantType == Variant.Type.Nil && unchangedWetness.VariantType == Variant.Type.Nil,
+                $"Wet variant creation leaves the original unset uniform untouched ({authoredWetness.VariantType} to {unchangedWetness.VariantType})");
+            Check(wetResponse.VariantType == Variant.Type.Vector3 && wetResponse.AsVector3().X > .9f &&
+                Mathf.IsEqualApprox(wetResponse.AsVector3().Y,.8f) &&
+                Mathf.IsEqualApprox(wetResponse.AsVector3().Z,(float)climate.ground_wet_roughness),
+                $"Wet variant retains the calculated response ({wetResponse})");
+
+            // Live parameter edits propagate without overwriting the weather
+            // uniform or changing the cache identity of an equally wet roof.
+            var explicitSourceResponse = new Vector3(0,.31f,.61f);
+            slate.SetShaderParameter("kiwi_wet_surface",explicitSourceResponse);
+            slate.SetShaderParameter("roughness",.62f);
+            await Sample(1);
+            using var editedSource = slate.GetShaderParameter("kiwi_wet_surface");
+            using var editedVariant = wetSlate != null ? wetSlate.GetShaderParameter("kiwi_wet_surface") : default(Variant);
+            Check(wetSlate != null && visual.GetActiveMaterial(0) == wetSlate && peer.GetActiveMaterial(0) == wetSlate &&
+                Mathf.IsEqualApprox(wetSlate.GetShaderParameter("roughness").AsSingle(),.62f) &&
+                editedSource.VariantType == Variant.Type.Vector3 && editedSource.AsVector3().IsEqualApprox(explicitSourceResponse) &&
+                editedVariant.VariantType == Variant.Type.Vector3 && wetResponse.VariantType == Variant.Type.Vector3 &&
+                editedVariant.AsVector3().IsEqualApprox(wetResponse.AsVector3()),
+                "Shared wet material follows authored roughness edits without mutating the explicit source response");
+            slate.SetShaderParameter("roughness",authoredRoughness);
+            slate.SetShaderParameter("kiwi_wet_surface",default(Variant));
             climate.roof_wetness_enabled = false;
             Check((await Sample(1)).IsEqualApprox(dry) && visual.GetActiveMaterial(0) == slate &&
                 peer.GetActiveMaterial(0) == slate, "Disabling rain on generated roofs restores the exact slate preview and authored materials");
