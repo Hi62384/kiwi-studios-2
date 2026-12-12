@@ -223,7 +223,13 @@ public partial class CgiRealFootageTest : Node
         }
         finally
         {
-            host?.QueueFree();
+            if (GodotObject.IsInstanceValid(host))
+            {
+                // Release detached editor resources while its viewport and
+                // runtime children are still valid, before tree teardown.
+                host!.InvalidateSceneCaptures();
+                host.QueueFree();
+            }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(scenePath));
             GD.Print($"CGI_REAL checks={_checks} failures={_failures}");

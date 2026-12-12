@@ -706,8 +706,12 @@ public partial class MotionTrackingWorkspace : Control
 
     private void Cancel()
     {
-        _work?.Cancel();
+        var operation = _work;
         _work = null;
+        // A closing workspace can race the finally block of a completed
+        // async operation. Its owner is responsible for disposal.
+        try { operation?.Cancel(); }
+        catch (ObjectDisposedException) { }
         _canvas.CancelRegion();
         _objectModel.Disabled = false;
         _objectPicker.Disabled = document.object_tracks.Count == 0;

@@ -860,12 +860,15 @@ internal partial class CompositeSceneRenderHost : Node
         }
         if (_viewport != null)
         {
-            _viewport.RemoveMeta(ActorVideo.RenderFrames);
-            _viewport.RemoveMeta(ActorVideo.RenderFootageEdits);
-            if (removeViewport)
+            if (IsInstanceValid(_viewport))
             {
-                RemoveChild(_viewport);
-                _viewport.QueueFree();
+                _viewport.RemoveMeta(ActorVideo.RenderFrames);
+                _viewport.RemoveMeta(ActorVideo.RenderFootageEdits);
+                if (removeViewport)
+                {
+                    if (_viewport.GetParent() == this) RemoveChild(_viewport);
+                    _viewport.QueueFree();
+                }
             }
             _viewport = null;
         }

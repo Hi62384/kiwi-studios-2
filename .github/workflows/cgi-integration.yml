@@ -117,7 +117,11 @@ jobs:
           for log in .godot/verification/cgi_*.log; do
             test -f "$log" || continue
             echo "=== $log ==="
-            grep -E 'CGI_REAL|COMPOSITOR_WORKFLOW|^FAIL |^ERROR:|^SCRIPT ERROR:|failures=[1-9]' "$log" | head -80 || true
+            grep -A 9 -E 'CGI_REAL|COMPOSITOR_WORKFLOW|^FAIL |^ERROR:|^SCRIPT ERROR:|failures=[1-9]' "$log" | head -160 || true
+            if ! grep -qE 'CGI_REAL checks=|COMPOSITOR_WORKFLOW|MOTION_TRACKING checks=|APPLICATION_SMOKE' "$log"; then
+              echo "=== final lines (no completion marker) ==="
+              tail -45 "$log"
+            fi
           done
       - uses: actions/upload-artifact@v4
         if: always()

@@ -226,6 +226,11 @@ public partial class MotionTrackingWorkspace
             geometry = await Task.Run(() => FootageDepthMesher.BuildSparse(points, lens, camera, maximum, depthGap,
                 operation.Token), operation.Token);
             if (_work != operation || !IsInsideTree() || project != document || signature != ReconstructionSource(project)) return;
+            // Keep ownership of the operation through texture decode and
+            // save dialog; a second job must not race a pending mesh save.
+            if (geometry == null)
+                _status.Text = "No surface fits those limits. Choose a wider view or increase the edge and depth limits.";
+            else await SaveReconstructedMesh(project, geometry, "Tracked Surface", textured, time, cancellation: operation.Token);
         }
         catch (OperationCanceledException)
         {
@@ -239,10 +244,12 @@ public partial class MotionTrackingWorkspace
         }
         finally
         {
-            if (_work == operation && IsInsideTree()) { _work = null; Refresh(); }
+            if (_work == operation)
+            {
+                _work = null;
+                if (GodotObject.IsInstanceValid(this) && IsInsideTree()) Refresh();
+            }
         }
-        if (geometry == null) _status.Text = "No surface fits those limits. Choose a wider view or increase the edge and depth limits.";
-        else await SaveReconstructedMesh(project, geometry, "Tracked Surface", textured, time);
     }
 
     private void FitPlaneProxyDialog()
@@ -656,7 +663,7 @@ public partial class MotionTrackingWorkspace
         {
             if (atlas != null)
                 projection = Image.CreateFromData(atlas.Size, atlas.Size, false, Image.Format.Rgba8, atlas.Pixels);
-            else if (textured) projection = await ReadProjectionFrame(project.footage, time);
+            else if (textured) projection = await ReadProjectionFrame(project.footage, time, cancellation);
         }
         catch (Exception error)
         {
@@ -752,7 +759,7 @@ public partial class MotionTrackingWorkspace
         if (saveError == Error.Ok) LocalProjectFilesystem.update_root_folder();
     }
 
-    private async Task<Image> ReadProjectionFrame(string footage, double time)
+    private async Task<Image> ReadProjectionFrame(string footage, double time, CancellationToken cancellation = default)
     {
         using var media = ActorVideo.info(footage);
         int width = media.GetValueOrDefault("width", 0).AsInt32(), height = media.GetValueOrDefault("height", 0).AsInt32();
@@ -764,7 +771,8 @@ public partial class MotionTrackingWorkspace
         string source = ProjectSettings.GlobalizePath(footage);
         string probe = ActorVideo.executable("ffprobe"), decoder = ActorVideo.executable("ffmpeg");
         _status.Text = "Reading the footage frame…";
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
         var index = await CompositeFootageDecoder.ReadIndex(probe, source, limit.Token);
         var bytes = await CompositeFootageDecoder.Decode(decoder, source, index.At(time), width, height, limit.Token, index.Color);
         if (!index.Color.LinearDecode) return Image.CreateFromData(width, height, false, Image.Format.Rgba8, bytes);

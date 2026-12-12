@@ -238,9 +238,13 @@ public partial class ApplicationSmokeTest : Node
             tracking.camera_samples.Add(new Settings { ["time"] = .5, ["pose"] = cameraPose });
             tabs._tracking_to_scene(tracking, "::camera::");
             var camera = timeline.model.actors.FirstOrDefault(actor => actor.display_name == "Calibrated Camera");
-            Check(camera != null && camera.animation_track(new[] { "position" })?.keys.Count == 2 &&
+            var cameraKeys = camera?.animation_track(new[] { "position" })?.keys;
+            Check(camera != null && cameraKeys?.Count == 3 &&
+                Near(cameraKeys[0].time, 0) && Near(cameraKeys[1].time, (.25 - .125) / 1.5) &&
+                Near(cameraKeys[2].time, (.5 - .125) / 1.5) &&
+                cameraKeys[0].value.AsVector3().IsZeroApprox() &&
                 camera.get_value("lens_center").AsVector2().IsEqualApprox(tracking.camera_principal),
-                "Calibrated camera handoff retains editable timeline keys and the lens center");
+                "Calibrated camera handoff retains the trim-boundary pose, both editable source keys and the lens center");
             var cameraClip = camera == null ? null : timeline.model.clip_for_actor_id(camera.id);
             if (cameraClip != null && timeline.canvas != null)
             {

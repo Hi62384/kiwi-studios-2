@@ -400,6 +400,10 @@ public partial class CompositorProjectWorkflowTest
         Vector2I size = new(80, 40);
         using var document = new CompositingDocument { canvas_size = size, frame_rate = 24 };
         var video = Add(document, CompositeLayer.Kind.Video, "Tracked video");
+        // This numerical fixture uses an authored raster, but the tracking
+        // resource must still identify the same timing source.
+        video.source_path = ProjectSettings.GlobalizePath("user://readout-fixture.mp4");
+        tracking.footage = video.source_path;
         video.start_time = .2;
         video.source_time_offset = .4;
         video.playback_speed = 2;
@@ -426,7 +430,7 @@ public partial class CompositorProjectWorkflowTest
         using var evaluator = new CompositingEvaluator();
         using var corrected = evaluator.evaluate_node_output(document, graph, shutter.id, .25);
         Check(corrected?.image?.GetPixel(40, 3).R > .9f && corrected.image.GetPixel(40, 36).R > .9f &&
-            skewed.GetPixel(40, 3).R < .01f, "Rolling shutter straightens a skewed stripe at the trimmed and retimed video timestamp");
+            skewed.GetPixel(40, 3).R < .01f, "Rolling shutter straightens a skewed stripe at the trimmed and retimed video timestamp · " + evaluator.last_error);
         var reverse = CompositingEvaluator.ReadoutMap(tracking, .5, .041, .08, 1, 8);
         var horizontal = CompositingEvaluator.ReadoutMap(tracking, .5, .041, .08, 2, 8);
         Check(reverse != null && reverse(new Vector2(.5f, 0)).X > .58f && horizontal != null &&
