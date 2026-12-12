@@ -16,7 +16,7 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -598,7 +598,7 @@ internal sealed partial class ParticleCueGraphEditor
         {
             using var nodes = ParticleCueGraph.Nodes(data);
             if (nodes.Count >= ParticleCueGraph.MaximumNodes) return false;
-            if (kind is ParticleCueGraph.GraphOutputKind or ParticleCueGraph.SecondsOutputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetOutputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberOutputKind or ParticleCueGraph.VectorOutputKind or ParticleCueGraph.ColorOutputKind or ParticleCueGraph.BooleanOutputKind or ParticleCueGraph.DirectionOutputKind or ParticleCueGraph.TransformOutputKind or ParticleCueGraph.EnergyOutputKind &&
+            if (kind is ParticleCueGraph.GraphOutputKind or ParticleCueGraph.SecondsOutputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetOutputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberOutputKind or ParticleCueGraph.VectorOutputKind or ParticleCueGraph.ColorOutputKind or ParticleCueGraph.BooleanOutputKind or ParticleCueGraph.DirectionOutputKind or ParticleCueGraph.TransformOutputKind or ParticleCueGraph.EnergyOutputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorOutputKind &&
                 ParticleEventGraphAsset.HasOutput(nodes, kind)) return false;
             using var added = new Settings { ["kind"] = kind, ["position"] = placement };
             nodes[id] = added;
@@ -934,6 +934,9 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Direction input / output", 9, 9);
             Row("Transform input / output", 10, 10);
             Row("Event energy input / output", 6, 6);
+            Row("Event number input / output", 13, 13);
+            Row("Event vector input / output", 14, 14);
+            Row("Event color input / output", 15, 15);
             string path = data.GetValueOrDefault("graph_path", "").AsString();
             var replace = new Button { Text = path.GetFile(), TooltipText = "Choose a different shared graph" };
             Row("Shared file").AddChild(replace);
@@ -1245,6 +1248,39 @@ internal sealed partial class ParticleCueGraphEditor
         if (kind == ParticleCueGraph.EnergyOutputKind)
         {
             Row("Return event energy to parent", 6);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventNumberInputKind)
+        {
+            Number(Row("Default event number", 0, 13), "event_value", 0, -100000, 100000, .001);
+            return;
+        }
+        if (kind == ParticleCueGraph.StaticToEventNumberKind)
+        {
+            Number(Row("Static number → event number", 3, 13), "a", 0, -100000, 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorOutputKind)
+        {
+            Row("Return per-event value to parent", ParticleCueGraph.InputType(kind, 0));
+            return;
+        }
+        if (kind is ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or ParticleCueGraph.EventVectorInputKind or ParticleCueGraph.EventColorInputKind)
+        {
+            bool color = kind is ParticleCueGraph.EventColorKind or ParticleCueGraph.EventColorInputKind;
+            bool inlet = kind is ParticleCueGraph.EventVectorInputKind or ParticleCueGraph.EventColorInputKind;
+            Row(color ? "RGBA per event" : "Vector3 per event", 0, color ? 15 : 14);
+            string labels = color ? "RGBA" : "XYZ";
+            for (int i = 0; i < labels.Length; i++)
+                Number(Row(labels[i] + " · default", inlet ? 0 : 13), "abcd"[i].ToString(), color ? 1 : 0,
+                    color ? 0 : -100000, color ? (i == 3 ? 1 : 8) : 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind)
+        {
+            bool color = kind == ParticleCueGraph.SplitEventColorKind;
+            Row(color ? "Event color" : "Event vector", color ? 15 : 14);
+            foreach (char channel in color ? "RGBA" : "XYZ") Row(channel.ToString(), 0, 13);
             return;
         }
         if (kind == ParticleCueGraph.EventValueKind)
@@ -1846,6 +1882,9 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Random tint", 11).TooltipText = "Multiply the emitter, wave, or bolt tint by a stable random color per event.";
             Row("Random offset", 12).TooltipText = "Add a stable local-space random offset per event.";
             Row("Per-event amount", 13).TooltipText = "Evaluate event data and math at every occurrence; multiply the existing emission amount (0–1).";
+            Row("Per-event local offset", 14).TooltipText = "Add the computed local-space vector to authored and random offsets.";
+            Row("Per-event tint", 15).TooltipText = "Multiply authored and random tint by computed RGBA.";
+            Row("Per-event world direction", 14).TooltipText = "A nonzero finite vector overrides the event heading; missing values keep the authored direction.";
             EmitterPicker("Emitter", "emitter");
         }
         if (kind == 5)

@@ -83,6 +83,14 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
             }
             if (kind == EventBranchKind) input.Write(node.GetValueOrDefault("event_value", 1.0).AsDouble());
+            if (kind == EventNumberInputKind) input.Write(node.GetValueOrDefault("event_value", 0.0).AsDouble());
+            if (kind == StaticToEventNumberKind) input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
+            if (kind is EventVectorKind or EventVectorInputKind or EventColorKind or EventColorInputKind)
+            {
+                bool color = kind is EventColorKind or EventColorInputKind;
+                foreach (char field in color ? "abcd" : "abc")
+                    input.Write(node.GetValueOrDefault(field.ToString(), color ? 1.0 : 0.0).AsDouble());
+            }
             if (kind == ClampKind) input.Write(node.GetValueOrDefault("c", 1.0).AsDouble());
             if (kind is CombineVectorKind or VectorInputKind)
             {
@@ -293,6 +301,18 @@ internal sealed partial class ParticleCueGraph
                 };
                 if (cue.Amount != 1) entry["amount_ratio"] = cue.Amount;
                 if (cue.EventAmount is { } program) entry["event_amount"] = program.ToData();
+                if (cue.EventOffset is { } eventOffset)
+                {
+                    using var data = eventOffset.ToData(); entry["event_offset"] = data;
+                }
+                if (cue.EventTint is { } eventTint)
+                {
+                    using var data = eventTint.ToData(); entry["event_tint"] = data;
+                }
+                if (cue.EventHeading is { } eventHeading)
+                {
+                    using var data = eventHeading.ToData(); entry["event_heading"] = data;
+                }
                 if (cue.EventConditions is { Length: > 0 } conditions)
                 {
                     using var saved = new GArray();
@@ -592,6 +612,10 @@ internal sealed partial class ParticleCueGraph
                     if (rawAmount.VariantType != Variant.Type.PackedFloat64Array ||
                         (eventAmount = EventNumberProgram.Read(rawAmount.AsFloat64Array())) == null) return null;
                 }
+                EventTupleProgram? eventOffset = null, eventTint = null, eventHeading = null;
+                if (cue.TryGetValue("event_offset", out var rawOffset) && (eventOffset = EventTupleProgram.Read(rawOffset, 3)) == null) return null;
+                if (cue.TryGetValue("event_tint", out var rawTint) && (eventTint = EventTupleProgram.Read(rawTint, 4)) == null) return null;
+                if (cue.TryGetValue("event_heading", out var rawHeading) && (eventHeading = EventTupleProgram.Read(rawHeading, 3)) == null) return null;
                 EventCondition[]? conditions = null;
                 if (cue.TryGetValue("event_conditions", out var rawConditions))
                 {
@@ -612,7 +636,8 @@ internal sealed partial class ParticleCueGraph
                     }
                 }
                 cues[index] = new Cue(time, interval, count, duration, trigger, amount, localOffset, mapping, gates, tint, variation, direction, cone,
-                    TintVariation: tintVariation, OffsetVariation: offsetVariation, EventAmount: eventAmount, EventConditions: conditions);
+                    TintVariation: tintVariation, OffsetVariation: offsetVariation, EventAmount: eventAmount, EventConditions: conditions,
+                    EventOffset: eventOffset, EventTint: eventTint, EventHeading: eventHeading);
             }
             result._emitters[key.AsString()] = cues;
         }

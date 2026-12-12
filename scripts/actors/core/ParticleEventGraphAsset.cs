@@ -78,7 +78,7 @@ public partial class ParticleEventGraphAsset : Resource
             payload.VariantType != Variant.Type.Dictionary) return false;
         using var nodes = payload.AsGodotDictionary();
         if (nodes.Count is < 1 or > ParticleCueGraph.MaximumNodes) return false;
-        int outputs = 0, secondsOutputs = 0, tintOutputs = 0, offsetOutputs = 0, amountOutputs = 0, numberOutputs = 0, vectorOutputs = 0, colorOutputs = 0, booleanOutputs = 0, directionOutputs = 0, transformOutputs = 0, energyOutputs = 0;
+        int outputs = 0, secondsOutputs = 0, tintOutputs = 0, offsetOutputs = 0, amountOutputs = 0, numberOutputs = 0, vectorOutputs = 0, colorOutputs = 0, booleanOutputs = 0, directionOutputs = 0, transformOutputs = 0, energyOutputs = 0, eventNumberOutputs = 0, eventVectorOutputs = 0, eventColorOutputs = 0;
         foreach (var node in nodes)
         {
             if (node.Key.VariantType != Variant.Type.String || node.Value.VariantType != Variant.Type.Dictionary ||
@@ -99,6 +99,9 @@ public partial class ParticleEventGraphAsset : Resource
             if (kind == ParticleCueGraph.DirectionOutputKind && ++directionOutputs > 1) return false;
             if (kind == ParticleCueGraph.TransformOutputKind && ++transformOutputs > 1) return false;
             if (kind == ParticleCueGraph.EnergyOutputKind && ++energyOutputs > 1) return false;
+            if (kind == ParticleCueGraph.EventNumberOutputKind && ++eventNumberOutputs > 1) return false;
+            if (kind == ParticleCueGraph.EventVectorOutputKind && ++eventVectorOutputs > 1) return false;
+            if (kind == ParticleCueGraph.EventColorOutputKind && ++eventColorOutputs > 1) return false;
         }
         if (graph.TryGetValue("edges", out var wireData) && wireData.VariantType != Variant.Type.Array) return false;
         using var authored = graph.GetValueOrDefault("edges", new Godot.Collections.Array()).AsGodotArray();
@@ -181,7 +184,10 @@ public partial class ParticleEventGraphAsset : Resource
             HasOutput(existing, ParticleCueGraph.BooleanOutputKind) && HasOutput(incoming, ParticleCueGraph.BooleanOutputKind) ||
             HasOutput(existing, ParticleCueGraph.DirectionOutputKind) && HasOutput(incoming, ParticleCueGraph.DirectionOutputKind) ||
             HasOutput(existing, ParticleCueGraph.TransformOutputKind) && HasOutput(incoming, ParticleCueGraph.TransformOutputKind) ||
-            HasOutput(existing, ParticleCueGraph.EnergyOutputKind) && HasOutput(incoming, ParticleCueGraph.EnergyOutputKind))
+            HasOutput(existing, ParticleCueGraph.EnergyOutputKind) && HasOutput(incoming, ParticleCueGraph.EnergyOutputKind) ||
+            HasOutput(existing, ParticleCueGraph.EventNumberOutputKind) && HasOutput(incoming, ParticleCueGraph.EventNumberOutputKind) ||
+            HasOutput(existing, ParticleCueGraph.EventVectorOutputKind) && HasOutput(incoming, ParticleCueGraph.EventVectorOutputKind) ||
+            HasOutput(existing, ParticleCueGraph.EventColorOutputKind) && HasOutput(incoming, ParticleCueGraph.EventColorOutputKind))
         {
             reason = "The graph has no room for these nodes, or already has an output of the same type.";
             return false;

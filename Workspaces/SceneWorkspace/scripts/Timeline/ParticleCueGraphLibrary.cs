@@ -134,8 +134,11 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.SelectEnergyKind or ParticleCueGraph.SelectAmountVariationKind
             or ParticleCueGraph.SelectTintVariationKind or ParticleCueGraph.SelectOffsetVariationKind => "Timing and Flow",
         >= ParticleCueGraph.EventRerouteKind and <= ParticleCueGraph.LastRerouteKind => "Reroutes",
-        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind => "Reroutes",
-        ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind => "Per-event Logic",
+        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind => "Reroutes",
+        ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind or ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or
+            ParticleCueGraph.StaticToEventNumberKind or ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind => "Per-event Logic",
+        ParticleCueGraph.EventNumberInputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorInputKind or
+            ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorInputKind or ParticleCueGraph.EventColorOutputKind => "Subgraphs",
         >= ParticleCueGraph.LinkedGraphKind and <= ParticleCueGraph.SecondsOutputKind => "Subgraphs",
         ParticleCueGraph.TintInputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetInputKind or ParticleCueGraph.OffsetOutputKind
             or ParticleCueGraph.AmountInputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberInputKind or ParticleCueGraph.NumberOutputKind

@@ -40,6 +40,8 @@ internal sealed partial class ParticleCueGraph
             return new EventNumberProgram((double[])code.Clone());
         }
 
+        internal static readonly EventNumberProgram Missing = new([0, 0, 0, 0, 35, 0, 0, 0]);
+
         internal static EventNumberProgram Constant(double value) =>
             new([0, 0, 0, double.IsFinite(value) ? value : 0]);
 
@@ -78,10 +80,11 @@ internal sealed partial class ParticleCueGraph
             return registers[Count - 1];
         }
 
-        internal static EventNumberProgram? Compile(Settings nodes, Edge root, Func<string, int, Edge?> input)
+        internal static EventNumberProgram? Compile(Settings nodes, Edge root, Func<string, int, Edge?> input,
+            Func<Edge, int, Settings, EventNumberProgram?> external, string scope)
         {
             var code = new List<double>();
-            var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+            var indices = new Dictionary<(string Id, int Port), int>();
             int Append(int op, double a = 0, double b = 0, double literal = 0)
             {
                 if (code.Count / Stride >= MaximumInstructions) return -1;
@@ -89,35 +92,50 @@ internal sealed partial class ParticleCueGraph
                 code.Add(op); code.Add(a); code.Add(b); code.Add(literal);
                 return index;
             }
-            int Visit(string id)
+            int Import(EventNumberProgram program)
             {
-                if (indices.TryGetValue(id, out int known)) return known;
+                int first = code.Count / Stride;
+                if (first + program.Count > MaximumInstructions) return -1;
+                for (int i = 0; i < program._code.Length; i += Stride)
+                {
+                    int op = (int)program._code[i];
+                    double a = program._code[i + 1], b = program._code[i + 2];
+                    Append(op, op >= 32 ? a + first : a, op >= 32 ? b + first : b, program._code[i + 3]);
+                }
+                return first + program.Count - 1;
+            }
+            int Visit(Edge source)
+            {
+                string id = source.From;
+                var key = (id, source.Output);
+                if (indices.TryGetValue(key, out int known)) return known;
                 if (!nodes.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) return -1;
                 using var node = raw.AsGodotDictionary();
                 int kind = node.GetValueOrDefault("kind", -1).AsInt32();
                 // Mark in-progress nodes as invalid, even though graph compilation
                 // normally rejects cyclic edges before reaching this method.
-                indices[id] = -1;
+                indices[key] = -1;
                 int result = -1;
                 if (kind == EventValueKind)
                 {
                     int metric = Math.Clamp(node.GetValueOrDefault("event_metric", 0).AsInt32(), 0, EventMetrics.Length - 1);
-                    ulong seed = SeedFor(id, node.GetValueOrDefault("seed", 1L).AsInt64());
+                    ulong seed = SeedFor(scope.Length == 0 ? id : scope + "/" + id, node.GetValueOrDefault("seed", 1L).AsInt64());
                     result = metric == 5 ? Append(metric, (uint)seed, (uint)(seed >> 32)) :
                         Append(metric, literal: Finite(node.GetValueOrDefault("event_value", 1.0).AsDouble(), 1));
                 }
                 else if (kind == EventMathKind)
                 {
                     int Operand(int port, string key, double fallback) => input(id, port) is { } wire
-                        ? Visit(wire.From) : Append(0, literal: Finite(node.GetValueOrDefault(key, fallback).AsDouble(), fallback));
+                        ? Visit(wire) : Append(0, literal: Finite(node.GetValueOrDefault(key, fallback).AsDouble(), fallback));
                     int a = Operand(0, "a", 0), b = Operand(1, "b", 1);
                     int op = Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0, EventMathOperations.Length - 1);
                     if (a >= 0 && b >= 0) result = Append(32 + op, a, b);
                 }
-                indices[id] = result;
+                else if (external(source, kind, node) is { } program) result = Import(program);
+                indices[key] = result;
                 return result;
             }
-            return Visit(root.From) >= 0 ? Read(code.ToArray()) : null;
+            return Visit(root) >= 0 ? Read(code.ToArray()) : null;
         }
     }
 
@@ -162,6 +180,68 @@ internal sealed partial class ParticleCueGraph
             31 => a == b ? 1 : 0, 32 => a != b ? 1 : 0,
             _ => double.NaN
         };
+    }
+
+    internal sealed class EventTupleProgram
+    {
+        private const int MaximumInstructions = MaximumNodes * 4;
+        private readonly EventNumberProgram[] _parts;
+        internal int Count => _parts.Length;
+        private EventTupleProgram(EventNumberProgram[] parts) => _parts = parts;
+
+        internal static EventTupleProgram? Create(EventNumberProgram[] parts)
+        {
+            if (parts.Length is not (3 or 4)) return null;
+            int total = 0;
+            foreach (var part in parts)
+                if ((total += part.Count) > MaximumInstructions) return null;
+            return new EventTupleProgram((EventNumberProgram[])parts.Clone());
+        }
+        internal EventNumberProgram? Component(int index) => index >= 0 && index < _parts.Length ? _parts[index] : null;
+        internal Godot.Collections.Array ToData()
+        {
+            var data = new Godot.Collections.Array();
+            foreach (var part in _parts) data.Add(part.ToData());
+            return data;
+        }
+        internal static EventTupleProgram? Read(Variant raw, int expected)
+        {
+            if (raw.VariantType != Variant.Type.Array) return null;
+            using var data = raw.AsGodotArray();
+            if (data.Count != expected) return null;
+            var parts = new EventNumberProgram[expected];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (data[i].VariantType != Variant.Type.PackedFloat64Array ||
+                    EventNumberProgram.Read(data[i].AsFloat64Array()) is not { } part) return null;
+                parts[i] = part;
+            }
+            return Create(parts);
+        }
+        private bool Sample(Span<double> values, double at, int repetition, SceneCue? scene)
+        {
+            if (values.Length != _parts.Length) return false;
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = _parts[i].Evaluate(at, repetition, scene);
+                if (!double.IsFinite(values[i])) return false;
+            }
+            return true;
+        }
+        internal Vector3? VectorAt(double at, int repetition, SceneCue? scene)
+        {
+            Span<double> values = stackalloc double[3];
+            return Sample(values, at, repetition, scene) ? new Vector3(
+                (float)Math.Clamp(values[0], -100000, 100000), (float)Math.Clamp(values[1], -100000, 100000),
+                (float)Math.Clamp(values[2], -100000, 100000)) : null;
+        }
+        internal Color? ColorAt(double at, int repetition, SceneCue? scene)
+        {
+            Span<double> values = stackalloc double[4];
+            return Sample(values, at, repetition, scene) ? new Color(
+                (float)Math.Clamp(values[0], 0, 8), (float)Math.Clamp(values[1], 0, 8),
+                (float)Math.Clamp(values[2], 0, 8), (float)Math.Clamp(values[3], 0, 1)) : null;
+        }
     }
 
     internal readonly record struct EventCondition(EventNumberProgram Program, bool Accepted)

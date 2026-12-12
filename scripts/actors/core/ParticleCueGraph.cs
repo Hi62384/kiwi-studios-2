@@ -8,9 +8,9 @@ using GArray = Godot.Collections.Array;
 internal sealed partial class ParticleCueGraph
 {
     internal const int MaximumNodes = 64;
-    // A linked graph exposes twelve independent input ports; two edges per node
+    // A linked graph exposes fifteen independent input ports; two edges per node
     // can silently discard valid connections in data-heavy graphs.
-    internal const int MaximumEdges = MaximumNodes * 12;
+    internal const int MaximumEdges = MaximumNodes * 15;
     internal const int NativeSubEmitterKind = 7;
     internal const int LinkedGraphKind = 8, GraphInputKind = 9, GraphOutputKind = 10,
         SecondsInputKind = 11, SecondsOutputKind = 12, ScalarKind = 13, MathKind = 14,
@@ -31,6 +31,10 @@ internal sealed partial class ParticleCueGraph
         SelectDirectionKind = 82, SelectEnergyKind = 83,
         SelectAmountVariationKind = 84, SelectTintVariationKind = 85, SelectOffsetVariationKind = 86,
         EventValueKind = 87, EventMathKind = 88, EventBranchKind = 89, EventNumberRerouteKind = 90,
+        EventNumberInputKind = 91, EventNumberOutputKind = 92, EventVectorKind = 93, EventColorKind = 94,
+        EventVectorRerouteKind = 95, EventColorRerouteKind = 96, EventVectorInputKind = 97, EventVectorOutputKind = 98,
+        EventColorInputKind = 99, EventColorOutputKind = 100, StaticToEventNumberKind = 101,
+        SplitEventVectorKind = 102, SplitEventColorKind = 103,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -41,7 +45,10 @@ internal sealed partial class ParticleCueGraph
         "Interpolate", "Measure Vector", "Rotate Vector", "Impact Speed Gate", "Compose Transform", "Transform Vector",
         "Reroute Event", "Reroute Seconds", "Reroute Number", "Reroute Boolean", "Reroute Vector3",
         "Reroute Event Energy", "Reroute Color", "Reroute Random Amount", "Reroute Direction", "Reroute Transform", "Random Tint", "Reroute Random Tint", "Subgraph random tint input", "Subgraph random tint output", "Random Offset", "Reroute Random Offset", "Subgraph random offset input", "Subgraph random offset output", "Subgraph random amount input", "Subgraph random amount output", "Subgraph number input", "Subgraph number output", "Subgraph vector input", "Subgraph vector output", "Subgraph color input", "Subgraph color output", "Subgraph boolean input", "Subgraph boolean output", "Subgraph direction input", "Subgraph direction output", "Subgraph transform input", "Subgraph transform output", "Subgraph energy input", "Subgraph energy output", "Boolean Logic", "Select Number", "Select Vector3", "Select Color", "Select Seconds", "Select Transform", "Select Direction", "Select Event Energy", "Select Random Amount", "Select Random Tint", "Select Random Offset",
-        "Event Value", "Event Math", "Event Branch", "Reroute Event Number" };
+        "Event Value", "Event Math", "Event Branch", "Reroute Event Number", "Subgraph event number input", "Subgraph event number output",
+        "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
+        "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
+        "Number to Event Number", "Split Event Vector", "Split Event Color" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -141,24 +148,9 @@ internal sealed partial class ParticleCueGraph
                     if (windows.Count == maxWindows && start < oldest) break;
                     float ratio = level * cue.EventFactor(eventTime, repeat, entry);
                     if (!float.IsFinite(ratio) || ratio <= 0) continue;
-                    var tint = cue.Tint;
-                    if (cue.TintVariation is { } variationTint)
-                    {
-                        var sampled = variationTint.Evaluate(eventTime, repeat, entry?.Info);
-                        tint = tint is { } authored ? authored * sampled : sampled;
-                    }
-                    var offset = cue.LocalOffset ?? Vector3.Zero;
-                    if (cue.OffsetVariation is { } variationOffset)
-                        offset += variationOffset.Evaluate(eventTime, repeat, entry?.Info);
-                    Vector3? direction = cue.Direction switch
-                    {
-                        DirectionSource.Normal => entry?.Normal,
-                        DirectionSource.Velocity => entry?.Velocity,
-                        DirectionSource.ReflectedVelocity => ReflectImpact(entry),
-                        DirectionSource.VelocityWithSpeed => entry?.ImpactVelocity,
-                        DirectionSource.Random => cue.Cone?.Sample(eventTime, repeat, entry?.Info),
-                        _ => null
-                    };
+                    var tint = cue.TintAt(eventTime, repeat, entry);
+                    var offset = cue.OffsetAt(eventTime, repeat, entry) ?? Vector3.Zero;
+                    var direction = cue.DirectionAt(eventTime, repeat, entry);
                     Keep(new WaveWindow(route, start, duration, ratio, usePosition ? entry?.Point : null,
                         offset, entry?.Info?.Id ?? "", tint, direction, entry?.Point));
                 }
@@ -334,7 +326,8 @@ internal sealed partial class ParticleCueGraph
         Source? Trigger = null, float Amount = 1, Vector3? LocalOffset = null, EnergyMapping? Energy = null,
         ProbabilityGate[]? Gates = null, Color? Tint = null, RandomAmount? Variation = null,
         DirectionSource Direction = DirectionSource.Authored, RandomCone? Cone = null, CuePath? Path = null, RandomTint? TintVariation = null,
-        RandomOffset? OffsetVariation = null, EventNumberProgram? EventAmount = null, EventCondition[]? EventConditions = null)
+        RandomOffset? OffsetVariation = null, EventNumberProgram? EventAmount = null, EventCondition[]? EventConditions = null,
+        EventTupleProgram? EventOffset = null, EventTupleProgram? EventTint = null, EventTupleProgram? EventHeading = null)
     {
         internal float EventFactor(double occurrence, int repetition, SceneCue? context)
         {
@@ -348,6 +341,40 @@ internal sealed partial class ParticleCueGraph
             if (!double.IsFinite(factor) || factor <= 0) return 0;
             if (Variation is { } variation) factor = Math.Clamp(factor, 0, 1) * variation.Evaluate(occurrence, repetition, context?.Info);
             return (float)Math.Clamp(factor, 0, 1);
+        }
+
+        internal Vector3? OffsetAt(double at, int repetition, SceneCue? scene)
+        {
+            Vector3? value = LocalOffset;
+            if (OffsetVariation is { } random) value = (value ?? Vector3.Zero) + random.Evaluate(at, repetition, scene?.Info);
+            if (EventOffset?.VectorAt(at, repetition, scene) is { } offset) value = (value ?? Vector3.Zero) + offset;
+            return value;
+        }
+        internal Color? TintAt(double at, int repetition, SceneCue? scene)
+        {
+            Color? value = Tint;
+            if (TintVariation is { } random)
+            {
+                var sampled = random.Evaluate(at, repetition, scene?.Info);
+                value = value is { } authored ? authored * sampled : sampled;
+            }
+            if (EventTint?.ColorAt(at, repetition, scene) is { } tint)
+                value = value is { } authored ? authored * tint : tint;
+            return value;
+        }
+        internal Vector3? DirectionAt(double at, int repetition, SceneCue? scene)
+        {
+            if (EventHeading?.VectorAt(at, repetition, scene) is { } vector && !vector.IsZeroApprox())
+                return vector.Normalized();
+            return Direction switch
+            {
+                DirectionSource.Normal => scene?.Normal,
+                DirectionSource.Velocity => scene?.Velocity,
+                DirectionSource.ReflectedVelocity => ReflectImpact(scene),
+                DirectionSource.VelocityWithSpeed => scene?.ImpactVelocity,
+                DirectionSource.Random => Cone?.Sample(at, repetition, scene?.Info),
+                _ => null
+            };
         }
 
         public double Latest(double time, double origin, out int repetition, SceneEventInfo? context = null)
@@ -390,13 +417,19 @@ internal sealed partial class ParticleCueGraph
     private (DirectionSource Source, RandomCone? Cone)? _directionOutput;
     private Transform3D? _transformOutput;
     private EnergyMapping? _energyOutput;
+    private EventNumberProgram? _eventNumberOutput;
+    private EventTupleProgram? _eventVectorOutput, _eventColorOutput;
 
-    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind;
+    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind;
 
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
         (>= EventRerouteKind and <= LastRerouteKind, 0) => kind - EventRerouteKind + 1,
-        (EventNumberRerouteKind, 0) or (EventMathKind, 0 or 1) or (EventBranchKind, 1) or (3, 10) => 13,
+        (EventNumberRerouteKind or EventNumberOutputKind, 0) or (EventMathKind, 0 or 1) or (EventBranchKind, 1)
+            or (3, 10) or (LinkedGraphKind, 12) or (EventVectorKind, 0 or 1 or 2) or (EventColorKind, 0 or 1 or 2 or 3) => 13,
+        (EventVectorRerouteKind or EventVectorOutputKind or SplitEventVectorKind, 0) or (3, 11 or 13) or (LinkedGraphKind, 13) => 14,
+        (EventColorRerouteKind or EventColorOutputKind or SplitEventColorKind, 0) or (3, 12) or (LinkedGraphKind, 14) => 15,
+        (StaticToEventNumberKind, 0) => 3,
         (EventBranchKind, 0) => 1,
         (RandomTintRerouteKind, 0) => 11,
         (TintOutputKind, 0) or (LinkedGraphKind, 2) => 11,
@@ -454,9 +487,12 @@ internal sealed partial class ParticleCueGraph
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
         (>= EventRerouteKind and <= LastRerouteKind, 0) => kind - EventRerouteKind + 1,
-        (EventNumberRerouteKind or EventValueKind or EventMathKind, 0) => 13,
+        (EventNumberRerouteKind or EventValueKind or EventMathKind or EventNumberInputKind or StaticToEventNumberKind, 0)
+            or (LinkedGraphKind, 12) or (SplitEventVectorKind, 0 or 1 or 2) or (SplitEventColorKind, 0 or 1 or 2 or 3) => 13,
+        (EventVectorKind or EventVectorRerouteKind or EventVectorInputKind, 0) or (LinkedGraphKind, 13) => 14,
+        (EventColorKind or EventColorRerouteKind or EventColorInputKind, 0) or (LinkedGraphKind, 14) => 15,
         (EventBranchKind, 0 or 1) => 1,
-        (EventNumberRerouteKind or EventValueKind or EventMathKind or EventBranchKind, _) => 0,
+        (>= EventValueKind and <= SplitEventColorKind, _) => 0,
         (RandomTintRerouteKind, 0) => 11,
         (RandomTintRerouteKind, _) => 0,
         (TintInputKind, 0) or (LinkedGraphKind, 2) => 11,
@@ -588,7 +624,9 @@ internal sealed partial class ParticleCueGraph
         CompileLive(graph, [], null, null, null, null, null, null, null, null, null, null, null, new Compilation(), static id => id, static id => id, static id => id);
 
     private static ParticleCueGraph CompileLive(Settings graph, Cue[] inlet, double? secondsInlet, RandomTint? tintInlet, RandomOffset? offsetInlet, RandomAmount? amountInlet, double? numberInlet, Vector3? vectorInlet, Color? colorInlet, bool? booleanInlet, (DirectionSource Source, RandomCone? Cone)? directionInlet, Transform3D? transformInlet, EnergyMapping? energyInlet, Compilation compilation,
-        Func<string, string> emitterId, Func<string, string> sourceId, Func<string, string> markerId)
+        Func<string, string> emitterId, Func<string, string> sourceId, Func<string, string> markerId,
+        EventNumberProgram? eventNumberInlet = null, EventTupleProgram? eventVectorInlet = null,
+        EventTupleProgram? eventColorInlet = null, string eventSeedScope = "")
     {
         using var authored = Nodes(graph);
         using var nodes = new Settings();
@@ -621,6 +659,9 @@ internal sealed partial class ParticleCueGraph
         var linkedDirectionOutputs = new Dictionary<string, (DirectionSource Source, RandomCone? Cone)?>(StringComparer.Ordinal);
         var linkedTransformOutputs = new Dictionary<string, Transform3D?>(StringComparer.Ordinal);
         var linkedEnergyOutputs = new Dictionary<string, EnergyMapping?>(StringComparer.Ordinal);
+        var linkedEventNumbers = new Dictionary<string, EventNumberProgram?>(StringComparer.Ordinal);
+        var linkedEventVectors = new Dictionary<string, EventTupleProgram?>(StringComparer.Ordinal);
+        var linkedEventColors = new Dictionary<string, EventTupleProgram?>(StringComparer.Ordinal);
         var cues = new Dictionary<string, List<Cue>>(StringComparer.Ordinal);
         var result = new ParticleCueGraph();
         var portValues = compilation.InspectPorts && compilation.Parents.Count == 0
@@ -641,15 +682,61 @@ internal sealed partial class ParticleCueGraph
         }
 
         var eventPrograms = new Dictionary<(string Id, int Port), EventNumberProgram?>();
+        var eventTuples = new Dictionary<(string Id, int Port), EventTupleProgram?>();
+        EventNumberProgram? ExternalNumber(Edge source, int kind, Settings node)
+        {
+            switch (kind)
+            {
+                case EventNumberInputKind:
+                    return eventNumberInlet ?? EventNumberProgram.Constant(Finite(node.GetValueOrDefault("event_value", 0.0).AsDouble(), 0));
+                case StaticToEventNumberKind:
+                    return EventNumberProgram.Constant(Operand(source.From, 0, node, "a", 0));
+                case LinkedGraphKind:
+                    _ = Evaluate(source.From);
+                    return linkedEventNumbers.GetValueOrDefault(source.From) ?? EventNumberProgram.Missing;
+                case SplitEventVectorKind:
+                case SplitEventColorKind:
+                    return ConnectedEventTuple(source.From, 0)?.Component(source.Output) ?? EventNumberProgram.Missing;
+                default: return null;
+            }
+        }
         EventNumberProgram? ConnectedEventNumber(string id, int port)
         {
             if (eventPrograms.TryGetValue((id, port), out var known)) return known;
             if (!TryDataInput(id, port, out var root)) return null;
             var program = EventNumberProgram.Compile(nodes, root,
-                (sourceId, sourcePort) => TryDataInput(sourceId, sourcePort, out var wire) ? wire : null);
+                (sourceId, sourcePort) => TryDataInput(sourceId, sourcePort, out var wire) ? wire : null,
+                ExternalNumber, eventSeedScope) ?? EventNumberProgram.Missing;
             eventPrograms[(id, port)] = program;
             if (portValues != null) portValues[(root.From, root.Output)] = program;
             return program;
+        }
+        EventTupleProgram? ConnectedEventTuple(string id, int port)
+        {
+            if (!TryDataInput(id, port, out var root)) return null;
+            if (eventTuples.TryGetValue((root.From, root.Output), out var known)) return known;
+            using var node = nodes[root.From].AsGodotDictionary();
+            int kind = node.GetValueOrDefault("kind", -1).AsInt32();
+            EventTupleProgram? value = null;
+            if (kind == LinkedGraphKind)
+            {
+                _ = Evaluate(root.From);
+                value = (root.Output == 13 ? linkedEventVectors : linkedEventColors).GetValueOrDefault(root.From);
+            }
+            else if (kind == EventVectorInputKind && eventVectorInlet != null) value = eventVectorInlet;
+            else if (kind == EventColorInputKind && eventColorInlet != null) value = eventColorInlet;
+            else if (kind is EventVectorKind or EventColorKind or EventVectorInputKind or EventColorInputKind)
+            {
+                bool color = kind is EventColorKind or EventColorInputKind;
+                var parts = new EventNumberProgram[color ? 4 : 3];
+                for (int i = 0; i < parts.Length; i++)
+                    parts[i] = ConnectedEventNumber(root.From, i) ??
+                        EventNumberProgram.Constant(Finite(node.GetValueOrDefault("abcd"[i].ToString(), color ? 1.0 : 0.0).AsDouble(), color ? 1 : 0));
+                value = EventTupleProgram.Create(parts);
+            }
+            eventTuples[(root.From, root.Output)] = value;
+            if (portValues != null) portValues[(root.From, root.Output)] = value;
+            return value;
         }
         Cue[] ApplyEventBranch(string id, Settings node, Cue[] prior, int port)
         {
@@ -1242,6 +1329,9 @@ internal sealed partial class ParticleCueGraph
             var suppliedDirection = ConnectedDirectionValue(id, 9);
             Transform3D? suppliedTransform = ConnectedTransform(id, 10);
             EnergyMapping? suppliedEnergy = ConnectedEnergy(id, 11);
+            var suppliedEventNumber = ConnectedEventNumber(id, 12);
+            var suppliedEventVector = ConnectedEventTuple(id, 13);
+            var suppliedEventColor = ConnectedEventTuple(id, 14);
             string path = node.GetValueOrDefault("graph_path", "").AsString();
             string identity = ParticleLinkedSubgraph.Identity(path);
             var parents = compilation.Parents;
@@ -1257,7 +1347,8 @@ internal sealed partial class ParticleCueGraph
                     original => emitterId(emitters.GetValueOrDefault(original, "").AsString()),
                     original => original.Length == 0 ? "" : sourceId(sources.GetValueOrDefault(original,
                         ParticleLinkedSubgraph.MissingSource).AsString()),
-                    original => original.Length == 0 ? "" : markerId(markers.GetValueOrDefault(original, original).AsString()));
+                    original => original.Length == 0 ? "" : markerId(markers.GetValueOrDefault(original, original).AsString()),
+                    suppliedEventNumber, suppliedEventVector, suppliedEventColor, eventSeedScope + "/" + id);
                 foreach (var (mapped, schedule) in child._emitters)
                 {
                     if (!cues.TryGetValue(mapped, out var merged)) cues[mapped] = merged = new List<Cue>();
@@ -1274,6 +1365,9 @@ internal sealed partial class ParticleCueGraph
                 linkedDirectionOutputs[id] = child._directionOutput;
                 linkedTransformOutputs[id] = child._transformOutput;
                 linkedEnergyOutputs[id] = child._energyOutput;
+                linkedEventNumbers[id] = child._eventNumberOutput;
+                linkedEventVectors[id] = child._eventVectorOutput;
+                linkedEventColors[id] = child._eventColorOutput;
                 return child._output;
             }
             finally { parents.Remove(identity); }
@@ -1348,6 +1442,9 @@ internal sealed partial class ParticleCueGraph
             if (kind == DirectionOutputKind) { result._directionOutput ??= ConnectedDirectionValue(id, 0); continue; }
             if (kind == TransformOutputKind) { result._transformOutput ??= ConnectedTransform(id, 0); continue; }
             if (kind == EnergyOutputKind) { result._energyOutput ??= ConnectedEnergy(id, 0); continue; }
+            if (kind == EventNumberOutputKind) { result._eventNumberOutput ??= ConnectedEventNumber(id, 0); continue; }
+            if (kind == EventVectorOutputKind) { result._eventVectorOutput ??= ConnectedEventTuple(id, 0); continue; }
+            if (kind == EventColorOutputKind) { result._eventColorOutput ??= ConnectedEventTuple(id, 0); continue; }
             if (kind != 3) continue;
             string emitter = emitterId(node.GetValueOrDefault("emitter", "").AsString());
             if (emitter.Length == 0) continue;
@@ -1357,6 +1454,9 @@ internal sealed partial class ParticleCueGraph
                 cues.Add(emitter, list);
             }
             var eventAmount = ConnectedEventNumber(id, 10);
+            var eventOffset = ConnectedEventTuple(id, 11);
+            var eventTint = ConnectedEventTuple(id, 12);
+            var eventHeading = ConnectedEventTuple(id, 13);
             foreach (var cue in ConnectedEvents(id, 0).Take(Math.Max(0, MaximumLinkedNodes - list.Count)))
             {
                 var direction = ConnectedDirection(id, cue.Trigger.HasValue);
@@ -1371,6 +1471,9 @@ internal sealed partial class ParticleCueGraph
                     OffsetVariation = ConnectedOffsetVariation(id, 9),
                     Variation = ConnectedVariation(id, 6),
                     EventAmount = eventAmount,
+                    EventOffset = eventOffset,
+                    EventTint = eventTint,
+                    EventHeading = eventHeading,
                     Direction = direction.Source,
                     Cone = direction.Cone
                 });
@@ -1533,27 +1636,12 @@ internal sealed partial class ParticleCueGraph
             window = cue.Duration;
             point = candidate;
             ratio = level;
-            offset = cue.LocalOffset;
-            if (cue.OffsetVariation is { } randomOffset)
-                offset = (offset ?? Vector3.Zero) + randomOffset.Evaluate(eventTime, repetition, recorded?.Info);
-            color = cue.Tint;
-            if (cue.TintVariation is { } randomTint)
-            {
-                var sampled = randomTint.Evaluate(eventTime, repetition, recorded?.Info);
-                color = color is { } tint ? tint * sampled : sampled;
-            }
+            offset = cue.OffsetAt(eventTime, repetition, recorded);
+            color = cue.TintAt(eventTime, repetition, recorded);
             route = cue.Path;
             sceneSource = cue.Trigger;
             sceneContext = recorded;
-            heading = cue.Direction switch
-            {
-                DirectionSource.Normal => recorded?.Normal,
-                DirectionSource.Velocity => recorded?.Velocity,
-                DirectionSource.ReflectedVelocity => ReflectImpact(recorded),
-                DirectionSource.VelocityWithSpeed => recorded?.ImpactVelocity,
-                DirectionSource.Random => cue.Cone?.Sample(eventTime, repetition, recorded?.Info),
-                _ => null
-            };
+            heading = cue.DirectionAt(eventTime, repetition, recorded);
             break;
             }
         }

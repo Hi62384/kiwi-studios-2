@@ -480,11 +480,90 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
     }
 
+    private void VerifyEventTuples()
+    {
+        const string path = "user://vfx_event_data_subgraph.res";
+        using var childNodes = new Settings
+        {
+            ["input"] = new Settings { ["kind"] = ParticleCueGraph.EventNumberInputKind },
+            ["math"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2, ["b"] = .1 },
+            ["number"] = new Settings { ["kind"] = ParticleCueGraph.EventNumberOutputKind },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 2.0, ["c"] = 3.0 },
+            ["out_vector"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorOutputKind },
+            ["color"] = new Settings { ["kind"] = ParticleCueGraph.EventColorKind, ["b"] = .2, ["c"] = .3, ["d"] = .8 },
+            ["out_color"] = new Settings { ["kind"] = ParticleCueGraph.EventColorOutputKind }
+        };
+        var childEdges = new List<ParticleCueGraph.Edge>
+        {
+            new("input", 0, "math", 0), new("math", 0, "number", 0), new("math", 0, "vector", 0),
+            new("vector", 0, "out_vector", 0), new("math", 0, "color", 0), new("color", 0, "out_color", 0)
+        };
+        using var child = new Settings { ["nodes"] = childNodes };
+        ParticleEventGraphAsset.WriteEdges(child, childEdges);
+        using var asset = new ParticleEventGraphAsset { graph_id = "typed_event_data_fixture", graph = child };
+        Check(asset.IsValid() && ResourceSaver.Save(asset, path) == Error.Ok, "Dynamic data subgraph saves with typed output ports");
+        try
+        {
+            using var nodes = new Settings
+            {
+                ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+                ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+                ["call"] = new Settings { ["kind"] = ParticleCueGraph.LinkedGraphKind, ["graph_path"] = path },
+                ["split"] = new Settings { ["kind"] = ParticleCueGraph.SplitEventVectorKind },
+                ["math"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2, ["b"] = .5 },
+                ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = 3 }
+            };
+            var edges = new List<ParticleCueGraph.Edge>
+            {
+                new("event", 0, "emit", 0), new("energy", 0, "call", 12),
+                new("call", 13, "emit", 11), new("call", 14, "emit", 12), new("call", 13, "emit", 13),
+                new("call", 13, "split", 0), new("split", 0, "math", 0), new("math", 0, "emit", 10)
+            };
+            var accepted = new List<ParticleCueGraph.Edge>();
+            foreach (var edge in edges)
+            {
+                Check(ParticleCueGraph.CanConnect(nodes, accepted, edge), "Dynamic tuple and subgraph edge validates");
+                accepted.Add(edge);
+            }
+            Check(!ParticleCueGraph.CanConnect(nodes, accepted, new("call", 14, "split", 0)), "Event color cannot feed vector port");
+            using var graph = new Settings { ["nodes"] = nodes };
+            ParticleEventGraphAsset.WriteEdges(graph, edges);
+            var source = new ParticleCueGraph.SceneCue(1, Vector3.Zero, 5);
+            IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
+                source.Time >= query.Earliest && source.Time <= query.Latest ? new[] { source } : Array.Empty<ParticleCueGraph.SceneCue>();
+            bool Valid(ParticleCueGraph plan, double at, float expected)
+            {
+                return plan.TryWindow("effect", at, 0, Query, out _, out _, out _, out var amount, out var offset, out var tint, out var direction) &&
+                    Math.Abs(amount - expected * .5f) < .0001f &&
+                    offset is { } o && o.IsEqualApprox(new Vector3(expected, 2, 3)) &&
+                    tint is { } c && Math.Abs(c.R - expected) < .0001f && Math.Abs(c.A - .8f) < .0001f &&
+                    direction is { } d && d.IsEqualApprox(new Vector3(expected, 2, 3).Normalized());
+            }
+            var live = ParticleCueGraph.Compile(graph);
+            Check(Valid(live, 2, .5f), "Linked event vector, color, split, direction and arithmetic evaluate source payload");
+            using var baked = ParticleCueGraph.Bake(graph);
+            graph[ParticleCueGraph.BakeProperty] = baked;
+            var replay = ParticleCueGraph.Compile(graph);
+            Check(ParticleCueGraph.HasCurrentBake(graph) && Valid(replay, 2, .5f) && Valid(replay, 1.1, .5f),
+                "Linked event tuples survive baked rewind");
+            var windows = new List<ParticleCueGraph.WaveWindow>();
+            Check(replay.TryWaveWindows("effect", 0, 2, 0, 3, Query, windows) && windows.Count == 1 &&
+                windows[0].Offset.IsEqualApprox(new Vector3(.5f, 2, 3)) && windows[0].Tint is { } tint && Math.Abs(tint.R - .5f) < .0001f,
+                "Live and baked overlap evaluation use the same dynamic tuple values");
+            using var math = childNodes["math"].AsGodotDictionary();
+            math["b"] = .2;
+            Check(ResourceSaver.Save(asset, path) == Error.Ok && !ParticleCueGraph.HasCurrentBake(graph) &&
+                Valid(ParticleCueGraph.Compile(graph), 1.2, 1), "Linked data edit invalidates bake and updates consumers");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private async void Run()
     {
         try
         {
             VerifyEventNumbers();
+            VerifyEventTuples();
             VerifyCpuMotion();
             VerifyLinkedSurface();
             await VerifySpriteBake();
