@@ -18,7 +18,8 @@ public partial class EnvironmentAccumulationTest : Node
         climate.regions.Add(region);
         using var state=climate.evaluate(Vector3.Zero,1);
         var regions=new System.Collections.Generic.List<EnvironmentPrecipitationField.Region>();
-        EnvironmentPrecipitationField.ReadRegions(climate.regions,regions,true,climate);
+        using var authoredRegions=new Godot.Collections.Array{region};
+        EnvironmentPrecipitationField.ReadRegions(authoredRegions,regions,true,climate);
         var sample=EnvironmentPrecipitationField.Sample(state["precipitation_base"].AsVector4(),
             EnvironmentPrecipitationField.Thermal(climate),regions,Vector3.Zero,
             baseline["humidity"].AsSingle(),Vector3.Zero,1,baseline["precipitation_global_atmosphere"].AsVector3());
@@ -33,7 +34,7 @@ public partial class EnvironmentAccumulationTest : Node
             Math.Abs(sample.Atmosphere.Z-state["dust"].AsDouble())<.001,
             "Regional temperature humidity fog and dust overrides agree with surface climate");
         var field=new EnvironmentPrecipitationField();
-        field.Prepare(climate.regions,new Aabb(-Vector3.One*10,Vector3.One*20),state["precipitation_base"].AsVector4(),climate,1);
+        field.Prepare(authoredRegions,new Aabb(-Vector3.One*10,Vector3.One*20),state["precipitation_base"].AsVector4(),climate,1);
         Check(Math.Abs(field.Maximum(EnvironmentPrecipitationKind.Hail)-.2)<.001&&
             Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)-.8)<.001&&
             field.Amount(Vector3.Right*20,EnvironmentPrecipitationKind.Dust)==0,
