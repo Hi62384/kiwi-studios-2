@@ -147,6 +147,9 @@ internal static class FootageDepthSweep
     {
         private const int InvalidCost = 2048;
         private readonly int[] _integral = new int[(size.X + 1) * (size.Y + 1)];
+        // Local additive exposure correction without a second cost volume.
+        private readonly int[] _signed = new int[(size.X + 1) * (size.Y + 1)];
+        private readonly long[] _squared = new long[(size.X + 1) * (size.Y + 1)];
 
         internal void Match(byte[] source, Vector3[] rays, Vector2 focal, FootageCameraCalibration.Intrinsics lens,
             float depth, CancellationToken cancellation)
@@ -155,11 +158,12 @@ internal static class FootageDepthSweep
             for (int y = 0; y < height; y++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                int sum = 0, row = y * width;
+                int sum = 0, signed = 0, row = y * width;
+                long squared = 0;
                 for (int x = 0; x < width; x++)
                 {
                     Vector3 position = fromReference * (rays[row + x] * depth);
-                    int cost = InvalidCost;
+                    int cost = InvalidCost, residual = 0;
                     if (position.IsFinite() && position.Z < -.00001f)
                     {
                         var normalized = new Vector2(-position.X / position.Z, position.Y / position.Z);
@@ -174,12 +178,18 @@ internal static class FootageDepthSweep
                             {
                                 float above = Mathf.Lerp(pixels[index], pixels[index + 1], px - tx);
                                 float below = Mathf.Lerp(pixels[index + width], pixels[index + width + 1], px - tx);
-                                cost = Math.Min(63, (int)Mathf.Round(Math.Abs(source[row + x] - Mathf.Lerp(above, below, py - ty))));
+                                residual = Mathf.RoundToInt(source[row + x] - Mathf.Lerp(above, below, py - ty));
+                                cost = Math.Min(63, Math.Abs(residual));
                             }
                         }
                     }
                     sum += cost;
-                    _integral[(y + 1) * pitch + x + 1] = _integral[y * pitch + x + 1] + sum;
+                    signed += residual;
+                    squared += residual * residual;
+                    int at = (y + 1) * pitch + x + 1, previous = y * pitch + x + 1;
+                    _integral[at] = _integral[previous] + sum;
+                    _signed[at] = _signed[previous] + signed;
+                    _squared[at] = _squared[previous] + squared;
                 }
             }
         }
@@ -189,7 +199,15 @@ internal static class FootageDepthSweep
             int pitch = size.X + 1;
             int top = (y - Radius) * pitch, bottom = (y + Radius + 1) * pitch;
             int left = x - Radius, right = x + Radius + 1;
-            return _integral[bottom + right] - _integral[bottom + left] - _integral[top + right] + _integral[top + left];
+            int raw = _integral[bottom + right] - _integral[top + right] - _integral[bottom + left] + _integral[top + left];
+            if (raw >= InvalidCost) return raw; // Do not compensate missing or masked pixels.
+            int signed = _signed[bottom + right] - _signed[top + right] - _signed[bottom + left] + _signed[top + left];
+            long squared = _squared[bottom + right] - _squared[top + right] - _squared[bottom + left] + _squared[top + left];
+            float mean = signed / (float)Area;
+            float deviation = MathF.Sqrt(Math.Max(0, squared / (float)Area - mean * mean));
+            // Prefer ordinary SAD when it is already a good match.
+            int corrected = Mathf.RoundToInt((deviation + Math.Min(8f, Math.Abs(mean) * .15f)) * Area);
+            return Math.Min(raw, corrected);
         }
     }
 }

@@ -69,7 +69,7 @@ public partial class MotionTrackingWorkspace
             fillGaps.TooltipText = masked || projectionInset.Value > 0 ? "Texture gaps remain transparent when projections are masked or inset."
                 : "Turn off to leave texels transparent where every view was blocked or failed the depth check.";
             dialog.GetOkButton().Disabled = entries.Select(value => (value.Footage, value.Time)).Distinct().Count() < 2 ||
-                entries.Select(value => value.Camera).Distinct().Count() < 2;
+                entries.Select(value => value.Camera.Origin).Distinct().Count() < 2;
             add.Disabled = picks.Count >= 8;
         }
         void AddRow(MotionTrackingDocument? selected = null)
@@ -96,8 +96,11 @@ public partial class MotionTrackingWorkspace
             {
                 selected = next;
                 frame.Clear();
-                cameras = next?.camera_samples.Select(row => (Time: row["time"].AsDouble(), Pose: row["pose"].AsTransform3D()))
-                    .Where(sample => double.IsFinite(sample.Time) && sample.Pose.IsFinite()).ToArray() ?? Array.Empty<(double, Transform3D)>();
+                cameras = next?.camera_samples.Where(row => row.GetValueOrDefault("valid", true).AsBool() &&
+                        row.ContainsKey("time") && row.ContainsKey("pose"))
+                    .Select(row => (Time: row["time"].AsDouble(), Pose: row["pose"].AsTransform3D()))
+                    .Where(sample => double.IsFinite(sample.Time) && FootageCameraCalibration.ValidCamera(sample.Pose))
+                    .ToArray() ?? Array.Empty<(double, Transform3D)>();
                 if (cameras.Length > 0)
                 {
                     foreach (var camera in cameras) frame.AddItem($"{camera.Time:F3} s");
@@ -233,6 +236,7 @@ public partial class MotionTrackingWorkspace
         bool maskDepth, bool preview)
     {
         if (_work != null || inputs.Length < 2) return;
+        long sourceSignature = ReconstructionSource(project);
         if (inputs.Where(input => input.DepthUnits > 0).Select(input => input.DepthUnits).Distinct().Skip(1).Any())
         {
             _status.Text = "The selected depth maps use different scales. Align or calibrate them to the same units before fusion.";
@@ -255,7 +259,12 @@ public partial class MotionTrackingWorkspace
                         maskDepth).ConfigureAwait(false));
                 return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset);
             }, operation.Token);
-            if (!IsInsideTree() || document != project || _work != operation) return;
+            if (!IsInsideTree() || document != project || _work != operation || operation.IsCancellationRequested) return;
+            if (sourceSignature != ReconstructionSource(project))
+            {
+                _status.Text = "Reconstruction inputs changed during fusion. Rebuild the aligned depth maps.";
+                return;
+            }
             if (result == null)
             {
                 _status.Text = "The maps have insufficient overlapping depth. Check the camera frames and shot alignment.";
@@ -264,7 +273,8 @@ public partial class MotionTrackingWorkspace
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
-                false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview);
+                false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview,
+                expectedSource: sourceSignature);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }

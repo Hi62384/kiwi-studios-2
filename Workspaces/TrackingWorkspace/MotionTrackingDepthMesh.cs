@@ -649,8 +649,11 @@ public partial class MotionTrackingWorkspace
     private async Task SaveReconstructedMesh(MotionTrackingDocument project, FootageDepthMesher.Geometry geometry,
         string title, bool textured, double time, Color[]? vertexColors = null, CancellationToken cancellation = default,
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
-        string? proxyRole = null, string? proxySource = null)
+        string? proxyRole = null, string? proxySource = null, long? expectedSource = null)
     {
+        bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
+            !cancellation.IsCancellationRequested &&
+            (!expectedSource.HasValue || expectedSource.Value == ReconstructionSource(project));
         Image? projection = null;
         try
         {
@@ -665,13 +668,13 @@ public partial class MotionTrackingWorkspace
             return;
         }
         using var picture = projection;
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+        if (!Current()) return;
         if (refineProjection && picture != null && CameraAt(project, time, 1.1 / FrameRate()) is { } calibration)
         {
             var lens = Lens(project);
             var dimensions = picture.GetSize();
             geometry = await Task.Run(() => FootageDepthMesher.RefineProjection(geometry, lens, calibration, dimensions, cancellation), cancellation);
-            if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+            if (!Current()) return;
         }
         Color[]? colors = vertexColors;
         if (geometry.PointCloud && picture != null)
@@ -736,11 +739,11 @@ public partial class MotionTrackingWorkspace
             mesh.SurfaceSetMaterial(0, material);
         }
         if (preview && !await PreviewReconstructedMesh(mesh, geometry.PointCloud, cancellation)) return;
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+        if (!Current()) return;
         var formats = picture != null || colors != null ? new[] { "res", "tres" } : new[] { "tres", "res" };
         var request = ActorProjectResourceSaveDialog.pick(this, "Save reconstructed mesh", title, formats[0], false, formats, mesh);
         var answer = await GodotRequest.Resolve(this, request);
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested ||
+        if (!Current() ||
             answer.VariantType != Variant.Type.Dictionary) return;
         using var result = answer.AsGodotDictionary();
         string path = result.GetValueOrDefault("path", "").AsString();

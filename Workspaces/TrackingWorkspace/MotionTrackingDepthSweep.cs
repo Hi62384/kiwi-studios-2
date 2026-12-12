@@ -19,7 +19,10 @@ public partial class MotionTrackingWorkspace
             return;
         }
         var project = document;
-        var frames = project.camera_samples.Select(row => new SweepFrame(row["time"].AsDouble(), row["pose"].AsTransform3D()))
+        long sourceSignature = ReconstructionSource(project);
+        var frames = project.camera_samples.Where(row => row.GetValueOrDefault("valid", true).AsBool() &&
+                row.ContainsKey("time") && row.ContainsKey("pose"))
+            .Select(row => new SweepFrame(row["time"].AsDouble(), row["pose"].AsTransform3D()))
             .Where(frame => double.IsFinite(frame.Time) && FootageCameraCalibration.ValidCamera(frame.Camera)).ToArray();
         if (frames.Length < 3)
         {
@@ -140,7 +143,8 @@ public partial class MotionTrackingWorkspace
                 float voxelSize = kind != SweepOutput.Depth ? (float)spacing.Value : 0;
                 Callable.From(() =>
                 {
-                    if (GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document)
+                    if (GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
+                        sourceSignature == ReconstructionSource(project))
                         _ = EstimateDepthSweep(project, frames, reference, minimum, maximum, longest, levels, window,
                             includeConfidence, verifyMatches, voxelSize, kind, matching, fillTextureGaps, frameInset, maskMotion, fixedMask);
                 }).CallDeferred();
@@ -156,6 +160,7 @@ public partial class MotionTrackingWorkspace
         bool excludeMoving, string fixedMask)
     {
         if (_work != null) return;
+        long sourceSignature = ReconstructionSource(project);
         if (far <= near) { _status.Text = "Farthest depth must exceed nearest depth."; return; }
         float typicalDepth = MathF.Sqrt(near * far);
         var supporting = new List<SweepFrame>(3);
@@ -254,14 +259,20 @@ public partial class MotionTrackingWorkspace
                     : initial;
                 return (depth, null, null);
             }, operation.Token);
-            if (_work != operation || project != document || !IsInsideTree()) return;
+            if (_work != operation || project != document || !IsInsideTree() || operation.IsCancellationRequested) return;
+            if (sourceSignature != ReconstructionSource(project))
+            {
+                _status.Text = "Reconstruction inputs changed during processing. Estimate depth again.";
+                return;
+            }
             if (voxelSize > 0)
             {
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";
                 if (atlas != null) await SaveReconstructedMesh(project, atlas.Geometry, "Textured Footage Surface", false,
-                    reference.Time, cancellation: operation.Token, atlas: atlas);
+                    reference.Time, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature);
                 else if (cloud == null) _status.Text = "The views did not agree on enough depth for this output.";
-                else await SaveReconstructedMesh(project, cloud.Geometry, title, false, reference.Time, cloud.Colors, operation.Token);
+                else await SaveReconstructedMesh(project, cloud.Geometry, title, false, reference.Time, cloud.Colors, operation.Token,
+                    expectedSource: sourceSignature);
                 return;
             }
             if (result == null || result.ValidPixels == 0)
@@ -283,7 +294,8 @@ public partial class MotionTrackingWorkspace
             Buffer.BlockCopy(channels, 0, bytes, 0, bytes.Length);
             using var image = Image.CreateFromData(size.X, size.Y, false, includeConfidence ? Image.Format.Rgbf : Image.Format.Rf, bytes);
             await SaveDepthMap(project, operation, image, "Footage Depth", (double)result.ValidPixels / result.Depth.Length,
-                KiwiFootageDepthMap.Method.Multiview, reference.Time, reference.Camera, Lens(project), project.footage, includeConfidence);
+                KiwiFootageDepthMap.Method.Multiview, reference.Time, reference.Camera, Lens(project), project.footage, includeConfidence,
+                expectedSource: sourceSignature);
         }
         catch (OperationCanceledException)
         {
@@ -373,13 +385,19 @@ public partial class MotionTrackingWorkspace
     private async Task SaveDepthMap(MotionTrackingDocument project, CancellationTokenSource operation, Image image,
         string title, double coverage, KiwiFootageDepthMap.Method method, double time, Transform3D? camera,
         FootageCameraCalibration.Intrinsics lens, string source, bool confidence = false, Vector2 approximateRange = default,
-        string secondaryImage = "")
+        string secondaryImage = "", long? expectedSource = null)
     {
         int depthUnits = method == KiwiFootageDepthMap.Method.Monocular ? 3 :
             method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2;
         var answer = await GodotRequest.Resolve(this, ActorProjectResourceSaveDialog.pick(this, "Save depth map",
             title, depthUnits == 1 ? "exr" : "res", false, new[] { "exr", "res", "tres" }, image));
-        if (project != document || _work != operation || !IsInsideTree() || answer.VariantType != Variant.Type.Dictionary) return;
+        if (project != document || _work != operation || !IsInsideTree() || operation.IsCancellationRequested ||
+            answer.VariantType != Variant.Type.Dictionary) return;
+        if (expectedSource.HasValue && expectedSource.Value != ReconstructionSource(project))
+        {
+            _status.Text = "Reconstruction inputs changed. The stale depth map was not saved.";
+            return;
+        }
         using var result = answer.AsGodotDictionary();
         string path = result.GetValueOrDefault("path", "").AsString();
         if (result.GetValueOrDefault("cancelled", true).AsBool() || path.Length == 0) return;

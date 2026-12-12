@@ -25,7 +25,8 @@ internal static class FootageTextureAtlas
         {
             var dimensions = view.PixelSize ?? sourceSize;
             long pixels = (long)dimensions.X * dimensions.Y;
-            return dimensions.X > 0 && dimensions.Y > 0 && pixels <= int.MaxValue / 4 &&
+            return FootageDepthConsistency.ValidDepthView(view, sourceSize, lens) &&
+                pixels <= int.MaxValue / 4 &&
                 view.View.Rgba?.LongLength == pixels * 4 && view.Result.Depth.LongLength == pixels &&
                 view.Result.Confidence.LongLength == pixels && view.Result.ValidPixels > 0;
         }).ToArray();

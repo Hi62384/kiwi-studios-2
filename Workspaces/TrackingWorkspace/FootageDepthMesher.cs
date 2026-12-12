@@ -35,7 +35,7 @@ internal static class FootageDepthMesher
     {
         int stride = raster.Interleaved ? 3 : 1;
         if (size.X < 2 || size.Y < 2 || depth.Length != (long)size.X * size.Y * stride ||
-            !float.IsFinite(maximumJump) || maximumJump <= 0 || !camera.IsFinite() ||
+            !float.IsFinite(maximumJump) || maximumJump <= 0 || !FootageCameraCalibration.Valid(lens) || !camera.IsFinite() ||
             camera.Basis.Determinant() <= 1e-8f) return null;
         // Camera-Z depth describes a rigid camera frame. A saved camera may
         // inherit scale from a scene parent; it must not distort the rays or
