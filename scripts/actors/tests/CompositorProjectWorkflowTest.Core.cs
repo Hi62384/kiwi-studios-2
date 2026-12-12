@@ -27,6 +27,8 @@ public partial class CompositorProjectWorkflowTest
         VerifyDeblock();
         VerifyDefocus();
         VerifyRollingShutter();
+        VerifyCgiVectorShutter();
+        VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
         using var document = new CompositingDocument { title = "Composite Test", canvas_size = new Vector2I(2, 1) };
@@ -838,5 +840,73 @@ public partial class CompositorProjectWorkflowTest
                 "Roto poses and ordering survive saving and reopening");
         }
         finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+    private void VerifyCgiVectorShutter()
+    {
+        const int width = 17, height = 5;
+        using var document = new CompositingDocument { canvas_size = new Vector2I(width, height), frame_rate = 24 };
+        using var evaluator = new CompositingEvaluator();
+        using var frame = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+        frame.Fill(new Color(0, 0, 1, 0)); // hidden blue must not contaminate the trail
+        frame.SetPixel(7, 2, new Color(2, .4f, 0, .8f));
+        frame.SetPixel(15, 2, Colors.Green);
+        using var velocity = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+        velocity.SetPixel(7, 2, new Color(8, 0, 0, 1));
+        velocity.SetPixel(15, 2, new Color(float.NaN, 0, 0, 1));
+        using var subject = new CompositeBuffer { image = frame };
+        using var motion = new CompositeBuffer { image = velocity, channel_layout = "motion_xy",
+            motion_units = "pixels", motion_interval = 1.0 / 24 };
+        using var settings = new Settings { ["exposure_mode"] = 1, ["exposure_seconds"] = 1.0 / 24, ["samples"] = 8 };
+        using var result = evaluator.VectorMotionBlur(document, subject, motion, settings);
+        if (result?.image is not { } image) { Check(false, "Vector shutter renders: " + evaluator.last_error); return; }
+        float alpha = 0;
+        for (int x = 0; x < 13; x++) alpha += image.GetPixel(x, 2).A;
+        var trail = image.GetPixel(4, 2);
+        Check(Math.Abs(alpha - .8f) < .001f && trail.A > .05f &&
+            Math.Abs(trail.R - 2) < .001f && trail.B < .0001f && image.GetPixel(10, 2).A > .05f,
+            "CGI vector shutter extends the silhouette on both sides, conserves coverage and preserves HDR edge color");
+        Check(image.GetPixel(15, 2).IsEqualApprox(Colors.Green) && image.GetPixel(7, 0).A == 0,
+            "Stationary or invalid motion remains local; transparent hidden color never becomes visible");
+        document.frame_rate = 60;
+        using var fixedExposure = evaluator.VectorMotionBlur(document, subject, motion, settings);
+        Check(fixedExposure?.image?.GetPixel(4, 2).IsEqualApprox(trail) == true,
+            "A fixed exposure in seconds is independent of output frame rate");
+        settings["exposure_seconds"] = 0.0;
+        Check(evaluator.VectorMotionBlur(document, subject, motion, settings) == subject,
+            "Zero physical shutter returns the original CGI raster");
+        frame.SetPixel(7, 2, Colors.Transparent);
+        frame.SetPixel(0, 2, Colors.Red);
+        velocity.SetPixel(0, 2, new Color(8, 0, 0, 1));
+        settings["exposure_seconds"] = 1.0 / 24;
+        using var clipped = evaluator.VectorMotionBlur(document, subject, motion, settings);
+        float clippedAlpha = 0;
+        if (clipped?.image is { } clippedImage)
+            for (int x = 0; x < 6; x++) clippedAlpha += clippedImage.GetPixel(x, 2).A;
+        Check(clippedAlpha is > .4f and < .7f, "Offscreen shutter samples leave the frame instead of accumulating on its border");
+    }
+
+    private void VerifyCgiMissingTracking()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(12, 8), duration = 4 };
+        using var evaluator = new CompositingEvaluator();
+        var overlay = Add(document, CompositeLayer.Kind.Solid, "Tracked CGI", Colors.Red);
+        overlay.settings["tracking_mode"] = CompositingEvaluator.FollowObject;
+        Check(evaluator.TrackingProjection(document, overlay, 0, out bool missing) == null && missing,
+            "A missing object-tracking resource hides the CGI attachment rather than showing its authored origin");
+        overlay.settings["tracking_mode"] = 1;
+        Check(evaluator.TrackingProjection(document, overlay, 0, out bool planarMissing) == null && planarMissing,
+            "A missing planar-tracking resource also hides the CGI attachment");
+        using var tracking = new MotionTrackingDocument { footage = "user://cgi_plate_fixture.mp4" };
+        overlay.settings["tracking_document"] = tracking;
+        var plate = Add(document, CompositeLayer.Kind.Video, "Matching footage");
+        plate.source_path = tracking.footage;
+        plate.start_time = 2;
+        plate.end_time = 3;
+        Check(evaluator.TrackingProjection(document, overlay, 1, out bool gap) == null && gap,
+            "A linked attachment does not leak into a gap before its matching footage plate");
+        overlay.settings["tracking_mode"] = 0;
+        Check(evaluator.TrackingProjection(document, overlay, 1, out bool disabled) == null && !disabled,
+            "Unbinding tracking restores manual placement");
     }
 }

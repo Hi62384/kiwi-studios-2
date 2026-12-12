@@ -54,6 +54,22 @@ public partial class MotionTrackingTest : Node
             FootageCameraCalibration.Project(calibration, camera, shadow), 0, objectHeight);
         Check(toward is { } direction && direction.DistanceTo((foot + Vector3.Up * objectHeight - shadow).Normalized()) < .001f,
             "The shadow light solver recovers a known direction with a calibrated off-center lens");
+        var normal = new Vector3(.2f, 1, .3f).Normalized();
+        const float offset = .3f;
+        var tiltedBase = normal * offset + new Vector3(-.4f, 0, .1f).Slide(normal);
+        var tiltedTip = normal * offset + new Vector3(1.1f, 0, -.6f).Slide(normal);
+        var tilted = MotionTrackingWorkspace.LightFromShadow(calibration, camera,
+            FootageCameraCalibration.Project(calibration, camera, tiltedBase),
+            FootageCameraCalibration.Project(calibration, camera, tiltedTip),
+            offset, objectHeight, normal, Vector3.Up);
+        Check(tilted is { } tiltedDirection &&
+            tiltedDirection.DistanceTo((tiltedBase + Vector3.Up * objectHeight - tiltedTip).Normalized()) < .002f,
+            "Shadow matching handles tilted receivers, signed offsets and world-vertical reference objects");
+        Check(MotionTrackingWorkspace.LightFromShadow(calibration, camera,
+            FootageCameraCalibration.Project(calibration, camera, tiltedBase),
+            FootageCameraCalibration.Project(calibration, camera, tiltedTip),
+            offset, objectHeight, normal, -normal) == null,
+            "A reference object directed into the receiver cannot produce a physical shadow solve");
         var level = new Transform3D(Basis.Identity, position);
         Check(MotionTrackingWorkspace.LightFromShadow(calibration, level, calibration.Principal,
             new Vector2(.6f, .7f), 0, 1) == null, "Camera rays parallel to the ground cannot estimate a sun direction");

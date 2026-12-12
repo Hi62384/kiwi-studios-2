@@ -44,12 +44,17 @@ public partial class CompositingEvaluator
         return result;
     }
 
-    private CompositeBuffer? VectorMotionBlur(Resource document, CompositeBuffer subject, CompositeBuffer motion, Settings settings)
+    // A forward, alpha-weighted splat reconstructs the swept silhouette.
+    // Gathering only at pixels with valid current-frame velocity cannot
+    // produce coverage outside the current CGI silhouette.
+    internal CompositeBuffer? VectorMotionBlur(Resource document, CompositeBuffer subject, CompositeBuffer motion, Settings settings)
     {
-        if (motion.channel_layout != "motion_xy" || subject.image is not { } frame || motion.image is not { } field)
+        if (motion.channel_layout != "motion_xy" || subject.image is not { } frame || motion.image is not { } field ||
+            frame.IsEmpty() || field.IsEmpty())
             return Fail("Motion Blur needs an image and a signed pixel motion pass.");
         var size = frame.GetSize();
         if (field.GetSize() != size) return Fail("Motion Blur needs a motion pass with the same size as the image.");
+        if (ConflictingLens(subject, motion)) return Fail("Motion Blur needs the image and motion pass in the same lens coordinates.");
         if (motion.motion_units is not ("" or "pixels" or "uv"))
             return Fail("Motion Blur needs motion vectors given in pixels or UV units.");
         double fps = Number(document, "frame_rate");
@@ -57,51 +62,55 @@ public partial class CompositingEvaluator
         if (!double.IsFinite(exposure)) return Fail("Motion Blur needs a valid frame rate and exposure.");
         if (exposure <= .000001) return subject;
         int count = Math.Clamp(Value(settings, "samples", 4).AsInt32(), 2, MotionSampleLimit(document));
-
-        byte[] bytes = TemporalPixels(frame);
-        var source = MemoryMarshal.Cast<byte, float>(bytes);
-        byte[] outputBytes = new byte[bytes.Length];
-        var output = MemoryMarshal.Cast<byte, float>(outputBytes);
+        var source = MemoryMarshal.Cast<byte, float>(TemporalPixels(frame));
         var vectors = MemoryMarshal.Cast<byte, float>(TemporalPixels(field));
+        byte[] outputBytes = new byte[checked(source.Length * sizeof(float))];
+        var output = MemoryMarshal.Cast<byte, Vector4>(outputBytes);
         bool srgb = subject.color_space == "srgb", associated = subject.alpha_association == "premultiplied";
         double interval = double.IsFinite(motion.motion_interval) && motion.motion_interval > 0
             ? motion.motion_interval : 1 / fps;
         var vectorScale = (motion.motion_units == "uv" ? (Vector2)size : Vector2.One) *
             (float)Math.Clamp(exposure / interval, 0, 16);
+        // Keep peak working storage independent of sample count: one color
+        // accumulation raster, the source raster, and the signed vector pass.
         for (int y = 0; y < size.Y; y++)
         for (int x = 0; x < size.X; x++)
         {
-            int pixel = (y * size.X + x) * 4;
+            int index = y * size.X + x;
+            int pixel = index * 4;
+            var color = PremultipliedMotionPixel(source, pixel, srgb, associated);
+            if (color.W <= .000001f) continue;
             var offset = new Vector2(vectors[pixel], vectors[pixel + 1]) * vectorScale;
-            if (vectors[pixel + 3] <= .001f || !offset.IsFinite() || offset.LengthSquared() < .0625f)
+            if (!float.IsFinite(vectors[pixel + 3]) || vectors[pixel + 3] <= .001f ||
+                !offset.IsFinite() || offset.LengthSquared() < .0625f)
             {
-                var color = StraightLinear(new Vector4(source[pixel], source[pixel + 1], source[pixel + 2], source[pixel + 3]), srgb, associated);
-                output[pixel] = color.X;
-                output[pixel + 1] = color.Y;
-                output[pixel + 2] = color.Z;
-                output[pixel + 3] = color.W;
+                output[index] += color;
                 continue;
             }
-
-            Vector4 sum = Vector4.Zero;
-            for (int index = 0; index < count; index++)
+            var weighted = color / count;
+            for (int sample = 0; sample < count; sample++)
             {
-                float fraction = (index + .5f) / count - .5f;
-                float sampleX = Math.Clamp(x + offset.X * fraction, 0, size.X - 1);
-                float sampleY = Math.Clamp(y + offset.Y * fraction, 0, size.Y - 1);
-                int x0 = (int)sampleX, x1 = Math.Min(size.X - 1, x0 + 1);
-                int y0 = (int)sampleY, y1 = Math.Min(size.Y - 1, y0 + 1);
-                var top = PremultipliedMotionPixel(source, (y0 * size.X + x0) * 4, srgb, associated).Lerp(
-                    PremultipliedMotionPixel(source, (y0 * size.X + x1) * 4, srgb, associated), sampleX - x0);
-                var bottom = PremultipliedMotionPixel(source, (y1 * size.X + x0) * 4, srgb, associated).Lerp(
-                    PremultipliedMotionPixel(source, (y1 * size.X + x1) * 4, srgb, associated), sampleX - x0);
-                sum += top.Lerp(bottom, sampleY - y0);
+                float fraction = (sample + .5f) / count - .5f;
+                float atX = x + offset.X * fraction, atY = y + offset.Y * fraction;
+                // Do not clamp offscreen contributions onto the image border.
+                if (!float.IsFinite(atX) || !float.IsFinite(atY) ||
+                    atX <= -1 || atY <= -1 || atX >= size.X || atY >= size.Y) continue;
+                int left = (int)MathF.Floor(atX), top = (int)MathF.Floor(atY);
+                float rightWeight = atX - left, bottomWeight = atY - top;
+                SplatMotion(output, size, left, top, weighted * ((1 - rightWeight) * (1 - bottomWeight)));
+                SplatMotion(output, size, left + 1, top, weighted * (rightWeight * (1 - bottomWeight)));
+                SplatMotion(output, size, left, top + 1, weighted * ((1 - rightWeight) * bottomWeight));
+                SplatMotion(output, size, left + 1, top + 1, weighted * (rightWeight * bottomWeight));
             }
-            float inverseAlpha = sum.W > .000001f ? 1 / sum.W : 0;
-            output[pixel] = sum.X * inverseAlpha;
-            output[pixel + 1] = sum.Y * inverseAlpha;
-            output[pixel + 2] = sum.Z * inverseAlpha;
-            output[pixel + 3] = sum.W / count;
+        }
+        for (int index = 0; index < output.Length; index++)
+        {
+            var color = output[index];
+            if (color.W <= .000001f) { output[index] = Vector4.Zero; continue; }
+            // Intersecting motion trajectories have no depth ordering in a
+            // single velocity buffer. Normalize their associated color and
+            // clamp coverage instead of emitting invalid alpha.
+            output[index] = new Vector4(color.X / color.W, color.Y / color.W, color.Z / color.W, Coverage(color.W));
         }
 
         var result = Process(subject, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, outputBytes),
@@ -110,7 +119,13 @@ public partial class CompositingEvaluator
         result.alpha_association = "straight";
         result.FootagePath = "";
         result.FootageTime = double.NaN;
+        result.InputInterpretation = "Vector shutter approximation · for overlapping or disoccluded surfaces use scene subframe sampling.";
         return result;
+    }
+
+    private static void SplatMotion(Span<Vector4> output, Vector2I size, int x, int y, Vector4 color)
+    {
+        if ((uint)x < (uint)size.X && (uint)y < (uint)size.Y) output[y * size.X + x] += color;
     }
 
     private static Vector4 PremultipliedMotionPixel(ReadOnlySpan<float> pixels, int index, bool srgb, bool associated)

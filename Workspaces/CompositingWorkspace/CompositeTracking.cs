@@ -40,12 +40,24 @@ public partial class CompositingEvaluator
         using var settings = Options(layer);
         int mode = Value(settings, "tracking_mode", 0).AsInt32();
         if (mode == 0) return null;
+        bool video = layer.Get("kind").AsInt32() == (int)CompositeLayer.Kind.Video;
+        bool attachment = mode is 1 or FollowObject;
         var document = ResolveTracking(settings);
-        if (document == null) return null;
-        if (layer.Get("kind").AsInt32() == (int)CompositeLayer.Kind.Video &&
-            !CompositeFootageRelink.SameSource(document.footage, Text(layer, "source_path"))) return null;
+        if (document == null || video &&
+            !CompositeFootageRelink.SameSource(document.footage, Text(layer, "source_path")))
+        {
+            // Never show a tracked CGI layer at its untracked authored
+            // transform when the tracking resource is missing.
+            hidden = attachment && !video;
+            return null;
+        }
 
         double at = TrackingTime(composition, layer, document, time);
+        if (!double.IsFinite(at))
+        {
+            hidden = attachment && !video;
+            return null;
+        }
         double fps = TrackingFrameRate(document);
         if (mode == FollowObject)
         {
@@ -56,7 +68,11 @@ public partial class CompositingEvaluator
             return projection;
         }
         var model = CompositeStabilizationModel.Read(settings);
-        if (document.planar_samples.Count == 0 && (mode != 2 || model.Kind != CompositeStabilizationModel.CameraPath)) return null;
+        if (document.planar_samples.Count == 0 && (mode != 2 || model.Kind != CompositeStabilizationModel.CameraPath))
+        {
+            hidden = attachment && !video;
+            return null;
+        }
         var shot = SourceShotBounds(layer, at);
         double window = Value(settings, "stabilize_window", 0.0).AsDouble();
         double zoom = Value(settings, "stabilize_zoom", 1.0).AsDouble();
@@ -72,10 +88,12 @@ public partial class CompositingEvaluator
                 Value(settings, "stabilize_center_y", .5).AsSingle());
             if (point.IsFinite()) center = point.Clamp(Vector2.Zero, Vector2.One);
         }
-        return StabilizedProjection(document, at, fps, mode,
+        var tracked = StabilizedProjection(document, at, fps, mode,
             window, zoom, autoCrop,
             Value(settings, "stabilize_crop_window", 0.0).AsDouble(),
             maximum, shot.Start, shot.End, center, strength, model);
+        hidden = attachment && !video && tracked == null;
+        return tracked;
     }
 
     internal MotionTrackingDocument? ResolveTracking(Godot.Collections.Dictionary settings)
@@ -133,19 +151,25 @@ public partial class CompositingEvaluator
         {
             footage = "";
             double nearestStart = double.NegativeInfinity;
+            bool matchingPlate = false;
             using var candidates = composition.Get("layers").AsGodotArray();
             foreach (var candidate in candidates)
             {
                 var video = candidate.As<Resource>();
                 if (video == null || video.Get("kind").AsInt32() != (int)CompositeLayer.Kind.Video) continue;
-                double start = Number(video, "start_time"), end = Number(video, "end_time");
-                if (time < start || end >= 0 && time >= end || start <= nearestStart) continue;
                 string path = Text(video, "source_path");
                 if (!CompositeFootageRelink.SameSource(path, document.footage)) continue;
+                matchingPlate = true;
+                double start = Number(video, "start_time"), end = Number(video, "end_time");
+                if (time < start || end >= 0 && time >= end || start <= nearestStart) continue;
                 at = source_time_for_layer(video, time);
                 footage = path;
                 nearestStart = start;
             }
+            // A linked plate exists, but is not active at this composition
+            // time. Using the CGI layer clock would leak the attachment
+            // into a different shot or gap between clips.
+            if (matchingPlate && double.IsNegativeInfinity(nearestStart)) return double.NaN;
         }
         return double.IsFinite(at) && footage.Length > 0 && FootageReader?.ReadyIndex(footage) is { } index
             ? index.At(at) : at;

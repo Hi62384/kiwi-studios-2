@@ -535,12 +535,12 @@ public partial class CompositorProjectWorkflowTest : Node
         string path = $"user://reflection_scene_{ActorData.new_id()}.tres";
         var view = new Transform3D(new Basis(Vector3.Right, -Mathf.Atan2(2, 5)), new Vector3(0, 2, 5));
         using var scene = new ActorSceneData { editor_camera_transform = view };
-        ActorData Add(string kind, Vector3 position, double start = 0)
+        ActorData Add(string kind, Vector3 position, double start = 0, double duration = 1)
         {
             var actor = new ActorData { id = ActorData.new_id(), type_id = kind, display_name = kind };
             actor.set_value("position", position);
             scene.actors.Add(actor);
-            scene.clips.Add(ActorClip.create(actor, start, 1));
+            scene.clips.Add(ActorClip.create(actor, start, duration));
             return actor;
         }
         var receiver = Add("reflection_catcher", Vector3.Zero);
@@ -548,6 +548,9 @@ public partial class CompositorProjectWorkflowTest : Node
         var outside = Add("reflection_catcher", Vector3.Right * 30);
         Add("basic_shape", Vector3.Up);
         Add("basic_shape", view.Origin.Lerp(Vector3.Down, .25f), .5).set_value("box_size", Vector3.One * .25f);
+        var proxy = Add("basic_shape", view.Origin.Lerp(Vector3.Down, .25f), 0, .125);
+        proxy.set_value("box_size", Vector3.One * .25f);
+        proxy.set_value("compositor_role", 2);
         Vector2I extent = new(112, 84);
         const float fov = 75;
         int ScreenRow(Vector3 point)
@@ -594,6 +597,12 @@ public partial class CompositorProjectWorkflowTest : Node
             using var occluded = await Render(.6);
             Check(occluded?.image?.GetPixel(extent.X / 2, mirrorRow).A is >= 0 and < .01f,
                 "Foreground geometry occludes a planar reflection at the matching timeline frame");
+            using var proxyOccluded = await Render(.05);
+            Check(proxyOccluded?.image?.GetPixel(extent.X / 2, mirrorRow).A is >= 0 and < .01f,
+                "Depth-only reconstructed foreground geometry occludes the reflection without appearing in mirror beauty");
+            using var restored = await Render(.25);
+            Check(restored?.image?.GetPixel(extent.X / 2, mirrorRow).A > .7f,
+                "Seeking back after a proxy-only reflection capture restores the correct catcher coverage");
         }
         finally { DirAccess.RemoveAbsolute(path); }
     }

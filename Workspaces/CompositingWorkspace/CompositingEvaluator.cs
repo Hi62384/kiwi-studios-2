@@ -1070,7 +1070,12 @@ public partial class CompositingEvaluator : RefCounted
     {
         if (source.source_identity == "roto_aligned:" + Text(layer, "id")) return source;
         var projection = TrackingProjection(document, layer, time, out bool hidden);
-        if (hidden) return Transparent(document, time);
+        if (hidden)
+        {
+            var unavailable = Transparent(document, time);
+            unavailable.InputInterpretation = $"Tracked layer “{Text(layer, "name")}” is hidden because its source observation or active footage plate is unavailable.";
+            return unavailable;
+        }
         float mirrorBorder = 0;
         List<CompositePixelFilters.BorderFrame>? borderFrames = null;
         var canvas = Canvas(document);

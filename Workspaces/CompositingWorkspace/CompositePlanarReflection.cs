@@ -86,11 +86,12 @@ internal sealed class CompositePlanarReflection
                 Vector3 local = _inversePlane * (origin + ray * distance);
                 int destination = y * width + x;
                 float planeDepth = distance * ray.Dot(_forward);
-                bool occluded = !foreground.IsEmpty && foreground[destination] > 0 && foreground[destination] < planeDepth - .001f;
+                bool occluded = !foreground.IsEmpty && float.IsFinite(foreground[destination]) &&
+                    foreground[destination] > 0 && foreground[destination] < planeDepth - .001f;
                 if (!occluded && Math.Abs(local.X) <= _halfSize.X && Math.Abs(local.Z) <= _halfSize.Y)
                     coverage[destination] = Mathf.Lerp(1, MathF.Pow(1 - Math.Clamp(incident, 0, 1), 5), fresnel);
                 int sample = y * width + width - x - 1;
-                if (depths[sample] <= planeDepth || color[sample * 4 + 3] == 0) continue;
+                if (!float.IsFinite(depths[sample]) || depths[sample] <= planeDepth || color[sample * 4 + 3] == 0) continue;
                 int pixel = sample * 4;
                 Color value = new Color(color[pixel] / 255f, color[pixel + 1] / 255f,
                     color[pixel + 2] / 255f, color[pixel + 3] / 255f).SrgbToLinear();

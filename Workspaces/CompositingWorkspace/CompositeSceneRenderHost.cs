@@ -49,6 +49,7 @@ internal partial class CompositeSceneRenderHost : Node
     private CompositeGeometryCapture? _capture;
     private CompositePlanarReflection? _reflection;
     private Image? _reflectionForeground;
+    private readonly List<GeometryInstance3D> _reflectionDepthOnly = new();
     private bool _capturingMirror;
     private Image? _shadowed;
     private CompositeShotInspection.Overlay? _shotOverlay;
@@ -339,7 +340,8 @@ internal partial class CompositeSceneRenderHost : Node
                 using var runtimeTools = new TimelineEditorOperations();
                 runtimeTools.sync_particle_seeks(editor);
                 if (!includePlates) HideCompositingPlates(viewport);
-                int proxyCount = PrepareOcclusionGeometry(viewport, request.View, camera);
+                int proxyCount = PrepareOcclusionGeometry(viewport, request.View, camera,
+                    request.View == Pass.Reflection && request.RenderQuality != Quality.Fast);
                 if (request.View == Pass.OccluderDepth && proxyCount == 0)
                 {
                     _shotOverlay = new CompositeShotInspection.Overlay(
@@ -585,6 +587,10 @@ internal partial class CompositeSceneRenderHost : Node
 
     private void CaptureMirror(SubViewport viewport, Camera3D source, CompositePlanarReflection reflection)
     {
+        // Reconstructed foreground proxies block the reflection on the
+        // original-camera depth pass; they must not appear in mirror beauty.
+        foreach (var geometry in _reflectionDepthOnly)
+            if (IsInstanceValid(geometry)) geometry.Visible = false;
         var mirrored = reflection.CreateCamera(source, viewport);
         _restorePass.Add(() =>
         {
@@ -739,7 +745,7 @@ internal partial class CompositeSceneRenderHost : Node
         }
     }
 
-    private int PrepareOcclusionGeometry(SubViewport viewport, Pass pass, Camera3D? camera)
+    private int PrepareOcclusionGeometry(SubViewport viewport, Pass pass, Camera3D? camera, bool reflectionDepth = false)
     {
         if (pass == Pass.Setup) return 0;
         bool depthOnly = pass == Pass.OccluderDepth;
@@ -748,16 +754,22 @@ internal partial class CompositeSceneRenderHost : Node
         {
             if (child is not GeometryInstance3D { Visible: true } geometry) continue;
             var (proxy, visible) = OcclusionRole(geometry);
-            bool shown = depthOnly ? proxy : visible;
+            bool reflectionProxy = reflectionDepth && proxy && !visible;
+            bool shown = depthOnly ? proxy : visible || reflectionProxy;
             if (!shown)
             {
                 _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.Visible = true; });
                 geometry.Visible = false;
             }
-            else if (depthOnly && geometry.IsVisibleInTree() && camera != null &&
+            else if ((depthOnly || reflectionProxy) && geometry.IsVisibleInTree() && camera != null &&
                      (geometry.Layers & camera.CullMask) != 0)
             {
                 activeProxies++;
+                if (reflectionProxy)
+                {
+                    _reflectionDepthOnly.Add(geometry);
+                    _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.Visible = true; });
+                }
                 _occluderMaterial ??= new StandardMaterial3D { CullMode = BaseMaterial3D.CullModeEnum.Disabled };
                 var previous = geometry.MaterialOverride;
                 _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.MaterialOverride = previous; });
@@ -796,6 +808,7 @@ internal partial class CompositeSceneRenderHost : Node
         _shadowed = null;
         _withVolumes = null;
         _reflection = null;
+        _reflectionDepthOnly.Clear();
         _capturingMirror = false;
         _reflectionForeground?.Dispose();
         _reflectionForeground = null;
