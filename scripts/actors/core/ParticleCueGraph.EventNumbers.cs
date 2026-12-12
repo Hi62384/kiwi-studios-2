@@ -137,6 +137,45 @@ internal sealed partial class ParticleCueGraph
                 }
                 return first + program.Count - 1;
             }
+            int Literal(double value) => Append(0, literal: value);
+            int Op(int operation, int a, int b) => a < 0 || b < 0 ? -1 : Append(32 + operation, a, b);
+            int Clamp01(int value)
+            {
+                int zero = Literal(0), one = Literal(1);
+                return Op(4, Op(5, value, zero), one);
+            }
+            // Convert an authored response curve to bounded scalar bytecode.
+            // No Godot resources are accessed during event evaluation. Using
+            // hinge terms means the result is continuous across each interval.
+            int CurveProgram(int inputRegister, Settings node)
+            {
+                int x = Clamp01(inputRegister);
+                if (x < 0) return -1;
+                if (ReadCurve(node) is not { } curve) return x;
+                const int segments = 16;
+                double Sample(int i) => Math.Clamp((double)curve.Sample((float)i / segments), 0, 1);
+                double first = Sample(0), previous = Sample(1);
+                if (!double.IsFinite(first) || !double.IsFinite(previous)) return -1;
+                double slope = (previous - first) * segments;
+                int result = Op(0, Literal(first), Op(2, x, Literal(slope)));
+                int zero = Literal(0);
+                for (int i = 1; i < segments && result >= 0; i++)
+                {
+                    double next = Sample(i + 1);
+                    if (!double.IsFinite(next)) return -1;
+                    double nextSlope = (next - previous) * segments;
+                    double delta = nextSlope - slope;
+                    if (delta != 0)
+                    {
+                        int hinge = Op(5, Op(1, x, Literal((double)i / segments)), zero);
+                        result = Op(0, result, Op(2, hinge, Literal(delta)));
+                    }
+                    previous = next;
+                    slope = nextSlope;
+                }
+                // Clamp tiny arithmetic errors at the endpoints.
+                return Clamp01(result);
+            }
             int Visit(Edge source)
             {
                 string id = source.From;
@@ -163,6 +202,23 @@ internal sealed partial class ParticleCueGraph
                     int a = Operand(0, "a", 0), b = Operand(1, "b", 1);
                     int op = Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0, EventMathOperations.Length - 1);
                     if (a >= 0 && b >= 0) result = Append(32 + op, a, b);
+                }
+                else if (kind == EventCurveKind || kind == EventRemapKind)
+                {
+                    int Operand(int port, string key, double fallback) => input(id, port) is { } wire
+                        ? Visit(wire) : Literal(Finite(node.GetValueOrDefault(key, fallback).AsDouble(), fallback));
+                    if (kind == EventCurveKind)
+                        result = CurveProgram(Operand(0, "curve_position", .5), node);
+                    else
+                    {
+                        int value = Operand(0, "a", 0), first = Operand(1, "b", 0), last = Operand(2, "c", 1);
+                        int start = Operand(3, "d", 0), end = Operand(4, "e", 1);
+                        int fraction = Op(3, Op(1, value, first), Op(1, last, first));
+                        if (node.GetValueOrDefault("clamp_range", true).AsBool()) fraction = Clamp01(fraction);
+                        // Invalid/missing values and zero-length input ranges
+                        // remain missing, rather than silently triggering an effect.
+                        result = Op(0, start, Op(2, Op(1, end, start), fraction));
+                    }
                 }
                 else if (external(source, kind, node) is { } program) result = Import(program);
                 indices[key] = result;

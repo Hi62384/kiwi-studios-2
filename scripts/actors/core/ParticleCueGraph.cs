@@ -38,6 +38,7 @@ internal sealed partial class ParticleCueGraph
         OnceKind = 104, CooldownKind = 105, CounterKind = 106, RateLimitKind = 107,
         ActorReferenceKind = 108, EmitterReferenceKind = 109, ActorRerouteKind = 110,
         EmitterRerouteKind = 111, TransformEventVectorKind = 112, GraphResourceReferenceKind = 113, ResourceRerouteKind = 114,
+        EventCurveKind = 115, EventRemapKind = 116,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -52,7 +53,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -435,6 +436,7 @@ internal sealed partial class ParticleCueGraph
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
         (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
+        (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) => 13,
         (ActorRerouteKind, 0) or (6, 0) => 16,
         (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -503,6 +505,7 @@ internal sealed partial class ParticleCueGraph
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
         (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
+        (EventCurveKind or EventRemapKind, 0) => 13,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,

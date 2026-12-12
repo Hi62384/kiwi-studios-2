@@ -616,6 +616,61 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
     }
 
+    private void VerifyEventCurves()
+    {
+        var curve = new Curve();
+        curve.AddPoint(new Vector2(0, 0));
+        curve.AddPoint(new Vector2(.5f, .2f));
+        curve.AddPoint(new Vector2(1, 1));
+        using var nodes = new Settings
+        {
+            ["trigger"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["speed"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 2 },
+            ["map"] = new Settings { ["kind"] = ParticleCueGraph.EventRemapKind, ["b"] = 2.0, ["c"] = 10.0 },
+            ["curve"] = new Settings { ["kind"] = ParticleCueGraph.EventCurveKind, ["curve"] = curve },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "sparks", ["seconds"] = .5 }
+        };
+        using var edges = new Godot.Collections.Array
+        {
+            new ParticleCueGraph.Edge("trigger", 0, "emit", 0).ToData(),
+            new ParticleCueGraph.Edge("speed", 0, "map", 0).ToData(),
+            new ParticleCueGraph.Edge("map", 0, "curve", 0).ToData(),
+            new ParticleCueGraph.Edge("curve", 0, "emit", 10).ToData()
+        };
+        using var graph = new Settings { ["nodes"] = nodes, ["edges"] = edges };
+        var events = new ParticleCueGraph.SceneCue[]
+        {
+            new(1, Vector3.Zero, 1, Speed: 4),
+            new(2, Vector3.Zero, 1, Speed: 8),
+            new(3, Vector3.Zero, 1, Speed: 20),
+            new(4, Vector3.Zero, 1)
+        };
+        System.Collections.Generic.IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            System.Array.FindAll(events, e => e.Time >= q.Earliest && e.Time <= q.Latest);
+        bool Sample(ParticleCueGraph plan, double at, float expected) =>
+            plan.TryWindow("sparks", at, 0, Query, out _, out _, out _, out float amount) &&
+            Math.Abs(amount - expected) < .00001f;
+        var live = ParticleCueGraph.Compile(graph);
+        Check(Sample(live, 1.1, curve.Sample(.25f)) && Sample(live, 2.1, curve.Sample(.75f)) &&
+            Sample(live, 3.1, 1), "Per-event remap and nonlinear curve sample each individual impact");
+        Check(!live.TryWindow("sparks", 4.1, 0, Query, out _, out _, out _, out _),
+            "Missing speed does not turn into an unintended curve response");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Sample(replay, 3.1, 1) &&
+            Sample(replay, 2.1, curve.Sample(.75f)) && Sample(replay, 1.1, curve.Sample(.25f)),
+            "Per-event curve bytecode survives bake and out-of-order seeks");
+        curve.SetPointValue(1, .8f);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) &&
+            Sample(ParticleCueGraph.Compile(graph), 2.1, curve.Sample(.75f)),
+            "In-place curve changes invalidate the event bake signature");
+        using var map = nodes["map"].AsGodotDictionary();
+        map["c"] = 2.0;
+        Check(!ParticleCueGraph.Compile(graph).TryWindow("sparks", 1.1, 0, Query, out _, out _, out _, out _),
+            "A degenerate event remap fails closed");
+    }
+
     private void VerifyEventTuples()
     {
         const string path = "user://vfx_event_data_subgraph.res";
@@ -860,6 +915,7 @@ public partial class ParticleVfxRegressionTest : Node
         try
         {
             VerifyEventNumbers();
+            VerifyEventCurves();
             VerifyEventTuples();
             VerifyGraphResources();
             VerifyReferenceTransforms();

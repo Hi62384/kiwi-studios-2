@@ -180,7 +180,7 @@ internal sealed partial class ParticleCueGraph
                         input.Write(value.R); input.Write(value.G); input.Write(value.B); input.Write(value.A);
                     }
             }
-            if (kind == CurveSampleKind)
+            if (kind is CurveSampleKind or EventCurveKind)
             {
                 input.Write(node.GetValueOrDefault("curve_position", .5).AsDouble());
                 WriteCurve(input, ReadCurve(node));
@@ -191,13 +191,13 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("curve_output_length", 1.0).AsDouble());
                 WriteCurve(input, ReadCurve(node));
             }
-            if (kind is RemapKind or DistanceFalloffKind)
+            if (kind is RemapKind or EventRemapKind or DistanceFalloffKind)
             {
                 input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
                 input.Write(node.GetValueOrDefault("b", 0.0).AsDouble());
-                input.Write(node.GetValueOrDefault("c", kind == RemapKind ? 1.0 : 10.0).AsDouble());
-                input.Write(node.GetValueOrDefault("d", kind == RemapKind ? 0.0 : 1.0).AsDouble());
-                if (kind == RemapKind)
+                input.Write(node.GetValueOrDefault("c", kind is RemapKind or EventRemapKind ? 1.0 : 10.0).AsDouble());
+                input.Write(node.GetValueOrDefault("d", kind is RemapKind or EventRemapKind ? 0.0 : 1.0).AsDouble());
+                if (kind is RemapKind or EventRemapKind)
                 {
                     input.Write(node.GetValueOrDefault("e", 1.0).AsDouble());
                     input.Write(node.GetValueOrDefault("clamp_range", true).AsBool());

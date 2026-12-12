@@ -1400,9 +1400,10 @@ internal sealed partial class ParticleCueGraphEditor
             Number(Row("Maximum", 3), "c", 1, -100000, 100000, .001);
             return;
         }
-        if (kind == ParticleCueGraph.CurveSampleKind)
+        if (kind is ParticleCueGraph.CurveSampleKind or ParticleCueGraph.EventCurveKind)
         {
-            Number(Row("Position", 3, 3), "curve_position", .5, 0, 1, .01);
+            int type = kind == ParticleCueGraph.EventCurveKind ? 13 : 3;
+            Number(Row("Position", type, type), "curve_position", .5, 0, 1, .01);
             CurveControl();
             return;
         }
@@ -1414,13 +1415,14 @@ internal sealed partial class ParticleCueGraphEditor
             CurveControl();
             return;
         }
-        if (kind == ParticleCueGraph.RemapKind)
+        if (kind is ParticleCueGraph.RemapKind or ParticleCueGraph.EventRemapKind)
         {
-            Number(Row("Value", 3, 3), "a", 0, -100000, 100000, .001);
-            Number(Row("Input start", 3), "b", 0, -100000, 100000, .001);
-            Number(Row("Input end", 3), "c", 1, -100000, 100000, .001);
-            Number(Row("Output start", 3), "d", 0, -100000, 100000, .001);
-            Number(Row("Output end", 3), "e", 1, -100000, 100000, .001);
+            int type = kind == ParticleCueGraph.EventRemapKind ? 13 : 3;
+            Number(Row("Value", type, type), "a", 0, -100000, 100000, .001);
+            Number(Row("Input start", type), "b", 0, -100000, 100000, .001);
+            Number(Row("Input end", type), "c", 1, -100000, 100000, .001);
+            Number(Row("Output start", type), "d", 0, -100000, 100000, .001);
+            Number(Row("Output end", type), "e", 1, -100000, 100000, .001);
             var clamp = new CheckButton { ButtonPressed = data.GetValueOrDefault("clamp_range", true).AsBool() };
             Row("Clamp to range").AddChild(clamp);
             clamp.Toggled += value => Set(id, "clamp_range", value);
