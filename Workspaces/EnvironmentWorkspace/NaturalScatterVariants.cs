@@ -22,7 +22,7 @@ internal static class NaturalScatterVariants
             !component.is_skeleton&&component.binding==null&&component.growth==null?component:null;
     }
 
-    internal static Settings[] Plan(KiwiModelComponent source,int count,long seed,float variation,bool stages)
+    internal static Settings[] Plan(KiwiModelComponent source,int count,long seed,float variation,bool stages,bool environmental=false)
     {
         if(count<1||count>MaxVariants||!float.IsFinite(variation)||variation<0||variation>.5f)
             throw new ArgumentOutOfRangeException(nameof(count),"Choose 1–19 variants and a variation range from zero to fifty percent.");
@@ -47,7 +47,40 @@ internal static class NaturalScatterVariants
             {
                 settings["crown_width"]=Math.Clamp(defaults.GetValueOrDefault("crown_width",1).AsDouble()*(1+rng.RandfRange(-variation,variation)),.2,2.5);
                 settings["length"]=Math.Clamp(defaults["length"].AsDouble()*(1+rng.RandfRange(-variation*.5f,variation*.5f)),.05,1.5);
-                if(stages)settings["growth_stage"]=(i+1)%4; // living stages; preserve dead only when explicitly authored
+                if(stages&&defaults.GetValueOrDefault("growth_stage",0).AsInt32()!=4)settings["growth_stage"]=(i+1)%4;
+                if(environmental)
+                {
+                    // Authored, correlated geometric forms rather than a per-instance
+                    // scale change. Habitat chooses from a shared bounded pool.
+                    int form=1+i%3;
+                    settings["_scatter_growth_form"]=form;
+                    double height=settings["height"].AsDouble(),radius=settings["radius"].AsDouble();
+                    double crown=settings["crown_width"].AsDouble(),length=settings["length"].AsDouble();
+                    double lean=defaults.GetValueOrDefault("lean",0).AsDouble();
+                    double foliage=defaults.GetValueOrDefault("foliage",1).AsDouble();
+                    if(form==1) // drier / exposed: shorter, thicker, sparser, asymmetric
+                    {
+                        settings["height"]=Math.Clamp(height*.78,.02,200);
+                        settings["radius"]=Math.Clamp(radius*.94,.005,30);
+                        settings["crown_width"]=Math.Clamp(crown*.88,.2,2.5);
+                        settings["length"]=Math.Clamp(length*.82,.05,1.5);
+                        settings["lean"]=Math.Clamp(lean+.28,-1,1);
+                        settings["crown_asymmetry"]=Math.Max(.42,defaults.GetValueOrDefault("crown_asymmetry",0).AsDouble());
+                        settings["crown_direction"]=rng.RandfRange(-180,180);
+                        settings["foliage"]=Math.Clamp(foliage*.64,0,3);
+                    }
+                    else if(form==2) // humid / sheltered: taller, narrower, denser
+                    {
+                        settings["height"]=Math.Clamp(height*1.18,.02,200);
+                        settings["radius"]=Math.Clamp(radius*1.05,.005,30);
+                        settings["crown_width"]=Math.Clamp(crown*.78,.2,2.5);
+                        settings["length"]=Math.Clamp(length*.92,.05,1.5);
+                        settings["lean"]=Math.Clamp(lean*.45,-1,1);
+                        settings["crown_asymmetry"]=defaults.GetValueOrDefault("crown_asymmetry",0).AsDouble()*.45;
+                        settings["foliage"]=Math.Clamp(foliage*1.2,0,3);
+                    }
+                }
+                else settings.Remove("_scatter_growth_form");
             }
             result[i]=settings;
         }
@@ -84,13 +117,24 @@ internal static class NaturalScatterVariants
         double weight=original.GetValueOrDefault("weight",1.0).AsDouble();
         if(!double.IsFinite(weight)||weight<0)return "The source has an invalid palette weight.";
         weight/=models.Count+1;
-        var additions=new Godot.Collections.Array();
+        string family=original.GetValueOrDefault("variant_family","").AsString();
+        if(family.Length==0)family=Guid.NewGuid().ToString("N");
+        using var additions=new Godot.Collections.Array();
         foreach(var model in models)
         {
-            using var row=original.Duplicate(true);
-            row["source"]=model;row["weight"]=weight;additions.Add(row);
+            // Do not clone the original high-detail mesh only to discard it.
+            using var row=original.Duplicate(false);
+            if(original.TryGetValue("habitat",out var habitat)&&habitat.VariantType==Variant.Type.Dictionary)
+            {using var profile=habitat.AsGodotDictionary().Duplicate(true);row["habitat"]=profile;}
+            row["source"]=model;row["weight"]=weight;row["variant_family"]=family;
+            int form=model.components[0].parameters.GetValueOrDefault("_scatter_growth_form",0).AsInt32();
+            row["variant_form"]=form;
+            row["variant_influence"]=form>0?1.0:0.0;
+            additions.Add(row);
         }
-        original["weight"]=weight;
+        original["weight"]=weight;original["variant_family"]=family;
+        if(!original.ContainsKey("variant_form"))
+        {original["variant_form"]=0;original["variant_influence"]=0.0;}
         foreach(var row in additions)scatter.palette.Add(row);
         return "";
     }

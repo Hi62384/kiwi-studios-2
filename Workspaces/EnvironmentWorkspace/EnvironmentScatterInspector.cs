@@ -134,7 +134,19 @@ public partial class EnvironmentScatterInspector : RefCounted
                 Button(row, missing ? "Locate…" : "Change…", () => workspace.RelinkPaletteModel(id, slot));
             Button(parent,"Species habitat…",()=>EditSpeciesHabitat(owner,scatter,slot,title));
             if(scatter is KiwiEnvironmentScatter variantLayer)
+            {
                 Button(parent,"Generate structural variants…",()=>VariantDialog(owner,variantLayer,slot,title));
+                if(Get(entry,"variant_family","").AsString().Length>0)
+                {
+                    parent.AddChild(new Label{Text="Structural variant family · habitat selection preserves total species weight",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+                    Choice(parent,ScatterVariantGroups.Forms,Math.Clamp(Get(entry,"variant_form",0).AsInt32(),0,3),value=>
+                        Edit(owner,scatter,"Change structural habitat form",()=>scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["variant_form"]=value));
+                    Number(parent,"Structural habitat influence",Get(entry,"variant_influence",0.0).AsDouble(),0,1,.01,value=>
+                        Edit(owner,scatter,"Change structural habitat influence",()=>scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["variant_influence"]=value));
+                    Button(parent,"Detach variant from family",()=>Edit(owner,scatter,"Detach structural variant",()=>
+                    {using var row=scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary();row.Remove("variant_family");row.Remove("variant_form");row.Remove("variant_influence");}));
+                }
+            }
             Number(parent, "Weight", Get(entry, "weight", 1.0).AsDouble(), 0, 100, .1, value =>
                 Edit(owner, scatter, "Change scatter weight", () => scatter.Get("palette").AsGodotArray()[slot].AsGodotDictionary()["weight"] = value));
             Button(row, "×", () => Edit(owner, scatter, "Remove scatter source", () =>
@@ -180,18 +192,19 @@ public partial class EnvironmentScatterInspector : RefCounted
         var seed=Field("Variant seed",0,2147483647,1,Math.Abs((double)scatter.seed%2147483647));
         var spread=Field("Proportion variation",0,.5,.01,.2);
         var stages=new CheckButton{Text="Mix living tree growth stages",Visible=source.generator.StartsWith("Tree",StringComparison.Ordinal)};body.AddChild(stages);
+        var habitat=new CheckButton{Text="Generate dry/exposed and humid/sheltered forms",Visible=source.generator.StartsWith("Tree",StringComparison.Ordinal)};body.AddChild(habitat);
         dialog.Canceled+=dialog.QueueFree;
         dialog.Confirmed+=()=>
         {
-            int n=(int)count.Value;long s=(long)seed.Value;float v=(float)spread.Value;bool age=stages.Visible&&stages.ButtonPressed;
-            dialog.QueueFree();GenerateVariants(owner,scatter,slot,source,n,s,v,age);
+            int n=(int)count.Value;long s=(long)seed.Value;float v=(float)spread.Value;bool age=stages.Visible&&stages.ButtonPressed,environmental=habitat.Visible&&habitat.ButtonPressed;
+            dialog.QueueFree();GenerateVariants(owner,scatter,slot,source,n,s,v,age,environmental);
         };
         dialog.PopupCentered();
     }
 
     // Reuse the cancellable natural generator worker and run only one variant
     // at a time. Publish on the main thread as a single history transaction.
-    private static async void GenerateVariants(Control owner,KiwiEnvironmentScatter scatter,int slot,KiwiModelComponent source,int count,long seed,float variation,bool stages)
+    private static async void GenerateVariants(Control owner,KiwiEnvironmentScatter scatter,int slot,KiwiModelComponent source,int count,long seed,float variation,bool stages,bool environmental)
     {
         if(!GodotObject.IsInstanceValid(owner)||!owner.IsInsideTree()||owner.GetMeta("kiwi_variant_pool_pending",false).AsBool())return;
         owner.SetMeta("kiwi_variant_pool_pending",true);
@@ -205,7 +218,7 @@ public partial class EnvironmentScatterInspector : RefCounted
             long signature=scatter.signature();
             using var entry=scatter.palette[slot].AsGodotDictionary();
             long content=KiwiEnvironmentAssets.content_stamp(Get(entry,"source"));
-            var plan=NaturalScatterVariants.Plan(source,count,seed,variation,stages);
+            var plan=NaturalScatterVariants.Plan(source,count,seed,variation,stages,environmental);
             long vertices=0,corners=0;
             for(int i=0;i<plan.Length;i++)
             {

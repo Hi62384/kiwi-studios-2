@@ -66,6 +66,7 @@ public partial class EnvironmentScatterOperations
             totalWeight+=baseWeights[index];weights[index]=totalWeight;
             species[index]=ScatterSpeciesHabitat.Read(entry);
         }
+        var variants=new ScatterVariantGroups(palette);
         if(!double.IsFinite(totalWeight))return new Settings {["batches"]=batches,["count"]=0,["error"]="Palette weights must have a finite total."};
         bool speciesHabitat=species.Any(profile=>profile!=null);
         bool speciesWater=species.Any(profile=>profile?.NeedsWater==true);
@@ -237,8 +238,10 @@ public partial class EnvironmentScatterOperations
                 localWeights=eligibleWeights;
             }
             else diagnostics.Biome(diagnosticPoint,(float)Math.Clamp(layerSuitability,0,1));
-            double choice=Math.Min(rng.Randf(),.99999994f)*localWeight;int selected=0;
-            while(selected<localWeights.Length-1&&choice>=localWeights[selected])selected++;
+            double speciesRoll=Math.Min(rng.Randf(),.99999994f);
+            double choice=speciesRoll*localWeight;int selected=0;
+            if(variants.Active)selected=variants.Select(speciesRoll,FilterRoll(candidateSeed,9),localWeights,sample);
+            else while(selected<localWeights.Length-1&&choice>=localWeights[selected])selected++;
             selected=Math.Clamp(Get(replacement,"palette",selected).AsInt32(),0,palette.Count-1);
             var profile=species[selected];
             // Terrain uses planar spacing; caves use full 3D separation so wall

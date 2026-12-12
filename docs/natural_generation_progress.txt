@@ -225,3 +225,6 @@ Structural variant follow-up
 
 Diagnostic follow-up
 - Previous e6705e07 passed complete two-renderer CI 48702833630 (13 targeted, 26 comprehensive and 14 Forward+ scene executions). Added fixed-size deterministic generation reservoirs and editor-only scatter overlays for density, habitat, masks, root/normal samples, mesh-part bounds, render batches, counts/seeds and sampled active collision triangles. No change to candidate RNG or saved scene geometry. New regression checks await CI.
+
+Habitat-driven structural pools
+- Generate correlated tree crown/height/radius/lean/foliage forms for dry/exposed and humid/sheltered locations. Existing habitat still controls suitability and total weight; the independent variant roll selects within the family, preserving unrelated palette species. Artist-editable form and influence plus detach. Shallow-copy palette entries and clone only habitat metadata to avoid discarded mesh copies. Added selection stability, affinity and persistence checks. Corrected diagnostic refresh throttling and viewport projection scaling. Await latest native CI.

@@ -17,13 +17,13 @@ internal sealed class ScatterViewportDiagnostics
     private long _key=long.MinValue;
     private ulong _node;
     private Transform3D _pose;
-    private double _elapsed;
+    private double _elapsed,_rebuildElapsed;
     private static readonly Color Green=new(.2f,1,.55f,.95f),Red=new(1,.25f,.19f,.95f),Blue=new(.25f,.75f,1,.95f),Yellow=new(1,.8f,.3f,.95f);
     internal int PointCount=>_points.Count;
     internal int LineCount=>_lines.Count;
     internal string Summary=>_summary;
     internal void Reset()
-    {_points.Clear();_lines.Clear();_mode="";_layer="";_summary="";_node=0;_key=long.MinValue;_elapsed=0;}
+    {_points.Clear();_lines.Clear();_mode="";_layer="";_summary="";_node=0;_key=long.MinValue;_elapsed=0;_rebuildElapsed=0;}
     private void Point(Vector3 p,Color c){if(_points.Count<PointBudget&&p.IsFinite())_points.Add((p,c));}
     private void Line(Vector3 a,Vector3 b,Color c){if(_lines.Count<LineBudget&&a.IsFinite()&&b.IsFinite())_lines.Add((a,b,c));}
     private void Box(Aabb bounds,Transform3D pose,Color color)
@@ -188,7 +188,7 @@ internal sealed class ScatterViewportDiagnostics
         string mode=canvas.scatter_debug_mode;
         if(!canvas.IsVisibleInTree()||mode=="Off"||!Modes.Contains(mode))
         {if(_mode.Length>0){Reset();canvas.overlay.QueueRedraw();}return;}
-        _elapsed+=delta;
+        _elapsed+=delta;_rebuildElapsed+=delta;
         bool changed=mode!=_mode||id!=_layer;
         _mode=mode;_layer=id;
         if(!runtime.nodes.TryGetValue(id,out var raw)||raw.As<Node3D>() is not { } node||
@@ -201,10 +201,10 @@ internal sealed class ScatterViewportDiagnostics
         bool refresh=changed||key!=_key||_node!=node.GetInstanceId()||node.GlobalTransform!=_pose;
         // Streaming batch membership changes with the camera. Rebuild only the
         // bounded render diagnostics periodically; static trace is reused.
-        if(!refresh&&_elapsed>=.5&&mode is "Object bounds" or "LOD / render batches")refresh=true;
+        if(!refresh&&_rebuildElapsed>=.5&&(mode is "Object bounds" or "LOD / render batches"))refresh=true;
         if(refresh)
         {
-            _key=key;_node=node.GetInstanceId();_pose=node.GlobalTransform;
+            _key=key;_node=node.GetInstanceId();_pose=node.GlobalTransform;_rebuildElapsed=0;
             using var result=node.GetMeta("scatter_result",new Settings()).AsGodotDictionary();
             var terrain=runtime.document?.terrain(rules.terrain_id) as KiwiEnvironmentTerrain;
             Build(node,rules,result,mode,terrain,canvas.camera);
@@ -214,11 +214,14 @@ internal sealed class ScatterViewportDiagnostics
     internal void Draw(Control overlay,Camera3D camera)
     {
         if(_summary.Length==0)return;
+        var viewport=camera.GetViewport().GetVisibleRect().Size;
+        if(viewport.X<=0||viewport.Y<=0)return;
+        Vector2 Project(Vector3 p)=>camera.UnprojectPosition(p)*overlay.Size/viewport;
         foreach(var (a,b,color) in _lines)
             if(!camera.IsPositionBehind(a)&&!camera.IsPositionBehind(b))
-                overlay.DrawLine(camera.UnprojectPosition(a),camera.UnprojectPosition(b),color,1.2f,true);
+                overlay.DrawLine(Project(a),Project(b),color,1.2f,true);
         foreach(var (point,color) in _points)
-            if(!camera.IsPositionBehind(point))overlay.DrawCircle(camera.UnprojectPosition(point),2.5f,color);
+            if(!camera.IsPositionBehind(point))overlay.DrawCircle(Project(point),2.5f,color);
         var font=ThemeDB.FallbackFont;const int size=13;
         float width=Math.Min(overlay.Size.X-16,font.GetStringSize(_summary,HorizontalAlignment.Left,-1,size).X+18);
         if(width<=0)return;var origin=new Vector2(8,Math.Max(8,overlay.Size.Y-83));

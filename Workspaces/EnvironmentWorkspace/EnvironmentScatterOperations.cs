@@ -146,6 +146,7 @@ public partial class EnvironmentScatterOperations : RefCounted
                     if(!new ScatterSpeciesHabitat(data).Valid)errors.Add("Species habitat ranges, growth and placement values are invalid.");
                 }
             }
+            if(!ScatterVariantGroups.Valid(paletteEntry))errors.Add("Structural variant family, form or influence is invalid.");
             var weight = Get(paletteEntry, "weight", 1.0);
             if (weight.VariantType is not (Variant.Type.Int or Variant.Type.Float) ||
                 !double.IsFinite(weight.AsDouble()) || weight.AsDouble() < 0)

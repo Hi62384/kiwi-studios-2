@@ -373,7 +373,17 @@ public partial class NaturalEnvironmentTest
                 ["habitat"]=new Settings{["enabled"]=true}}},region=new Rect2(-8,-8,16,16),
             density=1,budget=160,minimum_distance=.2,slope_range=new Vector2(0,90)
         };
-        var plan=NaturalScatterVariants.Plan(component,4,321,.2f,true);
+        var environmentalPlan=NaturalScatterVariants.Plan(component,3,321,0,false,true);
+        Check(environmentalPlan[0]["height"].AsDouble()<environmentalPlan[1]["height"].AsDouble()&&
+            environmentalPlan[0]["crown_asymmetry"].AsDouble()>environmentalPlan[1]["crown_asymmetry"].AsDouble()&&
+            environmentalPlan[0]["foliage"].AsDouble()<environmentalPlan[1]["foliage"].AsDouble(),
+            "Habitat variants alter actual correlated crown, trunk and foliage generator parameters");
+        var dry=new ScatterHabitatSample(20,.05f,0,0,0,60,null);
+        var wet=new ScatterHabitatSample(20,.95f,0,0,0,0,null);
+        Check(ScatterVariantGroups.Affinity(1,1,dry)>ScatterVariantGroups.Affinity(2,1,dry)&&
+            ScatterVariantGroups.Affinity(2,1,wet)>ScatterVariantGroups.Affinity(1,1,wet),
+            "Within-family structural affinity favors exposed or sheltered geometry");
+        var plan=NaturalScatterVariants.Plan(component,4,321,.2f,true,true);
         var repeated=NaturalScatterVariants.Plan(component,4,321,.2f,true);
         Check(plan.Zip(repeated).All(pair=>pair.First.RecursiveEqual(pair.Second))&&plan.Select(p=>p["seed"].AsInt64()).Distinct().Count()==4,
             "Structural variant plans have reproducible distinct seeds and correlated growth");
@@ -385,27 +395,44 @@ public partial class NaturalEnvironmentTest
         }
         Check(models.Select(m=>GD.Hash(m.components[0].mesh!.vertices)).Append(GD.Hash(component.mesh!.vertices)).Distinct().Count()==5,
             "Variants regenerate actual distinct editable tree topology");
+        // A second independent species must keep its exact placements after
+        // expanding the first species' pool, including its random transform.
+        scatter.palette.Add(new Settings{["source"]="rock.tres",["weight"]=2.0});
+        using var prior=scatter.generate(ground);
         using var document=new KiwiEnvironmentDocument();
         using var nativeGround=new KiwiEnvironmentTerrain{dimensions=new Vector2(16,16),amplitude=0,resolution=17};
         scatter.terrain_id=document.add_terrain(nativeGround).id;
         var layer=ScatterLayer(document,"Birch variants",scatter);
         using var session=new KiwiEnvironmentSession{document=document};
         session.begin();string error=NaturalScatterVariants.Append(scatter,0,models);session.commit("Generate variants");
-        Check(error.Length==0&&scatter.palette.Count==5&&Math.Abs(scatter.palette.Sum(v=>v.AsGodotDictionary()["weight"].AsDouble())-3)<1e-8&&
-            scatter.palette.All(v=>v.AsGodotDictionary().ContainsKey("habitat")),
+        Check(error.Length==0&&scatter.palette.Count==6&&Math.Abs(scatter.palette.Sum(v=>v.AsGodotDictionary()["weight"].AsDouble())-5)<1e-8&&
+            scatter.palette.Where((_,i)=>i!=1).All(v=>v.AsGodotDictionary().ContainsKey("habitat")),
             "Variant pool preserves total species weight and habitat rules");
         KiwiEnvironmentScatter Current()=>session.environment()!.component_settings[layer.id].AsGodotDictionary()["scatter"].As<KiwiEnvironmentScatter>();
-        session.undo();Check(Current().palette.Count==1,"Variant expansion undoes as one action");
-        session.redo();var authored=Current();Check(authored.palette.Count==5,"Redo restores complete variant pool");
+        session.undo();Check(Current().palette.Count==2,"Variant expansion undoes as one action");
+        session.redo();var authored=Current();Check(authored.palette.Count==6,"Redo restores complete variant pool");
         using var generatedPool=authored.generate(ground);
-        Check(generatedPool["batches"].AsGodotDictionary().Count==5,"All generated structural variants participate in weighted placement");
+        Check(generatedPool["batches"].AsGodotDictionary().Count==6,"All generated structural variants participate in weighted placement");
+        using var beforeRock=prior["batches"].AsGodotDictionary()[1].AsGodotArray();
+        using var afterRock=generatedPool["batches"].AsGodotDictionary()[1].AsGodotArray();
+        Check(beforeRock.RecursiveEqual(afterRock),"Expanding a structural family preserves unrelated species choices and transforms");
+        var groups=new ScatterVariantGroups(authored.palette);
+        double[] cumulative={.6,2.6,3.2,3.8,4.4,5};
+        int dryForms=0,wetForms=0;
+        for(int i=0;i<1000;i++)
+        {
+            int a=groups.Select(.2,(i+.5)/1000,cumulative,dry),b=groups.Select(.2,(i+.5)/1000,cumulative,wet);
+            if(authored.palette[a].AsGodotDictionary().GetValueOrDefault("variant_form",0).AsInt32()==1)dryForms++;
+            if(authored.palette[b].AsGodotDictionary().GetValueOrDefault("variant_form",0).AsInt32()==1)wetForms++;
+        }
+        Check(dryForms>wetForms+100,"Habitat changes variant frequency without changing total species weight");
         const string path="user://natural-variant-pool.res";
         try
         {
             Check(ResourceSaver.Save(authored,path)==Error.Ok,"Save generated reusable variant pool");
             using var loaded=ResourceLoader.Load<KiwiEnvironmentScatter>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
             using var result=loaded.generate(ground);
-            Check(loaded.palette.Count==5&&result["placements"].AsGodotDictionary().RecursiveEqual(generatedPool["placements"].AsGodotDictionary()),
+            Check(loaded.palette.Count==6&&result["placements"].AsGodotDictionary().RecursiveEqual(generatedPool["placements"].AsGodotDictionary()),
                 "Reopened embedded variants retain deterministic placement");
         }
         finally{DirAccess.RemoveAbsolute(path);}
