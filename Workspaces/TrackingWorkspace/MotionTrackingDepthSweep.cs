@@ -414,7 +414,7 @@ public partial class MotionTrackingWorkspace
             }
             if (voxelSize > 0)
             {
-                using var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(needed.Select(frame =>
+                var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(needed.Select(frame =>
                     new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = frame.Time, ["pose"] = frame.Camera }));
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";
                 if (atlas != null) await SaveReconstructedMesh(project, atlas.Geometry, "Textured Footage Surface", false,

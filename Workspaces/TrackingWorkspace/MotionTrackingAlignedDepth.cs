@@ -279,7 +279,7 @@ public partial class MotionTrackingWorkspace
                 return;
             }
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
-            using var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select(input =>
+            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select(input =>
                 new Godot.Collections.Dictionary { ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = input.Time,
                     ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits, ["projection_mask"] = input.ProjectionMask }));
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,

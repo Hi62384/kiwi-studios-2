@@ -166,7 +166,16 @@ public partial class MotionTrackingWorkspace
             }
             string title = pointCloud ? "Depth Points" : "Depth Surface";
             if (approximate) title = "Approximate " + title;
-            await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview);
+            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
+            {
+                new Godot.Collections.Dictionary
+                {
+                    ["map"] = file, ["footage"] = asset?.FootagePath ?? project.footage,
+                    ["time"] = time, ["pose"] = camera, ["depth_units"] = approximate ? 3 : asset?.DepthUnits ?? 0
+                }
+            };
+            await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
+                expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources);
         }
         catch (OperationCanceledException) { if (IsInsideTree() && project == document) _status.Text = "Depth mesh creation stopped."; }
         catch (Exception error) { if (IsInsideTree() && project == document) _status.Text = error.Message; }

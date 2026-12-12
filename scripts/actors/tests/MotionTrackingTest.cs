@@ -875,6 +875,13 @@ public partial class MotionTrackingTest : Node
                 {
                     var picker = workspace.GetChildren().OfType<ActorProjectResourceSaveDialog>().FirstOrDefault(dialog => dialog.Visible);
                     if (picker != null) return picker;
+                    var preview = workspace.GetChildren().OfType<ConfirmationDialog>().FirstOrDefault(dialog =>
+                        dialog.Visible && !dialog.IsQueuedForDeletion() && dialog.Title == "Reconstruction Preview");
+                    if (preview != null)
+                    {
+                        Check(preview.OkButtonText == "Continue to Save…", "The reconstruction offers an explicit preview confirmation before saving");
+                        preview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+                    }
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
                 string details = (workspace.FindChild("TrackingStatus", true, false) as Label)?.Text ?? "";
@@ -938,6 +945,8 @@ public partial class MotionTrackingTest : Node
                 Check(storedCloud.GetSurfaceCount() == 1 && storedCloud.SurfaceGetPrimitiveType(0) == Mesh.PrimitiveType.Points &&
                     storedCloud.SurfaceGetArrayLen(0) > 100,
                     "A saved depth resource builds a point cloud from its own camera and range");
+                Check(storedCloud.GetMeta("reconstruction_depth_units", 0).AsInt32() == 3,
+                    "The saved learned-depth point cloud retains its approximate units");
                 using var composite = new CompositingDocument();
                 using var depthGraph = new CompositeGraph();
                 using var depth = new CompositeGraphNode { kind = "Depth Map", settings = new Godot.Collections.Dictionary

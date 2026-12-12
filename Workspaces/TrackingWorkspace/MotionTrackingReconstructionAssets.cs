@@ -80,7 +80,9 @@ public partial class MotionTrackingWorkspace
             if (!Exists(assetPath)) { Select(); return; }
             using var mesh = ResourceLoader.Load<ArrayMesh>(assetPath, cacheMode: ResourceLoader.CacheMode.Ignore);
             if (mesh == null || mesh.GetSurfaceCount() == 0) { detail.Text = "The saved asset is not a readable reconstruction mesh."; return; }
-            await PreviewReconstructedMesh(mesh, mesh.SurfaceGetPrimitiveType(0) == Mesh.PrimitiveType.Points, CancellationToken.None);
+            bool points = mesh.SurfaceGetPrimitiveType(0) == Mesh.PrimitiveType.Points;
+            await ShowGeometryPreview(new MeshInstance3D { Mesh = mesh }, mesh.GetAabb(), points, CancellationToken.None,
+                points ? null : tabs => tabs.open_model(assetPath), saving: false);
         };
         relink.Pressed += () =>
         {
