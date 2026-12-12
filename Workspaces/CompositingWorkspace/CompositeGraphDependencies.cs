@@ -77,6 +77,10 @@ public partial class CompositingEvaluator
                 {
                     key.Add(MotionTrackingWorkspace.Lens(shotSolve).GetHashCode());
                     key.Add(GD.Hash(shotSolve.camera_samples));
+                    var footage = Text(shotPlate, "source_path");
+                    var shotIndex = _evaluator.FootageReader?.ReadyIndex(footage);
+                    key.Add(shotIndex != null);
+                    if (shotIndex != null) key.Add(shotIndex.At(_evaluator.source_time_for_layer(shotPlate, time)));
                 }
             }
             if (kind is "Spatial Denoise" or "Sharpen") key.Add(DraftTemporal(_document));

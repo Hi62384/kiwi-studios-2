@@ -11,9 +11,13 @@ public partial class CompositingEvaluator
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
             return Fail("Scene Emission needs a linked Kiwi scene layer.");
         string path = Text(layer, "source_path");
+        if (!ResolveCgiCamera(document, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document),
-            CompositeSceneRenderHost.Pass.Emission, quality: SceneQuality(document));
-        return frame.Frame == null ? Fail(frame.Error) : Buffer((Image)frame.Frame.Duplicate(), time, "scene_emission:" + path, document);
+            CompositeSceneRenderHost.Pass.Emission, quality: SceneQuality(document), calibrated: calibrated);
+        if (frame.Frame == null) return Fail(frame.Error);
+        var result = Buffer((Image)frame.Frame.Duplicate(), time, "scene_emission:" + path, document);
+        if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
+        return result;
     }
 
     private CompositeBuffer? SceneSpecular(Resource document, Settings settings, double time)

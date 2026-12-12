@@ -128,13 +128,15 @@ public partial class CompositingEvaluator
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
             return Fail("Scene Depth needs a linked Kiwi scene layer.");
         string path = Text(layer, "source_path");
+        if (!ResolveCgiCamera(composition, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(composition),
             proxiesOnly ? CompositeSceneRenderHost.Pass.OccluderDepth : CompositeSceneRenderHost.Pass.Depth,
-            quality: SceneQuality(composition));
+            quality: SceneQuality(composition), calibrated: calibrated);
         if (frame.Frame == null) return Fail(frame.Error);
         var result = DepthBuffer((Image)frame.Frame.Duplicate(), time, (proxiesOnly ? "proxy_depth:" : "scene_depth:") + path,
             Value(settings, "camera_reference", "").AsString().Trim());
         result.pixel_aspect_ratio = composition.Get("pixel_aspect_ratio").AsSingle();
+        if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
         if (frame.Overlay != null) result.InputInterpretation = frame.Overlay.Summary;
         return result;
     }

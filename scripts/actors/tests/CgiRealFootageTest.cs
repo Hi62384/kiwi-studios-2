@@ -222,6 +222,22 @@ public partial class CgiRealFootageTest : Node
             };
             calibration.camera_samples.Add(new Settings { ["time"] = 0.0, ["pose"] = Transform3D.Identity });
             plateLayer.settings["tracking_document"] = calibration;
+            // The scene's authored camera remains fixed. Only the tracked
+            // camera changes; the render and its cached geometry must follow.
+            beauty.settings[CompositeCgiShot.Plate] = plateLayer.id;
+            beauty.settings[CompositeCgiShot.Scene] = cgiLayer.id;
+            nativeDepth.settings[CompositeCgiShot.Plate] = plateLayer.id;
+            nativeDepth.settings[CompositeCgiShot.Scene] = cgiLayer.id;
+            calibration.camera_samples[0]["pose"] = new Transform3D(Basis.Identity, new Vector3(30, 0, 0));
+            using (var displaced = await Render(evaluator, document, graph, beauty, 0))
+            using (var displacedDepth = await Render(evaluator, document, graph, nativeDepth, 0))
+                Check(displaced.image!.GetPixelv(nearPoint).A < .01f &&
+                    displacedDepth.image!.GetPixelv(nearPoint).R == 0,
+                    "Solved camera overrides the unrelated authored camera for both color and depth");
+            calibration.camera_samples[0]["pose"] = Transform3D.Identity;
+            using (var restored = await Render(evaluator, document, graph, beauty, 0))
+                Check(restored.image!.GetPixelv(nearPoint).A > .8f,
+                    "Editing the solved pose invalidates the render cache and restores the projected object");
             var matteLayer = (CompositeLayer)document.add_layer((int)CompositeLayer.Kind.Mask, "Original foreground holdout");
             using var matteRaster = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
             matteRaster.Fill(Colors.Transparent);

@@ -457,7 +457,8 @@ public partial class CompositingEvaluator : RefCounted
                     using (var copy = _animated_layer(document, layer, time))
                     {
                         copy.Set("processing_graph_id", "");
-                        result = LayerSource(document, copy, time);
+                        if (ResolveCgiCamera(document, settings, time, out var calibratedBeauty))
+                            result = LayerSource(document, copy, time, calibratedBeauty);
                     }
                     break;
                 case CompositePatternNodes.Gradient: case CompositePatternNodes.Checkerboard: case CompositePatternNodes.Shape:
@@ -898,7 +899,7 @@ public partial class CompositingEvaluator : RefCounted
         finally { _groupStack.Remove(entry); }
     }
 
-    private CompositeBuffer? LayerSource(Resource document, Resource layer, double time)
+    private CompositeBuffer? LayerSource(Resource document, Resource layer, double time, CompositeSceneRenderHost.CalibratedCamera? calibrated = null)
     {
         string path = Text(layer, "source_path"), name = Text(layer, "name"), graphId = Text(layer, "processing_graph_id");
         int kind = layer.Get("kind").AsInt32();
@@ -989,10 +990,11 @@ public partial class CompositingEvaluator : RefCounted
         if (kind is 3 or 4 && Value(settings, "live_scene", false).AsBool())
         {
             if (path.Length == 0 || SceneRenderer == null) return Fail("Choose a saved Kiwi scene for this layer.");
-            var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document), quality: SceneQuality(document));
+            var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document), quality: SceneQuality(document), calibrated: calibrated);
             if (frame.Frame == null) return Fail(CompositeSceneRenderHost.Pending(frame.Error)
                 ? frame.Error : frame.Error + " Layer “" + name + "”, scene “" + path.GetFile() + "”.");
             var capture = Buffer(_pixels.normalize(frame.Frame, true, false), time, path, document);
+            if (calibrated is { } shot && shot.Lens.HasDistortion) capture.LensMapping = (shot.Lens, false);
             capture.InputInterpretation = "Input · Kiwi scene beauty, display sRGB → linear-light working values";
             if (frame.Overlay is { } notice) capture.InputInterpretation += "\n" + notice.Summary;
             return capture;
@@ -1051,10 +1053,12 @@ public partial class CompositingEvaluator : RefCounted
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
             return Fail("Scene Shadows needs a linked Kiwi scene layer.");
         string path = Text(layer, "source_path");
+        if (!ResolveCgiCamera(document, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document),
-            CompositeSceneRenderHost.Pass.Shadow, quality: SceneQuality(document));
+            CompositeSceneRenderHost.Pass.Shadow, quality: SceneQuality(document), calibrated: calibrated);
         if (frame.Frame == null) return Fail(frame.Error);
         var result = Buffer(_pixels.normalize(frame.Frame, true, false), time, "scene_shadow:" + path, document);
+        if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
         if (frame.Overlay is { } warning) result.InputInterpretation = warning.Summary;
         return result;
     }

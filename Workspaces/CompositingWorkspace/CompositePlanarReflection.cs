@@ -131,8 +131,9 @@ public partial class CompositingEvaluator
         string path = Text(layer, "source_path");
         var options = new CompositeSceneRenderHost.ReflectionOptions(Value(settings, "receiver", "").AsString(),
             Read("roughness", .1f), Read("fresnel", .25f));
+        if (!ResolveCgiCamera(document, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document),
-            CompositeSceneRenderHost.Pass.Reflection, reflection: options, quality: SceneQuality(document));
+            CompositeSceneRenderHost.Pass.Reflection, reflection: options, quality: SceneQuality(document), calibrated: calibrated);
         if (frame.Frame is not { } image) return Fail(frame.Error);
         byte[] bytes = image.GetData();
         var pixels = MemoryMarshal.Cast<byte, float>(bytes);
@@ -152,6 +153,7 @@ public partial class CompositingEvaluator
             result = _pixels.apply_matte(unmasked, mask);
         }
         var buffer = Buffer(result, time, "scene_reflections:" + path, document);
+        if (calibrated is { } shot && shot.Lens.HasDistortion) buffer.LensMapping = (shot.Lens, false);
         if (frame.Overlay is { } warning) buffer.InputInterpretation = warning.Summary;
         return buffer;
     }

@@ -1387,15 +1387,26 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace._video_selected(video);
                 string videoLayer = workspace.selected_id;
-                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Add Clean Plate Repair");
-                repair?.EmitSignal(Button.SignalName.Pressed);
+                var repairMenu = workspace.inspector.GetChildren().OfType<MenuButton>()
+                    .FirstOrDefault(button => button.Text.StartsWith("Restore footage", StringComparison.Ordinal) && !button.IsQueuedForDeletion());
+                var repairPopup = repairMenu?.GetPopup();
+                int repairId = -1;
+                if (repairPopup != null)
+                    for (int i = 0; i < repairPopup.ItemCount; i++)
+                        if (repairPopup.GetItemText(i).Contains("clean plate", StringComparison.OrdinalIgnoreCase))
+                        { repairId = repairPopup.GetItemId(i); break; }
+                if (repairId >= 0) repairPopup!.EmitSignal(PopupMenu.SignalName.IdPressed, (long)repairId);
                 var videoGraph = Current().graphs.OfType<CompositeGraph>().FirstOrDefault(graph =>
                     graph.id == ((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id);
-                Check(videoGraph?.compile_errors().Length == 0 && videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
+                Check(repairId >= 0 && videoGraph?.compile_errors().Length == 0 &&
+                    videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
                     "The video inspector assembles a connected repair graph and editable matte");
-                workspace.undo();
-                Check(((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id.Length == 0,
-                    "Adding a clean plate restores the prior footage graph on undo");
+                if (videoGraph != null)
+                {
+                    workspace.undo();
+                    Check(Current().layer(videoLayer) is CompositeLayer restored && restored.processing_graph_id.Length == 0,
+                        "Adding a clean plate restores the prior footage graph on undo");
+                }
             }
             using var unrelated = new Resource();
             ResourceSaver.Save(unrelated, unrelatedPath);
