@@ -420,6 +420,15 @@ public partial class MotionTrackingTest : Node
             workspace = new MotionTrackingWorkspace();
             AddChild(workspace);
             Check(workspace.SetFootage(footage), "Motion Tracking opens ordinary project footage");
+            workspace.document.cursor = .38;
+            await workspace.StepFrameAsync(1);
+            bool steppedForward = Math.Abs(workspace.document.cursor - .417) < .002;
+            await workspace.StepFrameAsync(-1);
+            Check(steppedForward && Math.Abs(workspace.document.cursor - .333) < .002 &&
+                workspace.document.tracks.Count == 0 &&
+                Math.Abs(MotionTrackingWorkspace.StepPresentation(footageIndex, .38, -1) - .333) < .002,
+                "Frame stepping follows actual VFR presentation timestamps before any point is tracked");
+            workspace.document.cursor = 0;
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_BODY_MODEL") is { Length: > 0 } poseModel)
                 await VerifyBodyLandmarks(workspace, poseModel);
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_FACE_MODEL") is { Length: > 0 } faceModel)
@@ -441,6 +450,19 @@ public partial class MotionTrackingTest : Node
             Check(workspace.document.tracks.Count >= 3 && workspace.document.tracks[0]["id"].AsString() == authoredTrack &&
                 workspace.document.tracks.Skip(1).All(track => MotionTrackingWorkspace.ReadSamples(track).Count(sample => !sample.Lost) > 1),
                 $"Auto-track creates multiple independent tracks over decoded frames and preserves the original ({workspace.document.tracks.Count} tracks)");
+            var lockedPoint = workspace.document.tracks[1];
+            lockedPoint["locked"] = true;
+            var lockedBefore = MotionTrackingWorkspace.ReadSamples(lockedPoint).ToArray();
+            workspace.document.cursor = .417;
+            await workspace.TrackAllAsync(0);
+            Check(workspace.document.tracks.Count >= 3 &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[1]).SequenceEqual(lockedBefore) &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]).Count == 9 &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]).First().Manual,
+                "Shared-window bidirectional batch tracking preserves locked tracks and original manual keys");
+            workspace.FindChildren("*", "Button", true, false).OfType<Button>()
+                .Single(button => button.Text == "Undo").EmitSignal(Button.SignalName.Pressed);
+            Check(workspace.document.tracks.Count >= 3, "Batch tracking is a separate undo operation");
             workspace.FindChildren("*", "Button", true, false).OfType<Button>()
                 .Single(button => button.Text == "Undo").EmitSignal(Button.SignalName.Pressed);
             Check(workspace.document.tracks.Count == 1 && workspace.document.tracks[0]["id"].AsString() == authoredTrack,

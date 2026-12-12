@@ -112,6 +112,9 @@ public partial class MotionTrackingWorkspace : Control
         content.AddChild(sidebar);
         sidebar.AddChild(new Label { Text = "POINT TRACKS" });
         Button(sidebar, "Auto-track points", () => _ = TrackAsync(1, detectAndTrack: true));
+        Button(sidebar, "Track all forward", () => _ = TrackAllAsync(1));
+        Button(sidebar, "Track all backward", () => _ = TrackAllAsync(-1));
+        Button(sidebar, "Track all both ways", () => _ = TrackAllAsync(0));
         var landmarks = new HBoxContainer();
         sidebar.AddChild(landmarks);
         Button(landmarks, "Body landmarks…", () => OpenLandmarks(false));
@@ -203,8 +206,8 @@ public partial class MotionTrackingWorkspace : Control
         root.AddChild(timeline);
         timeline.AddChild(_play);
         _play.Pressed += () => { _playing = !_playing; _play.Text = _playing ? "Pause" : "Play"; SchedulePreview(); };
-        Button(timeline, "‹", () => StepFrame(-1));
-        Button(timeline, "›", () => StepFrame(1));
+        Button(timeline, "‹", () => _ = StepFrameAsync(-1));
+        Button(timeline, "›", () => _ = StepFrameAsync(1));
         Button(timeline, "Shot cuts…", () =>
         {
             var project = document;
@@ -241,7 +244,7 @@ public partial class MotionTrackingWorkspace : Control
         Refresh();
     }
 
-    public override void _ExitTree() { Cancel(); CancelPreview(); }
+    public override void _ExitTree() { Cancel(); CancelPreview(); ResetPresentationIndex(); }
 
     private static void Button(Control parent, string text, Action run)
     {
@@ -307,6 +310,7 @@ public partial class MotionTrackingWorkspace : Control
 
     private void ReadMedia()
     {
+        ResetPresentationIndex();
         _footagePresent = document.footage.Length > 0 && Godot.FileAccess.FileExists(document.footage);
         _footagePoll = 1;
         _video = _footagePresent ? ActorVideo.info(document.footage) : new Settings();
@@ -403,6 +407,7 @@ public partial class MotionTrackingWorkspace : Control
         var info = ActorVideo.info(input);
         if (info.Count == 0) { _status.Text = "The selected file does not contain readable video."; return false; }
         Cancel();
+        ResetPresentationIndex();
         var before = document.Snapshot();
         if (document.footage != input) document.shot_cuts = Array.Empty<double>();
         document.footage = input;
