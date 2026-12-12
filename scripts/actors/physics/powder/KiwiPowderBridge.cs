@@ -23,4 +23,5 @@ public partial class KiwiPowderBridge : RefCounted
     public void step(KiwiTimelinePhysics controller, string id, Settings state, Settings config, double time, double dt) => Operations.step(this, controller, id, state, config, time, dt);
 
     public void simulate(KiwiTimelinePhysics controller, Settings steps, double time, double dt, Settings old_poses) => Operations.simulate(this, controller, steps, time, dt, old_poses);
+    internal void SimulateWithStepConfigs(KiwiTimelinePhysics controller, Settings steps, double time, double dt, Settings oldPoses, Settings stepConfigs) => Operations.simulate(this, controller, steps, time, dt, oldPoses, stepConfigs);
 }

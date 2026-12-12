@@ -7,7 +7,36 @@ public partial class TimelinePhysicsOperations
 {
     private readonly GrowthPhysicsOperations _growth=new();
     public Vector3 gravity(Settings config)=>config["gravity_direction"].AsVector3().Normalized()*config["gravity"].AsSingle();
-    public Vector3 environment_wind(KiwiTimelinePhysics owner,Resource? actor,double time){if(actor==null)return Vector3.Zero;foreach(var environment in SceneSources(owner,true)){var clip=FindClip(owner,environment.Get("id").AsString());if(clip==null||!_clips.contains_time(clip,time))continue;var node=runtime(owner,environment.Get("id").AsString());if(node==null||!node.HasMethod("environment_at"))continue;var worldPosition=animated_world(owner,actor.Get("id").AsString(),time,true,new Settings()).Origin;var values=_animation.sampled_values(environment,local(owner,environment,time));using var overrides=EnvironmentActorOperations.ClimateOverrides(values);using var weather=node.Call("environment_at",worldPosition,time,overrides).AsGodotDictionary();return node.GlobalBasis.Orthonormalized()*Get(weather,"wind_velocity",Vector3.Zero).AsVector3();}return Vector3.Zero;}
+    // Evaluate the environment at the simulation tick, not the viewport's current pose.
+    public Vector3 environment_wind(KiwiTimelinePhysics owner,Resource? actor,double time,Vector3? simulationPosition=null)
+    {
+        if(actor==null||!double.IsFinite(time))return Vector3.Zero;
+        Vector3 position=simulationPosition??animated_world(owner,actor.Get("id").AsString(),time,true,new Settings()).Origin;
+        if(!position.IsFinite())return Vector3.Zero;
+        foreach(var environment in SceneSources(owner,true))
+        {
+            string id=environment.Get("id").AsString();
+            var clip=FindClip(owner,id);
+            if(clip==null||!_clips.contains_time(clip,time))continue;
+            if(runtime(owner,id) is not EnvironmentActorRuntime source||
+                source.source_document?.climate is not EnvironmentClimate climate||
+                source.content is not KiwiEnvironmentRuntime content)continue;
+            using var values=_animation.sampled_values(environment,local(owner,environment,time));
+            if(!Get(values,"include_atmosphere",false).AsBool())continue;
+            if(!source.GlobalTransform.IsFinite()||Math.Abs(source.GlobalBasis.Determinant())<1e-7f)continue;
+            var relative=source.GlobalTransform.AffineInverse()*content.GlobalTransform;
+            var pose=animated_world(owner,id,time,true,new Settings())*relative;
+            if(!pose.IsFinite()||Math.Abs(pose.Basis.Determinant())<1e-7f)continue;
+            var localPoint=pose.AffineInverse()*position;
+            using var overrides=EnvironmentActorOperations.ClimateOverrides(values);
+            using var weather=climate.evaluate(localPoint,time,double.NaN,overrides);
+            var wind=Get(weather,"wind_velocity",Vector3.Zero).AsVector3();
+            if(content.IsInsideTree())wind=content.TerrainWind.Sample(content,content.GlobalTransform*localPoint,wind);
+            var result=pose.Basis.Orthonormalized()*wind;
+            if(result.IsFinite())return result;
+        }
+        return Vector3.Zero;
+    }
     public Settings events(Settings config,double time,double h){var impulse=Vector3.Zero;var force=Vector3.Zero;foreach(var value in config["forces"].AsGodotArray()){var item=value.AsGodotDictionary();double at=Get(item,"time",0).AsDouble();if(time-h<at&&time>=at)impulse+=Get(item,"impulse",Vector3.Zero).AsVector3();if(time>=at&&time<at+Get(item,"duration",0).AsDouble())force+=Get(item,"force",Vector3.Zero).AsVector3();}return new Settings{["impulse"]=impulse,["force"]=force};}
     public void initialize(KiwiTimelinePhysics owner,string id,Settings state,Settings config,double time)
     {

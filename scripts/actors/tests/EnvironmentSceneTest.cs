@@ -142,6 +142,7 @@ public partial class EnvironmentSceneTest : Node
                 "Environment save refreshes the linked actor in place");
             Check(Math.Abs(BodyHeight() - 1.5) < .15, "Terrain refresh rebuilds the existing collision cache");
             await VerifyBakedWeatherShelter(editor,cube,clip,Content());
+            await VerifyTimelineWind(editor,actor,cube);
             await AnimatedTerrainScene(editor,folder,Content(),id);
             int count = tabs.documents.Count;
             tabs._filesystem_resource_opened(file);

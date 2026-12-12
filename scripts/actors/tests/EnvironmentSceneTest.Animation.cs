@@ -49,6 +49,50 @@ public partial class EnvironmentSceneTest
         }
     }
 
+    private async Task VerifyTimelineWind(ActorTimelineEditor editor,ActorData environment,ActorData receiver)
+    {
+        var physics=editor.physics;
+        var clip=editor.model.clip_for_actor_id(environment.id)!;
+        var originalDuration=clip.duration;
+        var originalAtmosphere=environment.get_value("include_atmosphere",false);
+        var originalSpeed=environment.get_value("climate_wind_speed",-1.0);
+        var originalDirection=environment.get_value("climate_wind_direction",Vector3.Zero);
+        using var track=new ActorAnimationTrack{path=new[]{"rotation"}};
+        track.keys.Add(new ActorKeyframe{time=0,value=Vector3.Zero,interpolation=ActorKeyframe.Interpolation.STEP});
+        track.keys.Add(new ActorKeyframe{time=1,value=new Vector3(0,90,0),interpolation=ActorKeyframe.Interpolation.STEP});
+        try
+        {
+            clip.duration=Math.Max(2,clip.duration);
+            environment.set_value("include_atmosphere",true);
+            environment.set_value("climate_wind_speed",12.0);
+            environment.set_value("climate_wind_direction",Vector3.Right);
+            environment.animation_tracks.Add(track);
+            editor.model.EmitSignal("changed");
+            physics.mark_dirty();
+            await Seek(editor,1.25);
+            var later=physics._environment_wind(receiver,1.25);
+            var earlier=physics._environment_wind(receiver,.25);
+            var repeat=physics._environment_wind(receiver,.25);
+            Check(earlier.Length()>5&&later.Length()>5&&
+                earlier.Normalized().Dot(Vector3.Right)>.95f&&
+                later.Normalized().Dot(Vector3.Forward)>.95f&&earlier.IsEqualApprox(repeat),
+                "Shared physical wind follows authored historical environment orientation independently of live playhead");
+            environment.set_value("include_atmosphere",false);
+            Check(physics._environment_wind(receiver,.25).IsZeroApprox(),"Disabled atmosphere does not exert physical wind");
+        }
+        finally
+        {
+            environment.animation_tracks.Remove(track);
+            environment.set_value("include_atmosphere",originalAtmosphere);
+            environment.set_value("climate_wind_speed",originalSpeed);
+            environment.set_value("climate_wind_direction",originalDirection);
+            clip.duration=originalDuration;
+            editor.model.EmitSignal("changed");
+            physics.mark_dirty();
+            await Seek(editor,1.5);
+        }
+    }
+
     private async Task AnimatedTerrainScene(ActorTimelineEditor editor,string folder,KiwiEnvironmentRuntime terrainRuntime,string terrainId)
     {
         string modelPath=folder.PathJoin("Terrain Character.tres");
