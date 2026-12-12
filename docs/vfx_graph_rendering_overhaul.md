@@ -64,3 +64,6 @@ Integrated main 9360840e5cccc01960ac6d53acead1407df604d5 without replacing the d
 ### Typed scene and emitter references / event transforms
 - Actor-reference and emitter-reference nodes, including typed reroutes, bind scene triggers, emission targets and both sides of secondary routes. Missing wired references do not fall back to unrelated emitters. Existing authored ID fields and graph rebinding are retained.
 - Transform Event Vector compiles the connected affine transform into bounded scalar bytecode for per-occurrence offsets or directions, with translation omitted for directions and singular inverses rejected. Baked and live evaluation use the same program. Regression tests cover routing, type rejection, bake invalidation and affine calculations.
+
+### Typed VFX graph resources
+- A reusable graph-resource reference and resource reroute can drive the linked graph call's source port. Graph compilation, native/CPU secondary link collection, cycle validation, bake signatures and the editor all resolve the same wired path. Wired missing resources suppress the call rather than silently using a fallback. The UI retains call-specific binding maps and shows the resolved source. Material, audio and arbitrary resource operations remain separate from this typed graph-resource path.

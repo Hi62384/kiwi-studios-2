@@ -42,6 +42,32 @@ internal static class ParticleLinkedSubgraph
         return value.VariantType == Variant.Type.Dictionary ? value.AsGodotDictionary() : new Settings();
     }
 
+    // Resource wires are resolved by every graph consumer (including validation,
+    // signatures and secondary-route collection), not just live event compilation.
+    internal static Dictionary<(string, int), ParticleCueGraph.Edge> ValidInputs(Settings graph, Settings nodes)
+    {
+        var accepted = new List<ParticleCueGraph.Edge>();
+        foreach (var edge in ParticleCueGraph.Edges(graph))
+            if (ParticleCueGraph.CanConnect(nodes, accepted, edge)) accepted.Add(edge);
+        return accepted.ToDictionary(edge => (edge.To, edge.Input));
+    }
+
+    internal static string EffectivePath(Settings nodes, IReadOnlyDictionary<(string, int), ParticleCueGraph.Edge> inputs,
+        string id, string fallback)
+    {
+        if (!inputs.TryGetValue((id, 15), out var edge)) return fallback;
+        for (int depth = 0; depth < ParticleCueGraph.MaximumNodes; depth++)
+        {
+            if (!nodes.TryGetValue(edge.From, out var raw) || raw.VariantType != Variant.Type.Dictionary) return "";
+            using var row = raw.AsGodotDictionary();
+            int kind = row.GetValueOrDefault("kind", -1).AsInt32();
+            if (kind == ParticleCueGraph.GraphResourceReferenceKind)
+                return row.GetValueOrDefault("resource_path", "").AsString();
+            if (kind != ParticleCueGraph.ResourceRerouteKind || !inputs.TryGetValue((edge.From, 0), out edge)) return "";
+        }
+        return "";
+    }
+
     internal static Settings Match(Settings expected, IReadOnlyDictionary<string, string> candidates, string fallback)
     {
         var result = new Settings();
@@ -68,12 +94,13 @@ internal static class ParticleLinkedSubgraph
         using var nodes = ParticleCueGraph.Nodes(graph);
         remaining -= nodes.Count;
         if (remaining < 0) return false;
-        foreach (var value in nodes.Values)
+        var inputs = ValidInputs(graph, nodes);
+        foreach (var (id, value) in nodes)
         {
             if (value.VariantType != Variant.Type.Dictionary) continue;
             using var node = value.AsGodotDictionary();
             if (node.GetValueOrDefault("kind", -1).AsInt32() != ParticleCueGraph.LinkedGraphKind) continue;
-            string path = node.GetValueOrDefault("graph_path", "").AsString();
+            string path = EffectivePath(nodes, inputs, id.AsString(), node.GetValueOrDefault("graph_path", "").AsString());
             var identity = Identity(path);
             if (identity.Length == 0) continue;
             if (parents.Count >= 8 || !parents.Add(identity)) return false;

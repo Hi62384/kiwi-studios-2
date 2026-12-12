@@ -135,11 +135,12 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.SelectTintVariationKind or ParticleCueGraph.SelectOffsetVariationKind
             or ParticleCueGraph.OnceKind or ParticleCueGraph.CooldownKind or ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind => "Timing and Flow",
         >= ParticleCueGraph.EventRerouteKind and <= ParticleCueGraph.LastRerouteKind => "Reroutes",
-        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind or ParticleCueGraph.ActorRerouteKind or ParticleCueGraph.EmitterRerouteKind => "Reroutes",
+        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind or ParticleCueGraph.ActorRerouteKind or ParticleCueGraph.EmitterRerouteKind or ParticleCueGraph.ResourceRerouteKind => "Reroutes",
         ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind or ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or
             ParticleCueGraph.StaticToEventNumberKind or ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind or ParticleCueGraph.TransformEventVectorKind => "Per-event Logic",
         ParticleCueGraph.EventNumberInputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorInputKind or
             ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorInputKind or ParticleCueGraph.EventColorOutputKind => "Subgraphs",
+        ParticleCueGraph.GraphResourceReferenceKind => "Subgraphs",
         >= ParticleCueGraph.LinkedGraphKind and <= ParticleCueGraph.SecondsOutputKind => "Subgraphs",
         ParticleCueGraph.TintInputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetInputKind or ParticleCueGraph.OffsetOutputKind
             or ParticleCueGraph.AmountInputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberInputKind or ParticleCueGraph.NumberOutputKind

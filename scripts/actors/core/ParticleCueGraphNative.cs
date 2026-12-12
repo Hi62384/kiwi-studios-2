@@ -50,7 +50,7 @@ internal sealed partial class ParticleCueGraph
             int kind = data.GetValueOrDefault("kind", 0).AsInt32();
             if (kind == LinkedGraphKind)
             {
-                string path = data.GetValueOrDefault("graph_path", "").AsString();
+                string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, entry.Key.AsString(), data.GetValueOrDefault("graph_path", "").AsString());
                 string identity = ParticleLinkedSubgraph.Identity(path);
                 if (identity.Length == 0 || parents.Count >= 8 || !parents.Add(identity)) continue;
                 try

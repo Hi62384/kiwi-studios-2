@@ -694,6 +694,49 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyGraphResources()
+    {
+        const string path = "user://vfx_resource_reference.res";
+        using var childNodes = new Settings
+        {
+            ["in"] = new Settings { ["kind"] = ParticleCueGraph.GraphInputKind },
+            ["out"] = new Settings { ["kind"] = ParticleCueGraph.GraphOutputKind }
+        };
+        using var child = new Settings { ["nodes"] = childNodes };
+        ParticleEventGraphAsset.WriteEdges(child, new List<ParticleCueGraph.Edge> { new("in", 0, "out", 0) });
+        using var asset = new ParticleEventGraphAsset { graph_id = "resource-fixture", graph = child };
+        Check(ResourceSaver.Save(asset, path) == Error.Ok, "VFX graph resource saves");
+        try
+        {
+            using var nodes = new Settings
+            {
+                ["start"] = new Settings { ["kind"] = 0 },
+                ["reference"] = new Settings { ["kind"] = ParticleCueGraph.GraphResourceReferenceKind, ["resource_path"] = path },
+                ["relay"] = new Settings { ["kind"] = ParticleCueGraph.ResourceRerouteKind },
+                ["call"] = new Settings { ["kind"] = ParticleCueGraph.LinkedGraphKind, ["graph_path"] = "user://missing_vfx_resource.res" },
+                ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect" }
+            };
+            var edges = new List<ParticleCueGraph.Edge>
+            {
+                new("reference", 0, "relay", 0), new("relay", 0, "call", 15),
+                new("start", 0, "call", 0), new("call", 0, "emit", 0)
+            };
+            using var graph = new Settings { ["nodes"] = nodes };
+            ParticleEventGraphAsset.WriteEdges(graph, edges);
+            bool Valid() => ParticleCueGraph.Compile(graph).TryWindow("effect", .1, 0, null, out var at, out _, out _, out var amount) &&
+                Math.Abs(at) < .0001 && amount > .99f;
+            Check(ParticleLinkedSubgraph.Acyclic(graph) && Valid(), "Typed resource overrides the missing authored graph");
+            Check(!ParticleLinkedSubgraph.Acyclic(graph, path), "Resource wires participate in linked graph cycle validation");
+            using var baked = ParticleCueGraph.Bake(graph);
+            graph[ParticleCueGraph.BakeProperty] = baked;
+            Check(ParticleCueGraph.HasCurrentBake(graph) && Valid(), "Resource-linked graph survives baking");
+            using var reference = nodes["reference"].AsGodotDictionary();
+            reference["resource_path"] = "";
+            Check(!ParticleCueGraph.HasCurrentBake(graph) && !Valid(), "Missing wired resource disables its call and invalidates the bake");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifyReferenceTransforms()
     {
         using var nodes = new Settings
@@ -818,6 +861,7 @@ public partial class ParticleVfxRegressionTest : Node
         {
             VerifyEventNumbers();
             VerifyEventTuples();
+            VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();
             VerifyCpuMotion();

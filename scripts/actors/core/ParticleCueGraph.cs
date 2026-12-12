@@ -10,7 +10,7 @@ internal sealed partial class ParticleCueGraph
     internal const int MaximumNodes = 64;
     // A linked graph exposes fifteen independent input ports; two edges per node
     // can silently discard valid connections in data-heavy graphs.
-    internal const int MaximumEdges = MaximumNodes * 15;
+    internal const int MaximumEdges = MaximumNodes * 16;
     internal const int NativeSubEmitterKind = 7;
     internal const int LinkedGraphKind = 8, GraphInputKind = 9, GraphOutputKind = 10,
         SecondsInputKind = 11, SecondsOutputKind = 12, ScalarKind = 13, MathKind = 14,
@@ -37,7 +37,7 @@ internal sealed partial class ParticleCueGraph
         SplitEventVectorKind = 102, SplitEventColorKind = 103,
         OnceKind = 104, CooldownKind = 105, CounterKind = 106, RateLimitKind = 107,
         ActorReferenceKind = 108, EmitterReferenceKind = 109, ActorRerouteKind = 110,
-        EmitterRerouteKind = 111, TransformEventVectorKind = 112,
+        EmitterRerouteKind = 111, TransformEventVectorKind = 112, GraphResourceReferenceKind = 113, ResourceRerouteKind = 114,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -52,7 +52,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -430,10 +430,11 @@ internal sealed partial class ParticleCueGraph
     private EventNumberProgram? _eventNumberOutput;
     private EventTupleProgram? _eventVectorOutput, _eventColorOutput;
 
-    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind or ActorRerouteKind or EmitterRerouteKind;
+    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind or ActorRerouteKind or EmitterRerouteKind or ResourceRerouteKind;
 
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
+        (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
         (ActorRerouteKind, 0) or (6, 0) => 16,
         (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -501,10 +502,11 @@ internal sealed partial class ParticleCueGraph
     };
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
+        (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,
-        (>= ActorReferenceKind and <= TransformEventVectorKind, _) => 0,
+        (>= ActorReferenceKind and <= ResourceRerouteKind, _) => 0,
         (>= EventRerouteKind and <= LastRerouteKind, 0) => kind - EventRerouteKind + 1,
         (EventNumberRerouteKind or EventValueKind or EventMathKind or EventNumberInputKind or StaticToEventNumberKind, 0)
             or (LinkedGraphKind, 12) or (SplitEventVectorKind, 0 or 1 or 2) or (SplitEventColorKind, 0 or 1 or 2 or 3) => 13,
@@ -1391,7 +1393,7 @@ internal sealed partial class ParticleCueGraph
             var suppliedEventNumber = ConnectedEventNumber(id, 12);
             var suppliedEventVector = ConnectedEventTuple(id, 13);
             var suppliedEventColor = ConnectedEventTuple(id, 14);
-            string path = node.GetValueOrDefault("graph_path", "").AsString();
+            string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, id, node.GetValueOrDefault("graph_path", "").AsString());
             string identity = ParticleLinkedSubgraph.Identity(path);
             var parents = compilation.Parents;
             if (identity.Length == 0 || parents.Count >= 8 || compilation.Remaining <= 0 || !parents.Add(identity)) return [];

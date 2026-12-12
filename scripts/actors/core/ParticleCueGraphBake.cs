@@ -42,6 +42,7 @@ internal sealed partial class ParticleCueGraph
     private static void WriteSignature(BinaryWriter input, Settings graph, HashSet<string> parents, ref int remaining)
     {
         using var nodes = Nodes(graph);
+        var inputs = ParticleLinkedSubgraph.ValidInputs(graph, nodes);
         int count = 0;
         foreach (var (id, raw) in nodes.OrderBy(entry => entry.Key.AsString(), StringComparer.Ordinal))
         {
@@ -256,9 +257,10 @@ internal sealed partial class ParticleCueGraph
             if (kind == 3 && node.TryGetValue("amount_ratio", out var amount)) input.Write(amount.AsDouble());
             if (kind == 6 && node.TryGetValue("maximum_energy", out var maximum)) input.Write(maximum.AsDouble());
             if (kind == 6 && node.GetValueOrDefault("keyframe_path", "").AsString() is { Length: > 0 } keyPath) input.Write(keyPath);
+            if (kind == GraphResourceReferenceKind) input.Write(node.GetValueOrDefault("resource_path", "").AsString());
             if (kind == LinkedGraphKind)
             {
-                string path = node.GetValueOrDefault("graph_path", "").AsString();
+                string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, id.AsString(), node.GetValueOrDefault("graph_path", "").AsString());
                 input.Write(path);
                 ParticleLinkedSubgraph.WriteBindings(input, node);
                 string identity = ParticleLinkedSubgraph.Identity(path);

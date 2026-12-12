@@ -16,7 +16,7 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), 18 => new Color("#d4b2ff"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -626,6 +626,16 @@ internal sealed partial class ParticleCueGraphEditor
     {
         var authored = AuthoredEdge(edge);
         bool refreshRoutes = edge != authored;
+        using (var current = Stack())
+        using (var graph = current.GetValueOrDefault("graph", new Settings()).AsGodotDictionary())
+        using (var nodes = ParticleCueGraph.Nodes(graph))
+        {
+            if (nodes.TryGetValue(authored.To, out var raw) && raw.VariantType == Variant.Type.Dictionary)
+            {
+                using var target = raw.AsGodotDictionary();
+                refreshRoutes |= ParticleCueGraph.InputType(target.GetValueOrDefault("kind", -1).AsInt32(), authored.Input) == 18;
+            }
+        }
         bool changed = Change(data =>
         {
             using var nodes = ParticleCueGraph.Nodes(data);
@@ -637,7 +647,7 @@ internal sealed partial class ParticleCueGraphEditor
             }
             else if (!edges.Remove(authored)) return false;
             ParticleEventGraphAsset.WriteEdges(data, edges);
-            return true;
+            return ParticleLinkedSubgraph.Acyclic(data, _sourcePath);
         }, refreshRoutes);
         if (changed)
         {
@@ -920,6 +930,27 @@ internal sealed partial class ParticleCueGraphEditor
             picker.ItemSelected += index => Set(id, key, picker.GetItemMetadata((int)index).AsString());
         }
 
+        if (kind == ParticleCueGraph.GraphResourceReferenceKind)
+        {
+            string path = data.GetValueOrDefault("resource_path", "").AsString();
+            var choose = new Button { Text = path.Length == 0 ? "Choose graph…" : path.GetFile() };
+            Row("Graph asset", 0, 18).AddChild(choose);
+            choose.Pressed += () => ChooseGraph("Choose VFX graph resource", selected =>
+            {
+                using var asset = ParticleLinkedSubgraph.Load(selected);
+                if (asset == null) { Notice("The graph resource could not be opened."); return; }
+                if (!Change(graph =>
+                {
+                    using var nodes = ParticleCueGraph.Nodes(graph);
+                    if (!nodes.TryGetValue(id, out var raw)) return false;
+                    using var row = raw.AsGodotDictionary();
+                    row["resource_path"] = selected;
+                    return ParticleLinkedSubgraph.Acyclic(graph, _sourcePath);
+                }, true)) Notice("The graph resource creates a cycle or exceeds the nesting limit.");
+            });
+            return;
+        }
+
         if (kind == ParticleCueGraph.LinkedGraphKind)
         {
             Row("Trigger / Event output", 1, 1);
@@ -937,12 +968,18 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Event number input / output", 13, 13);
             Row("Event vector input / output", 14, 14);
             Row("Event color input / output", 15, 15);
-            string path = data.GetValueOrDefault("graph_path", "").AsString();
-            var replace = new Button { Text = path.GetFile(), TooltipText = "Choose a different shared graph" };
-            Row("Shared file").AddChild(replace);
+            using var authoredStack = Stack();
+            using var authoredGraph = authoredStack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
+            using var authoredNodes = ParticleCueGraph.Nodes(authoredGraph);
+            var resourceInputs = ParticleLinkedSubgraph.ValidInputs(authoredGraph, authoredNodes);
+            bool wired = resourceInputs.ContainsKey((id, 15));
+            string path = ParticleLinkedSubgraph.EffectivePath(authoredNodes, resourceInputs, id, data.GetValueOrDefault("graph_path", "").AsString());
+            var replace = new Button { Text = path.Length == 0 ? "Choose graph…" : path.GetFile(), Disabled = wired,
+                TooltipText = wired ? "The resource input overrides the authored file. Disconnect to choose a local source." : "Choose a different shared graph" };
+            Row("Shared file / resource", 18).AddChild(replace);
             replace.Pressed += () => ChooseLinkedGraph(id);
             var open = new Button { Text = "Edit Source" };
-            var unique = new Button { Text = "Make Unique" };
+            var unique = new Button { Text = "Make Unique", Disabled = wired };
             var actions = Row("");
             actions.AddChild(open);
             actions.AddChild(unique);
