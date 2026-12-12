@@ -350,6 +350,17 @@ internal sealed class ParticleEmitterStackEditor
         var rate = Field("Frames per second", 24, 1, 30, 1);
         var size = Field("Square frame size (px)", 256, 64, 512, 32);
         var view = Field(_is2D ? "Canvas zoom" : "Orthographic view width", _is2D ? 1 : 6, .1, 100, .1);
+        var centerX = Field("Capture center X", 0, -10000, 10000, .05);
+        var centerY = Field("Capture center Y", _is2D ? 0 : .4, -10000, 10000, .05);
+        SpinBox? centerZ = null, yaw = null, elevation = null;
+        if (!_is2D)
+        {
+            centerZ = Field("Capture center Z", 0, -10000, 10000, .05);
+            yaw = Field("Camera yaw (degrees)", 28.18, -360, 360, .01);
+            elevation = Field("Camera elevation (degrees)", 15.82, -89, 89, .01);
+        }
+        var pivotX = Field("Sprite pivot X (0–1)", .5, 0, 1, .01);
+        var pivotY = Field("Sprite pivot Y (0–1)", .5, 0, 1, .01);
         grid.AddChild(new Label { Text = "Playback" });
         var playback = new OptionButton();
         foreach (string item in new[] { "Once", "Loop", "Ping-pong" }) playback.AddItem(item);
@@ -367,7 +378,10 @@ internal sealed class ParticleEmitterStackEditor
         dialog.Confirmed += () =>
         {
             var options = new ParticleSpriteBakeJob.Options(from.Value, to.Value, (int)rate.Value,
-                (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected);
+                (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected,
+                new Vector3((float)centerX.Value, (float)centerY.Value, (float)(centerZ?.Value ?? 0)),
+                yaw != null && elevation != null ? new Vector2((float)yaw.Value, (float)elevation.Value) : null,
+                new Vector2((float)pivotX.Value, (float)pivotY.Value));
             dialog.QueueFree();
             string problem = ParticleSpriteBakeJob.Validate(options);
             if (problem.Length > 0) { _presetStatus.Text = problem; return; }

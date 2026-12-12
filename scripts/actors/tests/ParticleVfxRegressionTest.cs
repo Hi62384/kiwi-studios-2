@@ -290,6 +290,15 @@ public partial class ParticleVfxRegressionTest : Node
             ParticleSpriteBakeJob.Validate(options with { To = 60 }).Length > 0 &&
             ParticleSpriteBakeJob.Validate(options with { To = 4.9, Rate = 24, Size = 512 }).Length > 0,
             "Sprite baking validates time and atlas memory before allocating");
+        var custom = options with { Center = new Vector3(4, 2, 6), CameraAngles = new Vector2(90, 0), Pivot = new Vector2(.25f, .75f) };
+        Vector3 direction = (ParticleSpriteBakeJob.CameraPosition(custom) - custom.Center!.Value).Normalized();
+        Check(direction.IsEqualApprox(Vector3.Right) &&
+            ParticleSpriteBakeJob.CanvasOrigin(custom, new Vector2(64, 64)).IsEqualApprox(new Vector2(29.2f, 30.6f)),
+            "Orthographic capture angles and canvas framing use the same explicit capture center");
+        Check(ParticleSpriteBakeJob.Validate(custom with { CameraAngles = new Vector2(0, 90) }).Length > 0 &&
+            ParticleSpriteBakeJob.Validate(custom with { Pivot = new Vector2(float.NaN, .5f) }).Length > 0,
+            "Invalid camera elevation and pivot are rejected before allocation");
+        options = options with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
         if (DisplayServer.GetName() == "headless") return;
         using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
         using var row = ParticleEmitterStack.NewEmitter(true, "Moving sprite");
@@ -305,6 +314,8 @@ public partial class ParticleVfxRegressionTest : Node
         using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
         bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 64);
         Check(valid, "Baked GPU sprites reload as a reusable native sprite-sheet resource");
+        Check(valid && sheet!.Pivot.IsEqualApprox(options.Pivot!.Value) && Math.Abs(sheet.SourceStart - options.From) < 1e-9,
+            "Sprite bake preserves the authored pivot and nonzero source start");
         if (valid)
         {
             using var image = sheet!.Atlas!.GetImage();
