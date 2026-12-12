@@ -6,6 +6,9 @@ internal sealed class EnvironmentRainSplashes
     private const int Capacity = 256;
     private readonly MultiMesh _mesh;
     private int _count;
+    private readonly float[] _buffer = new float[Capacity*16];
+    private Vector3 _center;
+    private bool _dirty;
     private readonly bool _hail;
     internal MultiMeshInstance3D Node { get; }
 
@@ -37,7 +40,9 @@ internal sealed class EnvironmentRainSplashes
     internal void Begin(Vector3 center)
     {
         Node.GlobalPosition = center;
+        _center = center;
         _count = 0;
+        _dirty = true;
     }
 
     internal void Add(Vector3 impact, float elapsed, float variation, float strength)
@@ -51,18 +56,33 @@ internal sealed class EnvironmentRainSplashes
             float angle=variation*Mathf.Tau*3.17f;
             float rise=Math.Max(0,4*age*(1-age)*.23f*strength);
             var offset=new Vector3(Mathf.Cos(angle)*elapsed*.9f,rise+pelletRadius,Mathf.Sin(angle)*elapsed*.9f);
-            _mesh.SetInstanceTransform(_count,new Transform3D(Basis.FromScale(Vector3.One*pelletRadius),impact-Node.GlobalPosition+offset));
-            _mesh.SetInstanceColor(_count++,new Color(1,1,1,Math.Clamp(strength,0,1)*(1-age)));
+            Write(Basis.FromScale(Vector3.One*pelletRadius),impact-_center+offset,Math.Clamp(strength,0,1)*(1-age));
             return;
         }
         float radius = Mathf.Lerp(.04f, .21f, age) * Mathf.Lerp(.7f, 1.3f, variation);
         var basis = Basis.FromScale(new Vector3(radius, .025f, radius));
-        _mesh.SetInstanceTransform(_count, new Transform3D(basis, impact - Node.GlobalPosition + Vector3.Up * .025f));
-        _mesh.SetInstanceColor(_count++, new Color(1, 1, 1, Math.Clamp(strength, 0, 1) * (1 - age) * .8f));
+        Write(basis,impact-_center+Vector3.Up*.025f,Math.Clamp(strength,0,1)*(1-age)*.8f);
+    }
+
+    private void Write(Basis basis,Vector3 position,float alpha)
+    {
+        int at=_count++*16;
+        EnvironmentWeatherBatch.WriteTransform(_buffer,at,basis,position);
+        _buffer[at+12]=_buffer[at+13]=_buffer[at+14]=1;
+        _buffer[at+15]=alpha;
     }
 
     internal void Finish()
     {
+        if(_dirty)
+        {
+            if(_count>0)
+            {
+                Array.Clear(_buffer,_count*16,_buffer.Length-_count*16);
+                _mesh.Buffer=_buffer;
+            }
+            _dirty=false;
+        }
         _mesh.VisibleInstanceCount = _count;
         Node.Visible = _count > 0;
     }

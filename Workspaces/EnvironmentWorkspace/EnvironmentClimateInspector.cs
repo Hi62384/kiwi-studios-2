@@ -173,6 +173,10 @@ public partial class EnvironmentClimateInspector : RefCounted
         Toggle(parent, "Solid geometry blocks precipitation", source.Get("precipitation_geometry_occlusion").AsBool(),
             value => Edit(owner, document, "Change precipitation occlusion", next => next.Set("precipitation_geometry_occlusion", value)));
         Heading(parent,"Precipitation appearance and quality");
+        ColorField("Rain color","rain_particle_color");ColorField("Snow flake color","snow_particle_color");
+        ColorField("Hail color","hail_particle_color");ColorField("Dust color","dust_particle_color");
+        Toggle(parent,"Stylized unlit precipitation",source.Get("precipitation_unshaded").AsBool(),
+            value=>Edit(owner,document,"Change precipitation lighting",next=>next.Set("precipitation_unshaded",value)));
         Fields(owner,document,source,parent,new[]{
             ("Rain drop size","rain_drop_size",.1,4.0,.05),("Rain fall speed","rain_fall_speed",.1,4.0,.05),("Rain wind influence","rain_wind_influence",0.0,2.0,.05),
             ("Snow flake size","snow_flake_size",.1,4.0,.05),("Snow fall speed","snow_fall_speed",.1,4.0,.05),("Snow wind influence","snow_wind_influence",0.0,2.0,.05),

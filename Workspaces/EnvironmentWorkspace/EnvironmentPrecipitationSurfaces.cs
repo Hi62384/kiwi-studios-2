@@ -7,7 +7,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
     private const float CellSize = 2;
     private const int MaximumCachedCells = 4096;
     internal const uint CollisionMask = 1;
-    private readonly Dictionary<Vector3I, float> _height = new();
+    private readonly Dictionary<(Vector3I Cell,uint Mask), float> _height = new();
     private readonly Dictionary<Vector3, bool> _exposure = new();
     private readonly HashSet<PhysicsBody3D> _obstacles = new();
     private readonly List<(KiwiEnvironmentTerrain Terrain,Transform3D Pose,Transform3D Inverse,Aabb Bounds)> _water=new();
@@ -27,13 +27,16 @@ internal sealed class EnvironmentPrecipitationSurfaces
     }
     private Transform3D? _lastTransform;
     private int? _verticalBand;
+    private Vector3 _heightAnchor;
     internal int Revision { get; private set; }
+    internal int HeightRevision { get; private set; }
 
     internal void Invalidate()
     {
         _height.Clear();
         _exposure.Clear();
         Revision++;
+        HeightRevision++;
     }
 
     internal void Prepare(KiwiEnvironmentRuntime runtime, Transform3D transform, Vector3 camera,bool includeWater=false,uint collisionMask=CollisionMask)
@@ -117,7 +120,8 @@ internal sealed class EnvironmentPrecipitationSurfaces
         int obstacles = signature.ToHashCode();
         int band = Mathf.FloorToInt(camera.Y / 64);
         if (_lastTransform == transform && _verticalBand == band && _obstacleSignature == obstacles &&
-            _height.Count < MaximumCachedCells) return;
+            (_height.Count < MaximumCachedCells || camera.DistanceSquaredTo(_heightAnchor) < 24*24)) return;
+        _heightAnchor = camera;
         _lastTransform = transform;
         _verticalBand = band;
         _obstacleSignature = obstacles;
@@ -168,7 +172,8 @@ internal sealed class EnvironmentPrecipitationSurfaces
     {
         if (!position.IsFinite()) return float.NegativeInfinity;
         var cell = new Vector3I(Mathf.FloorToInt(position.X / CellSize), Mathf.FloorToInt(position.Y / 64), Mathf.FloorToInt(position.Z / CellSize));
-        if (!_height.TryGetValue(cell, out float height))
+        var key = (cell, query.CollisionMask);
+        if (!_height.TryGetValue(key, out float height))
         {
             float x = (cell.X + .5f) * CellSize, z = (cell.Z + .5f) * CellSize;
             float elevation = cell.Y * 64;
@@ -186,7 +191,7 @@ internal sealed class EnvironmentPrecipitationSurfaces
                 using var state=water.Terrain.water_at(water.Inverse*new Vector3(x,elevation+4096,z));
                 if(state.TryGetValue("surface",out var level))height=Math.Max(height,(water.Pose*level.AsVector3()).Y);
             }
-            if (_height.Count < MaximumCachedCells) _height.Add(cell, height);
+            if (_height.Count < MaximumCachedCells) _height.Add(key, height);
         }
         return height;
     }

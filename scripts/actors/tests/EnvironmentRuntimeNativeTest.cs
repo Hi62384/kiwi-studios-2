@@ -691,6 +691,11 @@ public partial class EnvironmentRuntimeNativeTest : Node
             Check(runtime.WeatherBatches.TryGetValue("dust",out var dust)&&dust.VisibleCount>0,
                 "Mixed-weather world instantiates visible dust through the shared runtime");
             Check(runtime.HailImpacts!=null,"Opt-in hail collision impacts instantiate through the shared runtime");
+            var surfaceRevision=runtime.PrecipitationSurfaces.HeightRevision;
+            runtime.PrecipitationSurfaces.SetHistoricalMode(int.MinValue);
+            Check(runtime.PrecipitationSurfaces.HeightRevision==surfaceRevision,
+                "Historical exposure changes do not invalidate the current precipitation height field");
+            runtime.PrecipitationSurfaces.SetHistoricalMode(0);
             GD.Print($"WEATHER_WORLD_PROFILE regions=32 rendered={rendered} frames={frames} world_instances={runtime.instances} visible={maxParticles} capacity={maxCapacity} "+
                 $"eval_ms={evaluation/frames:F3} fields_wind_ms={field/frames:F3} surface_ms={surface/frames:F3} particle_ms={particle/frames:F3} "+
                 $"cpu_update_ms={total/frames:F3} frame_ms={elapsed/frames:F3} observed_fps={frames*1000/Math.Max(1,elapsed):F2} "+

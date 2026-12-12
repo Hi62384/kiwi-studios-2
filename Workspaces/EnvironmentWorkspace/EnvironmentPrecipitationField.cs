@@ -15,13 +15,18 @@ internal sealed class EnvironmentPrecipitationField
     internal readonly record struct SurfaceSample(Vector3 Amount, float Temperature, float Humidity, Vector3 Wind, Vector3 Atmosphere);
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
+    private readonly List<Region> _nearPrecipitation = new();
+    private readonly List<Region> _nearDust = new();
     private int? _regionsHash;
     private (Vector4 Base, Vector3 Thermal, Aabb Bounds, double Time, float Dust)? _sample;
     private bool _moving;
     private Vector3 _maximum;
     private float _maximumDust;
     internal int Revision { get; private set; }
-    internal bool Spatial => _sample is { } sample && (sample.Thermal.Z > 0 || _near.Count > 0);
+    internal bool Spatial => _sample is { } sample && (sample.Thermal.Z > 0 || _nearPrecipitation.Count > 0 || _nearDust.Count > 0);
+    internal bool SpatialFor(EnvironmentPrecipitationKind kind) => _sample is { } sample &&
+        (kind == EnvironmentPrecipitationKind.Dust ? _nearDust.Count > 0 :
+         _nearPrecipitation.Count > 0 || kind != EnvironmentPrecipitationKind.Hail && sample.Thermal.Z > 0);
 
     internal static void ReadRegions(Regions regions, List<Region> output, bool surface = false, EnvironmentClimate? solarClimate = null)
     {
@@ -103,6 +108,15 @@ internal sealed class EnvironmentPrecipitationField
             _near.Clear();
             foreach (var region in _regions)
                 if (region.Shape.Intersects(bounds,sampleTime)) _near.Add(region);
+            _nearPrecipitation.Clear();
+            _nearDust.Clear();
+            foreach (var region in _near)
+            {
+                if (region.Amount.HasValue || region.IntensityMultiplier.HasValue || region.ExplicitAmount.HasValue ||
+                    region.Temperature.HasValue || region.TemperatureOffset != 0) _nearPrecipitation.Add(region);
+                if (region.DustAmount.HasValue || region.IntensityMultiplier.HasValue || region.ExplicitDust.HasValue)
+                    _nearDust.Add(region);
+            }
         }
         _maximum = new Vector3(global.X, global.Y, global.Z);
         _maximumDust=dust;
@@ -170,10 +184,27 @@ internal sealed class EnvironmentPrecipitationField
     internal float Amount(Vector3 point, EnvironmentPrecipitationKind kind)
     {
         if(_sample is not { } sample)return 0;
+        // The particle renderer needs only the selected scalar channel. Keep
+        // the full shared evaluator for temperature-driven rain/snow partitioning.
         if(kind!=EnvironmentPrecipitationKind.Dust)
-            return Sample(sample.Base,sample.Thermal,_near,point,time:sample.Time).Amount[(int)kind];
+        {
+            if(sample.Thermal.Z>0 && kind!=EnvironmentPrecipitationKind.Hail)
+                return Sample(sample.Base,sample.Thermal,_nearPrecipitation,point,time:sample.Time).Amount[(int)kind];
+            int axis=(int)kind;
+            float value=sample.Base[axis];
+            foreach(var region in _nearPrecipitation)
+            {
+                if(!region.Amount.HasValue&&!region.IntensityMultiplier.HasValue&&!region.ExplicitAmount.HasValue)continue;
+                float strength=region.Shape.Weight(point,sample.Time);
+                if(strength<=0)continue;
+                if(region.Amount is { } local)value=Mathf.Lerp(value,local[axis],strength);
+                if(region.IntensityMultiplier is { } multiplier)value*=Mathf.Lerp(1,multiplier,strength);
+                if(region.ExplicitAmount is { } direct)value=Mathf.Lerp(value,direct[axis],strength);
+            }
+            return value;
+        }
         float amount=sample.Dust;
-        foreach(var region in _near)
+        foreach(var region in _nearDust)
         {
             float weight=region.Shape.Weight(point,sample.Time);
             if(weight<=0)continue;

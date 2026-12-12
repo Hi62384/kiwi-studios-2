@@ -103,6 +103,11 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range,".1,1,.05")] public double precipitation_density { get; set; }=1;
     [Export(PropertyHint.Range,"1,4,1")] public int precipitation_path_samples { get; set; }=1;
     [Export] public bool precipitation_water_impacts { get; set; }
+    [Export] public Color rain_particle_color { get; set; } = new(.58f,.74f,.92f,.58f);
+    [Export] public Color snow_particle_color { get; set; } = new(.88f,.94f,1,.9f);
+    [Export] public Color hail_particle_color { get; set; } = new(.76f,.88f,.98f);
+    [Export] public Color dust_particle_color { get; set; } = new(.66f,.49f,.31f,.42f);
+    [Export] public bool precipitation_unshaded { get; set; }
     [Export(PropertyHint.Range,"0,1,.01")] public double hail_impact_strength { get; set; }
     [Export(PropertyHint.Range,"0,1,.01")] public double dust_particle_density { get; set; } = .65;
     [Export(PropertyHint.Range,".1,4,.05")] public double dust_particle_size { get; set; } = 1;
