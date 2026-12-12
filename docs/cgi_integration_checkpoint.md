@@ -19,3 +19,10 @@ The branch workflow builds with one MSBuild worker and runs compositor/tracking 
 ## Follow-up after CI run 49034510136
 
 C# build and Godot import passed. The recorded RGB-D/outdoor fixture produced 10/10 passing image assertions; the strict runner detected cleanup exceptions and the broader suite failed (four legacy regression scenes). The run measured 6.668 s in the real-footage fixture, 4,227,072 footage cache bytes, 2,457,600 scene cache bytes and 939,728,896 peak process RSS bytes with the software Vulkan renderer. These are observed values, not general 1080p performance. Follow-up reconciles fixtures with the current trim-boundary key, metric-scale contract, source identity and restoration menu; bounds FFmpeg input/filter threads and retains sparse mesh operation ownership through save. Runtime and cleanup are not yet confirmed fixed; full diagnostic stacks are now printed for failing runs.
+
+
+## Calibrated shot integration checkpoint
+
+- The footage inspector now creates calibrated CGI graphs with metric source validation, clip bounds, native depth comparison, separate lens-matched shadow/reflection/beauty/emission contributions, physical shutter nodes, optional defocus and light spill, and an optional original-plate foreground holdout. The authored native scene must use the solved camera and aligned scene timing. The graph refuses incompatible aspect or relinked footage rather than stretching a solve.
+- Shutter, defocus, and spill default to zero because no physical exposure or lens-focus measurements are assumed. Motion blur samples and releases owned subframe branches sequentially. Embedded material fixtures retain resource lifetime through scene serialization. Full-frame mask fitting is opt-in.
+- Run 49037077455: build/import succeeded, core 127/127 passed, real footage 10/10 numerical assertions but the runner detected invalid embedded materials; workspace crashed in graph editing and motion tracking had one save-dialog failure. The measured material test must be rerun after correcting resource ownership.

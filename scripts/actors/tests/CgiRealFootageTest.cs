@@ -121,7 +121,9 @@ public partial class CgiRealFootageTest : Node
                 actor.set_value("position", new Vector3((p.X - 319.5f) * z / 525,
                     (239.5f - p.Y) * z / 525, -z));
                 actor.set_value("box_size", Vector3.One * (z * .055f));
-                using var material = new ActorObjectData { type_id = "material" };
+                // The scene owns this embedded resource until serialization.
+                // Disposing its managed wrapper here invalidates the exported reference.
+                var material = new ActorObjectData { type_id = "material" };
                 material.set_value("metallic", metal);
                 material.set_value("roughness", roughness);
                 material.set_value("emission_enabled", true);

@@ -912,6 +912,7 @@ public partial class CompositeGraphInspector : RefCounted
                 }
                 break;
             case "Mask":
+                BooleanField("Fit mask to image", "fit_mask", false);
                 var replaceAlpha = _controls.check(parent, "Replace alpha", Value("replace_alpha", false).AsBool());
                 replaceAlpha.TooltipText = "Apply the new matte directly while retaining the image's color.";
                 replaceAlpha.Toggled += enabled => Set("replace_alpha", enabled);

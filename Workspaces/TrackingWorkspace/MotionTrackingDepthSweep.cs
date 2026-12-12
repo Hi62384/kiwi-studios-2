@@ -151,7 +151,7 @@ public partial class MotionTrackingWorkspace
         float voxelSize, SweepOutput output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
         bool excludeMoving, string fixedMask)
     {
-        if (_work != null) return;
+        if (_work != null) { _status.Text = "Another tracking or reconstruction operation is still active."; return; }
         if (far <= near) { _status.Text = "Farthest depth must exceed nearest depth."; return; }
         float typicalDepth = MathF.Sqrt(near * far);
         var supporting = new List<SweepFrame>(3);

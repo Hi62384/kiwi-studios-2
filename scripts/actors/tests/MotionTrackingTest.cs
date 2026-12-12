@@ -1073,6 +1073,7 @@ public partial class MotionTrackingTest : Node
             if (OS.Execute(ffmpeg, new[] { "-nostdin", "-v", "error", "-framerate", "4", "-i", folder.PathJoin("sweep%02d.png"),
                 "-c:v", "ffv1", sweepFile }, encodeLog, true) != 0 || !workspace.SetFootage(sweepFile))
                 throw new InvalidOperationException("Could not load the calibrated depth fixture.");
+            workspace.document.metric_scale_known = true;
             workspace.document.camera_fov = lens.VerticalFov;
             workspace.document.camera_aspect = lens.Aspect;
             workspace.document.camera_principal = lens.Principal;
@@ -1087,7 +1088,7 @@ public partial class MotionTrackingTest : Node
             ((SpinBox)sweepDialog.FindChild("DepthSweepNear", true, false)).Value = 2.5;
             ((SpinBox)sweepDialog.FindChild("DepthSweepFar", true, false)).Value = 6.5;
             ((SpinBox)sweepDialog.FindChild("DepthSweepSize", true, false)).Value = Width;
-            sweepDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+            sweepDialog.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
             (await MeshPicker())._resolve(sweptExr);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var reconstructedDepth = Image.LoadFromFile(sweptExr) ?? throw new InvalidOperationException("Could not reopen the saved depth map.");

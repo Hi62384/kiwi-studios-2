@@ -391,7 +391,8 @@ public partial class CompositingEvaluator : RefCounted
             CompositeBuffer? Input(string port) => InputAt(port, time);
             Variant InputValue(string port, Variant fallback) => Input(port) is { ValueType.Length: > 0 } signal
                 ? signal.Value : fallback;
-            if (CompositeGraphNode.CanBypassRepair(kind) && !CompositeGraphNode.RepairActive(settings, time))
+            if (TryCgiShotGate(document, kind, settings, time, out var gated)) result = gated;
+            else if (CompositeGraphNode.CanBypassRepair(kind) && !CompositeGraphNode.RepairActive(settings, time))
             {
                 result = Input("image");
                 if (result?.image is { } unprocessed && (repairPlate || repairUncertainty || repairMissing))
@@ -517,7 +518,10 @@ public partial class CompositingEvaluator : RefCounted
                         bool replace = Value(settings, "replace_alpha", false).AsBool();
                         Color? edgeBackground = Value(settings, "edge_cleanup", false).AsBool()
                             ? Value(settings, "edge_background", Colors.Black).AsColor() : null;
-                        result = ProcessStraightColor(masked, _pixels.ApplyMatte(subjectLinear ?? subjectImage, matteImage, replace, edgeBackground,
+                        using var fitted = Value(settings, "fit_mask", false).AsBool() && matteImage.GetSize() != subjectImage.GetSize()
+                            ? (Image)matteImage.Duplicate() : null;
+                        fitted?.Resize(subjectImage.GetWidth(), subjectImage.GetHeight(), Image.Interpolation.Bilinear);
+                        result = ProcessStraightColor(masked, _pixels.ApplyMatte(subjectLinear ?? subjectImage, fitted ?? matteImage, replace, edgeBackground,
                             Value(settings, "edge_cleanup_strength", 1f).AsSingle(), matte.alpha_association == "premultiplied"),
                             "matte:" + masked.source_identity + ":" + matte.source_identity);
                         result.frame_time = time;
@@ -603,7 +607,12 @@ public partial class CompositingEvaluator : RefCounted
                         if (Input("image") is { } motionSubject && Input("motion") is { } velocity)
                             result = VectorMotionBlur(document, motionSubject, velocity, settings);
                     }
-                    else result = MotionBlur(document, graph, time, settings, at => InputAt("image", at));
+                    else result = MotionBlur(document, graph, time, settings, at =>
+                    {
+                        if (at == time || groupInput != null) return InputAt("image", at);
+                        if (plan.InputWire(id, "image") is not { } wire) return null;
+                        return EvaluateOwnedGraphBranch(document, graph, plan, wire.Node, at, force, wire.Output, visiting);
+                    }, groupInput == null);
                     break;
                 case "Temporal Denoise":
                     var denoiseMaskBuffer = Input("mask");

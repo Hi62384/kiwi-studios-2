@@ -503,6 +503,10 @@ public partial class CompositeLayerInspector : RefCounted
                 keying.Pressed += () => editWorkspace.AddFootageNode(layer, "Chroma Key");
                 editWorkspace.AddRestorationMenu(parent, layer);
                 editWorkspace.AddFootageStackButton(parent, layer);
+                var cgi = new Button { Text = "Create calibrated CGI shot…",
+                    TooltipText = "Build an editable lens-matched CGI, depth, shadow and reflection graph." };
+                parent.AddChild(cgi);
+                cgi.Pressed += () => editWorkspace.ChooseCalibratedCgiShot(layer.Get("id").AsString());
                 var repair = new Button { Text = "Object removal…", Disabled = layer.Get("locked").AsBool() };
                 parent.AddChild(repair);
                 repair.Pressed += () => editWorkspace.ChooseObjectRemoval(layer);

@@ -31,6 +31,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
+        VerifyCalibratedCgiShot();
         using var document = new CompositingDocument { title = "Composite Test", canvas_size = new Vector2I(2, 1) };
         using var evaluator = new CompositingEvaluator();
         var background = Add(document, CompositeLayer.Kind.Solid, "Background", Colors.Red);
@@ -360,6 +361,36 @@ public partial class CompositorProjectWorkflowTest
         Check(graph.validate().Length == 0 && frame?.image is { } pixels &&
             pixels.GetPixel(1, 2).A > .01f && Mathf.IsZeroApprox(pixels.GetPixel(13, 4).A),
             "The typed matte connection blurs across an edge only inside the masked area");
+    }
+
+    private void VerifyCalibratedCgiShot()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(8, 6), duration = 5, frame_rate = 24 };
+        using var evaluator = new CompositingEvaluator();
+        var scene = Add(document, CompositeLayer.Kind.Cgi, "CGI");
+        scene.settings["live_scene"] = true;
+        scene.start_time = 2;
+        scene.end_time = 3;
+        var plate = Add(document, CompositeLayer.Kind.Video, "Plate");
+        plate.source_path = "user://shot_plate.mp4";
+        plate.start_time = 1;
+        plate.end_time = 4;
+        var matte = Add(document, CompositeLayer.Kind.Mask, "Foreground");
+        var preset = CompositeGraphPresets.Library.Single(p => p.Kind == CompositeGraphPresets.Kind.CalibratedShotMatte);
+        using var graph = CompositeGraphPresets.Build(preset, new[] { scene.id, plate.id, matte.id });
+        var nodes = graph.nodes.OfType<CompositeGraphNode>().ToArray();
+        Check(graph.compile_errors().Length == 0 && nodes.Count(n => n.kind == "Lens Correction") == 4 &&
+            nodes.Count(n => n.kind == "Motion Blur") == 3 && nodes.Any(n => n.kind == "Roto Matte"),
+            "Calibrated shot routes beauty, shadows, reflections and light spill through the same plate lens and keeps the real foreground");
+        using var gap = evaluator.evaluate_graph(document, graph, .5, false);
+        Check(gap?.image?.GetPixel(4, 3).A == 0, "A shot outside the original plate interval never decodes an unrelated frame");
+        var sceneDepth = nodes.Single(n => n.kind == "Scene Depth");
+        using var noDepth = evaluator.evaluate_node_output(document, graph, sceneDepth.id, 1.5);
+        Check(noDepth?.channel_layout == "depth" && noDepth.image?.GetPixel(4, 3).R == 0,
+            "Inactive CGI clips provide unknown metric depth rather than a stale capture");
+        using var missing = evaluator.evaluate_graph(document, graph, 2.5, false);
+        Check(missing == null && evaluator.last_error.Contains("metric camera solve"),
+            "A calibrated shot rejects absent or mismatched camera calibration");
     }
 
     private void VerifyGraphPresets()

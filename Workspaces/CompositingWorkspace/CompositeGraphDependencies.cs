@@ -68,6 +68,17 @@ public partial class CompositingEvaluator
                 Canvas(_document), Number(_document, "frame_rate"), _document.Get("pixel_aspect_ratio"), time,
                 PackPreviewCache(_document)
             };
+            if (settings.ContainsKey(CompositeCgiShot.Plate))
+            {
+                key.Add(_sourceSignature ??= _evaluator._documents.SignatureWithGraph(_document, null,
+                    includeLayout: false, includeGraphs: false));
+                var shotPlate = _evaluator._documents.layer_resource(_document, Value(settings, CompositeCgiShot.Plate, "").AsString());
+                if (shotPlate != null && _evaluator.CgiShotCalibration(shotPlate) is { } shotSolve)
+                {
+                    key.Add(MotionTrackingWorkspace.Lens(shotSolve).GetHashCode());
+                    key.Add(GD.Hash(shotSolve.camera_samples));
+                }
+            }
             if (kind is "Spatial Denoise" or "Sharpen") key.Add(DraftTemporal(_document));
             bool scenePass = kind == "Occlusion Proxy Depth" || kind.StartsWith("Scene ", StringComparison.Ordinal);
             if (kind is "Layer Source" or "Depth Compare" || scenePass)

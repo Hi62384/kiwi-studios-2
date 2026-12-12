@@ -151,7 +151,7 @@ public partial class CompositingEvaluator
         return exposure * Math.Clamp(Value(settings, "blur_strength", 1.0).AsDouble(), 0, 1);
     }
 
-    private CompositeBuffer? MotionBlur(Resource document, Resource graph, double time, Settings settings, Func<double, CompositeBuffer?> sample)
+    private CompositeBuffer? MotionBlur(Resource document, Resource graph, double time, Settings settings, Func<double, CompositeBuffer?> sample, bool ownsSubframes = false)
     {
         double fps = Number(document, "frame_rate");
         double span = MotionExposure(settings, fps);
@@ -172,8 +172,10 @@ public partial class CompositingEvaluator
             {
                 double timestamp = Math.Clamp(time + ((i + .5) / count - .5 + center) * span, start, Math.Max(start, end));
                 var buffer = sample(timestamp);
+                try
+                {
                 if (buffer?.image is not { } frame) return null;
-                first ??= buffer;
+                first ??= buffer.WithImage(null);
                 var size = frame.GetSize();
                 if (extent == Vector2I.Zero) extent = size;
                 if (extent != size) return Fail("Motion Blur requires frames of the same size.");
@@ -185,12 +187,17 @@ public partial class CompositingEvaluator
                 var output = MemoryMarshal.Cast<byte, float>(bytes);
                 for (int p = 0; p < input.Length; p += 4)
                 {
-                    float alpha = Math.Clamp(input[p + 3], 0, 1) * weight;
+                    float alpha = Coverage(input[p + 3]) * weight;
                     var color = new Color(input[p], input[p + 1], input[p + 2]);
                     output[p] += color.R * alpha;
                     output[p + 1] += color.G * alpha;
                     output[p + 2] += color.B * alpha;
                     output[p + 3] += alpha;
+                }
+                }
+                finally
+                {
+                    if (ownsSubframes && timestamp != time && buffer != null) ReleaseBuffer(buffer);
                 }
             }
             if (first == null || bytes == null) return null;
@@ -208,7 +215,11 @@ public partial class CompositingEvaluator
             result.color_space = "linear_srgb";
             return result;
         }
-        finally { _temporalDepth--; }
+        finally
+        {
+            if (first != null) ReleaseBuffer(first);
+            _temporalDepth--;
+        }
     }
 
     private (double Start, double End, Resource? Layer) TemporalClipBounds(Resource document, Resource graph, double time, Settings settings)
