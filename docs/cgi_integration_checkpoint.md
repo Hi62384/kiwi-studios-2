@@ -7,7 +7,8 @@ Scope: CGI specification in `docs/queued_requirements.json` (ab051ba4 requiremen
 - Vector-shutter rasterization expands moving transparent CGI silhouettes with bounded premultiplied accumulation, preserving HDR edge color and fixed physical exposure. Nonfinite motion is treated as stationary. Vector overlap is approximate; use temporal scene sampling where layer ordering or disocclusions matter.
 - Planar and object attachments hide on missing tracking, lost observations or gaps in matching footage rather than leaking their manual placement into unrelated shots. Manual placement remains available when tracking is disabled.
 - Detailed native reflections include depth-only foreground proxies in the original-camera occlusion test, exclude them from mirrored beauty and restore visibility on seek. Reject nonfinite reflection depth.
-- Regressions cover alpha conservation, missing resources, clip gaps, reflection proxy occlusion and tilted-receiver shadow geometry.
+- Optional same-shot, multi-frame directional shadow matching combines up to 64 reliable camera/marker pairs in a ±1.5-second neighborhood, rejects inconsistent directions and reports consensus spread; it is explicitly a constant-light approximation and leaves manual controls intact.
+- Regressions cover shadow consensus and ambiguity, alpha conservation, missing resources, clip gaps, reflection proxy occlusion and tilted-receiver shadow geometry.
 
 ## Verification
 

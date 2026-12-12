@@ -70,6 +70,17 @@ public partial class MotionTrackingTest : Node
             FootageCameraCalibration.Project(calibration, camera, tiltedTip),
             offset, objectHeight, normal, -normal) == null,
             "A reference object directed into the receiver cannot produce a physical shadow solve");
+        Vector3 expected = new Vector3(.5f, .8f, -.2f).Normalized();
+        var consensus = MotionTrackingWorkspace.ConsensusShadowDirection(new[]
+        {
+            expected, expected.Rotated(Vector3.Up, .025f), expected.Rotated(Vector3.Up, -.025f),
+            -expected, new Vector3(float.NaN, 0, 0)
+        }, out int agreed, out double spread);
+        Check(consensus is { } robust && robust.DistanceTo(expected) < .01f && agreed == 3 && spread < 2,
+            "Same-shot shadow consensus rejects a disagreeing observation and nonfinite directions");
+        var ambiguous = MotionTrackingWorkspace.ConsensusShadowDirection(new[] { expected, -expected },
+            out _, out _);
+        Check(ambiguous == null, "Incompatible shadow observations are not averaged into invented lighting");
         var level = new Transform3D(Basis.Identity, position);
         Check(MotionTrackingWorkspace.LightFromShadow(calibration, level, calibration.Principal,
             new Vector2(.6f, .7f), 0, 1) == null, "Camera rays parallel to the ground cannot estimate a sun direction");

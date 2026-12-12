@@ -47,6 +47,81 @@ public partial class MotionTrackingWorkspace
         }
     }
 
+    // A directional light is only identifiable as a shared estimate when
+    // independent, calibrated observations agree. This is not photometric
+    // reconstruction or a claim that lighting stays constant across a shot.
+    internal static Vector3? ConsensusShadowDirection(IReadOnlyList<Vector3> observations,
+        out int inliers, out double residualDegrees)
+    {
+        inliers = 0;
+        residualDegrees = double.NaN;
+        var directions = observations.Where(d => d.IsFinite() && d.LengthSquared() > 1e-8f)
+            .Take(64).Select(d => d.Normalized()).ToArray();
+        if (directions.Length == 0) return null;
+        float threshold = MathF.Cos(Mathf.DegToRad(8f));
+        int best = -1;
+        double bestScore = double.NegativeInfinity;
+        for (int i = 0; i < directions.Length; i++)
+        {
+            int count = 0;
+            double agreement = 0;
+            foreach (var direction in directions)
+            {
+                float dot = directions[i].Dot(direction);
+                if (dot < threshold) continue;
+                count++;
+                agreement += dot;
+            }
+            if (count > inliers || (count == inliers && agreement > bestScore))
+            { best = i; inliers = count; bestScore = agreement; }
+        }
+        // Disagreeing directions may indicate changing lights, bad markers,
+        // or an incorrect reference height. Do not average unrelated lights.
+        if (best < 0 || inliers * 2 <= directions.Length) return null;
+        Vector3 total = Vector3.Zero;
+        foreach (var direction in directions)
+            if (directions[best].Dot(direction) >= threshold) total += direction;
+        if (!total.IsFinite() || total.LengthSquared() < 1e-8f) return null;
+        Vector3 result = total.Normalized();
+        double squared = 0;
+        foreach (var direction in directions)
+        {
+            if (directions[best].Dot(direction) < threshold) continue;
+            double angle = Math.Acos(Math.Clamp(result.Dot(direction), -1f, 1f)) * 180 / Math.PI;
+            squared += angle * angle;
+        }
+        residualDegrees = Math.Sqrt(squared / inliers);
+        return result;
+    }
+
+    private readonly record struct ShadowObservation(Transform3D Camera, Vector2 Base, Vector2 Tip);
+
+    private static ShadowObservation[] NearbyShadowObservations(MotionTrackingDocument project,
+        Godot.Collections.Dictionary baseTrack, Godot.Collections.Dictionary shadowTrack, double time, double fps)
+    {
+        double tolerance = .35 / fps;
+        var bounds = FootageShotCuts.Bounds(project.shot_cuts, time);
+        bool Eligible(Sample sample) => !sample.Lost && sample.Point.IsFinite() && double.IsFinite(sample.Time) &&
+            sample.Time >= bounds.Start && sample.Time < bounds.End && Math.Abs(sample.Time - time) <= 1.5 &&
+            (sample.Manual || sample.Quality >= .5f);
+        var bases = ReadSamples(baseTrack).Where(Eligible).OrderBy(s => s.Time).ToArray();
+        var tips = ReadSamples(shadowTrack).Where(Eligible).OrderBy(s => s.Time).ToArray();
+        if (bases.Length == 0 || tips.Length == 0) return Array.Empty<ShadowObservation>();
+        var result = new List<ShadowObservation>(Math.Min(64, bases.Length));
+        int stride = Math.Max(1, (bases.Length + 63) / 64), next = 0;
+        for (int index = 0; index < bases.Length && result.Count < 64; index += stride)
+        {
+            var sample = bases[index];
+            while (next + 1 < tips.Length &&
+                Math.Abs(tips[next + 1].Time - sample.Time) < Math.Abs(tips[next].Time - sample.Time)) next++;
+            var tip = tips[next];
+            if (Math.Abs(tip.Time - sample.Time) > tolerance) continue;
+            if (CameraAt(project, sample.Time, .75 / fps) is not { } camera) continue;
+            result.Add(new ShadowObservation(camera, sample.Point, tip.Point));
+        }
+        return result.ToArray();
+    }
+
     private void MatchDirectionalLight()
     {
         var project = document;
@@ -58,10 +133,10 @@ public partial class MotionTrackingWorkspace
             return;
         }
         var observations = project.tracks.Select(track =>
-            (Title: track.GetValueOrDefault("title", "Point").AsString(),
+            (Track: track, Title: track.GetValueOrDefault("title", "Point").AsString(),
                 Points: ReadSamples(track).Where(sample => !sample.Lost && sample.Point.IsFinite() &&
                     Math.Abs(sample.Time - time) <= tolerance).OrderBy(sample => Math.Abs(sample.Time - time)).ToArray()))
-            .Where(item => item.Points.Length > 0).Select(item => (item.Title, item.Points[0].Point)).ToArray();
+            .Where(item => item.Points.Length > 0).Select(item => (item.Track, item.Title, item.Points[0].Point)).ToArray();
         if (observations.Length < 2)
         {
             _status.Text = "Track the base of a vertical object and the tip of its shadow at this frame.";
@@ -87,6 +162,9 @@ public partial class MotionTrackingWorkspace
         shadowTrack.Select(1);
         Setting(form, "Object base", baseTrack);
         Setting(form, "Shadow tip", shadowTrack);
+        var combine = new CheckButton { Name = "LightCombineFrames", Text = "Combine nearby tracked frames",
+            TooltipText = "Optional constant-light assumption: use reliable same-shot samples within ±1.5 seconds, reject inconsistent directions. Disable for changing lighting." };
+        form.AddChild(combine);
         var ground = new SpinBox { Name = "LightGroundY", MinValue = -100000, MaxValue = 100000, Step = .01, Value = 0,
             TooltipText = "Signed distance from the world origin along the surface normal." };
         var height = new SpinBox { Name = "LightObjectHeight", MinValue = .001, MaxValue = 100000, Step = .001, Value = 1 };
@@ -116,6 +194,15 @@ public partial class MotionTrackingWorkspace
         form.AddChild(summary);
         var lens = Lens(project);
         Vector3? solution = null;
+        ShadowObservation[] nearby = Array.Empty<ShadowObservation>();
+        void RefreshObservations()
+        {
+            nearby = combine.ButtonPressed && baseTrack.Selected != shadowTrack.Selected
+                ? NearbyShadowObservations(project, observations[baseTrack.Selected].Track,
+                    observations[shadowTrack.Selected].Track, time, FrameRate())
+                : Array.Empty<ShadowObservation>();
+            Update();
+        }
         void Update()
         {
             var normal = new Vector3((float)normalX.Value, (float)normalY.Value, (float)normalZ.Value);
@@ -123,13 +210,29 @@ public partial class MotionTrackingWorkspace
             solution = baseTrack.Selected == shadowTrack.Selected ? null :
                 LightFromShadow(lens, camera, observations[baseTrack.Selected].Point, observations[shadowTrack.Selected].Point,
                     ground.Value, height.Value, normal, axis);
+            int accepted = 0, total = 0;
+            double residual = double.NaN;
+            if (combine.ButtonPressed && baseTrack.Selected != shadowTrack.Selected)
+            {
+                var estimates = new List<Vector3>(nearby.Length);
+                foreach (var observation in nearby)
+                    if (LightFromShadow(lens, observation.Camera, observation.Base, observation.Tip,
+                        ground.Value, height.Value, normal, axis) is { } estimate) estimates.Add(estimate);
+                total = estimates.Count;
+                // At least two independent samples are necessary in this mode.
+                solution = total >= 2 ? ConsensusShadowDirection(estimates, out accepted, out residual) : null;
+            }
             dialog.GetOkButton().Disabled = solution == null;
             summary.Text = solution is { } direction
-                ? $"Surface-constrained direction · {Mathf.RadToDeg(Mathf.Asin(Math.Clamp(direction.Y, -1f, 1f))):F1}° elevation"
-                : "Choose distinct markers whose rays meet the surface, and an object direction above it.";
+                ? $"Surface-constrained direction · {Mathf.RadToDeg(Mathf.Asin(Math.Clamp(direction.Y, -1f, 1f))):F1}° elevation" +
+                    (combine.ButtonPressed ? $"\nSame-shot consensus: {accepted}/{total} directions · {residual:F1}° RMS spread." : "")
+                : combine.ButtonPressed
+                    ? $"No consistent multi-frame solution ({total} usable observations). Check marker quality, geometry or changing light, or disable combining."
+                    : "Choose distinct markers whose rays meet the surface, and an object direction above it.";
         }
-        baseTrack.ItemSelected += _ => Update();
-        shadowTrack.ItemSelected += _ => Update();
+        baseTrack.ItemSelected += _ => RefreshObservations();
+        shadowTrack.ItemSelected += _ => RefreshObservations();
+        combine.Toggled += _ => RefreshObservations();
         ground.ValueChanged += _ => Update();
         height.ValueChanged += _ => Update();
         normalX.ValueChanged += _ => Update();
