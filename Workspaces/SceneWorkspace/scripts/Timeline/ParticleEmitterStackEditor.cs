@@ -912,6 +912,12 @@ internal sealed class ParticleEmitterStackEditor
                     Number("trail_width", "Trail width multiplier", .01, 20, .01);
                     Number("trail_tail_width", "Tail width multiplier", 0, 1, .01);
                     Number("trail_taper", "Taper exponent", .1, 8, .05);
+                    if (!_is2D)
+                    {
+                        if (Get("trail").AsInt32() == 1)
+                            Choice("trail_ribbon_shape", "Ribbon profile", "Camera facing", "Flat", "Crossed");
+                        TrailAsset("trail_material", "Trail material (albedo, PBR, emission)", image: false);
+                    }
                     TrailAsset("trail_texture", "Trail texture", image: true);
                     Number("trail_repeat", "Texture repeats along trail", .1, 64, .1);
                     ColorField("trail_head_tint", "Trail head tint and opacity");
@@ -985,7 +991,6 @@ internal sealed class ParticleEmitterStackEditor
         ColorField("end_color", "End color");
         Number("color_transition_speed", "Color transition speed", .25, 4, .05);
         Toggle("sprite", "Soft sprite");
-        if (_is2D || cpu)
         {
             string emitter = _selected;
             string sheet = Get("sprite_sheet").AsString();
@@ -993,7 +998,7 @@ internal sealed class ParticleEmitterStackEditor
             {
                 Text = sheet.Length == 0 ? "Choose sprite sheet…" : sheet.GetFile(),
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-                TooltipText = "Plays the sheet from particle birth; CPU sheets use deterministic age and billboard geometry."
+                TooltipText = "Plays the sheet from particle birth. Native GPU sheets use billboards instead of native trails; CPU sheets can retain history trails."
             };
             Row("Animated sprite").AddChild(source);
             source.Pressed += () =>

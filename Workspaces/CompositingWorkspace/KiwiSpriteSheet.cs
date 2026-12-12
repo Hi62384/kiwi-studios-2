@@ -82,12 +82,75 @@ public partial class KiwiSpriteSheet : Resource
         }
         """;
 
+    private static readonly System.Collections.Generic.Dictionary<(bool Additive, bool Lit), Shader> SpatialShaders = new();
+
+    private const string SpatialVertex = """
+        uniform vec2 frame_size;
+        uniform vec2 atlas_size;
+        uniform vec2 grid;
+        uniform vec2 pivot;
+        uniform float padding;
+        uniform float frame_count;
+        uniform int playback;
+        uniform bool column_major;
+        uniform sampler2D image_texture : source_color, hint_default_white, repeat_disable, filter_linear;
+        void vertex() {
+            float frame = floor(max(0.0, INSTANCE_CUSTOM.z) + 0.00001);
+            if (playback == 1) {
+                frame = mod(frame, frame_count);
+            } else if (playback == 2 && frame_count > 1.0) {
+                float cycle = 2.0 * (frame_count - 1.0);
+                float phase = mod(frame, cycle);
+                frame = min(phase, cycle - phase);
+            } else {
+                frame = min(frame, frame_count - 1.0);
+            }
+            vec2 tile = column_major ? vec2(floor(frame / grid.y), mod(frame, grid.y))
+                : vec2(mod(frame, grid.x), floor(frame / grid.x));
+            vec2 origin = vec2(padding) + tile * (frame_size + vec2(padding));
+            UV = (origin + vec2(0.5) + UV * (frame_size - vec2(1.0))) / atlas_size;
+            vec2 aspect = frame_size / max(frame_size.x, frame_size.y);
+            VERTEX.xy = (VERTEX.xy + vec2(0.5 - pivot.x, pivot.y - 0.5) * 2.0) * aspect;
+            float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
+            VERTEX.xy = mat2(vec2(c, s), vec2(-s, c)) * VERTEX.xy;
+            mat4 billboard = mat4(
+                vec4(INV_VIEW_MATRIX[0].xyz * length(MODEL_MATRIX[0].xyz), 0.0),
+                vec4(INV_VIEW_MATRIX[1].xyz * length(MODEL_MATRIX[1].xyz), 0.0),
+                vec4(INV_VIEW_MATRIX[2].xyz * length(MODEL_MATRIX[2].xyz), 0.0),
+                MODEL_MATRIX[3]);
+            MODELVIEW_MATRIX = VIEW_MATRIX * billboard;
+            MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
+        }
+        """;
+
+    internal ShaderMaterial SpatialParticleMaterial(bool additive, bool lit, float depth, ShaderMaterial? previous = null)
+    {
+        if (!SpatialShaders.TryGetValue((additive, lit), out var shader))
+        {
+            shader = new Shader { Code = "shader_type spatial;\nrender_mode " + (additive ? "blend_add" : "blend_mix") +
+                ", cull_disabled, shadows_disabled" + (lit ? "" : ", unshaded") + ";\n" +
+                SpatialVertex + ParticleCpuAppearance.SpatialFragment };
+            SpatialShaders[(additive, lit)] = shader;
+        }
+        var material = previous?.Shader == shader ? previous : new ShaderMaterial { Shader = shader };
+        SetParticleUniforms(material);
+        material.SetShaderParameter("image_texture", Atlas);
+        material.SetShaderParameter("soft_distance", depth);
+        return material;
+    }
+
     internal ShaderMaterial ParticleMaterial(bool additive)
     {
         var material = new ShaderMaterial
         {
             Shader = new Shader { Code = "shader_type canvas_item;\nrender_mode " + (additive ? "blend_add" : "blend_mix") + ";\n" + ParticleVertex }
         };
+        SetParticleUniforms(material);
+        return material;
+    }
+
+    private void SetParticleUniforms(ShaderMaterial material)
+    {
         material.SetShaderParameter("frame_size", (Vector2)FrameSize);
         material.SetShaderParameter("atlas_size", Atlas!.GetSize());
         material.SetShaderParameter("grid", (Vector2)Grid);
@@ -96,6 +159,5 @@ public partial class KiwiSpriteSheet : Resource
         material.SetShaderParameter("frame_count", (float)FrameCount);
         material.SetShaderParameter("playback", (int)PlaybackMode);
         material.SetShaderParameter("column_major", ColumnMajor);
-        return material;
     }
 }

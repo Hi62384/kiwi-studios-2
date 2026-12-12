@@ -60,6 +60,7 @@ internal sealed partial class ParticleEmitterStack
         public Texture2D? CanvasStreakTexture;
         public string SpriteSheetPath = "";
         public KiwiSpriteSheet? SpriteSheet;
+        public ShaderMaterial? SpatialSheetMaterial;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
         public Curve? TrailCurve;
@@ -860,17 +861,17 @@ internal sealed partial class ParticleEmitterStack
         float collisionSize = Number(row, "collision_size", 1, .01f, 20);
         float randomness = Number(row, "emission_randomness", 0, 0, 1);
 
+        string sheetPath = Value(row, "sprite_sheet", "").AsString();
+        if (sheetPath != emitter.SpriteSheetPath)
+        {
+            emitter.SpriteSheetPath = sheetPath;
+            var sheet = sheetPath.Length > 0 && ResourceLoader.Exists(sheetPath)
+                ? ResourceLoader.Load<KiwiSpriteSheet>(sheetPath, cacheMode: ResourceLoader.CacheMode.Ignore) : null;
+            emitter.SpriteSheet = sheet is { IsUsable: true } ? sheet : null;
+            changedStyle = true;
+        }
         if (node is GpuParticles2D canvas)
         {
-            string sheetPath = Value(row, "sprite_sheet", "").AsString();
-            if (sheetPath != emitter.SpriteSheetPath)
-            {
-                emitter.SpriteSheetPath = sheetPath;
-                var sheet = sheetPath.Length > 0 && ResourceLoader.Exists(sheetPath)
-                    ? ResourceLoader.Load<KiwiSpriteSheet>(sheetPath, cacheMode: ResourceLoader.CacheMode.Ignore) : null;
-                emitter.SpriteSheet = sheet is { IsUsable: true } ? sheet : null;
-                changedStyle = true;
-            }
             if (emitter.SpriteSheet is { } spriteSheet)
             {
                 process.ParticleFlagAlignY = false;
@@ -932,6 +933,18 @@ internal sealed partial class ParticleEmitterStack
         }
 
         var spatial = (GpuParticles3D)node;
+        if (emitter.SpriteSheet is { } spatialSheet)
+        {
+            // Native trail meshes and animated billboard UVs are distinct.
+            trail = 0;
+            process.AnimSpeedMin = process.AnimSpeedMax = (float)(spatialSheet.FramesPerSecond * lifetime);
+        }
+        else
+        {
+            process.AnimSpeedMin = process.AnimSpeedMax = 0;
+            emitter.SpatialSheetMaterial = null;
+            spatial.MaterialOverride = null;
+        }
         spatial.Position = offset;
         spatial.Amount = amount;
         spatial.Lifetime = lifetime;
@@ -945,7 +958,7 @@ internal sealed partial class ParticleEmitterStack
         spatial.TrailEnabled = trail > 0;
         spatial.VisibilityAabb = new Aabb(-Vector3.One * range, Vector3.One * range * 2);
         process.AttractorInteractionEnabled = Value(row, "use_attractors", true).AsBool();
-        int meshKind = Math.Clamp(Value(row, "mesh", 0).AsInt32(), 0, 3);
+        int meshKind = emitter.SpriteSheet != null ? 1 : Math.Clamp(Value(row, "mesh", 0).AsInt32(), 0, 3);
         process.ParticleFlagAlignY = meshKind == 3 && trail == 0;
         var selectedTrail = trail > 0 ? (trail, sections, trailWidth) : (0, 0, 0f);
         if (meshKind == 3 && trail == 0 && emitter.MeshKind == 3 && spatial.DrawPass1 is CapsuleMesh streak && streak.Height != streakLength)
@@ -989,8 +1002,13 @@ internal sealed partial class ParticleEmitterStack
         fade = float.IsFinite(fade) ? Math.Clamp(fade, 0, 1000) : 0;
         material.ProximityFadeEnabled = fade > 0;
         if (fade > 0) material.ProximityFadeDistance = fade;
-        material.ShadingMode = Value(row, "lighting", false).AsBool()
-            ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
+        bool lit = Value(row, "lighting", false).AsBool();
+        material.ShadingMode = lit ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
+        if (emitter.Node is GpuParticles3D spatial && emitter.SpriteSheet is { } sheet)
+        {
+            emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade, emitter.SpatialSheetMaterial);
+            spatial.MaterialOverride = emitter.SpatialSheetMaterial;
+        }
     }
 
     private static StandardMaterial3D ApplyTrailAppearance(Emitter emitter, Settings row, StandardMaterial3D material)

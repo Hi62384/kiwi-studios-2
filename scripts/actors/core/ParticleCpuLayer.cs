@@ -39,7 +39,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private Vector3 _authoredGravity, _worldWind;
     private float _windInfluence;
     internal bool UsesWind => _enabled && _windInfluence > 0;
-    private int _collisionMask, _geometry, _trailKind;
+    private int _collisionMask, _geometry, _trailKind, _trailProfile;
     private bool _enabled, _gradient, _fade, _sprite, _streak, _worldSpace, _wasBaked;
     private ParticleCpuBake? _bake;
     private long _poseRevision = long.MinValue;
@@ -159,10 +159,11 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _worldSpace = !_canvas && (_historical || !row.GetValueOrDefault("local", true).AsBool());
         _bake = row.GetValueOrDefault(ParticleCpuBake.Field, default(Variant)).AsGodotObject() as ParticleCpuBake;
         _windInfluence = N(row, "wind_influence", 0, 0, 20);
-        int previousGeometry = _geometry, previousTrail = _trailKind;
+        int previousGeometry = _geometry, previousTrail = _trailKind, previousProfile = _trailProfile;
         float previousStreak = _streakLength;
         _geometry = Math.Clamp(row.GetValueOrDefault("mesh", 0).AsInt32(), 0, 3);
         _trailKind = Math.Clamp(row.GetValueOrDefault("trail", 0).AsInt32(), 0, _canvas ? 1 : 2);
+        _trailProfile = !_canvas && _trailKind == 1 ? Math.Clamp(row.GetValueOrDefault("trail_ribbon_shape", 0).AsInt32(), 0, 2) : 0;
         _collisionMask = row.GetValueOrDefault("cpu_collision_mask", 1).AsInt32();
         _gradient = row.GetValueOrDefault("gradient", false).AsBool();
         _fade = row.GetValueOrDefault("fade", true).AsBool();
@@ -217,7 +218,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         var simulation = _motion!.Config;
         _appearance.ConfigureTrail(_trailKind, _canvas, additive, lighting, depth,
             row.GetValueOrDefault("trail_texture", "").AsString(), N(row, "trail_repeat", 1, .1f, 64),
-            _tailWidth, _taper, _trailHead, _trailTail);
+            _tailWidth, _taper, _trailHead, _trailTail, row.GetValueOrDefault("trail_material", "").AsString());
         if (_canvas)
         {
             _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
@@ -240,9 +241,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 3 => new CapsuleMesh { Radius = .25f, Height = _streakLength, RadialSegments = 6, Rings = 2 },
                 _ => new SphereMesh { Radius = 1, Height = 2, RadialSegments = 6, Rings = 3 }
             };
-            if (_trails.Mesh == null || previousTrail != _trailKind)
-            _trails.Mesh = _trailKind == 2 ? new CylinderMesh { TopRadius = .5f, BottomRadius = .5f, Height = 1, RadialSegments = 6 } :
-                new QuadMesh { Size = Vector2.One };
+            if (_trails.Mesh == null || previousTrail != _trailKind || previousProfile != _trailProfile)
+                _trails.Mesh = _trailKind == 2 ? new CylinderMesh { TopRadius = .5f, BottomRadius = .5f, Height = 1, RadialSegments = 6 } :
+                    _trailProfile == 2 ? CrossedRibbon() : new QuadMesh { Size = Vector2.One };
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
             _material.BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix;
             _trailMaterial!.BlendMode = _material.BlendMode;
@@ -581,6 +582,27 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _node.Set("visible", particles > 0 || trails > 0);
     }
 
+    private static ArrayMesh? _crossedRibbon;
+    internal static ArrayMesh CrossedRibbon()
+    {
+        if (_crossedRibbon != null && GodotObject.IsInstanceValid(_crossedRibbon)) return _crossedRibbon;
+        using var surface = new SurfaceTool();
+        surface.Begin(Mesh.PrimitiveType.Triangles);
+        foreach (bool second in new[] { false, true })
+        {
+            Vector3 cross = second ? Vector3.Back : Vector3.Up;
+            Vector3 normal = Vector3.Right.Cross(cross);
+            Vector2[] coordinates = [new(0, 0), new(1, 0), new(1, 1), new(0, 0), new(1, 1), new(0, 1)];
+            foreach (var uv in coordinates)
+            {
+                surface.SetNormal(normal);
+                surface.SetUV(uv);
+                surface.AddVertex(Vector3.Right * (uv.X - .5f) + cross * (.5f - uv.Y));
+            }
+        }
+        return _crossedRibbon = surface.Commit();
+    }
+
     private static Basis AxisBasis(Vector3 y)
     {
         Vector3 x = y.Cross(Math.Abs(y.Z) < .95f ? Vector3.Back : Vector3.Right).Normalized();
@@ -616,7 +638,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         else
         {
             Vector3 x = delta / length;
-            Vector3 y = cameraNormal.Cross(x).Normalized();
+            Vector3 y = (_trailProfile == 1 ? Vector3.Up : cameraNormal).Cross(x).Normalized();
             if (y.IsZeroApprox()) y = AxisBasis(x).X;
             _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(delta, y * width, x.Cross(y)), mid));
         }

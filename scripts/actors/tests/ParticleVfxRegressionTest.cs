@@ -338,6 +338,24 @@ public partial class ParticleVfxRegressionTest : Node
         Check(!ParticleEmitterPreset.PatchAppearance(target, invalid) && target["velocity"].AsDouble() == 12,
             "Appearance preset rejects simulation fields without modifying target");
 
+        Check(ParticleCpuLayer.CrossedRibbon().GetFaces().Length == 12 &&
+            ParticleCpuLayer.CrossedRibbon().GetAabb().Size.IsEqualApprox(Vector3.One),
+            "Crossed CPU ribbon shares one mesh containing two intersecting quads");
+        const string materialPath = "user://vfx_cpu_trail_material.tres";
+        using (var authored = new StandardMaterial3D { AlbedoColor = Colors.Coral, Metallic = .4f,
+            Roughness = .3f, EmissionEnabled = true, Emission = Colors.Blue, EmissionEnergyMultiplier = 2 })
+        {
+            Check(ResourceSaver.Save(authored, materialPath) == Error.Ok, "Authored trail material saves");
+            var styleAppearance = new ParticleCpuAppearance();
+            styleAppearance.ConfigureTrail(1, false, false, true, .1f, "", 2, .1f, 1, Colors.White, Colors.Transparent, materialPath);
+            var material = styleAppearance.TrailMaterial;
+            Check(material != null && material.GetShaderParameter("material_tint").AsColor().IsEqualApprox(Colors.Coral) &&
+                Math.Abs(material.GetShaderParameter("material_metallic").AsSingle() - .4f) < .0001f &&
+                Math.Abs(material.GetShaderParameter("material_emission_energy").AsSingle() - 2f) < .0001f &&
+                authored.AlbedoColor == Colors.Coral, "CPU trail material preserves compatible PBR and emission without modifying source");
+            DirAccess.RemoveAbsolute(materialPath);
+        }
+
         if (DisplayServer.GetName() == "headless") return;
         const string sourcePath = "user://cpu_vfx_flipbook_source.res";
         const string outputPath = "user://cpu_vfx_flipbook_bake.res";
@@ -359,11 +377,11 @@ public partial class ParticleVfxRegressionTest : Node
         Check(ResourceSaver.Save(source, sourcePath) == Error.Ok, "CPU flipbook source saves");
         try
         {
-            foreach (bool canvas in new[] { true, false })
+            foreach (var (canvas, backend) in new[] { (true, 1), (false, 1), (false, 0) })
             {
                 using var data = new ActorData { id = "cpu_appearance", type_id = canvas ? "particles_2d" : "particles_3d" };
                 using var row = ParticleEmitterStack.NewEmitter(canvas, "Flipbook");
-                row["backend"] = 1; row["amount"] = 1; row["burst"] = true; row["lifetime"] = 2.0;
+                row["backend"] = backend; row["amount"] = 1; row["burst"] = true; row["lifetime"] = 2.0;
                 row["velocity"] = 0.0; row["speed_randomness"] = 0.0; row["gravity"] = Vector3.Zero;
                 row["size"] = canvas ? 14.0 : .25; row["fade"] = false; row["sprite_sheet"] = sourcePath;
                 using var rows = new Settings { ["sprite"] = row };
@@ -371,7 +389,7 @@ public partial class ParticleVfxRegressionTest : Node
                 data.set_value(ParticleEmitterStack.Property, stack);
                 var options = new ParticleSpriteBakeJob.Options(.05, .35, 10, 64, canvas ? .7f : 2f, KiwiSpriteSheet.Playback.Once);
                 string error = await ParticleSpriteBakeJob.Run(this, data, options, outputPath, () => true, _ => { });
-                Check(error.Length == 0, $"CPU {(canvas ? "2D" : "3D")} flipbook renders into a sprite bake ({error})");
+                Check(error.Length == 0, $"{(backend == 1 ? "CPU" : "GPU")} {(canvas ? "2D" : "3D")} flipbook renders into a sprite bake ({error})");
                 if (error.Length != 0) continue;
                 using var baked = ResourceLoader.Load<KiwiSpriteSheet>(outputPath, cacheMode: ResourceLoader.CacheMode.Ignore);
                 if (baked?.Atlas == null) { Check(false, "CPU flipbook bake reloads"); continue; }
@@ -390,7 +408,7 @@ public partial class ParticleVfxRegressionTest : Node
                         }
                     correct &= visible;
                 }
-                Check(correct, "CPU flipbook sprite bake shows the three authored tile colors in order");
+                Check(correct, $"{(backend == 1 ? "CPU" : "GPU")} flipbook sprite bake shows the three authored tile colors in order");
             }
         }
         finally { DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(outputPath); }

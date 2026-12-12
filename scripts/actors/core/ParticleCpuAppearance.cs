@@ -9,7 +9,8 @@ internal sealed class ParticleCpuAppearance
     private static readonly Dictionary<(bool Canvas, bool Additive, bool Lit, int Kind), Shader> Shaders = new();
     private KiwiSpriteSheet? _sheet;
     private Texture2D? _trailTexture;
-    private string _sheetPath = "", _trailPath = "";
+    private string _sheetPath = "", _trailPath = "", _materialPath = "";
+    private StandardMaterial3D? _trailSource;
     internal bool HasSheet => _sheet != null;
     internal ShaderMaterial? SheetMaterial { get; private set; }
     internal ShaderMaterial? TrailMaterial { get; private set; }
@@ -51,12 +52,28 @@ internal sealed class ParticleCpuAppearance
     }
 
     internal void ConfigureTrail(int kind, bool canvas, bool additive, bool lit, float depth, string path,
-        float repeats, float tailWidth, float taper, Color head, Color tail)
+        float repeats, float tailWidth, float taper, Color head, Color tail, string materialPath = "")
     {
-        if (kind == 0) { TrailMaterial = null; _trailTexture = null; _trailPath = ""; return; }
+        if (kind == 0) { TrailMaterial = null; _trailTexture = null; _trailPath = ""; _trailSource = null; _materialPath = ""; return; }
         if (path != _trailPath) { _trailPath = path; _trailTexture = Load<Texture2D>(path); }
+        if (_materialPath != materialPath)
+        {
+            _materialPath = materialPath;
+            _trailSource = canvas ? null : Load<StandardMaterial3D>(materialPath);
+        }
+        var source = _trailSource;
         TrailMaterial = MaterialFor(TrailMaterial, canvas, additive, lit, kind);
-        TrailMaterial.SetShaderParameter("image_texture", _trailTexture);
+        TrailMaterial.SetShaderParameter("image_texture", _trailTexture ?? source?.AlbedoTexture);
+        if (!canvas)
+        {
+            TrailMaterial.SetShaderParameter("material_tint", source?.AlbedoColor ?? Colors.White);
+            TrailMaterial.SetShaderParameter("material_roughness", source?.Roughness ?? 1f);
+            TrailMaterial.SetShaderParameter("material_metallic", source?.Metallic ?? 0f);
+            TrailMaterial.SetShaderParameter("material_emission", source is { EmissionEnabled: true } ? source.Emission : Colors.Black);
+            TrailMaterial.SetShaderParameter("material_emission_energy", source is { EmissionEnabled: true } ? source.EmissionEnergyMultiplier : 0f);
+            TrailMaterial.SetShaderParameter("material_uv_scale", source is { } m ? new Vector2(m.Uv1Scale.X, m.Uv1Scale.Y) : Vector2.One);
+            TrailMaterial.SetShaderParameter("material_uv_offset", source is { } o ? new Vector2(o.Uv1Offset.X, o.Uv1Offset.Y) : Vector2.Zero);
+        }
         TrailMaterial.SetShaderParameter("repeats", repeats);
         TrailMaterial.SetShaderParameter("tail_width", tailWidth);
         TrailMaterial.SetShaderParameter("taper", taper);
@@ -73,7 +90,7 @@ internal sealed class ParticleCpuAppearance
             string mode = additive ? "blend_add" : "blend_mix";
             string header = canvas ? "shader_type canvas_item;\nrender_mode " + mode + ";\n" :
                 "shader_type spatial;\nrender_mode " + mode + ", cull_disabled" + (lit ? "" : ", unshaded") + ";\n";
-            string source = header + (kind == 0 ? SheetVertex(canvas) : TrailVertex(kind == 2)) +
+            string source = header + (kind == 0 ? SheetVertex(canvas) : TrailVertex(kind == 2, canvas)) +
                 (canvas ? CanvasFragment : SpatialFragment);
             shader = new Shader { Code = source };
             Shaders.Add(key, shader);
@@ -98,7 +115,7 @@ internal sealed class ParticleCpuAppearance
         }
         """;
 
-    private static string TrailVertex(bool tube) => """
+    private static string TrailVertex(bool tube, bool canvas) => """
         uniform sampler2D image_texture : source_color, hint_default_white, repeat_enable, filter_linear;
         uniform float repeats = 1.0;
         uniform float tail_width = 0.02;
@@ -112,19 +129,29 @@ internal sealed class ParticleCpuAppearance
             float width = mix(tail_width, 1.0, pow(weight, taper));
             COLOR *= mix(tail_tint, head_tint, weight);
         """ + (tube ? "VERTEX.xz *= width; UV = vec2(weight * repeats, UV.x);\n"
-                    : "VERTEX.y *= width; UV.x = weight * repeats;\n") + "}\n";
+                    : (canvas ? "VERTEX.y *= width; UV.x = weight * repeats;\n" : "VERTEX.yz *= width; UV.x = weight * repeats;\n")) + "}\n";
 
     private const string CanvasFragment = """
         void fragment() { COLOR *= texture(image_texture, UV); }
         """;
 
-    private const string SpatialFragment = """
+    internal const string SpatialFragment = """
         uniform sampler2D scene_depth : hint_depth_texture, repeat_disable, filter_nearest;
         uniform float soft_distance = 0.0;
+        uniform vec4 material_tint : source_color = vec4(1.0);
+        uniform float material_roughness = 1.0;
+        uniform float material_metallic = 0.0;
+        uniform vec4 material_emission : source_color = vec4(0.0);
+        uniform float material_emission_energy = 0.0;
+        uniform vec2 material_uv_scale = vec2(1.0);
+        uniform vec2 material_uv_offset = vec2(0.0);
         void fragment() {
-            vec4 pixel = texture(image_texture, UV) * COLOR;
+            vec4 pixel = texture(image_texture, UV * material_uv_scale + material_uv_offset) * COLOR * material_tint;
             ALBEDO = pixel.rgb;
             ALPHA = pixel.a;
+            ROUGHNESS = material_roughness;
+            METALLIC = material_metallic;
+            EMISSION = material_emission.rgb * material_emission_energy * pixel.a;
             if (soft_distance > 0.0) {
                 float d = texture(scene_depth, SCREEN_UV).r;
                 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
