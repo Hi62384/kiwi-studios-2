@@ -62,7 +62,7 @@ public partial class MotionTrackingWorkspace : Control
     private readonly CheckButton _showReconstruction = new() { Text = "Show 3D reprojection", Disabled = true };
     private double _previewRetry;
 
-    internal readonly record struct Sample(double Time, Vector2 Point, float Quality, bool Manual, bool Lost);
+    internal readonly record struct Sample(double Time, Vector2 Point, float Quality, bool Manual, bool Lost, bool Uncertain = false);
 
     public override void _Ready()
     {
@@ -111,6 +111,7 @@ public partial class MotionTrackingWorkspace : Control
         var landmarks = new HBoxContainer();
         sidebar.AddChild(landmarks);
         Button(landmarks, "Body landmarks…", () => OpenLandmarks(false));
+        Button(sidebar, "Auto-track people…", OpenMultiPose);
         Button(landmarks, "Face landmarks…", () => OpenLandmarks(true));
         AddObjectTools(sidebar);
         sidebar.AddChild(_tracks);
@@ -513,7 +514,7 @@ public partial class MotionTrackingWorkspace : Control
         for (int i = 0; i < Math.Min(times.Length, positions.Length); i++)
         {
             int flag = i < flags.Length ? flags[i] : 0;
-            samples.Add(new Sample(times[i], positions[i], i < quality.Length ? quality[i] : 1, (flag & 1) != 0, (flag & 2) != 0));
+            samples.Add(new Sample(times[i], positions[i], i < quality.Length ? quality[i] : 1, (flag & 1) != 0, (flag & 2) != 0, (flag & 4) != 0));
         }
         return samples;
     }
@@ -524,7 +525,7 @@ public partial class MotionTrackingWorkspace : Control
         track["times"] = samples.Select(sample => sample.Time).ToArray();
         track["points"] = samples.Select(sample => sample.Point).ToArray();
         track["quality"] = samples.Select(sample => sample.Quality).ToArray();
-        track["flags"] = samples.Select(sample => (sample.Manual ? 1 : 0) | (sample.Lost ? 2 : 0)).ToArray();
+        track["flags"] = samples.Select(sample => (sample.Manual ? 1 : 0) | (sample.Lost ? 2 : 0) | (sample.Uncertain ? 4 : 0)).ToArray();
     }
 
     private void AddPoint(Vector2 point, double time)
@@ -562,7 +563,7 @@ public partial class MotionTrackingWorkspace : Control
                 return;
             }
         }
-        if (document.tracks.Count >= 64) { _status.Text = "This project already has 64 point tracks."; return; }
+        if (FeatureTrackCount(document) >= 64) { _status.Text = "This project already has 64 point tracks."; return; }
         var snapshot = document.Snapshot();
         AddPoint(point, document.cursor);
         _adding = false;
@@ -742,7 +743,7 @@ public partial class MotionTrackingWorkspace : Control
         { _status.Text = "Correct a point in this shot before tracking this section."; return; }
         var seed = detect ? new Sample(cursor, Vector2.Zero, 1, true, false)
             : candidates.MinBy(item => Math.Abs(item.Time - cursor));
-        if (detect && document.tracks.Count >= 64) { _status.Text = "The document already has 64 point tracks."; return; }
+        if (detect && FeatureTrackCount(document) >= 64) { _status.Text = "The document already has 64 point tracks."; return; }
         var previewSize = DecodeDimensions();
         int width = previewSize.X, height = previewSize.Y;
         int maximumFrames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (width * height));
@@ -784,7 +785,7 @@ public partial class MotionTrackingWorkspace : Control
                 var existing = project.tracks.Select(track => ReadSamples(track)
                     .FirstOrDefault(sample => !sample.Lost && Math.Abs(sample.Time - at) <= .35 / fps))
                     .Where(sample => sample.Quality > 0).Select(sample => sample.Point * dimensions).ToArray();
-                int count = Math.Min(18, 64 - project.tracks.Count);
+                int count = Math.Min(18, 64 - FeatureTrackCount(project));
                 var batches = await Task.Run(() =>
                 {
                     var points = FootagePointTracker.Detect(frames[first].Image, 48, cancellation: operation.Token)

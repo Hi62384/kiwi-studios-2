@@ -19,7 +19,7 @@ public partial class MotionTrackingWorkspace
         long signature = ReconstructionSource(project);
         double tolerance = .55 / FrameRate();
         var positions = new List<(Sample Reference, Sample[] Track)>();
-        foreach (var track in document.tracks)
+        foreach (var track in document.tracks.Where(track => !IsLandmarkTrack(track)))
         {
             // Keep failed observations when locating the nearest source
             // frame. Filtering them first can substitute a neighboring

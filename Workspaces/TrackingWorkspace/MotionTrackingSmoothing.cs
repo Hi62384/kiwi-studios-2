@@ -15,7 +15,7 @@ public partial class MotionTrackingWorkspace
         string sourceId = track.GetValueOrDefault("derived_from_track", "").AsString();
         bool update = sourceId.Length > 0;
         if (!update) sourceId = targetId;
-        if (!update && project.tracks.Count >= 64) { _status.Text = "Free a point-track slot first."; return; }
+        if (!update && FeatureTrackCount(project) >= 64) { _status.Text = "Free a point-track slot first."; return; }
         var dialog = new ConfirmationDialog { Title = update ? "Edit point smoothing" : "Smooth a copy of this point", OkButtonText = update ? "Update copy" : "Create copy" };
         AddChild(dialog);
         var rows = new VBoxContainer { CustomMinimumSize = new Vector2(330, 0) };
@@ -49,7 +49,7 @@ public partial class MotionTrackingWorkspace
         rows.AddChild(new Label { Text = "Original measurements remain unchanged. Lost or low-quality frames, shot cuts and manual keys are preserved.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         dialog.Confirmed += () =>
         {
-            if (document != project || _work != null || !update && project.tracks.Count >= 64) { dialog.QueueFree(); return; }
+            if (document != project || _work != null || !update && FeatureTrackCount(project) >= 64) { dialog.QueueFree(); return; }
             var current = project.tracks.FirstOrDefault(item => item.GetValueOrDefault("id", "").AsString() == sourceId);
             var target = update ? project.tracks.FirstOrDefault(item => item.GetValueOrDefault("id", "").AsString() == targetId) : null;
             if (current == null || update && target == null) { _status.Text = "The source or smoothed track is no longer available."; dialog.QueueFree(); return; }

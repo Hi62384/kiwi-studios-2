@@ -94,10 +94,15 @@ public partial class MotionTrackingWorkspace
             {
                 id = track["id"].AsString(), title = track.GetValueOrDefault("title", "Point").AsString(),
                 use_for_camera = IsStaticTrack(track),
+                body_group = track.GetValueOrDefault("body_group", "").AsString(),
+                body_joint = track.GetValueOrDefault("body_joint", -1).AsInt32(),
+                face_group = track.GetValueOrDefault("face_group", "").AsString(),
+                face_joint = track.GetValueOrDefault("face_joint", -1).AsInt32(),
+                body_session = track.GetValueOrDefault("body_session", "").AsString(),
                 derived_from_track = track.GetValueOrDefault("derived_from_track", "").AsString(),
                 score_basis = track.GetValueOrDefault("smoothing_strength", 0d).AsDouble() > 0 ? "original_observation" : "current_observation",
                 samples = ReadSamples(track).Select(sample => new { time = sample.Time, point = Point(sample.Point),
-                    confidence = sample.Quality, manual = sample.Manual, lost = sample.Lost })
+                    confidence = sample.Quality, manual = sample.Manual, lost = sample.Lost, identity_uncertain = sample.Uncertain })
             }),
             face_geometry = FaceGeometry(project),
             face_head_orientation = project.tracks.Where(track => track.ContainsKey("head_pose")).Select(track => new

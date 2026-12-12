@@ -148,7 +148,7 @@ public partial class MotionTrackingWorkspace
             .GroupBy(track => track.GetValueOrDefault(jointField, -1).AsInt32())
             .Where(entries => entries.Key >= 0 && entries.Key < names.Length)
             .ToDictionary(entries => entries.Key, entries => entries.First());
-        if (project.tracks.Count + names.Length - previous.Count > 64)
+        if (LandmarkTrackCount(project) + names.Length - previous.Count > 256)
         {
             _status.Text = $"Free enough point tracks for the {names.Length} {kind} landmarks.";
             return;

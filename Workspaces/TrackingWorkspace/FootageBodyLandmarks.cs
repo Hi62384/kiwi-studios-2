@@ -113,7 +113,7 @@ internal static class FootageBodyLandmarks
         return result;
     }
 
-    private static void StorePixels(Array target, byte[] pixels, Vector2[] coordinates, int width, int height, bool channelLast,
+    internal static void StorePixels(Array target, byte[] pixels, Vector2[] coordinates, int width, int height, bool channelLast,
         CancellationToken cancellation)
     {
         if (width <= 0 || height <= 0 || (long)width * height * 3 != pixels.LongLength)
