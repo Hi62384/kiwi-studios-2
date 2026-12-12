@@ -19,9 +19,10 @@ public partial class MotionTrackingWorkspace
         }
         var project = document;
         var selected = project.ObjectTrack();
-        if (face && selected?.region.HasArea() != true)
+        var bodyGroups = LandmarkGroups(project, "body").ToArray();
+        if (face && selected?.region.HasArea() != true && bodyGroups.Length == 0)
         {
-            _status.Text = "Draw a face region with Object Tracking first.";
+            _status.Text = "Track a person or draw a face region with Object Tracking first.";
             return;
         }
         string kind = face ? "face" : "body";
@@ -77,9 +78,26 @@ public partial class MotionTrackingWorkspace
             rows.AddChild(useRegion);
         }
         string headModel = _headModel;
+        var faceSource = new OptionButton();
         if (face)
         {
-            rows.AddChild(new Label { Text = "Region  " + selected!.title });
+            if (region.HasArea())
+            {
+                faceSource.AddItem("Object region · " + selected!.title);
+                faceSource.SetItemMetadata(0, "");
+            }
+            string activeBody = Current()?.GetValueOrDefault("body_group", "").AsString() ?? "";
+            foreach (var body in bodyGroups)
+            {
+                int index = faceSource.ItemCount;
+                faceSource.AddItem("Head from " + body.Title);
+                faceSource.SetItemMetadata(index, body.Id);
+                if (body.Id == activeBody) faceSource.Select(index);
+            }
+            if (faceSource.Selected < 0) faceSource.Select(0);
+            Setting(rows, "Face region source", faceSource);
+            rows.AddChild(new Label { Text = "Body-guided crops use visible head joints and retain gaps when the subject is lost.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
             var headRow = new HBoxContainer();
             rows.AddChild(headRow);
             var head = new Button { Text = headModel.Length == 0 ? "Choose head-pose model… (optional)" : headModel.GetFile(),
@@ -117,9 +135,10 @@ public partial class MotionTrackingWorkspace
             {
                 if (face) { _faceModel = model; _headModel = headModel; }
                 else _bodyModel = model;
-                bool follow = face || useRegion?.ButtonPressed == true;
+                string body = face ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
+                bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
-                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "");
+                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body);
             }
             dialog.QueueFree();
         };
@@ -138,7 +157,7 @@ public partial class MotionTrackingWorkspace
             track.GetValueOrDefault("face_group", "").AsString() == group);
 
     private async Task TrackLandmarks(string model, string group, Rect2 region, float confidence, bool face,
-        MotionObjectTrack? selected, string headModel)
+        MotionObjectTrack? selected, string headModel, string bodyGroup = "")
     {
         var project = document;
         string kind = face ? "face" : "body";
@@ -192,9 +211,11 @@ public partial class MotionTrackingWorkspace
             }
             // Face inference always consumes a crop per frame. A manually
             // chosen region stays fixed when no object track was selected.
-            var regions = selected == null
-                ? (face ? Enumerable.Repeat<Rect2?>(region, source.Count).ToArray() : null)
-                : LandmarkRegions(project, selected, region, source);
+            var regions = bodyGroup.Length > 0
+                ? FaceRegionsFromBody(project, bodyGroup, source.Select(frame => frame.Seconds).ToArray(), .55 / FrameRate(), new Vector2(width,height))
+                : selected == null
+                    ? (face ? Enumerable.Repeat<Rect2?>(region, source.Count).ToArray() : null)
+                    : LandmarkRegions(project, selected, region, source);
             var headSamples = new List<FootageFaceLandmarks.HeadPose>();
             var results = await Task.Run(() => face
                 ? FootageFaceLandmarks.Analyze(model, source, width, height, regions!, operation.Token, headModel, headSamples)
@@ -221,6 +242,8 @@ public partial class MotionTrackingWorkspace
                     ["id"] = ActorData.new_id(), ["title"] = title + " · " + names[index],
                     ["exclude_camera"] = true, [groupField] = group, [titleField] = title, [jointField] = index
                 };
+                if (face && bodyGroup.Length > 0) track["face_body_group"] = bodyGroup;
+                else if (face) track.Remove("face_body_group");
                 var samples = ReadSamples(track);
                 samples.RemoveAll(sample => !sample.Manual && sample.Time >= start - 1e-5 && sample.Time <= end + 1e-5);
                 // Keep user corrections at their authored times and suppress
@@ -245,6 +268,41 @@ public partial class MotionTrackingWorkspace
         {
             if (_work == operation && IsInsideTree()) { _work = null; SchedulePreview(); Refresh(); }
         }
+    }
+
+    internal static Rect2?[] FaceRegionsFromBody(MotionTrackingDocument project, string bodyGroup, double[] times,
+        double tolerance, Vector2 dimensions)
+    {
+        var joints = project.tracks.Where(track => track.GetValueOrDefault("body_group", "").AsString() == bodyGroup)
+            .Where(track => track.GetValueOrDefault("body_joint", -1).AsInt32() is >= 0 and <= 4)
+            .GroupBy(track => track["body_joint"].AsInt32())
+            .ToDictionary(group => group.Key, group => ReadSamples(group.First()).OrderBy(sample => sample.Time).ToArray());
+        var result = new Rect2?[times.Length];
+        var frame = new Rect2(Vector2.Zero,Vector2.One);
+        for (int i=0; i<times.Length; i++)
+        {
+            var points = new Dictionary<int,Vector2>();
+            foreach (var (joint,samples) in joints)
+            {
+                int near = Nearest(samples,times[i],tolerance);
+                if (near < 0 || samples[near].Lost || samples[near].Uncertain || !samples[near].Point.IsFinite() ||
+                    !FootageShotCuts.SameShot(project.shot_cuts,times[i],samples[near].Time)) continue;
+                points[joint]=samples[near].Point*dimensions;
+            }
+            // A single nose or eye cannot define a stable head crop.
+            if (points.Count < 3) continue;
+            var lo=points.Values.Aggregate((a,b)=>a.Min(b));
+            var hi=points.Values.Aggregate((a,b)=>a.Max(b));
+            float side=Math.Max((hi.X-lo.X)*1.65f,(hi.Y-lo.Y)*2.5f);
+            if(side<12||!float.IsFinite(side))continue;
+            var center=(lo+hi)*.5f;
+            // Extend above the eyes and below the nose, without squashing a
+            // partially off-screen crop back into the image.
+            center.Y+=(hi.Y-lo.Y)*.25f;
+            var box=new Rect2((center-Vector2.One*side*.5f)/dimensions,Vector2.One*side/dimensions);
+            if(box.Intersection(frame).HasArea())result[i]=box;
+        }
+        return result;
     }
 
     private static void MergeHeadPose(Settings track, double start, double end, List<FootageFaceLandmarks.HeadPose> source)

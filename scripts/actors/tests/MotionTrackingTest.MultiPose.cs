@@ -24,6 +24,13 @@ public partial class MotionTrackingTest
         Check(project.tracks.Count==34&&project.tracks.Select(t=>t["body_group"].AsString()).Distinct().Count()==2&&
             project.tracks.All(t=>t["exclude_camera"].AsBool()&&(t["flags"].AsInt32Array()[1]&6)==6),
             "Independent editable body groups preserve identity uncertainty and are excluded from camera solving");
+        using var follow=new MotionTrackingDocument();
+        MotionTrackingWorkspace.StorePeople(follow,tracks,"follow",Array.Empty<double>());
+        string group=follow.tracks[0]["body_group"].AsString();
+        var crops=MotionTrackingWorkspace.FaceRegionsFromBody(follow,group,new[]{0d,.1,.2,.3},.025,new Vector2(640,480));
+        Check(crops[0].HasValue&&crops[1].HasValue&&!crops[2].HasValue&&crops[3].HasValue&&
+            crops[3]!.Value.GetCenter().X>crops[0]!.Value.GetCenter().X,
+            "Automatic face crops follow a selected body group and preserve an occluded interval");
     }
     private async Task VerifyMultiPoseModel(MotionTrackingWorkspace workspace, string model)
     {

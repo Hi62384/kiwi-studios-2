@@ -43,6 +43,11 @@ public partial class MotionTrackingTest
             FootagePointTracker.Detect(malformed, 10).Length == 0 &&
             !FootagePointTracker.Track(images[0], images[0], Feature, Feature, 12, 18, double.NaN).Found,
             "Malformed frame buffers and invalid confidence thresholds cannot produce matches");
+        var sourceRaster = MotionTrackingWorkspace.TrackingRaster(3840,2160,2);
+        Check(sourceRaster == new Vector2I(3840,2160) &&
+            (long)sourceRaster.X*sourceRaster.Y*4 <= FootageTrackingDecode.MemoryBudget &&
+            MotionTrackingWorkspace.TrackingRaster(1920,1080,0).X == 720,
+            "Source-detail tracking retains 4K luma when four frames fit in the fixed image budget");
     }
 
     private void CheckPlanarSafety()
@@ -105,5 +110,13 @@ public partial class MotionTrackingTest
                 (backward[^1].Point * dimensions).DistanceTo(point) < 2) consistent++;
         }
         Check(consistent >= 3, $"Real outdoor footage retains at least three cycle-consistent feature tracks ({consistent})");
+        using var media = ActorVideo.info(path);
+        int originalWidth=media.GetValueOrDefault("width",0).AsInt32(),originalHeight=media.GetValueOrDefault("height",0).AsInt32();
+        var raster=MotionTrackingWorkspace.TrackingRaster(originalWidth,originalHeight,2);
+        var detail=await FootageTrackingDecode.Read(decoder,path,raster.X,raster.Y,0,.35,default,lowResource:true);
+        Check(originalWidth>720&&raster==new Vector2I(originalWidth,originalHeight)&&detail.Count>=2&&
+            detail.All(frame=>frame.Image.Width==originalWidth&&frame.Image.Height==originalHeight)&&
+            detail.Sum(frame=>(long)frame.Image.Pixels.Length)<=FootageTrackingDecode.MemoryBudget,
+            $"Real source-resolution frames decode at {raster.X} × {raster.Y} without a 720-pixel preview limit");
     }
 }

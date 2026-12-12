@@ -318,9 +318,9 @@ public partial class MotionTrackingWorkspace
                 .MinBy(row => Math.Abs(row["time"].AsDouble() - at));
             if (next != null) boundary = next["time"].AsDouble();
         }
-        var dimensions = DecodeDimensions();
+        var dimensions = TrackingDimensions();
         int maximumFrames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (dimensions.X * dimensions.Y));
-        double span = Math.Min(_span.Value, Math.Max(.05, (maximumFrames - 4) / fps));
+        double span = Math.Min(_span.Value, Math.Max(1.05 / fps, (maximumFrames - 3) / fps));
         double from = Math.Max(0, at - (direction < 0 ? span : .7 / fps));
         double until = Math.Min(Duration(), at + (direction > 0 ? span : 1.2 / fps));
         double[] shotCuts = (double[])project.shot_cuts.Clone();
@@ -350,7 +350,7 @@ public partial class MotionTrackingWorkspace
         _status.Text = "Tracking features inside the object region…";
         try
         {
-            var frames = await FootageTrackingDecode.Read(encoder, footage, dimensions.X, dimensions.Y, from, until, operation.Token);
+            var frames = await FootageTrackingDecode.Read(encoder, footage, dimensions.X, dimensions.Y, from, until, operation.Token, lowResource: true);
             if (frames.Count < 2) throw new InvalidOperationException("Choose a region with footage in the tracking direction.");
             int first = NearestFrameInShot(frames, at, shotCuts);
             if (first < 0) throw new InvalidOperationException("No decoded frame is available in this shot.");

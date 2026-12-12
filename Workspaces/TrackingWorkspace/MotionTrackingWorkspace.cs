@@ -134,6 +134,12 @@ public partial class MotionTrackingWorkspace : Control
         sidebarScroll.AddChild(settings);
         settings.AddChild(new Label { Text = "TRACKING" });
         Setting(settings, "Range", _span);
+        _trackingDetail.AddItem("Fast (720 px)");
+        _trackingDetail.AddItem("Detailed (1440 px)");
+        _trackingDetail.AddItem("Source (budgeted)");
+        _trackingDetail.Select(0);
+        _trackingDetail.TooltipText = "Higher detail uses shorter tracking windows to preserve the frame memory limit. Feature and search radii are measured in analysis pixels.";
+        Setting(settings, "Analysis detail", _trackingDetail);
         Setting(settings, "Feature radius", _radius);
         Setting(settings, "Search radius", _search);
         Setting(settings, "Minimum match", _threshold);
@@ -249,7 +255,7 @@ public partial class MotionTrackingWorkspace : Control
     {
         ["document"] = document, ["undo"] = _undo, ["redo"] = _redo, ["path"] = path, ["saved"] = _saved,
         ["dirty"] = dirty, ["recover_short_gaps"] = _recover.ButtonPressed, ["adapt_to_zoom"] = _adaptScale.ButtonPressed,
-        ["adapt_to_rotation"] = _adaptRotation.ButtonPressed, ["object_tools_open"] = _objectTools.Visible
+        ["adapt_to_rotation"] = _adaptRotation.ButtonPressed, ["analysis_detail"] = _trackingDetail.Selected, ["object_tools_open"] = _objectTools.Visible
     };
 
     public void open_source(Variant value, Settings state)
@@ -268,6 +274,7 @@ public partial class MotionTrackingWorkspace : Control
         _recover.SetPressedNoSignal(state.GetValueOrDefault("recover_short_gaps", true).AsBool());
         _adaptScale.SetPressedNoSignal(state.GetValueOrDefault("adapt_to_zoom", false).AsBool());
         _adaptRotation.SetPressedNoSignal(state.GetValueOrDefault("adapt_to_rotation", false).AsBool());
+        _trackingDetail.Select(Math.Clamp(state.GetValueOrDefault("analysis_detail", 0).AsInt32(), 0, 2));
         _objectTools.Visible = state.GetValueOrDefault("object_tools_open",
             document.object_tracks.Count > 0 || document.object_region.HasArea()).AsBool();
         _adding = _correcting = false;
@@ -744,10 +751,10 @@ public partial class MotionTrackingWorkspace : Control
         var seed = detect ? new Sample(cursor, Vector2.Zero, 1, true, false)
             : candidates.MinBy(item => Math.Abs(item.Time - cursor));
         if (detect && FeatureTrackCount(document) >= 64) { _status.Text = "The document already has 64 point tracks."; return; }
-        var previewSize = DecodeDimensions();
+        var previewSize = TrackingDimensions();
         int width = previewSize.X, height = previewSize.Y;
         int maximumFrames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (width * height));
-        double fps = FrameRate(), length = Math.Min(_span.Value, Math.Max(.05, (maximumFrames - 4) / fps));
+        double fps = FrameRate(), length = Math.Min(_span.Value, Math.Max(1.05 / fps, (maximumFrames - 3) / fps));
         var project = document;
         // Snapshot editor state before handing tracking work to a worker.
         double[] shotCuts = (double[])project.shot_cuts.Clone();
@@ -774,7 +781,7 @@ public partial class MotionTrackingWorkspace : Control
         _play.Text = "Play";
         try
         {
-            var frames = await FootageTrackingDecode.Read(decoder, input, width, height, from, to, operation.Token);
+            var frames = await FootageTrackingDecode.Read(decoder, input, width, height, from, to, operation.Token, lowResource: true);
             if (frames.Count == 0) throw new InvalidOperationException("No original video frames were decoded in range.");
             int first = NearestFrameInShot(frames, seed.Time, shotCuts);
             if (first < 0) throw new InvalidOperationException("No decoded frame is available in this shot.");
