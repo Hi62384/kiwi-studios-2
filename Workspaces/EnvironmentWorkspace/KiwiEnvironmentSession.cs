@@ -35,6 +35,7 @@ public partial class KiwiEnvironmentSession : KiwiModelSession
     }
     public bool begin_scatter(string id) => _environment.begin_scatter(this, id);
     public void paint_scatter(Vector2 point, double radius, bool erase) => _environment.paint_scatter(this, point, radius, erase);
+    public bool paint_scatter_density(Vector2 point,double radius,double strength,double falloff,int mode,int palette,double target,bool square) => _environment.paint_scatter_density(this,point,radius,strength,falloff,mode,palette,target,square);
     public void _apply_scatter_regions(string id, Godot.Collections.Array<Vector3> paint, Godot.Collections.Array<Vector3> erase) => _environment.apply_scatter_regions(this, id, (GArray)paint, (GArray)erase);
     public void finish_scatter(bool cancelled) => _environment.finish_scatter(this, cancelled);
     public void finish_scatter() => finish_scatter(false);

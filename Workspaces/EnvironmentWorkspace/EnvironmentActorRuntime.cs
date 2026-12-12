@@ -15,6 +15,14 @@ public partial class EnvironmentActorRuntime : ActorRuntime
     public Godot.Collections.Array<Settings> _source_jobs { get; set; } = new();
     internal long PromotionSignature { get; set; }
     internal bool SourceLoadAttempted { get; set; }
+    internal ActorClip? ClimateHistoryClip { get; private set; }
+    internal Settings? ClimateHistoryOverrides { get; private set; }
+    internal void SetClimateHistory(ActorClip? clip, Settings overrides)
+    {
+        ClimateHistoryClip = clip;
+        ClimateHistoryOverrides?.Dispose();
+        ClimateHistoryOverrides = overrides.Count > 0 ? overrides.Duplicate(false) : null;
+    }
     internal ulong SourceProbeTime { get; set; }
     internal ulong FailedSourceModified { get; set; }
     private readonly EnvironmentActorOperations _operations = new();
@@ -64,6 +72,9 @@ public partial class EnvironmentActorRuntime : ActorRuntime
     public override void _ExitTree()
     {
         _operations.cancel_source_jobs(this);
+        ClimateHistoryOverrides?.Dispose();
+        ClimateHistoryOverrides = null;
+        ClimateHistoryClip = null;
     }
     public override void evaluate_transform(Settings values)
     {

@@ -45,3 +45,7 @@ The queued graph and rendering specifications contain 377 and 354 requirement en
 
 - Static appearance presets can be linked to an emitter instead of copied. Source updates affect compatible instances, while edited style fields are sparse local overrides and local timeline keyframes take precedence. Make Unique freezes the currently resolved style; resetting overrides restores inheritance. Saving a linked variant stores only overrides and a base path. Source traversal is limited to eight levels with cycle validation and a bounded 32-resource cache. A missing dependency uses the authored snapshot instead of destroying the effect.
 - Style resolution precedes timeline sampling, and CPU motion fingerprints exclude the link metadata. Copying an animated preset still imports its keyframes; linked preset sources must be static. Existing actor-local animation is retained when linking. Regression fixtures exercise save/load, source edits, per-instance overrides, sampled values, missing-source fallback and detachment. Runtime tests pending.
+
+## Main integration
+
+Integrated main 9360840e5cccc01960ac6d53acead1407df604d5 without replacing the development branch's particle/VFX implementation. The only overlapping file was the wave regression fixture; retained the main version's expanded contact/cache/undo checks plus the earlier development sample. Combined regression tests pending.

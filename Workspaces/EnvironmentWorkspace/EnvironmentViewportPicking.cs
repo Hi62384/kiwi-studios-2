@@ -16,6 +16,20 @@ public partial class EnvironmentViewportRuntime
         }
         return true;
     }
+    private string PickScatter(Control canvas,Vector2 point,string layer)
+    {
+        if(layer.Length==0)return "";
+        if(canvas.Get("_pending_sync").AsBool())sync(canvas);
+        using var nodes=Dict(Renderer(canvas),"nodes");
+        if(!nodes.TryGetValue(layer,out var value)||value.As<Node3D>() is not { } node)return "";
+        using var ray=_picking.ray(canvas,point);
+        var origin=ray["origin"].AsVector3();var direction=ray["direction"].AsVector3();
+        var camera=canvas.Get("camera").As<Camera3D>();
+        float limit=camera.Far;
+        using var obstruction=pick(canvas,point,false,new[]{layer});
+        if(obstruction.Count>0)limit=Math.Min(limit,origin.DistanceTo(obstruction["point"].AsVector3())+.005f);
+        return ScatterViewportPicker.Pick(node,origin,direction,camera.GlobalPosition,limit);
+    }
     public Settings pick(Control canvas, Vector2 point, bool terrainOnly, string[] excluded)
     {
         if (canvas.Get("_pending_sync").AsBool()) sync(canvas); var ray = _picking.ray(canvas, point); Vector3 rayOrigin = ray["origin"].AsVector3(), rayDirection = ray["direction"].AsVector3(); var camera = canvas.Get("camera").As<Camera3D>(); float best = camera.Far; var result = new Settings();
@@ -51,7 +65,7 @@ public partial class EnvironmentViewportRuntime
                 overlay.DrawLine(_picking.project(canvas, points[corner]), _picking.project(canvas, points[other]), item == primary ? new Color("ffca7d") : new Color("6bbfee"), 1.5f, true);
             }
         }
-        _overlay.draw_handles_and_navigation(canvas, "RMB fly · MMB orbit · Shift+MMB pan · F frame · W/E/R transform"); _terrainDiagnostics.Draw(overlay); foreach (string name in new[] { "cave_tool", "water_tool", "road_tool" }) Tool(canvas, name).Call("draw");
+        _overlay.draw_handles_and_navigation(canvas, "RMB fly · MMB orbit · Shift+MMB pan · F frame · W/E/R transform"); _terrainDiagnostics.Draw(overlay); _scatterDiagnostics.Draw(overlay,camera); foreach (string name in new[] { "cave_tool", "water_tool", "road_tool" }) Tool(canvas, name).Call("draw");
         string mode = Mode(canvas); var hit = Dict(canvas, "_brush_hit");
         if (mode is "Paint cave biome" or "Erase cave biome")
         {
@@ -63,7 +77,7 @@ public partial class EnvironmentViewportRuntime
             var stroke=Dict(Tool(canvas,"biome_tool"),"_stroke");if(Get(stroke,"cave",false).AsBool())foreach(var dab in stroke["points"].AsVector3Array()){var world=pose*dab;if(!camera.IsPositionBehind(world))overlay.DrawCircle(_picking.project(canvas,world),3,color);}
             return;
         }
-        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint biome" or "Erase biome" or "Paint scatter" or "Erase scatter") && hit.Count > 0)
+        if ((Array.IndexOf(BrushTools, mode) >= 0 || mode is "Paint material" or "Paint biome" or "Erase biome" || ScatterMode(mode)) && hit.Count > 0)
         {
             string id = hit["id"].AsString(); var item = _documents.component(document, id); var terrain = document.Call("terrain", id).As<Resource>(); if (item == null || terrain == null) return;
             Vector3 local = hit["local"].AsVector3(); var transform = _documents.world_transform(document, item); var ring = new List<Vector2>(); bool square = canvas.Get("brush_square").AsBool(); float radius = canvas.Get("brush_radius").AsSingle();

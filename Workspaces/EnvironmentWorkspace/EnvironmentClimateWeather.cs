@@ -33,12 +33,46 @@ public partial class EnvironmentClimateOperations
     public Settings scaled_weather(Resource source,int index,double intensity) =>
         source is EnvironmentClimate climate ? ScaledWeather(climate, index, intensity) : new Settings();
 
+    internal static double ProceduralNominalInterval(EnvironmentClimate climate)
+    {
+        double minimum=Math.Clamp(double.IsFinite(climate.weather_interval)?climate.weather_interval:900,1,86400);
+        double maximum=double.IsFinite(climate.weather_max_interval)&&climate.weather_max_interval>minimum
+            ?Math.Min(86400,climate.weather_max_interval):minimum;
+        return (minimum+maximum)*.5;
+    }
+
+    internal static double ProceduralBoundary(EnvironmentClimate climate,long slot)
+    {
+        double nominal=ProceduralNominalInterval(climate);
+        double minimum=Math.Clamp(double.IsFinite(climate.weather_interval)?climate.weather_interval:900,1,86400);
+        if(nominal<=minimum||slot==0)return slot*nominal;
+        // Boundary jitter is independent of playback order and has bounded
+        // magnitude. Adjacent differences lie inside [minimum, maximum].
+        // Stateless SplitMix64, no RNG resource or growing schedule cache.
+        ulong bits=unchecked((ulong)slot+((ulong)(uint)climate.weather_seed<<32)+0x9E3779B97F4A7C15UL);
+        bits=unchecked((bits^(bits>>30))*0xBF58476D1CE4E5B9UL);
+        bits=unchecked((bits^(bits>>27))*0x94D049BB133111EBUL);
+        bits^=bits>>31;
+        double sample=(bits>>11)*(1.0/9007199254740992.0);
+        return slot*nominal+(sample-.5)*(nominal-minimum);
+    }
+
+    internal static long ProceduralSlot(EnvironmentClimate climate,double time)
+    {
+        if(!double.IsFinite(time))return 0;
+        long slot=(long)Math.Floor(Math.Clamp(time,-1e12,1e12)/ProceduralNominalInterval(climate));
+        if(time<ProceduralBoundary(climate,slot))slot--;
+        else if(time>=ProceduralBoundary(climate,slot+1))slot++;
+        return slot;
+    }
+
     private Settings ProceduralState(EnvironmentClimate climate, double time)
     {
-        double interval = Math.Max(1, climate.weather_interval);
-        long slot = (long)Math.Floor(time / interval);
-        double transition = climate.weather_transition;
-        double blend = transition <= 0 ? 1 : Mathf.SmoothStep(0.0, 1.0, Math.Clamp(Mod(time, interval) / transition, 0, 1));
+        long slot=ProceduralSlot(climate,time);
+        double start=ProceduralBoundary(climate,slot);
+        double duration=ProceduralBoundary(climate,slot+1)-start;
+        double transition=Math.Clamp(climate.weather_transition,0,duration);
+        double blend=transition<=0?1:Mathf.SmoothStep(0.0,1.0,Math.Clamp((time-start)/transition,0,1));
         var previous = ProceduralPick(climate, slot - 1);
         using var target = ProceduralPick(climate, slot);
         BlendAtmosphere(previous, target, blend);
@@ -60,23 +94,41 @@ public partial class EnvironmentClimateOperations
 
     private Settings ScheduledState(EnvironmentClimate climate, double time)
     {
-        var weather = ScaledWeather(climate, climate.weather, climate.weather_intensity);
-        foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
+        var weather = BaseWeather(climate, climate.weather_intensity);
+        Settings? target=null;
+        double activeStart=0,activeDuration=1;
+        try
         {
-            double start = entry["time"].AsDouble();
-            if (time < start) break;
-            int index = Array.IndexOf(Weather, Get(entry, "weather", "Clear").AsString());
-            if (index < 0) continue;
-            double duration = Get(entry, "duration", 1.0).AsDouble();
-            using var target = ScaledWeather(climate, index, Get(entry, "intensity", 1.0).AsDouble());
-            if (time < start + duration)
+            foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
             {
-                BlendAtmosphere(weather, target, Mathf.SmoothStep(0.0, 1.0, (time - start) / duration));
-                break;
+                double start = Get(entry,"time",0.0).AsDouble();
+                if (time < start) break;
+                int index = Array.IndexOf(Weather, Get(entry, "weather", "Clear").AsString());
+                if (index < 0 || !double.IsFinite(start)) continue;
+                if(target!=null)
+                {
+                    BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((start-activeStart)/activeDuration,0,1)));
+                    target.Dispose();
+                }
+                activeStart=start;activeDuration=Math.Max(.001,Get(entry,"duration",1.0).AsDouble());
+                if(!double.IsFinite(activeDuration))activeDuration=1;
+                target=ScaledWeather(climate,index,Get(entry,"intensity",1.0).AsDouble());
             }
-            BlendAtmosphere(weather, target, 1);
+            if(target!=null)BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((time-activeStart)/activeDuration,0,1)));
+            return weather;
         }
-        return weather;
+        finally {target?.Dispose();}
+    }
+
+    private static Settings BaseWeather(EnvironmentClimate climate, double intensity)
+    {
+        if (!climate.custom_weather_enabled) return ScaledWeather(climate, climate.weather, intensity);
+        var amount=climate.custom_precipitation.Clamp(Vector3.Zero,Vector3.One)*(float)Math.Clamp(intensity,0,1);
+        return new Settings { ["weather"]="Custom", ["weather_intensity"]=intensity,
+            ["rain"]=amount.X,["snow"]=amount.Y,["hail"]=amount.Z,
+            ["precipitation"]=Math.Clamp(amount.X+amount.Y+amount.Z,0,1),
+            ["storm"]=Math.Clamp(climate.custom_storm*intensity,0,1),["fog"]=Math.Clamp(climate.custom_fog*intensity,0,1),
+            ["dust"]=Math.Clamp(climate.custom_dust*intensity,0,1),["cloud_coverage"]=climate.cloud_coverage };
     }
 
     private static readonly string[] WeatherAmounts = { "precipitation", "rain", "snow", "hail", "storm", "fog", "dust" };
@@ -111,6 +163,7 @@ public partial class EnvironmentClimateOperations
         var result = WeatherValue(climate, index);
         intensity = Math.Clamp(intensity, 0, 1);
         result["weather_intensity"] = intensity;
+        result["cloud_coverage"] = Math.Max(climate.cloud_coverage, Mathf.Lerp(climate.cloud_coverage, result["cloud_coverage"].AsDouble(), intensity));
         foreach (string key in WeatherAmounts) result[key] = result[key].AsDouble() * intensity;
         return result;
     }

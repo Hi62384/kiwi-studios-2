@@ -8,12 +8,14 @@ internal sealed class EnvironmentRainPuddles
 {
     private const float RoadRange = 180;
     private const int RoadPatchBudget = 24;
+    private const int TerrainPatchBudget = 24;
     private sealed record Patch(KiwiEnvironmentTerrain? Terrain, long Version,
         MeshInstance3D Node, TerrainPuddleBasins Basins)
     {
-        internal (long Clock, long Climate, int Overrides, Transform3D Pose, int Shelter, int Surface)? Sample;
+        internal (int History, Transform3D Pose, int Shelter, int Surface, int Appearance)? Sample;
         internal int[]? PreviousLevels;
         internal double PreviousDepth;
+        internal bool PreviousVolumeMode;
     }
 
     private readonly Dictionary<string, Patch> _patches = new();
@@ -30,23 +32,35 @@ internal sealed class EnvironmentRainPuddles
             Clear();
             return;
         }
-        double time = timestamp.AsDouble();
-        long clock = double.IsFinite(time) ? (long)Math.Floor(Math.Clamp(time, 0, 1e7) * 24) : 0;
-        using var overrides = state.GetValueOrDefault("climate_overrides", new Settings()).AsGodotDictionary();
-        long climateKey = climate.signature();
-        int overridesKey = GD.Hash(overrides);
-        double[]? boundaries = null;
+        var history = runtime.AccumulationHistory;
         _active.Clear();
         _roads.Clear();
+        var terrains = new List<(float Distance, string Id, Node3D Owner, KiwiEnvironmentTerrain Terrain)>();
         foreach (var entry in runtime.nodes)
         {
             string id = entry.Key.AsString();
             if (entry.Value.AsGodotObject() is not Node3D owner || !owner.IsVisibleInTree()) continue;
             var pose = owner.GlobalTransform;
-            if (!pose.IsFinite() || pose.Basis.Y.Normalized().Dot(Vector3.Up) < .999f) continue;
+            if (!pose.IsFinite() || Math.Abs(pose.Basis.Determinant()) < 1e-8f || pose.Basis.Y.Normalized().Dot(Vector3.Up) < .999f) continue;
             if (climate.road_puddles_enabled && owner.GetMeta("kiwi_road_wetness", false).AsBool())
                 AddRoadCandidate(id, owner, camera);
             if (runtime.document.terrain(id) is not KiwiEnvironmentTerrain terrain) continue;
+            float distance = 0;
+            if (camera is { } eye)
+            {
+                var local = pose.AffineInverse() * eye;
+                var dimensions = terrain.dimensions;
+                var closest = pose * new Vector3(Math.Clamp(local.X, -dimensions.X * .5f, dimensions.X * .5f), local.Y,
+                    Math.Clamp(local.Z, -dimensions.Y * .5f, dimensions.Y * .5f));
+                distance = eye.DistanceSquaredTo(closest);
+                float range = terrain.render_distance > 0 ? (float)terrain.render_distance : 300;
+                if (!float.IsFinite(distance) || distance > range * range) continue;
+            }
+            terrains.Add((distance, id, owner, terrain));
+        }
+        foreach (var (_, id, owner, terrain) in terrains.OrderBy(t => t.Distance).ThenBy(t => t.Id, StringComparer.Ordinal).Take(TerrainPatchBudget))
+        {
+            var pose = owner.GlobalTransform;
             _active.Add(id);
             long version = HashCode.Combine(terrain.revision, terrain._base_key, terrain.water_key, terrain.dimensions,
                 terrain.resolution, terrain.puddle_mask_path,
@@ -116,11 +130,12 @@ internal sealed class EnvironmentRainPuddles
 
         void UpdatePatch(Patch patch, Transform3D pose)
         {
-            var sampling = (clock, climateKey, overridesKey, worldToLocal * pose, runtime.PrecipitationShelters.Revision,
-                surfaces?.Revision ?? -1);
+            var sampling = (history.Revision, worldToLocal * pose, runtime.PrecipitationShelters.Revision,
+                surfaces?.Revision ?? -1, HashCode.Combine(climate.puddle_runoff_influence,
+                    climate.puddle_volume_levels, climate.puddle_maximum_depth, climate.water_follows_weather,
+                    climate.water_weather_strength, climate.water_freezing_temperature));
             if (patch.Sample == sampling || patch.Basins.Regions.Length == 0) return;
             patch.Sample = sampling;
-            boundaries ??= EnvironmentGroundWetness.Boundaries(climate, clock / 24.0);
             var basins = patch.Basins.Regions;
             var fractions = new int[basins.Length];
             for (int index = 0; index < basins.Length; index++)
@@ -128,14 +143,42 @@ internal sealed class EnvironmentRainPuddles
                 var world = pose * basins[index].Floor;
                 var local = worldToLocal * world;
                 float exposure = 1;
-                foreach (var shelter in shelters) exposure = Math.Min(exposure, 1 - shelter.Weight(local));
                 if (space != null && query != null && surfaces!.IsCovered(world + Vector3.Up * .25f, space, query)) exposure = 0;
-                fractions[index] = Mathf.RoundToInt((float)Fraction(climate, local, boundaries, overrides, exposure) * 128);
+                double fill = history.Sample(climate, local, exposure, collisionProbe: worldToLocal * (world + Vector3.Up * .25f)).Z;
+                var basin = basins[index];
+                if (climate.puddle_runoff_influence > 0 && basin.RunoffSources.Length > 0)
+                {
+                    double upstream = 0;
+                    foreach (var source in basin.RunoffSources)
+                    {
+                        var sourceWorld = pose * source;
+                        float sourceExposure = space != null && query != null && surfaces!.IsCovered(sourceWorld + Vector3.Up * .25f, space, query) ? 0 : 1;
+                        upstream += history.Sample(climate, worldToLocal * sourceWorld, sourceExposure,
+                            collisionProbe: worldToLocal * (sourceWorld + Vector3.Up * .25f)).Z;
+                    }
+                    upstream /= basin.RunoffSources.Length;
+                    // Bounded catchment contribution; existing hydrology and
+                    // spill-height clipping still determine the water footprint.
+                    double contribution=(basin.CatchmentRatio-1)*climate.puddle_runoff_influence;
+                    fill=climate.puddle_volume_levels?Math.Clamp(fill+Math.Clamp(upstream,0,1)*contribution,0,1):
+                        1-(1-fill)*Math.Pow(1-Math.Clamp(upstream,0,1),contribution);
+                }
+                fractions[index] = Mathf.RoundToInt((float)Math.Clamp(fill, 0, 1) * 128);
             }
-            double depthLimit = patch.Terrain == null
-                ? climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length())
-                : climate.puddle_maximum_depth;
-            if (patch.PreviousDepth == depthLimit && patch.PreviousLevels != null &&
+            if(patch.Node.MaterialOverride is StandardMaterial3D water)
+            {
+                float ice=0;
+                if(climate.water_follows_weather)
+                {
+                    using var overrides=state.TryGetValue("climate_overrides",out var raw)?raw.AsGodotDictionary():new Settings();
+                    using var local=climate.evaluate(worldToLocal*(pose*basins[0].Floor),timestamp.AsDouble(),double.NaN,overrides);
+                    ice=EnvironmentWaterWeather.Ice(climate,local["temperature"].AsDouble());
+                }
+                water.AlbedoColor=new Color(.24f,.34f,.41f,.53f).Lerp(new Color(.64f,.82f,.91f,.92f),ice);
+                water.Roughness=Mathf.Lerp(.09f,.29f,ice);
+            }
+            double depthLimit = climate.puddle_maximum_depth / Math.Max(.001f, pose.Basis.Y.Length());
+            if (patch.PreviousDepth == depthLimit && patch.PreviousVolumeMode==climate.puddle_volume_levels && patch.PreviousLevels != null &&
                 fractions.SequenceEqual(patch.PreviousLevels))
             {
                 patch.Node.Visible = patch.Node.Mesh != null;
@@ -143,12 +186,15 @@ internal sealed class EnvironmentRainPuddles
             }
             patch.PreviousLevels = fractions;
             patch.PreviousDepth = depthLimit;
+            patch.PreviousVolumeMode=climate.puddle_volume_levels;
             var vertices = new List<Vector3>();
             for (int index = 0; index < fractions.Length; index++)
             {
                 var basin = basins[index];
                 float depth = Math.Min((float)depthLimit, basin.Spill - basin.Floor.Y);
-                patch.Basins.Append(basin, basin.Floor.Y + depth * fractions[index] / 128, vertices);
+                float level=climate.puddle_volume_levels?patch.Basins.LevelForFraction(basin,depth,fractions[index]/128f):
+                    basin.Floor.Y+depth*fractions[index]/128;
+                patch.Basins.Append(basin,level,vertices);
             }
             SetSurface(patch.Node, vertices);
         }
@@ -205,22 +251,6 @@ internal sealed class EnvironmentRainPuddles
         puddles.MaterialOverride = material;
         parent.AddChild(puddles);
         return puddles;
-    }
-
-    private static double Fraction(EnvironmentClimate climate, Vector3 position, double[] boundaries,
-        Settings overrides, float exposure)
-    {
-        double amount = 0;
-        for (int index = 1; index < boundaries.Length; index++)
-        {
-            double interval = boundaries[index] - boundaries[index - 1];
-            if (interval <= 0) continue;
-            using var weather = climate.evaluate(position, boundaries[index - 1] + interval * .5, double.NaN, overrides);
-            double rain = Math.Clamp(weather["rain"].AsDouble(), 0, 1) * exposure;
-            amount = EnvironmentGroundWetness.Advance(amount, rain * climate.puddle_fill_rate,
-                (1 - rain) * climate.puddle_drain_rate, interval);
-        }
-        return Math.Clamp(amount, 0, 1);
     }
 
     private static void SetSurface(MeshInstance3D node, List<Vector3> vertices)

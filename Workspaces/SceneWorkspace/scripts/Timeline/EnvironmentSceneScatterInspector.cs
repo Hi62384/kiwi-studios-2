@@ -41,6 +41,7 @@ internal static class EnvironmentSceneScatterInspector
             restore.Pressed += () => ChooseRestore(owner, timeline, actor, Report);
         }
         parent.AddChild(status);
+        EnvironmentSceneSurfaceBakeInspector.Add(owner, parent, actor, timeline);
     }
 
     private static bool ChooseAsset(Control owner, ActorTimeline timeline, ActorRegistry registry, ActorData actor,

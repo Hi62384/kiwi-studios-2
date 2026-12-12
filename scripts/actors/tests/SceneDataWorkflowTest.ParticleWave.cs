@@ -37,8 +37,10 @@ public partial class SceneDataWorkflowTest
         wave["wave_impulse"] = 3.0;
         wave["wave_falloff"] = 0.0;
         wave["wave_mask"] = 1;
-        // These timing assertions use center contact. New emitters opt in to
-        // surface contact, which is tested independently below.
+        // These cue timings measure arrival at the rigid body center. New emitters
+        // deliberately default to the earlier collider-surface contact mode, which
+        // is exercised independently below with the same unit-sized body.
+        Check(wave["wave_shape_contact"].AsBool(), "New waves default to collider-surface contact");
         wave["wave_shape_contact"] = false;
         using var rows = new Settings { ["wave"] = wave };
         using var stack = new Settings { ["order"] = new[] { "wave" }, ["rows"] = rows, ["base_enabled"] = false };
@@ -77,18 +79,6 @@ public partial class SceneDataWorkflowTest
         dialog.QueueFree();
         await Frames();
         Check(visualSignature != KiwiPhysicsSettings.fingerprint(Model), "Enabling wave impulses invalidates the physics cache");
-        using (var surfaceStack = physicsStack.Duplicate(true))
-        {
-            using var surfaceRows = surfaceStack["rows"].AsGodotDictionary();
-            using var surfaceWave = surfaceRows["wave"].AsGodotDictionary();
-            surfaceWave["wave_shape_contact"] = true;
-            Model.edit_property(source, definition, ParticleEmitterStack.Property, surfaceStack);
-            await Seek(.05);
-            Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface-contact wave waits until the collider surface is reached");
-            await Seek(.3);
-            Check(Mathf.IsEqualApprox(Velocity(target).X, 1.5f), "Surface-contact wave hits earlier than the center-contact wave");
-            Model.undo();
-        }
         await Seek(.3);
         Check(Mathf.IsZeroApprox(Velocity(target).X), "A rigid body stays still before the wavefront reaches it");
         await Seek(.75);
@@ -106,6 +96,31 @@ public partial class SceneDataWorkflowTest
         Model.redo();
         await Seek(.75);
         Check(Velocity(target).IsEqualApprox(impact), "Redo restores the same impulse");
+
+        // A unit box centered one meter from the emitter has its near face at
+        // 0.5 m. With initial radius 0.2 and speed 2, it is hit at 0.15 s,
+        // whereas the center is reached at 0.4 s. Test both authored modes.
+        using (var surfaceStack = physicsStack.Duplicate(true))
+        using (var surfaceRows = surfaceStack["rows"].AsGodotDictionary())
+        using (var surfaceWave = surfaceRows["wave"].AsGodotDictionary())
+        {
+            surfaceWave["wave_shape_contact"] = true;
+            string centerSignature = KiwiPhysicsSettings.fingerprint(Model);
+            Model.edit_property(source, definition, ParticleEmitterStack.Property, surfaceStack);
+            Check(centerSignature != KiwiPhysicsSettings.fingerprint(Model), "Changing wave contact mode invalidates physics replay");
+            await Seek(.05);
+            Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface-contact wave waits at an early sample");
+            await Seek(.1);
+            Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface mode waits until the wavefront reaches the near face");
+            await Seek(.3);
+            Check(Velocity(target).IsEqualApprox(impact) && Mathf.IsZeroApprox(Velocity(masked).X),
+                "Surface mode hits the near face before the center and preserves the collision mask");
+            await Seek(.75);
+            Check(Velocity(target).IsEqualApprox(impact), "Surface contact applies only one impulse as the wave passes the center");
+            Model.undo();
+            await Seek(.3);
+            Check(Mathf.IsZeroApprox(Velocity(target).X), "Undoing surface contact restores center-based arrival timing");
+        }
         var wall = Create("basic_shape", origin + Vector3.Right * .4f);
         wall.set_value("box_size", new Vector3(.1f, 2, 2));
         wall.values["physics"] = new Settings { ["enabled"] = true, ["body_mode"] = 1, ["layer"] = 1 };

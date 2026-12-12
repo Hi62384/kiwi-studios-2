@@ -19,10 +19,20 @@ public partial class EnvironmentActorOperations : RefCounted
         ["climate_weather"] = Get(values, "climate_weather", 0),
         ["climate_season"] = Get(values, "climate_season", 0),
         ["climate_date"] = Get(values, "climate_date", 0.0),
+        ["climate_season_phase"] = Get(values,"climate_season_phase",-1.0),
         ["climate_intensity"] = Get(values, "climate_intensity", -1.0),
         ["climate_clouds"] = Get(values, "climate_clouds", -1.0),
         ["climate_temperature_offset"] = Get(values, "climate_temperature_offset", 0.0),
-        ["climate_wind_add"] = Get(values, "climate_wind_add", Vector3.Zero)
+        ["climate_wind_add"] = Get(values, "climate_wind_add", Vector3.Zero),
+        ["climate_wind_direction"] = Get(values,"climate_wind_direction",Vector3.Zero),
+        ["climate_wind_speed"] = Get(values, "climate_wind_speed", -1.0),
+        ["climate_gust"] = Get(values, "climate_gust", -1.0),
+        ["climate_humidity"] = Get(values, "climate_humidity", -1.0),
+        ["climate_haze"] = Get(values, "climate_haze", 0.0),
+        ["climate_fog"] = Get(values,"climate_fog",-1.0),
+        ["climate_sun_energy"] = Get(values, "climate_sun_energy", 1.0),
+        ["climate_sun_tint"] = Get(values, "climate_sun_tint", Colors.White),
+        ["climate_moon_energy"] = Get(values, "climate_moon_energy", 1.0)
     };
     private static Node3D? Content(Node3D owner)=>owner.Get("content").As<Node3D>();
     private static Resource? Document(Node3D owner)=>owner.Get("source_document").As<Resource>();
@@ -98,7 +108,18 @@ public partial class EnvironmentActorOperations : RefCounted
     public void evaluate_transform(Node3D owner,Settings values)
     {owner.Position=Get(values,new StringName("position"),Vector3.Zero).AsVector3();owner.RotationDegrees=Get(values,new StringName("rotation"),Vector3.Zero).AsVector3();owner.Scale=Get(values,new StringName("scale"),Vector3.One).AsVector3();}
     public void set_active(Node3D owner,bool active){owner.Set("active",active);if(Content(owner) is Node3D content)content.Visible=active;}
-    public Settings water_at(Node3D owner,Vector3 point)=>owner.Get("active").AsBool()&&Document(owner)!=null?_documents.water_at(Document(owner)!,point,owner.GlobalTransform):new Settings();
+    public Settings water_at(Node3D owner,Vector3 point)
+    {
+        if(!owner.Get("active").AsBool()||Document(owner)==null)return new Settings();
+        var result=_documents.water_at(Document(owner)!,point,owner.GlobalTransform);
+        if(result.Count>0 && Document(owner)?.Get("climate").As<Resource>() is EnvironmentClimate {water_follows_weather:true} climate)
+        {
+            using var overrides=new Settings();
+            using var state=environment_at(owner,point,owner.Get("shader_time").AsDouble(),overrides);
+            result["ice_fraction"]=EnvironmentWaterWeather.Ice(climate,state["temperature"].AsDouble());
+        }
+        return result;
+    }
     public void apply_remote_transform(Node3D owner,Transform3D source,bool move,bool rotate,bool resize)
     {var next=owner.GlobalTransform;if(move)next.Origin=source.Origin;var orientation=rotate?source.Basis.Orthonormalized():next.Basis.Orthonormalized();next.Basis=orientation*Basis.FromScale(resize?source.Basis.Scale:next.Basis.Scale);owner.GlobalTransform=next;}
     public void evaluate(Node3D owner,Settings values)

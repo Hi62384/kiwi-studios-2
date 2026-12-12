@@ -11,6 +11,7 @@ internal static class EnvironmentCelestialSky
 
     internal static void OrientSceneLights(Godot.Environment environment, Settings state, Basis environmentBasis)
     {
+        EnvironmentSkyModes.OrientCustom(environment,state,environmentBasis);
         if (environment.Sky?.SkyMaterial is not ShaderMaterial program || !program.HasMeta(CelestialMaterial)) return;
         if (!environmentBasis.IsFinite() || Math.Abs(environmentBasis.Determinant()) < 1e-8f) return;
         var basis = environmentBasis.Orthonormalized();
@@ -36,6 +37,17 @@ internal static class EnvironmentCelestialSky
         uniform float night;
         uniform float star_density;
         uniform float star_brightness;
+        uniform int star_seed;
+        uniform float star_color_variation = 1.0;
+        uniform float star_twinkle;
+        uniform float twinkle_phase;
+        uniform bool show_stars = true;
+        uniform bool show_moon = true;
+        uniform vec4 moon_color : source_color = vec4(.77,.85,1.0,1.0);
+        uniform float moon_brightness = 1.0;
+        uniform vec4 sun_disk_color : source_color = vec4(1.0,.89,.7,1.0);
+        uniform float sun_disk_brightness = 1.0;
+        uniform float sun_disk_radius;
         uniform float moon_phase;
         uniform float moon_radius;
         uniform float cloud_attenuation;
@@ -71,15 +83,21 @@ internal static class EnvironmentCelestialSky
             float h = pow(clamp(abs(elevation), 0.0, 1.0), .42);
             vec3 color = elevation >= 0.0 ? mix(horizon.rgb, zenith.rgb, h) : mix(ground_horizon.rgb, ground.rgb, h);
             float sun = max(0.0, dot(direction, sun_direction));
-            color += vec3(1.0, .89, .7) * (pow(sun, 700.0) * 1.5 + pow(sun, 28.0) * .25) * (1.0 - night) * cloud_attenuation;
+            float sun_disk = sun_disk_radius > 0.0 ?
+                smoothstep(cos(sun_disk_radius * 1.1), cos(sun_disk_radius * .9), sun) : pow(sun, 700.0);
+            color += sun_disk_color.rgb * (sun_disk * 1.5 + pow(sun, 28.0) * .25) *
+                sun_disk_brightness * (1.0 - night) * cloud_attenuation;
             if (show_celestial && night > 0.0) {
                 vec2 grid = SKY_COORDS * vec2(240.0, 120.0);
                 ivec2 cell = ivec2(floor(grid));
+                cell += ivec2(star_seed % 32749, (star_seed / 32749) % 32719);
                 float chance = hash_cell(cell);
                 vec2 center = vec2(hash_cell(cell + ivec2(27, 17)), hash_cell(cell + ivec2(8, 51))) * .68 + .16;
                 float sparkle = (1.0 - smoothstep(.035, .13, length(fract(grid) - center)))
                     * step(1.0 - star_density * .45, chance) * smoothstep(.0, .22, elevation);
-                vec3 starlight = mix(vec3(.55, .72, 1.0), vec3(1.0, .84, .64), hash_cell(cell + ivec2(3, 81)));
+                vec3 starlight = mix(vec3(1.0), mix(vec3(.55, .72, 1.0), vec3(1.0, .84, .64),
+                    hash_cell(cell + ivec2(3, 81))), star_color_variation);
+                float twinkle = mix(1.0, .65 + .35 * sin(twinkle_phase + hash_cell(cell + ivec2(13, 9)) * 6.2831853), star_twinkle);
                 float alignment = dot(direction, moon_direction);
                 float disk = smoothstep(cos(moon_radius), cos(moon_radius * .92), alignment);
                 vec3 moon_reference = abs(moon_direction.y) > .99 ? vec3(1, 0, 0) : vec3(0, 1, 0);
@@ -93,8 +111,10 @@ internal static class EnvironmentCelestialSky
                     .08 * cos(uv.x * 41.0 - uv.y * 31.0);
                 float halo = pow(max(0.0, alignment), 90.0) * .1 * moon_phase;
                 float moon_horizon = smoothstep(-.02, .1, elevation);
-                color += (starlight * sparkle * star_brightness * (1.0 - disk) +
-                    vec3(.77, .85, 1.0) * (disk * illuminated * surface * 1.5 + halo) * moon_horizon) * night * cloud_attenuation;
+                float moon_mask = show_moon ? disk : 0.0;
+                vec3 stars = show_stars ? starlight * sparkle * star_brightness * twinkle * (1.0 - moon_mask) : vec3(0.0);
+                vec3 moon = show_moon ? moon_color.rgb * moon_brightness * (disk * illuminated * surface * 1.5 + halo) * moon_horizon : vec3(0.0);
+                color += (stars + moon) * night * cloud_attenuation;
             }
             if (cloud_cover > 0.0 && elevation > 0.0) {
                 vec2 cloud_plane = direction.xz * (3.5 / cloud_scale / max(0.095, elevation)) + cloud_offset;
@@ -116,7 +136,9 @@ internal static class EnvironmentCelestialSky
 
     internal static void Evaluate(EnvironmentClimate source, Settings state)
     {
-        if (!source.night_sky_enabled && !source.cloud_sky_enabled) return;
+        bool customSun = source.sun_disk_diameter > 0 || source.sun_disk_brightness != 1 ||
+            source.sun_disk_color != new Color(1f,.89f,.7f);
+        if (!source.night_sky_enabled && !source.cloud_sky_enabled && !customSun && source.sky_control_mode!=3) return;
         double dusk = state["sun_elevation"].AsDouble();
         float night = 1 - Mathf.SmoothStep(-.22f, -.04f, (float)dusk);
         float clouds = state.GetValueOrDefault("cloud_coverage", 0f).AsSingle();
@@ -129,8 +151,11 @@ internal static class EnvironmentCelestialSky
         state["celestial_night"] = night;
         state["celestial_transmission"] = transmission;
         state["moon_direction"] = direction;
-        if (source.night_sky_enabled)
-            state["moon_energy"] = (float)source.moonlight_energy * night * phase * transmission *
+        state["moonlight_color"] = source.moonlight_color;
+        state["star_twinkle_phase"] = source.night_sky_enabled && source.stars_enabled && source.star_twinkle > 0
+            ? (float)(state.GetValueOrDefault("precipitation_time",0.0).AsDouble() * .8 % Math.Tau) : 0f;
+        if (source.night_sky_enabled && source.moon_enabled)
+            state["moon_energy"] = (float)source.moonlight_energy * night * phase * transmission * state.GetValueOrDefault("climate_moon_energy",1f).AsSingle() *
                 Mathf.SmoothStep(0, .15f, direction.Y);
     }
 
@@ -142,16 +167,19 @@ internal static class EnvironmentCelestialSky
         return null;
     }
 
+    internal static void Restore(Godot.Environment environment)
+    {
+        if (!environment.HasMeta(OriginalSky)) return;
+        if (environment.Sky?.SkyMaterial is ShaderMaterial current && current.HasMeta(CelestialMaterial))
+            environment.Sky = environment.GetMeta(OriginalSky).As<Sky>();
+        environment.RemoveMeta(OriginalSky);
+    }
+
     internal static void Apply(EnvironmentClimate source, Godot.Environment environment, ProceduralSkyMaterial? colors, Settings state)
     {
         if (colors == null || !state.ContainsKey("celestial_night") || environment.BackgroundMode != Godot.Environment.BGMode.Sky)
         {
-            if (environment.HasMeta(OriginalSky))
-            {
-                if (environment.Sky?.SkyMaterial is ShaderMaterial current && current.HasMeta(CelestialMaterial))
-                    environment.Sky = environment.GetMeta(OriginalSky).As<Sky>();
-                environment.RemoveMeta(OriginalSky);
-            }
+            Restore(environment);
             return;
         }
         var program = environment.Sky?.SkyMaterial as ShaderMaterial;
@@ -176,7 +204,9 @@ internal static class EnvironmentCelestialSky
             colors.SkyTopColor, colors.SkyHorizonColor, colors.GroundBottomColor, colors.GroundHorizonColor,
             state["sun_direction"], state["moon_direction"], state["celestial_night"], state["celestial_transmission"],
             source.moon_phase, source.moon_size, source.star_brightness, source.star_density, source.night_sky_enabled,
-            clouds, scale, offset
+            source.stars_enabled, source.moon_enabled, source.star_seed, source.star_color_variation,
+            source.star_twinkle, state["star_twinkle_phase"], source.moon_color, source.moon_brightness,
+            source.sun_disk_diameter, source.sun_disk_brightness, source.sun_disk_color, clouds, scale, offset
         };
         long stamp = GD.Hash(parameters);
         if (program.GetMeta(ParameterState, -1L).AsInt64() == stamp) return;
@@ -194,6 +224,17 @@ internal static class EnvironmentCelestialSky
         program.SetShaderParameter("star_brightness", source.star_brightness);
         program.SetShaderParameter("star_density", source.star_density);
         program.SetShaderParameter("show_celestial", source.night_sky_enabled);
+        program.SetShaderParameter("show_stars",source.stars_enabled);
+        program.SetShaderParameter("show_moon",source.moon_enabled);
+        program.SetShaderParameter("star_seed",source.star_seed);
+        program.SetShaderParameter("star_color_variation",source.star_color_variation);
+        program.SetShaderParameter("star_twinkle",source.star_twinkle);
+        program.SetShaderParameter("twinkle_phase",state["star_twinkle_phase"]);
+        program.SetShaderParameter("moon_color",source.moon_color);
+        program.SetShaderParameter("moon_brightness",source.moon_brightness);
+        program.SetShaderParameter("sun_disk_color",source.sun_disk_color);
+        program.SetShaderParameter("sun_disk_brightness",source.sun_disk_brightness);
+        program.SetShaderParameter("sun_disk_radius",Mathf.DegToRad((float)source.sun_disk_diameter*.5f));
         program.SetShaderParameter("cloud_cover", Math.Clamp(clouds, 0, 1));
         program.SetShaderParameter("cloud_scale", scale);
         program.SetShaderParameter("cloud_offset", offset);

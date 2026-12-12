@@ -29,8 +29,8 @@ public partial class EnvironmentClimateInspectorTest : Node
             Check(Climate().Get("weather").AsInt32() == previousWeather, "Undo restores the previous weather");
             await Settle();Show();
             var menu=workspace.FindChildren("*","MenuButton",true,false).OfType<MenuButton>().First(b=>b.Text=="＋ Add weather region");menu.GetPopup().EmitSignal(PopupMenu.SignalName.IdPressed,2);
-            Check(Climate().Get("regions").AsGodotArray().Count==1&&Climate().Get("regions").AsGodotArray()[0].AsGodotDictionary()["shape"].AsString()=="Ellipsoid","Region menu adds selected shape");await Settle();Show();Number("Radius").Value=23;
-            Check(Climate().Get("regions").AsGodotArray()[0].AsGodotDictionary()["size"].AsVector3().IsEqualApprox(Vector3.One*46),"Region radius control updates all dimensions");await Settle();Show();Number("Local intensity").Value=.4;
+            Check(Climate().Get("regions").AsGodotArray().Count==1&&Climate().Get("regions").AsGodotArray()[0].AsGodotDictionary()["shape"].AsString()=="Ellipsoid","Region menu adds selected shape");await Settle();Show();Number("Ellipsoid diameter X").Value=46;
+            Check(Climate().Get("regions").AsGodotArray()[0].AsGodotDictionary()["size"].AsVector3().IsEqualApprox(new Vector3(46,80,80)),"Ellipsoid dimensions edit independently");await Settle();Show();Number("Local intensity").Value=.4;
             Check(Math.Abs(Climate().Get("regions").AsGodotArray()[0].AsGodotDictionary()["overrides"].AsGodotDictionary()["weather_intensity"].AsDouble()-.4)<.001,"Region intensity control updates nested overrides");
             await Settle();
             Show();
@@ -75,6 +75,35 @@ public partial class EnvironmentClimateInspectorTest : Node
             Check(Mathf.IsEqualApprox(Climate().Get("ground_melt_rate").AsDouble(), 1.8), "Snow melt is editable in the inspector");
             session.Call("undo");
             Check(Mathf.IsEqualApprox(Climate().Get("ground_melt_rate").AsDouble(), .15), "Undo restores the original snow melt rate");
+            await Settle();Show();
+            menu=workspace.FindChildren("*","MenuButton",true,false).OfType<MenuButton>().First(b=>b.Text=="＋ Add weather region");
+            menu.GetPopup().EmitSignal(PopupMenu.SignalName.IdPressed,6);
+            Godot.Collections.Dictionary Mask()=>Climate().Get("regions").AsGodotArray()[2].AsGodotDictionary();
+            Check(Mask()["shape"].AsString()=="PaintedMask" && Mask()["coverage_values"].AsFloat32Array().Length==25,
+                "Region menu creates editable painted terrain coverage");
+            await Settle();Show();
+            var cell=workspace.FindChildren("*","Button",true,false).OfType<Button>().First(b=>b.TooltipText=="Cycle local weather coverage");
+            cell.EmitSignal(Button.SignalName.Pressed);
+            Check(Mask()["coverage_values"].AsFloat32Array()[0]==0,"Painting a mask cell changes the authored field");
+            session.Call("undo");
+            Check(Mask()["coverage_values"].AsFloat32Array()[0]==1,"Undo restores authored mask coverage");
+            session.Call("redo");
+            Check(Mask()["coverage_values"].AsFloat32Array()[0]==0,"Redo restores the painted cell");
+            await Settle();Show();
+            menu=workspace.FindChildren("*","MenuButton",true,false).OfType<MenuButton>().First(b=>b.Text=="＋ Add weather region");
+            menu.GetPopup().EmitSignal(PopupMenu.SignalName.IdPressed,7);
+            Godot.Collections.Dictionary Volume()=>Climate().Get("regions").AsGodotArray()[3].AsGodotDictionary();
+            Check(Volume()["shape"].AsString()=="CustomVolume" && Volume()["coverage_values"].AsFloat32Array().Length==125,
+                "Region menu creates an editable layered custom volume");
+            await Settle();Show();
+            var slice=workspace.FindChildren("*","OptionButton",true,false).OfType<OptionButton>()
+                .Single(b=>b.ItemCount==5 && b.GetItemText(0)=="Height slice 1/5");
+            slice.EmitSignal(OptionButton.SignalName.ItemSelected,2L);
+            var volumeCell=workspace.FindChildren("*","Button",true,false).OfType<Button>()
+                .Where(b=>b.TooltipText=="Cycle local weather coverage").Skip(25).First();
+            volumeCell.EmitSignal(Button.SignalName.Pressed);
+            Check(Volume()["coverage_values"].AsFloat32Array()[50]==0 && Volume()["coverage_values"].AsFloat32Array()[0]==1,
+                "Custom volume editor changes only the selected height slice");
             await Settle();var panel=workspace.Get("properties").As<VBoxContainer>();foreach(Node node in panel.GetChildren()){panel.RemoveChild(node);node.QueueFree();}workspace.Call("_environment_properties");
             double energy=Document().Get("sunlight").AsGodotDictionary()["energy"].AsDouble();Number("Sun energy").Value=energy+1;Check(Math.Abs(Document().Get("sunlight").AsGodotDictionary()["energy"].AsDouble()-energy-1)<.001,"Lighting energy control updates authored sunlight");session.Call("undo");Check(Math.Abs(Document().Get("sunlight").AsGodotDictionary()["energy"].AsDouble()-energy)<.001,"Lighting control undo restores authored sunlight");
             session.Get("_undo").AsGodotArray().Clear();session.Get("_redo").AsGodotArray().Clear();workspace.QueueFree();workspace=null;await Settle();GD.Print("CLIMATE INSPECTOR: ",_checks," checks");GetTree().Quit();

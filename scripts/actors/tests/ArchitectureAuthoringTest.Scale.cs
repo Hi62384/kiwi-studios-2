@@ -62,8 +62,28 @@ public partial class ArchitectureAuthoringTest
         }
     }
 
+    private void WeatherMaterialScale()
+    {
+        using var authored=NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("stone/brick"));
+        var shared=(ShaderMaterial)KiwiEnvironmentAssets.timeline_material(authored,true)!;
+        Check(shared.Shader!=null&&!shared.Shader.Code.Contains("instance uniform vec3 kiwi_wet_surface")&&shared.Shader.GetMeta("kiwi_weather_material_uniform",false).AsBool(), "Dry architectural shaders do not allocate per-instance weather uniforms");
+        using var mesh=new BoxMesh {Material=shared};
+        var one=new MeshInstance3D {Mesh=mesh};var two=new MeshInstance3D {Mesh=mesh};var wetness=new EnvironmentShaderWetness();
+        try
+        {
+            var response=new Vector3(.75f,.4f,.2f);wetness.Begin();wetness.Apply(one,0,response);wetness.Apply(two,0,response);wetness.Trim();
+            var variant=one.GetSurfaceOverrideMaterial(0) as ShaderMaterial;
+            Check(variant!=null&&variant==two.GetSurfaceOverrideMaterial(0)&&wetness.Variants==1&&variant.GetShaderParameter("kiwi_wet_surface").AsVector3()==response&&shared.GetShaderParameter("kiwi_wet_surface").AsVector3()==Vector3.Zero,"Wet surfaces share a material variant without mutating the dry source");
+            shared.SetShaderParameter("roughness",.27);wetness.Begin();wetness.Apply(one,0,response);wetness.Apply(two,0,response);wetness.Trim();
+            Check(variant!=null&&Math.Abs(variant.GetShaderParameter("roughness").AsDouble()-.27)<.001,"Live material changes propagate to shared wet variants");
+            wetness.Reset();Check(one.GetSurfaceOverrideMaterial(0)==null&&two.GetSurfaceOverrideMaterial(0)==null&&wetness.Variants==0,"Drying removes overrides and releases unused weather material variants");
+        }
+        finally{wetness.Reset();one.Free();two.Free();shared.Dispose();}
+    }
+
     private async Task Scale()
     {
+        WeatherMaterialScale();
         long memory = (long)OS.GetStaticMemoryUsage();
         using var source = BuildingSource.rectangular(24, 32, 8);
         var layout = BuildingLayout.generate(source, 12, 2);
@@ -194,6 +214,11 @@ public partial class ArchitectureAuthoringTest
             int nearbySnow = SnowSurfaces();
             Check(nearbySnow > 0, "Streamed roof meshes inherit roof snow from the parent environment");
             int initial = runtime.building_stream.builds;
+            camera.Position = new Vector3(0, 0, 82);
+            runtime.geometry_ready(false);
+            await Frames();
+            Check(node.GetNodeOrNull<KiwiEnvironmentRuntime>("BuildingDetail") != null && massing?.Visible == false && runtime.building_stream.builds == initial,
+                "A small movement past the LOD boundary retains detail without generating another building");
             camera.Position = new Vector3(0, 0, 500);
             runtime.geometry_ready(false);
             await Frames();

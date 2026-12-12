@@ -1,4 +1,5 @@
 using Godot;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -14,6 +15,7 @@ internal sealed class EnvironmentRoofSnow
         internal int Coverage = -1;
         internal Color Color;
         internal double Roughness = -1;
+        internal double Thickness = -1;
     }
 
     internal void Begin() => _active.Clear();
@@ -70,11 +72,14 @@ internal sealed class EnvironmentRoofSnow
         snow.VisibilityRangeEndMargin = source.VisibilityRangeEndMargin;
         snow.VisibilityRangeFadeMode = source.VisibilityRangeFadeMode;
         if (entry.Coverage == coverage && entry.Color == climate.ground_snow_color &&
-            entry.Roughness == climate.ground_snow_roughness) return;
+            entry.Roughness == climate.ground_snow_roughness && entry.Thickness == climate.snow_shell_thickness) return;
         entry.Coverage = coverage;
         entry.Color = climate.ground_snow_color;
         entry.Roughness = climate.ground_snow_roughness;
+        entry.Thickness = climate.snow_shell_thickness;
         entry.Material.SetShaderParameter("cover", coverage / 100f);
+        entry.Material.SetShaderParameter("thickness", Mathf.Clamp(entry.Thickness, 0, .5));
+        snow.ExtraCullMargin = (float)Math.Clamp(entry.Thickness, 0, .5);
         entry.Material.SetShaderParameter("snow_color", entry.Color);
         entry.Material.SetShaderParameter("snow_roughness", Mathf.Clamp(entry.Roughness, 0, 1));
     }

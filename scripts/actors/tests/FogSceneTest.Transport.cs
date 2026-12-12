@@ -325,8 +325,22 @@ public partial class FogSceneTest
         physics.mark_dirty();
         await Seek(editor, 0);
         var fogVolume = physics._runtime(fog.id)?.Get("content").AsGodotObject() as FogVolume;
-        Check(fogVolume?.Material is ShaderMaterial boundaryMaterial && boundaryMaterial.GetShaderParameter("has_boundary").AsBool(),
-            "The scene timeline connects the selected mesh actor to the fog boundary");
+        // Compatibility intentionally creates no volumetric shader. Validate its
+        // live boundary mask instead; Forward+ must also bind the actual shader.
+        if (FogEnvironmentCoordinator.SupportsRendering)
+            Check(fogVolume?.Material is ShaderMaterial boundaryMaterial && boundaryMaterial.GetShaderParameter("has_boundary").AsBool() &&
+                boundaryMaterial.GetShaderParameter("boundary_map").AsGodotObject() is Texture3D,
+                "The scene timeline connects the selected mesh actor to the native fog boundary shader");
+        else
+        {
+            using var boundaryState = State();
+            var solid = boundaryState["fog_solid"].AsByteArray();
+            var density = boundaryState["fog_density"].AsFloat32Array();
+            Check(fogVolume != null && fogVolume.Material == null && boundaryState.GetValueOrDefault("initialized", false).AsBool() &&
+                solid.Length == density.Length && solid.Any(value => value != 0) && solid.Any(value => value == 0) &&
+                density.Zip(solid, (amount, blocked) => blocked == 0 || amount <= .000001f).All(valid => valid),
+                "The scene timeline applies the selected mesh boundary to the Compatibility solver without an unsupported fog shader");
+        }
         boundaryActor.set_value("position", new Vector3(1, 0, -3));
         editor.model.EmitSignal(ActorTimeline.SignalName.changed);
         physics.mark_dirty();

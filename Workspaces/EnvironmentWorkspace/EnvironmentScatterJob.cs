@@ -12,7 +12,7 @@ public partial class EnvironmentScatterJob : RefCounted
     private static long _next;
     private Task? _task;
     private int _cancelled;
-    private Vector3[]? _reference;
+    private ScatterEcologyInput[]? _reference;
     private Vector3 _sunDirection;
     public Resource? source {get;private set;}
     public Resource? terrain {get;private set;}
@@ -26,7 +26,7 @@ public partial class EnvironmentScatterJob : RefCounted
     {EnvironmentScatterJob[] jobs;lock(ActiveLock){jobs=new EnvironmentScatterJob[Active.Count];Active.CopyTo(jobs);}foreach(var job in jobs)job.cancel();foreach(var job in jobs)job.collect();}
     public void start(Resource rules,Resource surface) => Start(rules, surface, null, Vector3.Up);
 
-    internal void Start(Resource rules, Resource surface, Vector3[]? reference, Vector3 sunDirection)
+    internal void Start(Resource rules, Resource surface, ScatterEcologyInput[]? reference, Vector3 sunDirection)
     {_reference=reference;_sunDirection=sunDirection;source=rules.Duplicate(true);terrain=surface.Duplicate(true);task_id=Interlocked.Increment(ref _next);lock(ActiveLock)Active.Add(this);_task=Task.Run(Run);}
     private void Run()
     {
@@ -38,6 +38,6 @@ public partial class EnvironmentScatterJob : RefCounted
             using var operations=new EnvironmentScatterOperations();result=operations.Generate(source!,terrain,state,_reference,_sunDirection);
         }
         catch(Exception failure){result=new Settings {["batches"]=new Settings(),["count"]=0,["error"]=failure.Message};GD.PushError(failure.ToString());}
-        finally{state.Clear();lock(ActiveLock)Active.Remove(this);}
+        finally{state.Clear();_reference=null;lock(ActiveLock)Active.Remove(this);}
     }
 }

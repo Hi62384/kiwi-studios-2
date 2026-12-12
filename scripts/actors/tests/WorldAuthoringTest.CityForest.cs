@@ -24,6 +24,18 @@ public partial class WorldAuthoringTest
             return roads.All(road => !KiwiWorldSettlement._overlaps_road(outline, road)) &&
                 parcels.All(other => other == plot || Geometry2D.IntersectPolygons(outline, other["polygon"].AsVector2Array()).Count == 0);
         }), "Parcels leave roads and setbacks clear of overlap");
+        using var dense=city.copy();dense.settlements[0]["frontage_lots"]=2;
+        var denseLayout=KiwiWorldSettlement.layout(dense);
+        var densePlots=WorldRows(denseLayout,"plots");
+        Check(densePlots.Length>parcels.Length&&densePlots.All(plot=>densePlots.All(other=>other==plot||
+            Geometry2D.IntersectPolygons(plot["polygon"].AsVector2Array(),other["polygon"].AsVector2Array()).Count==0)),
+            "Configurable grid frontage rows produce more nonoverlapping editable parcels");
+        Check(denseLayout.RecursiveEqual(KiwiWorldSettlement.layout(dense)),"Subdivided grid parcel identities remain deterministic");
+        using var apartment=BuildingSource.rectangular(12,16,3);
+        using var apartmentPlan=WorldSettlementOperations.InteriorLayout(apartment,4,"Residential");
+        Check(apartmentPlan!=null&&apartmentPlan.Get("stairs").AsGodotArray().Count==2&&
+            apartmentPlan.Get("floors").AsGodotArray().All(floor=>floor.AsGodotDictionary()["rooms"].AsGodotArray().Count==5),
+            "Opted-in city building interiors include connected rooms and a shared stair core");
         var rural = KiwiWorldSettlement.layout(village);
         Check(WorldRows(rural, "roads").Length == 5 && WorldRows(rural, "blocks").Length == 0 && WorldRows(rural, "plots").Length >= 4,
             "Villages use irregular lanes and roadside clusters");
@@ -37,6 +49,7 @@ public partial class WorldAuthoringTest
         string[] errors = await Generate(city, "Generate city");
         double initialMs = (Time.GetTicksUsec() - started) / 1000.0;
         var buildings = Buildings();
+        Check(World().parameters.ContainsKey("world_quality")&&World().parameters["world_quality"].AsGodotDictionary().ContainsKey("findings"),"Generation stores a localized world consistency report");
         var data = buildings.Select(Architecture).ToArray();
         Check(errors.Length == 0 && data.Length == 9 &&
             session.document.components.Count(item => Type(item) == "door") == 9 &&
