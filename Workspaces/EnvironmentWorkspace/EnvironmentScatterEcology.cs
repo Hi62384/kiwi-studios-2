@@ -42,8 +42,13 @@ public partial class EnvironmentRuntimeOperations
 
     private static Vector3 TerrainSun(Resource document, Node3D node, KiwiEnvironmentScatter? rules)
     {
-        if (rules is not { surface_domain: 0 } ||
-            rules.sunlight_range == new Vector2(0, 1) && !rules.Relations().Any(rule=>rule.Canopy))
+        if(rules==null||rules.surface_domain is >=1 and <=3)return Vector3.Zero;
+        bool speciesLight=rules.palette.Any(value=>
+        {
+            if(value.VariantType!=Variant.Type.Dictionary)return false;
+            using var entry=value.AsGodotDictionary();return ScatterSpeciesHabitat.Read(entry)?.NeedsLight==true;
+        });
+        if(!speciesLight&&(rules.surface_domain!=0||rules.sunlight_range==new Vector2(0,1)&&!rules.Relations().Any(rule=>rule.Canopy)))
             return Vector3.Zero;
         using var sunlight = document.Get("sunlight").AsGodotDictionary();
         if (!Get(sunlight, "enabled", true).AsBool() || Mathf.Abs(node.Basis.Determinant()) < 1e-8f) return Vector3.Zero;

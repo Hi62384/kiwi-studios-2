@@ -71,6 +71,9 @@ public partial class EnvironmentScatterOperations
         bool speciesHabitat=species.Any(profile=>profile!=null);
         bool speciesWater=species.Any(profile=>profile?.NeedsWater==true);
         bool speciesBiomes=species.Any(profile=>profile?.Biomes.Length>0);
+        bool speciesGround=species.Any(profile=>profile?.NeedsGround==true);
+        bool speciesLight=species.Any(profile=>profile?.NeedsLight==true);
+        bool speciesRoughness=species.Any(profile=>profile?.NeedsRoughness==true);
         var eligibleWeights=new double[palette.Count];
         int desired=(int)Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),Math.Max(0,Math.Round(bounds.Area*Math.Max(0,owner.Get("density").AsDouble()),MidpointRounding.AwayFromZero))),count=0,attempts=0,maxAttempts=Math.Min(200000,Math.Max(100,desired*20));double spacing=Math.Max(.001,owner.Get("minimum_distance").AsDouble());
         bool useAnchors=owner.Get("use_anchors").AsBool(),align=owner.Get("align_normal").AsBool();var anchors=owner.Get("anchor_points").AsGodotArray().Select(value=>value.AsTransform3D()).ToArray();var anchorIds=owner.Get("anchor_ids").AsStringArray();if(useAnchors){desired=Math.Min(Math.Clamp(owner.Get("budget").AsInt32(),1,20000),anchors.Length);maxAttempts=anchors.Length;}
@@ -91,7 +94,7 @@ public partial class EnvironmentScatterOperations
         int domain=owner.Get("surface_domain").AsInt32();bool caveDomain=domain is >=1 and <=3;var caves=new List<TerrainCaveField>();if(caveDomain){using var operations=new TerrainCaveOperations();foreach(var value in terrain.Get("caves").AsGodotArray()){var cave=value.As<Resource>();if(cave==null||!cave.Get("enabled").AsBool())continue;operations.prepare(cave);caves.Add(new TerrainCaveField(cave));}if(caves.Count==0)return new Settings {["batches"]=new Settings(),["count"]=0,["error"]="Cave scatter requires an enabled cave."};}
         using var sampler=new EnvironmentTerrainSampler(terrain);var occupied=new ScatterPlacementGrid(spacing,domain>0);var paint=owner.Get("paint_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var erase=owner.Get("erase_regions").AsGodotArray().Select(value=>value.AsVector3()).ToArray();var overrides=owner.Get("overrides").AsGodotDictionary();
         int groundFilter = domain == 0 ? scatter?.ground_filter ?? 0 : 0;
-        var ground = groundFilter == 0 ? Array.Empty<float>() : TerrainMaterialLayers.Coverage(terrain);
+        var ground = groundFilter == 0 && (!speciesGround||caveDomain) ? Array.Empty<float>() : TerrainMaterialLayers.Coverage(terrain);
         float[] erosionField=Array.Empty<float>();
         int erosionFilter=domain==0?scatter?.terrain_erosion_filter??0:0;
         if(erosionFilter>0)
@@ -205,12 +208,16 @@ public partial class EnvironmentScatterOperations
             {
                 bool nearby=domain>0;var position=(point/sampler.Dimensions+Vector2.One*.5f)*(sampler.N-1);var waterCell=(Vector2I)position.Floor();for(int z=0;z<2;z++)for(int x=0;x<2;x++){int index=Math.Clamp(waterCell.X+x,0,sampler.N-1)+Math.Clamp(waterCell.Y+z,0,sampler.N-1)*sampler.N;if(index<sampler.Depths.Length&&sampler.Depths[index]>0)nearby=true;}if(nearby)waterDepth=sampler.WaterDepth(new Vector3(point.X,(float)(elevation+.001),point.Y));
             }
+            if(mesh!=null&&waterDepth>0)waterDepth=Math.Max(0,waterDepth-Math.Max(0,elevation-sampler.Height(point)));
             if(waterDepth<waterRange.X||waterDepth>waterRange.Y)unsuitable=true;if(unsuitable)continue;double slope=Mathf.RadToDeg(Math.Acos(Math.Clamp(domain>0?Math.Abs(normal.Y):normal.Y,-1,1)));if(elevation<heightRange.X||elevation>heightRange.Y||slope<slopeRange.X||slope>slopeRange.Y)continue;
-            if (filterLight && !replacement.ContainsKey("transform"))
+            float exposure=float.NaN;
+            if(filterLight||speciesLight)
             {
-                float exposure = sampler.DirectLight(point, elevation, normal, sun);
-                if (exposure < sunlight.X || exposure > sunlight.Y) continue;
+                exposure=caveDomain?0:sampler.DirectLight(point,elevation,normal,sun);
+                if(filterLight&&!replacement.ContainsKey("transform")&&(exposure<sunlight.X||exposure>sunlight.Y))continue;
             }
+            float groundCoverage=speciesGround&&!caveDomain?sampler.GroundPaint(ground,point):float.NaN;
+            float roughness=speciesRoughness&&!caveDomain?sampler.Roughness(point):float.NaN;
             Dictionary<string,double>? biome=null;
             if(speciesBiomes||biomeIds.Length>0)
                 biome=caveDomain?sampler.CaveBiome(surfaceHit!.Value.Position):sampler.Biome(point);
@@ -222,7 +229,7 @@ public partial class EnvironmentScatterOperations
                 if(layerSuitability<minimumBiome||FilterRoll(candidateSeed,5)>Math.Clamp(layerSuitability,0,1))
                 {diagnostics.Biome(diagnosticPoint,(float)Math.Clamp(layerSuitability,0,1));continue;}
             }
-            var sample=new ScatterHabitatSample(temperature,humidity,shore,(float)waterDepth,(float)elevation,(float)slope,biome);
+            var sample=new ScatterHabitatSample(temperature,humidity,shore,(float)waterDepth,(float)elevation,(float)slope,biome,groundCoverage,exposure,roughness);
             double localWeight=totalWeight;var localWeights=weights;
             if(speciesHabitat&&!replacement.ContainsKey("palette"))
             {

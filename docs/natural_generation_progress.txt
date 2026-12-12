@@ -232,3 +232,7 @@ Habitat-driven structural pools
 Blade LOD and species rendering follow-up
 - Grass uses native UV-ring ribbon decimation (six, three or two longitudinal segments) without deleting entire blades. Custom or ambiguous topology falls back to full detail. Actual MultiMesh render fixture compares reduced primitive and foliage pixel counts. Full-detail scatter still strips LODs when disabled.
 - Native per-source visual coverage renders all registered natural species plus four extreme tree cases sequentially; writes indexed contact sheets and reports generation time, estimated authored mesh payload, static allocation delta, measured viewport capture cost and peak process working set. No app export. Corrected the repeated environmental variant test to use identical parameters. Await CI.
+
+Ground and renderer integration follow-up
+- Species can independently restrict painted ground coverage, terrain-occluded direct light and local ground normal variation, with soft ranges. Terrain data is only sampled when restricted; cave light is zero and cave ground roughness/paint are unavailable. Mesh snapshot water suitability accounts for its actual height above the terrain. Added species selection and authored-sun invalidation checks.
+- Merged main adf381d1 into the vegetation branch (c30db722), retaining 51 main changes and 54 vegetation paths; main itself unchanged. Fixed CS0021 in diagnostic root-key sampling. Added terrain biome and environment accumulation regressions to integrated CI. No export.

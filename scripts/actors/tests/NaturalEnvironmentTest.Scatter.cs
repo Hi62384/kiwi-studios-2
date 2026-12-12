@@ -212,6 +212,13 @@ public partial class NaturalEnvironmentTest
             restored.sunlight["rotation"] = new Vector3(-22, -90, 0);
             runtime.sync();
             Check(east && Planted().SequenceEqual(new[] { -4f }), "Terrain relief casts habitat shade and changing the authored sun invalidates the scatter cache");
+            sensitive.sunlight_range=new Vector2(0,1);
+            sensitive.palette[0].AsGodotDictionary()["habitat"]=new Settings{["sunlight"]=new Vector2(.2f,1)};
+            runtime.sync();
+            bool west=Planted().SequenceEqual(new[]{-4f});
+            restored.sunlight["rotation"]=new Vector3(-22,90,0);
+            runtime.sync();
+            Check(west&&Planted().SequenceEqual(new[]{4f}),"Species sunlight independently invalidates scatter when authored sunlight moves");
         }
         finally
         {

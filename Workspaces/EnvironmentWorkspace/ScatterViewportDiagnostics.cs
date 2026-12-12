@@ -54,8 +54,8 @@ internal sealed class ScatterViewportDiagnostics
         using var placements=Get(result,"placements",new Settings()).AsGodotDictionary();
         if(mode=="Root positions")
         {
-            var keys=placements.Keys;
-            foreach(int i in SampleIndices(keys.Count,PointBudget))
+            var keys=placements.Keys.ToArray();
+            foreach(int i in SampleIndices(keys.Length,PointBudget))
             {
                 var id=keys[i];using var placement=placements[id].AsGodotDictionary();
                 var point=placement["transform"].AsTransform3D().Origin;

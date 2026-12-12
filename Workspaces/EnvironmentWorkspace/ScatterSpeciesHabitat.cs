@@ -5,7 +5,7 @@ using System.Linq;
 using Settings=Godot.Collections.Dictionary;
 
 internal readonly record struct ScatterHabitatSample(float Temperature,float Humidity,float Shore,float Water,float Elevation,float Slope,
-    IReadOnlyDictionary<string,double>? Biomes);
+    IReadOnlyDictionary<string,double>? Biomes,float GroundCoverage=float.NaN,float Light=float.NaN,float Roughness=float.NaN);
 
 internal sealed class ScatterSpeciesHabitat
 {
@@ -16,12 +16,18 @@ internal sealed class ScatterSpeciesHabitat
         ("shore","Shore distance (m)",new Vector2(0,1000000),1,20),
         ("water","Water depth (m)",new Vector2(0,1000000),.1f,2),
         ("elevation","Elevation (m)",new Vector2(-10000,10000),1,50),
-        ("slope","Slope (°)",new Vector2(0,90),1,20)
+        ("slope","Slope (°)",new Vector2(0,90),1,20),
+        ("ground_coverage","Painted ground coverage",new Vector2(0,1),.01f,.25f),
+        ("sunlight","Direct sunlight",new Vector2(0,1),.01f,.25f),
+        ("roughness","Ground normal variation (°)",new Vector2(0,180),1,30)
     };
     private readonly Vector2[] _ranges;
     internal readonly string[] Biomes;
     internal readonly float Feather,Growth,Offset,Alignment;
     internal bool NeedsWater=>_ranges[3]!=Fields[3].Full;
+    internal bool NeedsGround=>_ranges[6]!=Fields[6].Full;
+    internal bool NeedsLight=>_ranges[7]!=Fields[7].Full;
+    internal bool NeedsRoughness=>_ranges[8]!=Fields[8].Full;
     internal bool NeedsClimate=>Growth>0||_ranges[0]!=Fields[0].Full||_ranges[1]!=Fields[1].Full||_ranges[2]!=Fields[2].Full;
     internal bool Valid=>_ranges.Select((range,index)=>range.IsFinite()&&range.X<=range.Y&&range.X>=Fields[index].Full.X&&range.Y<=Fields[index].Full.Y).All(x=>x)
         &&Biomes.Length<=64&&Biomes.All(id=>!string.IsNullOrWhiteSpace(id))
@@ -57,7 +63,8 @@ internal sealed class ScatterSpeciesHabitat
     internal double Score(ScatterHabitatSample sample)
     {
         double score=Range(0,sample.Temperature)*Range(1,sample.Humidity)*Range(2,sample.Shore)*
-            Range(3,sample.Water)*Range(4,sample.Elevation)*Range(5,sample.Slope);
+            Range(3,sample.Water)*Range(4,sample.Elevation)*Range(5,sample.Slope)*
+            Range(6,sample.GroundCoverage)*Range(7,sample.Light)*Range(8,sample.Roughness);
         if(score<=0||Biomes.Length==0)return score;
         if(sample.Biomes==null)return 0;
         double biome=0;

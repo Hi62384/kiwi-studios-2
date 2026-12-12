@@ -229,6 +229,31 @@ public partial class NaturalEnvironmentTest
         Check(wood.edges().All(edge => edge["faces"].AsInt32Array().Length == 2), "Wood joints remain closed and manifold");
     }
 
+    private void SpeciesGroundHabitat(KiwiEnvironmentTerrain ground)
+    {
+        using var scatter=new KiwiEnvironmentScatter
+        {
+            palette=new GArray{new Settings{["source"]="base.tres",["habitat"]=new Settings{["ground_coverage"]=new Vector2(0,.25f),["sunlight"]=new Vector2(.8f,1),["roughness"]=new Vector2(0,1)}},
+                new Settings{["source"]="painted.tres",["habitat"]=new Settings{["ground_coverage"]=new Vector2(.75f,1),["sunlight"]=new Vector2(.8f,1)}}},
+            use_anchors=true,anchor_ids=new[]{"base","painted"},anchor_points=new GArray{new Transform3D(Basis.Identity,Vector3.Left*4),new Transform3D(Basis.Identity,Vector3.Right*4)},
+            minimum_distance=.1,slope_range=new Vector2(0,90)
+        };
+        using var result=scatter.generate(ground);
+        using var placed=result["placements"].AsGodotDictionary();
+        Check(placed.Count==2&&placed["base"].AsGodotDictionary()["palette"].AsInt32()==0&&placed["painted"].AsGodotDictionary()["palette"].AsInt32()==1,
+            "Species choose distinct ground coverage, direct-light and roughness habitats");
+        using var operations=new EnvironmentScatterOperations();using var cancellation=new Settings();
+        using var shaded=operations.Generate(scatter,ground,cancellation,null,Vector3.Zero);
+        Check(shaded["count"].AsInt32()==0,"Species direct-light range excludes shade independently of layer range");
+        using var sampler=new EnvironmentTerrainSampler(ground);
+        Check(sampler.Roughness(Vector2.Left*4)<.01f,"Flat terrain has negligible roughness");
+        using var profile=new Settings{["roughness"]=new Vector2(25,180)};
+        var habitat=new ScatterSpeciesHabitat(profile);
+        var sample=new ScatterHabitatSample(20,.5f,0,0,0,40,null,Roughness:0);
+        Check(habitat.Score(sample)==0&&habitat.Score(sample with {Roughness=40})==1,
+            "Roughness is distinct from slope and participates in species suitability");
+    }
+
     private void SpeciesHabitatRules(KiwiEnvironmentTerrain terrain)
     {
         using var first=new Settings {["enabled"]=true,["elevation"]=new Vector2(-1,1),["biome_ids"]=new[]{"forest"}};
@@ -567,6 +592,7 @@ public partial class NaturalEnvironmentTest
         ScatterDiagnosticRules(ground);
         GridAndMeshScatter(ground);
         NaturalVariantPools(ground);
+        SpeciesGroundHabitat(ground);
         SpeciesHabitatRules(ground);
         DensityBrushRules(ground);
         using var session = new KiwiEnvironmentSession();

@@ -11,7 +11,7 @@ Scope: queued_requirements.json, specification source 8d0f837c-cd46-4bae-b1bd-cf
 | K, L, M | natural_generator_test, natural_material_test, natural_material_scene_render_test | rock families, normals/mapping and seeded deformation; surface-fault grooves are not destructive volumetric fractures |
 | N, O | natural_generator_test, natural_cave_scatter_test | logs, stalactites, stalagmites; new faceted crystals and cave columns; crystal/column render quality not independently reviewed |
 | P, Q | environment_scatter_test, natural_scatter_stability_test | terrain sampling, deterministic minimum spacing and locks |
-| R, S, T | terrain_biomes_test, terrain_cave_biomes_test, environment_scatter_test, environment_inline_scatter_test | blended biome suitability, species-specific ranges, climate and proportional growth; ecology is an authored approximation, not biological simulation |
+| R, S, T | terrain_biomes_test, terrain_cave_biomes_test, environment_scatter_test, environment_inline_scatter_test | blended biome suitability, species-specific climate/ground/light/roughness ranges, habitat-driven structural forms and proportional growth; ecology is an authored approximation, not biological simulation |
 | U, V, W | environment_scatter_test, natural_scatter_stability_test, environment_scatter_inspector_test | density brushes, existing binary masks, restore, stable identities, authored locks, terrain edits |
 | X | natural_cluster_test | stable grouped source geometry and editable children; independent per-species scatter rules support mixed populations |
 | Y | natural_workspace_test, natural_source_ui_test, model_scene_integration_test | editable procedural and converted source models |
@@ -31,3 +31,7 @@ The follow-up adds automatic seeded structural variant pools for reusable single
 ## Previous measured baseline
 
 Run 48505879356, commit 3a98a562: 43/46 scene executions passed. Mixed forest (2,560 objects, four batches): Compatibility 293.18 ms, 54,360,625 tracked CPU bytes; Forward+ 573.85 ms, 52,817,022 tracked CPU bytes. Grass (20,000 clumps, one batch): Compatibility 705.15 ms, 90,136,987 tracked CPU bytes, 1,200,512 visible primitives. These measurements predate the current changes. A subsequent LOD experiment regressed grass visibility; the latest checkpoint restores full clumps and adds rendered LOD checks. No updated measurements are claimed until tests complete.
+
+## Integration
+
+The vegetation development branch incorporates main adf381d1 (environment/weather changes) in merge c30db722. Both authored sunlight tint and scatter viewport diagnostics were retained in the one shared file. New regression coverage includes environment accumulation and terrain biome fixtures. Two intermediate diagnostic revisions failed compilation because dictionary keys are an ICollection; the follow-up converts to an array. Do not count those failed builds as acceptance.
