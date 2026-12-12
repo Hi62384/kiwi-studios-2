@@ -23,6 +23,7 @@ public partial class SceneReconstructionTest : Node
         {
             CheckValidation();
             CheckExposure();
+            CheckLargeRegistration();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
                 foreach (string name in new[] { "cones", "teddy" })
@@ -128,6 +129,43 @@ public partial class SceneReconstructionTest : Node
             ?? Array.Empty<float>();
         Check(errors.Length > count / 6 && errors[errors.Length / 2] < .18f,
             $"Depth with opposing exposure offsets: {errors.Length}/{count} measured, median error {(errors.Length == 0 ? float.NaN : errors[errors.Length / 2]):F3}");
+    }
+
+    private void CheckLargeRegistration()
+    {
+        var size = new Vector2I(36, 32);
+        int count = size.X * size.Y;
+        var lens = new FootageCameraCalibration.Intrinsics(42, size.X / (double)size.Y, Vector2.One * .5f);
+        // Six widely separated camera clusters, each with two overlapping views.
+        // Dense allocation over the whole AABB would exceed the old lattice cap.
+        var views = new List<FootageDepthConsistency.DepthView>();
+        foreach (float x in new[] { 0f, 35f, 70f, 105f, 140f, 175f })
+        foreach (float offset in new[] { -.2f, .2f })
+        {
+            var pose = new Transform3D(Basis.Identity, new Vector3(x + offset, x * .25f, 0));
+            views.Add(new(new FootageDepthSweep.View(pose, Array.Empty<byte>(),
+                    Enumerable.Repeat((byte)255, count * 4).ToArray()),
+                new FootageDepthSweep.Result(Enumerable.Repeat(4f, count).ToArray(),
+                    Enumerable.Repeat((byte)240, count).ToArray(), count), 0, size, lens));
+        }
+        var verified = FootageDepthFusion.VerifyViews(views.ToArray(), size, lens, default);
+        Check(verified.All(view => view.Result.ValidPixels > count / 2),
+            "More than eight aligned views find overlapping witnesses in the correct spatial cluster");
+        var cloud = FootageDepthFusion.Fuse(verified, size, lens, .12f, default);
+        Check(cloud is { ViewsUsed: 12, Geometry.Vertices.Length: > 500 }, "Twelve-view registration fuses a shared point cloud");
+        var mesh = cloud == null ? null : FootageSurfaceFusion.Build(cloud, verified, size, lens, .12f, default);
+        Check(mesh is { Geometry.Indices.Length: > 120 } &&
+            mesh.Geometry.Vertices.All(point => Math.Abs(point.Z + 4) < .1f) &&
+            mesh.Geometry.Vertices.Any(point => point.X > 170) &&
+            mesh.Geometry.Vertices.Any(point => point.X < 2) &&
+            Enumerable.Range(0, mesh.Geometry.Indices.Length / 3).All(i =>
+            {
+                var a = mesh.Geometry.Vertices[mesh.Geometry.Indices[3 * i]];
+                var b = mesh.Geometry.Vertices[mesh.Geometry.Indices[3 * i + 1]];
+                var c = mesh.Geometry.Vertices[mesh.Geometry.Indices[3 * i + 2]];
+                return a.DistanceTo(b) < .3f && a.DistanceTo(c) < .3f;
+            }), "Sparse tiled meshing keeps distant observed surfaces without bridging the gaps");
+        Check(FootageDepthFusion.BoundedSide(512, 24) <= 354, "Multi-shot analysis stays within the total raster budget");
     }
 
     // Middlebury 2003: real rectified nine-view sequences. View 2 and 6 are

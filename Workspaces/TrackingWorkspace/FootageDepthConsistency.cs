@@ -82,7 +82,7 @@ internal static class FootageDepthConsistency
         var reference = referenceView.View;
         // Repeated samples from a single camera center are not independent
         // witnesses. Ignore malformed peers instead of indexing their arrays.
-        var peers = new List<DepthView>(Math.Min(witnesses.Count, 8));
+        var peers = new List<DepthView>(Math.Min(witnesses.Count, FootageDepthFusion.MaxViews));
         foreach (var witness in witnesses)
         {
             if (!ValidDepthView(witness, size, lens) ||
@@ -90,10 +90,48 @@ internal static class FootageDepthConsistency
                 peers.Any(other => other.Camera.Origin.DistanceSquaredTo(witness.Camera.Origin) <= 1e-12f))
                 continue;
             peers.Add(witness);
-            if (peers.Count == 8) break;
+            if (peers.Count == FootageDepthFusion.MaxViews) break;
         }
         var referenceSize = referenceView.PixelSize ?? size;
         var referenceLens = referenceView.Calibration ?? lens;
+        // Large registrations may contain several rooms or distant camera
+        // clusters. Rank witnesses by actual overlap, not input row order.
+        if (peers.Count > 8)
+        {
+            var probes = new List<Vector3>(64);
+            for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                int px = (2 * x + 1) * referenceSize.X / 16;
+                int py = (2 * y + 1) * referenceSize.Y / 16;
+                int slot = py * referenceSize.X + px;
+                float measured = estimate.Depth[slot];
+                if (!float.IsFinite(measured) || measured <= 0 || estimate.Confidence[slot] == 0) continue;
+                var ray = FootageCameraCalibration.WorldRay(referenceLens, reference.Camera,
+                    new Vector2((px + .5f) / referenceSize.X, (py + .5f) / referenceSize.Y));
+                float axial = ray.Dot(-reference.Camera.Basis.Z);
+                if (ray.IsFinite() && axial > .00001f)
+                    probes.Add(reference.Camera.Origin + ray * (measured / axial));
+            }
+            int Overlap(DepthView peer)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                int visible = 0;
+                var peerSize = peer.PixelSize ?? size;
+                var peerLens = peer.Calibration ?? lens;
+                foreach (var world in probes)
+                {
+                    var uv = FootageCameraCalibration.ProjectCameraSpace(peerLens, peer.Inverse * world);
+                    if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1) continue;
+                    int slot = PixelIndex(uv, peerSize);
+                    if (peer.Result.Confidence[slot] != 0 && float.IsFinite(peer.Result.Depth[slot]) &&
+                        peer.Result.Depth[slot] > 0) visible++;
+                }
+                return visible;
+            }
+            peers = peers.OrderByDescending(Overlap)
+                .ThenBy(peer => peer.Camera.Origin.DistanceSquaredTo(reference.Camera.Origin)).Take(8).ToList();
+        }
         var depth = new float[estimate.Depth.Length];
         var confidence = new byte[estimate.Depth.Length];
         int valid = 0;

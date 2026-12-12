@@ -28,7 +28,7 @@ public partial class MotionTrackingWorkspace
         form.AddChild(rows);
         var picks = new List<Func<AlignedDepthInput?>>();
         var add = new Button { Text = "+ Add calibrated frame",
-            TooltipText = "Add up to eight aligned views. More views increase processing time and memory use." };
+            TooltipText = $"Add up to {FootageDepthFusion.MaxViews} aligned views. Analysis resolution is automatically bounded for memory." };
         form.AddChild(add);
         var grid = new VBoxContainer();
         form.AddChild(grid);
@@ -70,7 +70,7 @@ public partial class MotionTrackingWorkspace
                 : "Turn off to leave texels transparent where every view was blocked or failed the depth check.";
             dialog.GetOkButton().Disabled = entries.Select(value => (value.Footage, value.Time)).Distinct().Count() < 2 ||
                 entries.Select(value => value.Camera.Origin).Distinct().Count() < 2;
-            add.Disabled = picks.Count >= 8;
+            add.Disabled = picks.Count >= FootageDepthFusion.MaxViews;
         }
         void AddRow(MotionTrackingDocument? selected = null)
         {
@@ -237,6 +237,9 @@ public partial class MotionTrackingWorkspace
     {
         if (_work != null || inputs.Length < 2) return;
         long sourceSignature = ReconstructionSource(project);
+        if (inputs.Length > FootageDepthFusion.MaxViews) return;
+        int requested = longest;
+        longest = FootageDepthFusion.BoundedSide(longest, inputs.Length);
         if (inputs.Where(input => input.DepthUnits > 0).Select(input => input.DepthUnits).Distinct().Skip(1).Any())
         {
             _status.Text = "The selected depth maps use different scales. Align or calibrate them to the same units before fusion.";
@@ -249,7 +252,9 @@ public partial class MotionTrackingWorkspace
             _playing = false;
             _play.Text = "Play";
             Refresh();
-            _status.Text = "Checking overlapping depth and fusing calibrated views…";
+            _status.Text = longest < requested
+                ? $"Checking {inputs.Length} aligned views at {longest}px (bounded memory)…"
+                : $"Checking overlapping depth in {inputs.Length} calibrated views…";
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             var (result, atlas) = await Task.Run(async () =>
             {

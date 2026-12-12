@@ -10,7 +10,25 @@ internal static class FootageDepthFusion
 
     // Explicit failure is preferable to exhausting RAM or silently dropping
     // the far end of a scene. The UI can rerun with a larger voxel spacing.
-    internal const int MaxVoxels = 300_000;
+    internal const int MaxVoxels = 300_000, MaxViews = 24, MaxInputPixels = 3_000_000;
+
+    internal static int BoundedSide(int requested, int views) =>
+        Math.Clamp(Math.Min(requested, (int)Math.Sqrt(MaxInputPixels / (double)Math.Max(1, views))), 16, 512);
+
+    private static void CheckBudget(FootageDepthConsistency.DepthView[] views, Vector2I size)
+    {
+        if (views.Length > MaxViews)
+            throw new InvalidOperationException($"Fuse up to {MaxViews} calibrated views at a time.");
+        long total = 0;
+        foreach (var view in views)
+        {
+            var dimensions = view.PixelSize ?? size;
+            if (dimensions.X > 0 && dimensions.Y > 0)
+                total += (long)dimensions.X * dimensions.Y;
+            if (total > MaxInputPixels)
+                throw new InvalidOperationException("The input raster budget is exceeded. Reduce the depth map resolution.");
+        }
+    }
 
     private struct Sample
     {
@@ -23,7 +41,7 @@ internal static class FootageDepthFusion
         Vector2I size, FootageCameraCalibration.Intrinsics lens, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (views.Length > 8) throw new InvalidOperationException("Fuse up to eight calibrated views at a time.");
+        CheckBudget(views, size);
         var valid = views.Where(view => FootageDepthConsistency.ValidDepthView(view, size, lens)).ToArray();
         return valid.Select((view, index) => view with
         {
@@ -38,7 +56,7 @@ internal static class FootageDepthFusion
     {
         cancellation.ThrowIfCancellationRequested();
         if (views.Length < 2 || !float.IsFinite(voxelSize) || voxelSize <= 0) return null;
-        if (views.Length > 8) throw new InvalidOperationException("Fuse up to eight calibrated views at a time.");
+        CheckBudget(views, size);
         voxelBudget = Math.Clamp(voxelBudget, 1, MaxVoxels);
         var cells = new Dictionary<(long, long, long), Sample>();
         int used = 0;
