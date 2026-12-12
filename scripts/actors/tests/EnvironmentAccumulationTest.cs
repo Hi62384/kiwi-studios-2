@@ -5,6 +5,63 @@ using Settings = Godot.Collections.Dictionary;
 public partial class EnvironmentAccumulationTest : Node
 {
     private int _failures, _checks;
+    private void RegionalMixedWeatherAndCurves()
+    {
+        using var climate=new EnvironmentClimate{weather=0,weather_intensity=1,temperature=10,humidity=.4,
+            altitude_temperature_lapse=0,ground_wetness_enabled=true,ground_wetting_rate=1,ground_drying_rate=0,
+            ground_snow_enabled=true,ground_snowfall_rate=1,ground_melt_rate=0,surface_solar_melt_influence=1};
+        using var baseline=climate.evaluate(Vector3.Zero,1);
+        using var local=new Settings{["temperature_offset"]=-4.0,["humidity_offset"]=.3,
+            ["precipitation"]=new Vector3(.4f,.3f,.2f),["fog"]=.6,["dust"]=.8};
+        using var region=new Settings{["id"]="mixed",["shape"]="Box",["center"]=Vector3.Zero,
+            ["size"]=Vector3.One*10,["overrides"]=local};
+        climate.regions.Add(region);
+        using var state=climate.evaluate(Vector3.Zero,1);
+        var regions=new System.Collections.Generic.List<EnvironmentPrecipitationField.Region>();
+        EnvironmentPrecipitationField.ReadRegions(climate.regions,regions,true,climate);
+        var sample=EnvironmentPrecipitationField.Sample(state["precipitation_base"].AsVector4(),
+            EnvironmentPrecipitationField.Thermal(climate),regions,Vector3.Zero,
+            baseline["humidity"].AsSingle(),Vector3.Zero,1,baseline["precipitation_global_atmosphere"].AsVector3());
+        Check(sample.Amount.IsEqualApprox(new Vector3(.4f,.3f,.2f))&&
+            Math.Abs(state["rain"].AsDouble()-sample.Amount.X)<.001&&
+            Math.Abs(state["snow"].AsDouble()-sample.Amount.Y)<.001&&
+            Math.Abs(state["hail"].AsDouble()-sample.Amount.Z)<.001,
+            "Mixed local precipitation matches compiled surface weather");
+        Check(Math.Abs(sample.Temperature-(baseline["temperature"].AsDouble()-4))<.001&&
+            Math.Abs(sample.Humidity-state["humidity"].AsDouble())<.001&&
+            Math.Abs(sample.Atmosphere.Y-state["fog"].AsDouble())<.001&&
+            Math.Abs(sample.Atmosphere.Z-state["dust"].AsDouble())<.001,
+            "Regional temperature humidity fog and dust overrides agree with surface climate");
+        var field=new EnvironmentPrecipitationField();
+        field.Prepare(climate.regions,new Aabb(-Vector3.One*10,Vector3.One*20),state["precipitation_base"].AsVector4(),climate,1);
+        Check(Math.Abs(field.Maximum(EnvironmentPrecipitationKind.Hail)-.2)<.001&&
+            Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)-.8)<.001&&
+            field.Amount(Vector3.Right*20,EnvironmentPrecipitationKind.Dust)==0,
+            "Mixed local overrides allocate particle density and remain spatial");
+        var history=new EnvironmentAccumulationHistory();
+        using var overrides=new Settings();
+        history.Prepare(climate,1,overrides);
+        Check(history.Sample(climate,Vector3.Zero,1).X>0&&history.Sample(climate,Vector3.Right*20,1).X==0,
+            "Direct regional precipitation reaches persistent surface history");
+        history.Reset();
+        Check(climate.validate().Length==0,"Regional mixed weather validates");
+        local["humidity_offset"]=2;
+        Check(climate.validate().Length>0,"Invalid humidity offsets are rejected");
+        climate.regions.Clear();
+        using var cue=new Settings{["time"]=0.0,["duration"]=4.0,["weather"]="Rain",["intensity"]=1.0};
+        climate.schedule.Add(cue);
+        climate.weather_transition_curve=2;
+        using var easeIn=climate._scheduled_state(1);
+        cue["curve"]=3;
+        using var easeOut=climate._scheduled_state(1);
+        cue["curve"]=1;
+        using var linear=climate._scheduled_state(1);
+        Check(Math.Abs(easeIn["rain"].AsDouble()-.0625)<.001&&Math.Abs(easeOut["rain"].AsDouble()-.4375)<.001&&
+            Math.Abs(linear["rain"].AsDouble()-.25)<.001,"Weather curves preserve explicit per-cue easing and inherited defaults");
+        Check(EnvironmentClimateOperations.TransitionWeight(0,3)==0&&EnvironmentClimateOperations.TransitionWeight(1,2)==1,
+            "Weather curves reach exact transition endpoints");
+    }
+
     private void Check(bool passed, string message)
     {
         _checks++;
@@ -123,6 +180,7 @@ public partial class EnvironmentAccumulationTest : Node
             CustomSkyAndPortableClimate();
             FieldDiagnostics();
             DustAndHailImpacts();
+            RegionalMixedWeatherAndCurves();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");

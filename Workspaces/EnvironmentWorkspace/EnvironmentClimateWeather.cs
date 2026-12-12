@@ -66,13 +66,19 @@ public partial class EnvironmentClimateOperations
         return slot;
     }
 
+    internal static double TransitionWeight(double progress,int curve)
+    {
+        double t=Math.Clamp(progress,0,1);
+        return curve switch { 1=>t, 2=>t*t, 3=>1-(1-t)*(1-t), _=>t*t*(3-2*t) };
+    }
+
     private Settings ProceduralState(EnvironmentClimate climate, double time)
     {
         long slot=ProceduralSlot(climate,time);
         double start=ProceduralBoundary(climate,slot);
         double duration=ProceduralBoundary(climate,slot+1)-start;
         double transition=Math.Clamp(climate.weather_transition,0,duration);
-        double blend=transition<=0?1:Mathf.SmoothStep(0.0,1.0,Math.Clamp((time-start)/transition,0,1));
+        double blend=transition<=0?1:TransitionWeight((time-start)/transition,climate.weather_transition_curve);
         var previous = ProceduralPick(climate, slot - 1);
         using var target = ProceduralPick(climate, slot);
         BlendAtmosphere(previous, target, blend);
@@ -97,6 +103,7 @@ public partial class EnvironmentClimateOperations
         var weather = BaseWeather(climate, climate.weather_intensity);
         Settings? target=null;
         double activeStart=0,activeDuration=1;
+        int activeCurve=climate.weather_transition_curve;
         try
         {
             foreach (var entry in climate.schedule.OrderBy(item => Get(item, "time", 0.0).AsDouble()))
@@ -107,14 +114,15 @@ public partial class EnvironmentClimateOperations
                 if (index < 0 || !double.IsFinite(start)) continue;
                 if(target!=null)
                 {
-                    BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((start-activeStart)/activeDuration,0,1)));
+                    BlendAtmosphere(weather,target,TransitionWeight((start-activeStart)/activeDuration,activeCurve));
                     target.Dispose();
                 }
                 activeStart=start;activeDuration=Math.Max(.001,Get(entry,"duration",1.0).AsDouble());
                 if(!double.IsFinite(activeDuration))activeDuration=1;
+                activeCurve=Get(entry,"curve",climate.weather_transition_curve).AsInt32();
                 target=ScaledWeather(climate,index,Get(entry,"intensity",1.0).AsDouble());
             }
-            if(target!=null)BlendAtmosphere(weather,target,Mathf.SmoothStep(0.0,1.0,Math.Clamp((time-activeStart)/activeDuration,0,1)));
+            if(target!=null)BlendAtmosphere(weather,target,TransitionWeight((time-activeStart)/activeDuration,activeCurve));
             return weather;
         }
         finally {target?.Dispose();}

@@ -254,7 +254,8 @@ internal sealed class EnvironmentGroundWetness
     {
         if (!region.GetValueOrDefault("enabled", true).AsBool() || !region.TryGetValue("overrides", out var settings)) return false;
         using var weather = settings.AsGodotDictionary();
-        return weather.ContainsKey("weather") || weather.ContainsKey("weather_intensity") || weather.ContainsKey("temperature");
+        return weather.ContainsKey("weather") || weather.ContainsKey("weather_intensity") || weather.ContainsKey("temperature") ||
+            weather.ContainsKey("temperature_offset") || weather.ContainsKey("precipitation") || weather.ContainsKey("cloud_coverage") || weather.ContainsKey("fog") || weather.ContainsKey("dust");
     }
 
     private bool Apply(MeshInstance3D mesh, int surface, Vector2I amount, EnvironmentClimate climate, long response, Vector4 season)

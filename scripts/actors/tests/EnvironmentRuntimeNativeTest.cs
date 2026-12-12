@@ -642,7 +642,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
         var prior=document.climate;
         using var climate=new EnvironmentClimate{custom_weather_enabled=true,weather_intensity=1,
             custom_precipitation=new Vector3(.8f,.7f,.6f),custom_dust=.8,wind_speed=15,gust_strength=.4,
-            wind_turbulence=2,precipitation_geometry_occlusion=true,rain_splash_strength=.5,
+            wind_turbulence=2,precipitation_geometry_occlusion=true,rain_splash_strength=.5,hail_impact_strength=.6,
             ground_wetness_enabled=true,ground_snow_enabled=true,temperature=-10,puddles_enabled=true,
             precipitation_path_samples=2,foliage_follows_wind=true,foliage_follows_seasons=true};
         for(int i=0;i<32;i++)
@@ -690,6 +690,7 @@ public partial class EnvironmentRuntimeNativeTest : Node
                 "Mixed-weather world respects particle, region and persistent surface cache budgets");
             Check(runtime.WeatherBatches.TryGetValue("dust",out var dust)&&dust.VisibleCount>0,
                 "Mixed-weather world instantiates visible dust through the shared runtime");
+            Check(runtime.HailImpacts!=null,"Opt-in hail collision impacts instantiate through the shared runtime");
             GD.Print($"WEATHER_WORLD_PROFILE regions=32 rendered={rendered} frames={frames} world_instances={runtime.instances} visible={maxParticles} capacity={maxCapacity} "+
                 $"eval_ms={evaluation/frames:F3} fields_wind_ms={field/frames:F3} surface_ms={surface/frames:F3} particle_ms={particle/frames:F3} "+
                 $"cpu_update_ms={total/frames:F3} frame_ms={elapsed/frames:F3} observed_fps={frames*1000/Math.Max(1,elapsed):F2} "+

@@ -72,6 +72,7 @@ public partial class EnvironmentClimate : Resource
     // deterministic, random-access sequence of weather interval lengths.
     [Export(PropertyHint.Range,"0,86400,1")] public double weather_max_interval { get; set; }
     [Export(PropertyHint.Range, "0.,3600.,.1")] public double weather_transition { get; set; } = 120.0;
+    [Export(PropertyHint.Enum,"Smooth,Linear,Ease in,Ease out")] public int weather_transition_curve { get; set; }
     [Export(PropertyHint.Range, "0.,1.,.001")] public double storm_probability { get; set; } = .08;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double rain_probability { get; set; } = .3;
     [Export(PropertyHint.Range, "0.,1.,.001")] public double snow_probability { get; set; } = .12;
@@ -102,7 +103,7 @@ public partial class EnvironmentClimate : Resource
     [Export(PropertyHint.Range,".1,1,.05")] public double precipitation_density { get; set; }=1;
     [Export(PropertyHint.Range,"1,4,1")] public int precipitation_path_samples { get; set; }=1;
     [Export] public bool precipitation_water_impacts { get; set; }
-    [Export(PropertyHint.Range,"0,1,.01")] public double hail_impact_strength { get; set; } = .6;
+    [Export(PropertyHint.Range,"0,1,.01")] public double hail_impact_strength { get; set; }
     [Export(PropertyHint.Range,"0,1,.01")] public double dust_particle_density { get; set; } = .65;
     [Export(PropertyHint.Range,".1,4,.05")] public double dust_particle_size { get; set; } = 1;
     [Export(PropertyHint.Range,"0,2,.05")] public double dust_wind_influence { get; set; } = 1;

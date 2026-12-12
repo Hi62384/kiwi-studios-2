@@ -91,7 +91,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         environment.WaterWeather.Update(environment,state,worldToLocal);
         bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
-        float hailStrength=(float)Math.Clamp(environment.document?.climate?.hail_impact_strength??.6,0,1);
+        float hailStrength=(float)Math.Clamp(environment.document?.climate?.hail_impact_strength??0,0,1);
         double Amount(string key,EnvironmentPrecipitationKind kind)=>Math.Clamp(field?.Maximum(kind)??state.GetValueOrDefault(key,0.0).AsDouble(),0,1);
         bool rainImpacts=splashStrength>.001f&&Amount("rain",EnvironmentPrecipitationKind.Rain)>.015;
         bool hailImpacts=hailStrength>.001f&&Amount("hail",EnvironmentPrecipitationKind.Hail)>.015;

@@ -9,7 +9,8 @@ internal static class EnvironmentClimateDiagnostics
     {
         "Rain", "Snowfall", "Hail", "Fog", "Temperature (°C)", "Humidity",
         "Wind speed (m/s)", "Cloud coverage", "Authored exposure",
-        "Wetness history", "Snow coverage history", "Puddle fill history"
+        "Wetness history", "Snow coverage history", "Puddle fill history",
+        "Dust", "Wind direction (degrees from +Z toward +X)", "Season phase", "Region coverage"
     };
     internal const int Side = 17;
 
@@ -24,7 +25,11 @@ internal static class EnvironmentClimateDiagnostics
         var history = new EnvironmentAccumulationHistory();
         var shelters = new List<EnvironmentPrecipitationShelters.Shelter>();
         using var overrides = new Settings();
-        if (layer >= 9) history.Prepare(climate, time, overrides);
+        bool accumulationLayer=layer is >=9 and <=11;
+        if (accumulationLayer) history.Prepare(climate, time, overrides);
+        var regions=new List<EnvironmentClimateRegion>();
+        if(layer==15)foreach(var region in climate.regions)
+            if(region.GetValueOrDefault("enabled",true).AsBool())regions.Add(EnvironmentClimateRegion.Read(region));
         if (layer == 8)
             foreach (var region in climate.regions)
                 if (EnvironmentPrecipitationShelters.TryRead(region, out var track))
@@ -37,7 +42,7 @@ internal static class EnvironmentClimateDiagnostics
                     var position = center + new Vector3((x / (float)(Side - 1) - .5f) * span, 0,
                         (z / (float)(Side - 1) - .5f) * span);
                     float value;
-                    if (layer >= 9)
+                    if (accumulationLayer)
                     {
                         var accumulation = history.Sample(climate, position, 1);
                         value = layer == 9 ? accumulation.X : layer == 10 ? accumulation.Y : accumulation.Z;
@@ -47,14 +52,20 @@ internal static class EnvironmentClimateDiagnostics
                         value = 1;
                         foreach (var shelter in shelters) value = Math.Min(value, 1 - shelter.Weight(position));
                     }
+                    else if(layer==15)
+                    {
+                        value=0;
+                        foreach(var region in regions)value=Math.Max(value,region.Weight(position,time));
+                    }
                     else
                     {
                         using var state = climate.evaluate(position, time, position.Y, overrides);
-                        value = layer == 6 ? state.GetValueOrDefault("wind_velocity", Vector3.Zero).AsVector3().Length()
+                        var wind=state.GetValueOrDefault("wind_velocity",Vector3.Zero).AsVector3();
+                        value=layer==13?(float)((Math.Atan2(wind.X,wind.Z)*180/Math.PI+360)%360):layer==6?wind.Length()
                             : state.GetValueOrDefault(layer switch
                             {
                                 0 => "rain", 1 => "snow", 2 => "hail", 3 => "fog",
-                                4 => "temperature", 5 => "humidity", _ => "cloud_coverage"
+                                4 => "temperature", 5 => "humidity",12=>"dust",14=>"season_phase", _ => "cloud_coverage"
                             }, 0.0).AsSingle();
                     }
                     result[z * Side + x] = float.IsFinite(value) ? value : 0;
@@ -113,8 +124,8 @@ internal static class EnvironmentClimateDiagnostics
             for (int i = 0; i < values.Length; i++)
             {
                 float value = values[i]; lo = Math.Min(lo, value); hi = Math.Max(hi, value);
-                float normalized = layer == 4 ? (value + 30) / 80 : layer == 6 ? value / 50 : value;
-                var color = new Color(.05f, .11f, .25f).Lerp(new Color(.25f, .85f, .95f), Math.Clamp(normalized * 2, 0, 1))
+                float normalized = layer == 4 ? (value + 30) / 80 : layer == 6 ? value / 50 : layer==13?value/360:layer==14?value/4:value;
+                var color = layer==13?Color.FromHsv(normalized,.8f,.9f):new Color(.05f, .11f, .25f).Lerp(new Color(.25f, .85f, .95f), Math.Clamp(normalized * 2, 0, 1))
                     .Lerp(new Color(1, .58f, .16f), Math.Clamp(normalized * 2 - 1, 0, 1));
                 rgba[i * 4] = (byte)(color.R * 255); rgba[i * 4 + 1] = (byte)(color.G * 255);
                 rgba[i * 4 + 2] = (byte)(color.B * 255); rgba[i * 4 + 3] = 255;
@@ -122,8 +133,8 @@ internal static class EnvironmentClimateDiagnostics
             using var image = Image.CreateFromData(Side, Side, false, Image.Format.Rgba8, rgba);
             map.Texture = ImageTexture.CreateFromImage(image);
             double ms = (Time.GetTicksUsec() - started) / 1000.0;
-            string scale = layer == 4 ? "-30…50 °C" : layer == 6 ? "0…50 m/s" : "0…1";
-            string caveat = layer >= 8 ? "\nAnalytic slice: authored shelters are included; mesh/physics occlusion is not sampled." : "";
+            string scale = layer == 4 ? "-30…50 °C" : layer == 6 ? "0…50 m/s" : layer==13?"0…360° (cyclic hue)":layer==14?"0…4 (spring to winter)":"0…1";
+            string caveat = layer is >=8 and <=11 ? "\nAnalytic slice: authored shelters are included; mesh/physics occlusion is not sampled." : "";
             var history = runtime.AccumulationHistory;
             string baked = climate.surface_bake == null ? "none" : climate.surface_bake.Valid(climate.surface_signature()) ? "valid" : "stale (live fallback)";
             var metrics=runtime.WeatherMetrics;

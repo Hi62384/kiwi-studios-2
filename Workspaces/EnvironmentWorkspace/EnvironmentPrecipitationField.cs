@@ -10,7 +10,8 @@ internal sealed class EnvironmentPrecipitationField
 {
     internal readonly record struct Region(EnvironmentClimateRegion Shape, int Priority, string Id,
         Vector3? Amount, float? Temperature, float? Humidity, Vector3? Wind, EnvironmentWindField Field,
-        float? CloudOverride, Vector3? WeatherAtmosphere, float? IntensityMultiplier, float? DustAmount);
+        float? CloudOverride, Vector3? WeatherAtmosphere, float? IntensityMultiplier, float? DustAmount,
+        float TemperatureOffset,float HumidityOffset,Vector3? ExplicitAmount,float? FogOverride,float? ExplicitDust);
     internal readonly record struct SurfaceSample(Vector3 Amount, float Temperature, float Humidity, Vector3 Wind, Vector3 Atmosphere);
     private readonly List<Region> _regions = new();
     private readonly List<Region> _near = new();
@@ -62,9 +63,15 @@ internal sealed class EnvironmentPrecipitationField
             float? humidity = surface && local.TryGetValue("humidity", out var wet) ? wet.AsSingle() : null;
             Vector3? wind = surface && local.TryGetValue("wind_velocity", out var velocity) ? velocity.AsVector3() : null;
             var field = surface ? EnvironmentWindField.Read(region) : default;
-            if (amount != null || multiplier != null || temperature != null || humidity != null || wind != null || field.Mode > 0 || cloudOverride != null || weatherAtmosphere != null)
+            float temperatureOffset=local.GetValueOrDefault("temperature_offset",0f).AsSingle();
+            float humidityOffset=surface?local.GetValueOrDefault("humidity_offset",0f).AsSingle():0;
+            Vector3? explicitAmount=local.TryGetValue("precipitation",out var explicitValue)&&explicitValue.VariantType==Variant.Type.Vector3
+                ?explicitValue.AsVector3().Clamp(Vector3.Zero,Vector3.One):null;
+            float? fogOverride=solarClimate!=null&&local.TryGetValue("fog",out var fog)?Math.Clamp(fog.AsSingle(),0,1):null;
+            float? explicitDust=local.TryGetValue("dust",out var dust)?Math.Clamp(dust.AsSingle(),0,1):null;
+            if (amount != null || multiplier != null || temperature != null || humidity != null || wind != null || field.Mode > 0 || cloudOverride != null || weatherAtmosphere != null || temperatureOffset!=0 || humidityOffset!=0 || explicitAmount!=null || fogOverride!=null || explicitDust!=null)
                 output.Add(new Region(EnvironmentClimateRegion.Read(region), region.GetValueOrDefault("priority", 0).AsInt32(),
-                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind, field, cloudOverride, weatherAtmosphere, multiplier, dustAmount));
+                    region.GetValueOrDefault("id", "").AsString(), amount, temperature, humidity, wind, field, cloudOverride, weatherAtmosphere, multiplier, dustAmount,temperatureOffset,humidityOffset,explicitAmount,fogOverride,explicitDust));
         }
         output.Sort((left, right) => left.Priority != right.Priority
             ? left.Priority.CompareTo(right.Priority) : string.CompareOrdinal(left.Id, right.Id));
@@ -103,9 +110,17 @@ internal sealed class EnvironmentPrecipitationField
         foreach (var region in _near)
         {
             if(region.DustAmount is { } localDust)_maximumDust=Math.Max(_maximumDust,localDust);
-            if (region.Amount is not { } amount) continue;
-            _maximum = _maximum.Max(amount);
-            total = Math.Max(total, amount.X + amount.Y);
+            if(region.ExplicitDust is { } directDust)_maximumDust=Math.Max(_maximumDust,directDust);
+            if(region.Amount is { } amount)
+            {
+                _maximum=_maximum.Max(amount);
+                total=Math.Max(total,amount.X+amount.Y);
+            }
+            if(region.ExplicitAmount is { } direct)
+            {
+                _maximum=_maximum.Max(direct);
+                total=Math.Max(total,direct.X+direct.Y);
+            }
         }
         if (thermal.Z > 0) _maximum = new Vector3(total, total, _maximum.Z);
     }
@@ -136,6 +151,11 @@ internal sealed class EnvironmentPrecipitationField
             if (region.Field.Mode > 0) wind += region.Field.At(point, time).Velocity * strength;
             if (region.WeatherAtmosphere is { } weatherAtmosphere) atmosphere = atmosphere.Lerp(weatherAtmosphere, strength);
             if (region.CloudOverride is { } cloud) atmosphere.X = Mathf.Lerp(atmosphere.X, cloud, strength);
+            temperature+=region.TemperatureOffset*strength;
+            humidity=Math.Clamp(humidity+region.HumidityOffset*strength,0,1);
+            if(region.FogOverride is { } fog)atmosphere.Y=Mathf.Lerp(atmosphere.Y,fog,strength);
+            if(region.ExplicitDust is { } directDust)atmosphere.Z=Mathf.Lerp(atmosphere.Z,directDust,strength);
+            if(region.ExplicitAmount is { } direct)amount=amount.Lerp(direct,strength);
         }
         if (thermal.Z > 0)
         {
@@ -159,6 +179,7 @@ internal sealed class EnvironmentPrecipitationField
             if(weight<=0)continue;
             if(region.DustAmount is { } local)amount=Mathf.Lerp(amount,local,weight);
             if(region.IntensityMultiplier is { } multiplier)amount*=Mathf.Lerp(1,multiplier,weight);
+            if(region.ExplicitDust is { } direct)amount=Mathf.Lerp(amount,direct,weight);
         }
         return Math.Clamp(amount,0,1);
     }

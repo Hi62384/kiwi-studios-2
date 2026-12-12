@@ -255,6 +255,9 @@ public partial class EnvironmentClimateInspector : RefCounted
             Fields(owner,document,source,parent,new[]{("Material wetness variation","material_weather_influence",0.0,1.0,.01)});
         Toggle(parent,"Deterministic procedural weather",source.Get("procedural_weather").AsBool(),value=>Edit(owner,document,"Toggle procedural weather",next=>next.Set("procedural_weather",value)));
         Fields(owner,document,source,parent,new[]{("Weather seed","weather_seed",0.0,2147483647.0,1.0),("Weather minimum / fixed duration (s)","weather_interval",1.0,86400.0,1.0),("Weather maximum duration (0 = fixed)","weather_max_interval",0.0,86400.0,1.0),("Transition (s)","weather_transition",0.0,3600.0,1.0),("Storm probability","storm_probability",0.0,1.0,.01),("Rain probability","rain_probability",0.0,1.0,.01),("Snow probability","snow_probability",0.0,1.0,.01),("Hail probability","hail_probability",0.0,1.0,.01)});
+        parent.AddChild(new Label{Text="Default weather transition curve"});
+        Choice(parent,new[]{"Smooth","Linear","Ease in","Ease out"},Math.Clamp(source.Get("weather_transition_curve").AsInt32(),0,3),
+            value=>Edit(owner,document,"Change weather curve",next=>next.Set("weather_transition_curve",value)));
         ScheduleControls(owner,document,source,parent);
         Heading(parent, "Lightning");
         Toggle(parent, "Storm flashes", source.Get("lightning_enabled").AsBool(),
@@ -387,6 +390,9 @@ public partial class EnvironmentClimateInspector : RefCounted
                 value=>Edit(owner,document,"Change weather cue time",next=>Cue(next)["time"]=value));
             Number(parent,"Cue transition (s)",Get(cue,"duration",2.0).AsDouble(),.01,100000,.1,
                 value=>Edit(owner,document,"Change weather cue transition",next=>Cue(next)["duration"]=value));
+            parent.AddChild(new Label{Text="Cue transition curve"});
+            Choice(parent,new[]{"Inherit default","Smooth","Linear","Ease in","Ease out"},cue.ContainsKey("curve")?Math.Clamp(Get(cue,"curve",0).AsInt32(),0,3)+1:0,
+                value=>Edit(owner,document,"Change cue curve",next=>{var data=Cue(next);if(value==0)data.Remove("curve");else data["curve"]=value-1;}));
             Choice(parent,Weather,Math.Max(0,Array.IndexOf(Weather,Get(cue,"weather","Clear").AsString())),
                 value=>Edit(owner,document,"Change cue weather",next=>Cue(next)["weather"]=Weather[value]));
             Number(parent,"Cue intensity",Get(cue,"intensity",1.0).AsDouble(),0,1,.01,
@@ -677,6 +683,9 @@ public partial class EnvironmentClimateInspector : RefCounted
                 value => Edit(owner,document,"Change region priority",next=>Region(next)["priority"]=(int)value));
             foreach (var spec in new[] { ("temperature","Local temperature (°C)",-100.0,100.0,source.Get("temperature").AsDouble()),
                 ("humidity","Local humidity",0.0,1.0,source.Get("humidity").AsDouble()),
+                ("temperature_offset","Temperature offset (°C)",-100.0,100.0,0.0),
+                ("humidity_offset","Humidity offset",-1.0,1.0,0.0),
+                ("fog","Local fog",0.0,1.0,0.0),("dust","Local dust",0.0,1.0,0.0),
                 ("cloud_coverage","Local cloud coverage",0.0,1.0,source.Get("cloud_coverage").AsDouble()),
                 ("visibility","Local visibility (m)",1.0,100000.0,source.Get("visibility").AsDouble()) })
             {
@@ -690,6 +699,15 @@ public partial class EnvironmentClimateInspector : RefCounted
                     Number(parent,spec.Item2,overrides[spec.Item1].AsDouble(),spec.Item3,spec.Item4,.1,
                         value=>Edit(owner,document,"Change "+spec.Item1,next=>Overrides(next)[spec.Item1]=value));
             }
+            Toggle(parent,"Override mixed precipitation",overrides.ContainsKey("precipitation"),
+                enabled=>Edit(owner,document,"Toggle local mixed precipitation",next=>{var data=Overrides(next);if(enabled)data["precipitation"]=Vector3.Zero;else data.Remove("precipitation");}));
+            if(overrides.ContainsKey("precipitation"))
+                for(int axis=0;axis<3;axis++)
+                {
+                    int component=axis;
+                    Number(parent,new[]{"Local rain","Local snow","Local hail"}[axis],Get(overrides,"precipitation",Vector3.Zero).AsVector3()[axis],0,1,.01,
+                        value=>Edit(owner,document,"Change local mixed precipitation",next=>{var data=Overrides(next);var amount=Get(data,"precipitation",Vector3.Zero).AsVector3();amount[component]=(float)value;data["precipitation"]=amount;}));
+                }
             Toggle(parent,"Override local wind vector",overrides.ContainsKey("wind_velocity"),enabled=>Edit(owner,document,"Toggle local wind",next=>
             {
                 var data=Overrides(next);if(enabled)data["wind_velocity"]=Vector3.Zero;else data.Remove("wind_velocity");
