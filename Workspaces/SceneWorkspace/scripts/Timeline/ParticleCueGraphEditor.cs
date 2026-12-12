@@ -16,7 +16,7 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -902,10 +902,10 @@ internal sealed partial class ParticleCueGraphEditor
                 Set(id, "curve", saved);
             };
         }
-        void EmitterPicker(string label, string key)
+        void EmitterPicker(string label, string key, int input = 0, int output = 0)
         {
             var picker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(120, 0) };
-            Row(label).AddChild(picker);
+            Row(label, input, output).AddChild(picker);
             picker.AddItem("Choose…");
             picker.SetItemMetadata(0, "");
             string selected = data.GetValueOrDefault(key, "").AsString();
@@ -1485,9 +1485,38 @@ internal sealed partial class ParticleCueGraphEditor
             Triple(Row(isInput ? "Default scale" : "Scale", isInput ? 0 : 5), "scale", 1);
             return;
         }
-        if (kind == ParticleCueGraph.TransformVectorKind)
+        if (kind == ParticleCueGraph.ActorReferenceKind)
         {
-            Row("Vector", 5, 5);
+            var picker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(130, 0) };
+            Row("Actor", 0, 16).AddChild(picker);
+            picker.AddItem("Choose…");
+            picker.SetItemMetadata(0, "");
+            string selected = data.GetValueOrDefault("source_actor", "").AsString();
+            foreach (var actor in _model.actors.Where(ParticleEventGraphAsset.IsSceneSource))
+            {
+                int item = picker.ItemCount;
+                picker.AddItem(actor.display_name);
+                picker.SetItemMetadata(item, actor.id);
+                if (selected == actor.id) picker.Select(item);
+            }
+            if (selected.Length > 0 && picker.Selected <= 0)
+            {
+                picker.AddItem("Missing source actor");
+                picker.SetItemMetadata(picker.ItemCount - 1, selected);
+                picker.Select(picker.ItemCount - 1);
+            }
+            picker.ItemSelected += index => Set(id, "source_actor", picker.GetItemMetadata((int)index).AsString());
+            return;
+        }
+        if (kind == ParticleCueGraph.EmitterReferenceKind)
+        {
+            EmitterPicker("Emitter", "emitter", 0, 17);
+            return;
+        }
+        if (kind is ParticleCueGraph.TransformVectorKind or ParticleCueGraph.TransformEventVectorKind)
+        {
+            int vectorType = kind == ParticleCueGraph.TransformEventVectorKind ? 14 : 5;
+            Row("Vector", vectorType, vectorType);
             Row("Transform", 10);
             var mode = new OptionButton();
             mode.AddItem("Position");
@@ -1700,8 +1729,8 @@ internal sealed partial class ParticleCueGraphEditor
         {
             Row(ParticleCueGraph.SupportsSubEmitters ? "GPU → GPU, CPU → CPU, CPU → GPU bursts" : "CPU → CPU or CPU → GPU bursts");
             Row("Mixed CPU→GPU: terminal single burst; no inherited velocity. Use CPU conversion for other mixed chains.");
-            EmitterPicker("Parent emitter", "source_emitter");
-            EmitterPicker("Secondary emitter", "emitter");
+            EmitterPicker("Parent emitter", "source_emitter", 17);
+            EmitterPicker("Secondary emitter", "emitter", 17);
             var trigger = new OptionButton();
             Row("Trigger").AddChild(trigger);
             foreach (string label in ParticleCueGraph.SubEmitterTriggers) trigger.AddItem(label);
@@ -1729,7 +1758,7 @@ internal sealed partial class ParticleCueGraphEditor
         }
         if (kind == 6)
         {
-            Row("Scene event", 0, 1);
+            Row("Scene event / actor reference", 16, 1);
             var actorPicker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(130, 0) };
             var sourceRow = Row("Source actor");
             sourceRow.AddChild(actorPicker);
@@ -1894,7 +1923,7 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Per-event local offset", 14).TooltipText = "Add the computed local-space vector to authored and random offsets.";
             Row("Per-event tint", 15).TooltipText = "Multiply authored and random tint by computed RGBA.";
             Row("Per-event world direction", 14).TooltipText = "A nonzero finite vector overrides the event heading; missing values keep the authored direction.";
-            EmitterPicker("Emitter", "emitter");
+            EmitterPicker("Emitter", "emitter", 17);
         }
         if (kind == 5)
         {

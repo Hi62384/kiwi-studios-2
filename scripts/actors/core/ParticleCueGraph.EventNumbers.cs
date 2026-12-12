@@ -80,6 +80,39 @@ internal sealed partial class ParticleCueGraph
             return registers[Count - 1];
         }
 
+        // Append affine arithmetic to existing scalar bytecode, preserving
+        // metric/random identity and the existing instruction budget.
+        internal static EventNumberProgram? Affine(EventTupleProgram source, Vector3 coefficients, double translation)
+        {
+            if (!coefficients.IsFinite() || !double.IsFinite(translation)) return null;
+            var code = new List<double>();
+            int Append(int op, double a = 0, double b = 0, double literal = 0)
+            {
+                int index = code.Count / Stride;
+                code.Add(op); code.Add(a); code.Add(b); code.Add(literal);
+                return index;
+            }
+            int result = Append(0, literal: translation);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                if (coefficients[axis] == 0) continue;
+                if (source.Component(axis) is not { } part || code.Count / Stride + part.Count + 3 > MaximumInstructions)
+                    return null;
+                int start = code.Count / Stride;
+                for (int i = 0; i < part._code.Length; i += Stride)
+                {
+                    int op = (int)part._code[i];
+                    double a = part._code[i + 1], b = part._code[i + 2];
+                    Append(op, op >= 32 ? a + start : a, op >= 32 ? b + start : b, part._code[i + 3]);
+                }
+                int term = start + part.Count - 1;
+                int multiplier = Append(0, literal: coefficients[axis]);
+                int product = Append(34, term, multiplier);
+                result = Append(32, result, product);
+            }
+            return Read(code.ToArray());
+        }
+
         internal static EventNumberProgram? Compile(Settings nodes, Edge root, Func<string, int, Edge?> input,
             Func<Edge, int, Settings, EventNumberProgram?> external, string scope)
         {
@@ -196,6 +229,20 @@ internal sealed partial class ParticleCueGraph
             foreach (var part in parts)
                 if ((total += part.Count) > MaximumInstructions) return null;
             return new EventTupleProgram((EventNumberProgram[])parts.Clone());
+        }
+        internal static EventTupleProgram? Transform(EventTupleProgram vector, Transform3D transform, bool direction)
+        {
+            if (vector.Count != 3 || !transform.Basis.X.IsFinite() || !transform.Basis.Y.IsFinite() ||
+                !transform.Basis.Z.IsFinite() || !transform.Origin.IsFinite()) return null;
+            var parts = new EventNumberProgram[3];
+            for (int axis = 0; axis < 3; axis++)
+            {
+                var row = new Vector3(transform.Basis.X[axis], transform.Basis.Y[axis], transform.Basis.Z[axis]);
+                if (EventNumberProgram.Affine(vector, row, direction ? 0 : transform.Origin[axis]) is not { } part)
+                    return null;
+                parts[axis] = part;
+            }
+            return Create(parts);
         }
         internal EventNumberProgram? Component(int index) => index >= 0 && index < _parts.Length ? _parts[index] : null;
         internal Godot.Collections.Array ToData()

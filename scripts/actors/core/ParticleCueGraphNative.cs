@@ -25,6 +25,23 @@ internal sealed partial class ParticleCueGraph
         ref int remaining, List<NativeLink> result)
     {
         using var nodes = Nodes(graph);
+        var accepted = new List<Edge>();
+        foreach (var edge in Edges(graph))
+            if (CanConnect(nodes, accepted, edge)) accepted.Add(edge);
+        var inputs = accepted.ToDictionary(edge => (edge.To, edge.Input));
+        string EmitterReference(string id, int port, string fallback)
+        {
+            if (!inputs.TryGetValue((id, port), out var edge)) return fallback;
+            for (int depth = 0; depth < MaximumNodes; depth++)
+            {
+                if (!nodes.TryGetValue(edge.From, out var raw) || raw.VariantType != Variant.Type.Dictionary) return "";
+                using var reference = raw.AsGodotDictionary();
+                int kind = reference.GetValueOrDefault("kind", -1).AsInt32();
+                if (kind == EmitterReferenceKind) return reference.GetValueOrDefault("emitter", "").AsString();
+                if (kind != EmitterRerouteKind || !inputs.TryGetValue((edge.From, 0), out edge)) return "";
+            }
+            return "";
+        }
         foreach (var entry in nodes.OrderBy(entry => entry.Key.AsString(), StringComparer.Ordinal).Take(MaximumNodes))
         {
             if (remaining-- <= 0) return;
@@ -48,8 +65,8 @@ internal sealed partial class ParticleCueGraph
                 continue;
             }
             if (kind != NativeSubEmitterKind) continue;
-            string source = map(data.GetValueOrDefault("source_emitter", "").AsString());
-            string target = map(data.GetValueOrDefault("emitter", "").AsString());
+            string source = map(EmitterReference(entry.Key.AsString(), 0, data.GetValueOrDefault("source_emitter", "").AsString()));
+            string target = map(EmitterReference(entry.Key.AsString(), 1, data.GetValueOrDefault("emitter", "").AsString()));
             if (source.Length == 0 || target.Length == 0 || source == target) continue;
             int mode = Math.Clamp(data.GetValueOrDefault("trigger", 4).AsInt32(), 1, 4);
             int count = Math.Clamp(data.GetValueOrDefault("count", 1).AsInt32(), 1, 32);

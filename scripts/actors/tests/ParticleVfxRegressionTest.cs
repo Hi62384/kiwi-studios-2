@@ -694,6 +694,57 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyReferenceTransforms()
+    {
+        using var nodes = new Settings
+        {
+            ["actor"] = new Settings { ["kind"] = ParticleCueGraph.ActorReferenceKind, ["source_actor"] = "impact-source" },
+            ["relay"] = new Settings { ["kind"] = ParticleCueGraph.ActorRerouteKind },
+            ["target"] = new Settings { ["kind"] = ParticleCueGraph.EmitterReferenceKind, ["emitter"] = "effect" },
+            ["parent"] = new Settings { ["kind"] = ParticleCueGraph.EmitterReferenceKind, ["emitter"] = "parent" },
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 2.0 },
+            ["transform"] = new Settings { ["kind"] = ParticleCueGraph.ComposeTransformKind, ["translate_x"] = 3.0,
+                ["rotation_z"] = 90.0, ["scale_x"] = 2.0 },
+            ["apply"] = new Settings { ["kind"] = ParticleCueGraph.TransformEventVectorKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "fallback", ["seconds"] = 1.0 },
+            ["native"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("actor", 0, "relay", 0), new("relay", 0, "event", 0), new("target", 0, "emit", 14),
+            new("event", 0, "emit", 0), new("energy", 0, "vector", 0), new("vector", 0, "apply", 0),
+            new("transform", 0, "apply", 1), new("apply", 0, "emit", 11),
+            new("parent", 0, "native", 0), new("target", 0, "native", 1)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        foreach (var edge in edges)
+        {
+            Check(ParticleCueGraph.CanConnect(nodes, accepted, edge), "Reference / event-transform typed wire validates");
+            accepted.Add(edge);
+        }
+        Check(!ParticleCueGraph.CanConnect(nodes, [], new("actor", 0, "emit", 14)), "Actor references cannot target emitter ports");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var links = ParticleCueGraph.NativeLinks(graph);
+        Check(links.Length == 1 && links[0].Source == "parent" && links[0].Target == "effect",
+            "Native and CPU secondary routes resolve typed emitter references");
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
+            query.Source.Actor == "impact-source" && query.Earliest <= 1 && query.Latest >= 1 ?
+                new[] { new ParticleCueGraph.SceneCue(1, Vector3.Zero, 2) } : Array.Empty<ParticleCueGraph.SceneCue>();
+        bool Valid(ParticleCueGraph plan) => plan.TryWindow("effect", 1.2, 0, Query, out _, out _, out _, out _, out var offset, out _, out _) &&
+            offset is { } value && value.DistanceTo(new Vector3(1, 4, 0)) < .001f;
+        Check(Valid(ParticleCueGraph.Compile(graph)), "Event position uses typed source, destination, translation, rotation and scale");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = baked;
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Valid(ParticleCueGraph.Compile(graph)), "Reference and transformed vector bytecode survive baking");
+        using var actorRef = nodes["actor"].AsGodotDictionary();
+        actorRef["source_actor"] = "";
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && !Valid(ParticleCueGraph.Compile(graph)),
+            "Cleared actor reference invalidates bake and does not match a different source");
+    }
+
     private void VerifyStateGates()
     {
         using var nodes = new Settings
@@ -767,6 +818,7 @@ public partial class ParticleVfxRegressionTest : Node
         {
             VerifyEventNumbers();
             VerifyEventTuples();
+            VerifyReferenceTransforms();
             VerifyStateGates();
             VerifyCpuMotion();
             VerifyLinkedSurface();

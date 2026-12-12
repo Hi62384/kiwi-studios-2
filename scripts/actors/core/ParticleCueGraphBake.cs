@@ -106,7 +106,7 @@ internal sealed partial class ParticleCueGraph
                 foreach (string component in new[] { "translate", "rotation", "scale" })
                     foreach (char axis in "xyz")
                         input.Write(node.GetValueOrDefault(component + "_" + axis, component == "scale" ? 1.0 : 0.0).AsDouble());
-            if (kind == TransformVectorKind)
+            if (kind is TransformVectorKind or TransformEventVectorKind)
             {
                 input.Write(node.GetValueOrDefault("is_direction", false).AsBool());
                 input.Write(node.GetValueOrDefault("inverse", false).AsBool());
@@ -439,7 +439,7 @@ internal sealed partial class ParticleCueGraph
                     }
                 }
             }
-            if (kind != 6) continue;
+            if (kind is not (6 or ActorReferenceKind)) continue;
             if (node.GetValueOrDefault("event_kind", "").AsString() == "timeline_marker")
             {
                 string id = node.GetValueOrDefault("marker_id", "").AsString();

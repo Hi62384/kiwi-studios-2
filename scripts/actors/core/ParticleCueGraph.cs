@@ -36,6 +36,8 @@ internal sealed partial class ParticleCueGraph
         EventColorInputKind = 99, EventColorOutputKind = 100, StaticToEventNumberKind = 101,
         SplitEventVectorKind = 102, SplitEventColorKind = 103,
         OnceKind = 104, CooldownKind = 105, CounterKind = 106, RateLimitKind = 107,
+        ActorReferenceKind = 108, EmitterReferenceKind = 109, ActorRerouteKind = 110,
+        EmitterRerouteKind = 111, TransformEventVectorKind = 112,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -49,7 +51,8 @@ internal sealed partial class ParticleCueGraph
         "Event Value", "Event Math", "Event Branch", "Reroute Event Number", "Subgraph event number input", "Subgraph event number output",
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
-        "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit" };
+        "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -427,10 +430,14 @@ internal sealed partial class ParticleCueGraph
     private EventNumberProgram? _eventNumberOutput;
     private EventTupleProgram? _eventVectorOutput, _eventColorOutput;
 
-    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind;
+    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind or ActorRerouteKind or EmitterRerouteKind;
 
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
+        (ActorRerouteKind, 0) or (6, 0) => 16,
+        (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
+        (TransformEventVectorKind, 0) => 14,
+        (TransformEventVectorKind, 1) => 10,
         (>= EventRerouteKind and <= LastRerouteKind, 0) => kind - EventRerouteKind + 1,
         (EventNumberRerouteKind or EventNumberOutputKind, 0) or (EventMathKind, 0 or 1) or (EventBranchKind, 1)
             or (3, 10) or (LinkedGraphKind, 12) or (EventVectorKind, 0 or 1 or 2) or (EventColorKind, 0 or 1 or 2 or 3) => 13,
@@ -494,6 +501,10 @@ internal sealed partial class ParticleCueGraph
     };
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
+        (ActorReferenceKind or ActorRerouteKind, 0) => 16,
+        (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
+        (TransformEventVectorKind, 0) => 14,
+        (>= ActorReferenceKind and <= TransformEventVectorKind, _) => 0,
         (>= EventRerouteKind and <= LastRerouteKind, 0) => kind - EventRerouteKind + 1,
         (EventNumberRerouteKind or EventValueKind or EventMathKind or EventNumberInputKind or StaticToEventNumberKind, 0)
             or (LinkedGraphKind, 12) or (SplitEventVectorKind, 0 or 1 or 2) or (SplitEventColorKind, 0 or 1 or 2 or 3) => 13,
@@ -691,6 +702,19 @@ internal sealed partial class ParticleCueGraph
             }
         }
 
+        string Reference(string id, int port, int referenceKind, string field, string fallback)
+        {
+            if (!inputs.ContainsKey((id, port))) return fallback;
+            string missing = referenceKind == ActorReferenceKind ? ParticleLinkedSubgraph.MissingSource : "";
+            if (!TryDataInput(id, port, out var source)) return missing;
+            using var reference = nodes[source.From].AsGodotDictionary();
+            if (reference.GetValueOrDefault("kind", -1).AsInt32() != referenceKind) return missing;
+            string value = reference.GetValueOrDefault(field, "").AsString();
+            if (value.Length == 0) value = missing;
+            if (portValues != null) portValues[(source.From, source.Output)] = value;
+            return value;
+        }
+
         var eventPrograms = new Dictionary<(string Id, int Port), EventNumberProgram?>();
         var eventTuples = new Dictionary<(string Id, int Port), EventTupleProgram?>();
         EventNumberProgram? ExternalNumber(Edge source, int kind, Settings node)
@@ -732,6 +756,17 @@ internal sealed partial class ParticleCueGraph
             {
                 _ = Evaluate(root.From);
                 value = (root.Output == 13 ? linkedEventVectors : linkedEventColors).GetValueOrDefault(root.From);
+            }
+            else if (kind == TransformEventVectorKind)
+            {
+                var vector = ConnectedEventTuple(root.From, 0);
+                var transform = ConnectedTransform(root.From, 1) ?? Transform3D.Identity;
+                bool inverse = node.GetValueOrDefault("inverse", false).AsBool();
+                if (vector != null && (!inverse || Math.Abs(transform.Basis.Determinant()) >= 1e-12f))
+                    value = EventTupleProgram.Transform(vector, inverse ? transform.AffineInverse() : transform,
+                        node.GetValueOrDefault("is_direction", false).AsBool());
+                // An invalid connection or singular inverse stays missing rather
+                // than silently becoming a zero vector.
             }
             else if (kind == EventVectorInputKind && eventVectorInlet != null) value = eventVectorInlet;
             else if (kind == EventColorInputKind && eventColorInlet != null) value = eventColorInlet;
@@ -1432,7 +1467,7 @@ internal sealed partial class ParticleCueGraph
                 6 => [new Cue(0, Trigger: new Source(
                     node.GetValueOrDefault("event_kind", "").AsString() == "timeline_marker"
                         ? markerId(node.GetValueOrDefault("marker_id", "").AsString())
-                        : sourceId(node.GetValueOrDefault("source_actor", "").AsString()),
+                        : sourceId(Reference(id, 0, ActorReferenceKind, "source_actor", node.GetValueOrDefault("source_actor", "").AsString())),
                     node.GetValueOrDefault("event_kind", "").AsString(),
                     Math.Max(0, Finite(node.GetValueOrDefault("minimum_energy", 0.0).AsDouble(), 0)),
                     node.GetValueOrDefault("use_position", true).AsBool(),
@@ -1471,7 +1506,7 @@ internal sealed partial class ParticleCueGraph
             if (kind == EventVectorOutputKind) { result._eventVectorOutput ??= ConnectedEventTuple(id, 0); continue; }
             if (kind == EventColorOutputKind) { result._eventColorOutput ??= ConnectedEventTuple(id, 0); continue; }
             if (kind != 3) continue;
-            string emitter = emitterId(node.GetValueOrDefault("emitter", "").AsString());
+            string emitter = emitterId(Reference(id, 14, EmitterReferenceKind, "emitter", node.GetValueOrDefault("emitter", "").AsString()));
             if (emitter.Length == 0) continue;
             if (!cues.TryGetValue(emitter, out var list))
             {

@@ -126,7 +126,7 @@ internal sealed partial class ParticleCueGraphEditor
 
     private static string NodeCategory(int kind) => kind switch
     {
-        0 or 3 or 6 or ParticleCueGraph.NativeSubEmitterKind or ParticleCueGraph.ImpactSpeedGateKind => "Triggers and Emitters",
+        0 or 3 or 6 or ParticleCueGraph.NativeSubEmitterKind or ParticleCueGraph.ImpactSpeedGateKind or ParticleCueGraph.ActorReferenceKind or ParticleCueGraph.EmitterReferenceKind => "Triggers and Emitters",
         1 or 2 or 4 or 5 or ParticleCueGraph.TimeScaleKind or ParticleCueGraph.BranchKind or ParticleCueGraph.MergeEventsKind
             or ParticleCueGraph.ProbabilityGateKind or ParticleCueGraph.TimeCurveKind or ParticleCueGraph.BooleanLogicKind
             or ParticleCueGraph.SelectNumberKind or ParticleCueGraph.SelectVectorKind or ParticleCueGraph.SelectColorKind
@@ -135,9 +135,9 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.SelectTintVariationKind or ParticleCueGraph.SelectOffsetVariationKind
             or ParticleCueGraph.OnceKind or ParticleCueGraph.CooldownKind or ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind => "Timing and Flow",
         >= ParticleCueGraph.EventRerouteKind and <= ParticleCueGraph.LastRerouteKind => "Reroutes",
-        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind => "Reroutes",
+        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind or ParticleCueGraph.ActorRerouteKind or ParticleCueGraph.EmitterRerouteKind => "Reroutes",
         ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind or ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or
-            ParticleCueGraph.StaticToEventNumberKind or ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind => "Per-event Logic",
+            ParticleCueGraph.StaticToEventNumberKind or ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind or ParticleCueGraph.TransformEventVectorKind => "Per-event Logic",
         ParticleCueGraph.EventNumberInputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorInputKind or
             ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorInputKind or ParticleCueGraph.EventColorOutputKind => "Subgraphs",
         >= ParticleCueGraph.LinkedGraphKind and <= ParticleCueGraph.SecondsOutputKind => "Subgraphs",
