@@ -50,6 +50,25 @@ public partial class ArchitectureAuthoringTest
             new Settings { ["id"] = "arch", ["type"] = "arch", ["t"] = 0.5, ["width"] = 2.0, ["height"] = 2.2 }
         });
         Check(arch.validate().Length == 0 && !Horizontal(arch, 3, 2.1f) && Horizontal(arch, 2.01f, 2.1f), "An arched wall uses a real curved boundary");
+        using var circle=BuildingGeometry.wall_mesh(6,3,.2,new GArray
+        {
+            new Settings {["id"]="round",["type"]="round_window",["t"]=.5,["width"]=2.0,["height"]=2.0,["bottom"]=.5}
+        });
+        Check(circle.validate().Length==0&&!Horizontal(circle,3,1.5f)&&Horizontal(circle,2.05f,2.4f)&&Horizontal(circle,3,.3f),
+            "A round window removes the elliptical opening while retaining the corners and sill");
+        using var windowSource=BuildingSource.rectangular();
+        var round=Opening(windowSource);round["type"]="round_window";round["bottom"]=.7;round["height"]=1.2;
+        using var roundOutput=BuildingGeometry.generate(windowSource);
+        var roundModel=roundOutput["document"].As<KiwiModelDocument>();
+        Check(Valid(roundOutput)&&roundModel.component(windowSource.source_id+":floor0:opening:door0:glass")?.mesh?.validate().Length==0,
+            "Round windows generate separate editable glass and a matching frame");
+        using var invalidOpening=BuildingSource.copy(windowSource);
+        Opening(invalidOpening)["height"]=double.NaN;
+        Check(invalidOpening.validate().Length>0,"Nonfinite wall openings are rejected before geometry allocation");
+        Wall(invalidOpening)["openings"]=new GArray {round,round.Duplicate(true)};
+        Wall(invalidOpening)["openings"].AsGodotArray()[1].AsGodotDictionary()["id"]="overlap";
+        Check(invalidOpening.validate().Any(error=>error.Contains("overlap",StringComparison.OrdinalIgnoreCase)),
+            "Overlapping authored wall openings are rejected");
         source.floors[1]["cuts"] = new GArray { new Rect2(-0.6f, -1, 1.2f, 2) };
         var sliced = BuildingGeometry.generate(source)["document"].As<KiwiModelDocument>();
         var slab = sliced.component(id + ":floor1:slab")!.mesh!;
@@ -62,10 +81,21 @@ public partial class ArchitectureAuthoringTest
                 $"Roof variant {shape} creates valid solid geometry");
         }
         source.footprint = new Vector2[] { new(-3, -4), new(3, -4), new(3, 4), new(0, 2), new(-3, 4) };
-        source.roof_type = 1;
-        var warning = BuildingGeometry.generate(source);
-        Check(warning["warnings"].AsStringArray().Length > 0 && warning["document"].As<KiwiModelDocument>().component(id + ":roof") == null,
-            "Unsupported roof topology reports a warning and leaves the roof absent");
+        for(int shape=1;shape<4;shape++)
+        {
+            source.roof_type=shape;
+            using var complex=BuildingGeometry.generate(source);
+            var mesh=complex["document"].As<KiwiModelDocument>()?.component(id+":roof")?.mesh;
+            Check(Valid(complex)&&mesh!=null&&mesh.validate().Length==0&&KiwiDestructionGeometry.closed(mesh),
+                $"Nonrectangular roof {shape} creates a continuous closed mesh");
+        }
+        using var lRoof=BuildingSource.rectangular();
+        lRoof.footprint=new Vector2[]{new(-5,-5),new(5,-5),new(5,0),new(0,0),new(0,5),new(-5,5)};
+        lRoof.roof_type=1;lRoof.roof_overhang=0;
+        using var lOutput=new BuildingGeometryOperations().roof_mesh(lRoof);
+        var lMesh=lOutput["mesh"].As<KiwiModelMesh>();
+        Check(lMesh!=null&&KiwiDestructionGeometry.closed(lMesh)&&!Vertical(lMesh,3,3,-1,20)&&Vertical(lMesh,-3,3,-1,20),
+            "A gable roof covers the L-shaped building without filling the missing corner");
         using var invalid = BuildingSource.rectangular();
         Opening(invalid)["width"] = 100.0;
         Check(BuildingGeometry.generate(invalid)["document"].AsGodotObject() == null, "Impossible opening extents reject the entire generation");

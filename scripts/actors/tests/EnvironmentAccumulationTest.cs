@@ -908,6 +908,25 @@ public partial class EnvironmentAccumulationTest : Node
             runtime.GroundWetness.Reset();
             Check(mesh.GetInstanceShaderParameter("kiwi_wet_surface").AsVector3().IsEqualApprox(authoredWet),
                 "Weather reset restores the custom material's previous instance value");
+            using var prepared = TimelineMaterialBinding._prepared_shader(shader);
+            var preparedShader = prepared["shader"].As<Shader>();
+            Check(preparedShader.Code.Contains("instance uniform vec3 kiwi_wet_surface",StringComparison.Ordinal)&&
+                !preparedShader.GetMeta("kiwi_weather_material_uniform",false).AsBool(),
+                "Timeline preparation preserves custom instance weather uniforms");
+            mesh.SetInstanceShaderParameter("kiwi_wet_surface",default(Variant));
+
+            using var procedural = NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("stone/slate"));
+            mesh.MaterialOverride = procedural;
+            procedural.SetShaderParameter("kiwi_wet_surface",default(Variant));
+            runtime.GroundWetness.Update(runtime, state, Transform3D.Identity,
+                Array.Empty<EnvironmentPrecipitationShelters.Shelter>(), null, null, null);
+            var sharedWet = mesh.MaterialOverride as ShaderMaterial;
+            using var originalResponse=procedural.GetShaderParameter("kiwi_wet_surface");
+            Check(sharedWet!=null&&sharedWet!=procedural&&sharedWet.Shader==procedural.Shader&&
+                sharedWet.GetShaderParameter("kiwi_wet_surface").AsVector3().X>.9f&&originalResponse.VariantType==Variant.Type.Nil,
+                "Procedural whole-mesh overrides use shared wet-material variants without editing the authored shader material");
+            runtime.GroundWetness.Reset();
+            Check(mesh.MaterialOverride==procedural,"Reset restores the exact authored procedural whole-mesh override");
             mesh.MaterialOverride = null;
         }
         finally

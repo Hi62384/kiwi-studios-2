@@ -103,9 +103,9 @@ public partial class EnvironmentRuntimeOperations
                 var part=partEntry.AsGodotDictionary();
                 foreach(var cluster in clusters)
                 {
-                    var cell=cluster.Key;var poses=cluster.Value;var batch=new MultiMeshInstance3D();using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=scatter_mesh(owner,part["mesh"].As<Mesh>(),source.Get("lod_enabled").AsBool()),InstanceCount=poses.Count};var center=ScatterRenderCells.Center(cell,clusterSize);
+                    var cell=cluster.Key;var poses=cluster.Value;var batch=new MultiMeshInstance3D();var rendered=scatter_mesh(owner,part["mesh"].As<Mesh>(),source.Get("lod_enabled").AsBool());using var mesh=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,UseCustomData=rendered.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool(),Mesh=rendered,InstanceCount=poses.Count};var center=ScatterRenderCells.Center(cell,clusterSize);
                     var identities=new string[poses.Count];
-                    for(int i=0;i<poses.Count;i++){var pose=poses[i].Pose*part["transform"].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(i,pose);identities[i]=poses[i].Id;}
+                    for(int i=0;i<poses.Count;i++){var pose=poses[i].Pose*part["transform"].AsTransform3D();pose.Origin-=center;mesh.SetInstanceTransform(i,pose);if(mesh.UseCustomData)mesh.SetInstanceCustomData(i,new Color(0,0,0,0));identities[i]=poses[i].Id;}
                     batch.SetMeta("kiwi_scatter_ids",identities);batch.Position=center;batch.Multimesh=mesh;batch.LodBias=source.Get("lod_bias").AsSingle();batch.VisibilityRangeEnd=(float)distance;batch.VisibilityRangeEndMargin=(float)(distance*.15);batch.VisibilityRangeFadeMode=distance>0?GeometryInstance3D.VisibilityRangeFadeModeEnum.Self:GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;node.AddChild(batch);
                 }
             }

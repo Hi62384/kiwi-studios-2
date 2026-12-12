@@ -58,7 +58,9 @@ public partial class KiwiEnvironmentAssets : RefCounted
 
     public static Material? timeline_material(Material? source) => timeline_material(source, false);
 
-    public static Material? timeline_material(Material? source, bool force_copy)
+    public static Material? timeline_material(Material? source, bool force_copy) => TimelineMaterial(source,force_copy,false);
+    internal static Material? ScatterTimelineMaterial(Material? source) => TimelineMaterial(source,true,true);
+    private static Material? TimelineMaterial(Material? source,bool force_copy,bool scatterClimate)
     {
         if (source is not ShaderMaterial authored || authored.Shader == null)
             return source;
@@ -85,7 +87,7 @@ public partial class KiwiEnvironmentAssets : RefCounted
         var result = (ShaderMaterial)authored.Duplicate(false);
         var link = new TimelineMaterialBinding();
         result.SetMeta("kiwi_timeline_link", link);
-        link.setup_weak(WeakRef(authored)!, WeakRef(result)!);
+        link.SetupWeak(WeakRef(authored)!, WeakRef(result)!,scatterClimate);
         return result;
     }
 

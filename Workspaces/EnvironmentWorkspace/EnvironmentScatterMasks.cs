@@ -13,10 +13,10 @@ public partial class EnvironmentScatterOperations
         internal readonly Vector2[][] Included;
         internal Masks(Resource owner)
         {
-            _margin=owner.Get("exclusion_margin").AsDouble();Included=owner.Get("include_polygons").AsGodotArray().Select(value=>value.AsVector2Array()).ToArray();
+            _margin=owner.Get("exclusion_margin").AsDouble();var region=owner.Get("region").AsRect2().Abs();Included=owner.Get("include_polygons").AsGodotArray().Select(value=>value.AsVector2Array()).ToArray();
             foreach(var value in owner.Get("exclude_polygons").AsGodotArray())
             {
-                var polygon=value.AsVector2Array();if(polygon.Length<3)continue;var bounds=new Rect2(polygon[0],Vector2.Zero);foreach(var point in polygon)bounds=bounds.Expand(point);bounds=bounds.Grow((float)(_margin+.001));
+                var polygon=value.AsVector2Array();if(polygon.Length<3)continue;var bounds=new Rect2(polygon[0],Vector2.Zero);foreach(var point in polygon)bounds=bounds.Expand(point);bounds=bounds.Grow((float)(_margin+.001));if(!bounds.Intersects(region,true))continue;
                 var first=bounds.Position/16;var last=bounds.End/16;
                 if(!first.IsFinite()||!last.IsFinite()||Math.Abs((double)first.X)>=int.MaxValue-1.0||Math.Abs((double)first.Y)>=int.MaxValue-1.0||Math.Abs((double)last.X)>=int.MaxValue-1.0||Math.Abs((double)last.Y)>=int.MaxValue-1.0){_large.Add(polygon);continue;}
                 var low=(Vector2I)first.Floor();var high=(Vector2I)last.Floor();long width=(long)high.X-low.X+1,height=(long)high.Y-low.Y+1;

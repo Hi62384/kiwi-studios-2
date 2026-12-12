@@ -500,17 +500,59 @@ public partial class EnvironmentRuntimeNativeTest : Node
                 !visual.GetChildren().OfType<MeshInstance3D>().Any(), "Roof accumulation replays and disabling it removes the overlay");
             using var slate = NaturalMaterialEngine.create_spatial_material(NaturalMaterialEngine.defaults("stone/slate"));
             visual.SetSurfaceOverrideMaterial(0, slate);
+            // Two roofs with the same source and weather must share a single
+            // variant, without mutating the authored slate or its shader.
+            var peer = new MeshInstance3D { Mesh = visual.Mesh, Position = Vector3.Right * 8 };
+            peer.SetSurfaceOverrideMaterial(0, slate);
+            visual.GetParent().AddChild(peer);
             climate.weather = 2;
             climate.roof_wetness_enabled = true;
             climate.ground_wetness_enabled = true;
             climate.ground_wetting_rate = 5;
             climate.ground_wet_darkening = .8;
             var dry = await Sample(0);
+            // Exercise the real implicit-default case: enumerating a Godot
+            // ShaderMaterial's properties during Duplicate() changes an unset
+            // parameter into an explicit cached default on the source.
+            slate.SetShaderParameter("kiwi_wet_surface",default(Variant));
+            using var authoredWetness = slate.GetShaderParameter("kiwi_wet_surface");
+            using var authoredRoughness = slate.GetShaderParameter("roughness");
             var wet = await Sample(1);
-            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f && visual.GetActiveMaterial(0) == slate,
-                $"Rain darkens the actual procedural slate while keeping its shader material ({dry} to {wet})");
+            var wetSlate = visual.GetActiveMaterial(0) as ShaderMaterial;
+            using var unchangedWetness = slate.GetShaderParameter("kiwi_wet_surface");
+            using var wetResponse = wetSlate != null ? wetSlate.GetShaderParameter("kiwi_wet_surface") : default(Variant);
+            Check(wet.R < dry.R * .7f && wet.G < dry.G * .7f,
+                $"Rain visibly darkens the procedural slate ({dry} to {wet})");
+            Check(wetSlate != null && wetSlate != slate && wetSlate.Shader == slate.Shader,
+                "Wet slate uses a separate material sharing the exact authored shader");
+            Check(wetSlate != null && peer.GetActiveMaterial(0) == wetSlate,
+                "Equal weather and source share a single wet material across two roofs");
+            Check(authoredWetness.VariantType == Variant.Type.Nil && unchangedWetness.VariantType == Variant.Type.Nil,
+                $"Wet variant creation leaves the original unset uniform untouched ({authoredWetness.VariantType} to {unchangedWetness.VariantType})");
+            Check(wetResponse.VariantType == Variant.Type.Vector3 && wetResponse.AsVector3().X > .9f &&
+                Mathf.IsEqualApprox(wetResponse.AsVector3().Y,.8f) &&
+                Mathf.IsEqualApprox(wetResponse.AsVector3().Z,(float)climate.ground_wet_roughness),
+                $"Wet variant retains the calculated response ({wetResponse})");
+
+            // Live parameter edits propagate without overwriting the weather
+            // uniform or changing the cache identity of an equally wet roof.
+            var explicitSourceResponse = new Vector3(0,.31f,.61f);
+            slate.SetShaderParameter("kiwi_wet_surface",explicitSourceResponse);
+            slate.SetShaderParameter("roughness",.62f);
+            await Sample(1);
+            using var editedSource = slate.GetShaderParameter("kiwi_wet_surface");
+            using var editedVariant = wetSlate != null ? wetSlate.GetShaderParameter("kiwi_wet_surface") : default(Variant);
+            Check(wetSlate != null && visual.GetActiveMaterial(0) == wetSlate && peer.GetActiveMaterial(0) == wetSlate &&
+                Mathf.IsEqualApprox(wetSlate.GetShaderParameter("roughness").AsSingle(),.62f) &&
+                editedSource.VariantType == Variant.Type.Vector3 && editedSource.AsVector3().IsEqualApprox(explicitSourceResponse) &&
+                editedVariant.VariantType == Variant.Type.Vector3 && wetResponse.VariantType == Variant.Type.Vector3 &&
+                editedVariant.AsVector3().IsEqualApprox(wetResponse.AsVector3()),
+                "Shared wet material follows authored roughness edits without mutating the explicit source response");
+            slate.SetShaderParameter("roughness",authoredRoughness);
+            slate.SetShaderParameter("kiwi_wet_surface",default(Variant));
             climate.roof_wetness_enabled = false;
-            Check((await Sample(1)).IsEqualApprox(dry), "Disabling rain on generated roofs restores the exact slate preview");
+            Check((await Sample(1)).IsEqualApprox(dry) && visual.GetActiveMaterial(0) == slate &&
+                peer.GetActiveMaterial(0) == slate, "Disabling rain on generated roofs restores the exact slate preview and authored materials");
         }
         finally { viewport.QueueFree(); }
     }
@@ -590,6 +632,33 @@ public partial class EnvironmentRuntimeNativeTest : Node
             Check(oak.GetInstanceShaderParameter("climate_wind").AsVector4() == Vector4.Zero &&
                 restored.GetPixel(38, 48).G > restored.GetPixel(64, 48).G + .12f,
                 "Disabling climate control restores the authored foliage and wind");
+
+            oak.Hide();pine.Hide();climate.foliage_follows_wind=true;climate.foliage_follows_seasons=true;
+            climate.seasons_follow_calendar=false;overrides.Clear();
+            using var sourceQuad=new QuadMesh {Size=new Vector2(12,14),Material=KiwiNaturalGenerator.materials("Tree / Oak")[1]};
+            var scatterMesh=owner._scatter_mesh(sourceQuad,false);
+            MultiMeshInstance3D Batch(Vector3 position)
+            {
+                var multi=new MultiMesh {TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,UseCustomData=true,Mesh=scatterMesh,InstanceCount=1};
+                multi.SetInstanceTransform(0,Transform3D.Identity);multi.SetInstanceCustomData(0,new Color(0,0,0,0));
+                var batch=new MultiMeshInstance3D {Position=position,Multimesh=multi};owner.AddChild(batch);return batch;
+            }
+            var west=Batch(Vector3.Left*12);var east=Batch(Vector3.Right*12);
+            owner.Foliage.Invalidate();
+            using var scatterSummer=await Sample(.2);
+            var westData=west.Multimesh.GetInstanceCustomData(0);var eastData=east.Multimesh.GetInstanceCustomData(0);
+            Check(scatterMesh.GetMeta(ScatterFoliageClimate.CustomTag,false).AsBool()&&westData.R>0.8f&&eastData.R<-.8f&&westData.A>0,
+                "Scatter climate uses custom data with the same local wind and seasonal response as native foliage");
+            using var scatterLater=await Sample(.9);
+            var laterData=west.Multimesh.GetInstanceCustomData(0);
+            using var scatterRewind=await Sample(.2);
+            Check(Math.Abs(laterData.B-westData.B)>.1f&&west.Multimesh.GetInstanceCustomData(0).IsEqualApprox(westData),
+                "Scatter climate custom data rewinds deterministically");
+            climate.foliage_follows_wind=false;climate.foliage_follows_seasons=false;
+            using var scatterClear=await Sample(.2);
+            Check(west.Multimesh.GetInstanceCustomData(0).IsEqualApprox(new Color(0,0,0,0))&&
+                east.Multimesh.GetInstanceCustomData(0).IsEqualApprox(new Color(0,0,0,0)),
+                "Disabling environmental foliage clears both streamed batch responses");
         }
         finally
         {
