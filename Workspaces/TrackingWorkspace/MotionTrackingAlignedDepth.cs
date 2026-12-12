@@ -36,6 +36,7 @@ public partial class MotionTrackingWorkspace
         output.AddItem("Textured surface");
         output.AddItem("Color surface");
         output.AddItem("Color point cloud");
+        var simplify = SurfaceSimplificationControl();
         var balance = ProjectionBalancePicker();
         var projectionInset = ProjectionInsetControl();
         var fillGaps = ProjectionGapToggle();
@@ -55,6 +56,7 @@ public partial class MotionTrackingWorkspace
         grid.AddChild(maskDepth);
         grid.AddChild(preview);
         Setting(grid, "Voxel spacing", spacing);
+        Setting(grid, "Simplification error", simplify);
         Setting(grid, "Longest image side", size);
         Setting(grid, "Minimum confidence", cutoff);
 
@@ -64,6 +66,7 @@ public partial class MotionTrackingWorkspace
             bool masked = entries.Any(entry => entry.ProjectionMask.Length > 0);
             maskDepth.Disabled = !masked;
             balance.Disabled = output.Selected != 0;
+            simplify.Editable = output.Selected != 2;
             projectionInset.Editable = !balance.Disabled;
             fillGaps.Disabled = output.Selected != 0 || masked || projectionInset.Value > 0;
             fillGaps.TooltipText = masked || projectionInset.Value > 0 ? "Texture gaps remain transparent when projections are masked or inset."
@@ -222,7 +225,7 @@ public partial class MotionTrackingWorkspace
                     .DistinctBy(value => (value.Footage, value.Time)).ToArray();
                 _ = FuseAlignedDepth(project, inputs, (int)size.Value, (float)cutoff.Value, (float)spacing.Value,
                     output.Selected, (FootageTextureAtlas.Balance)balance.Selected, !fillGaps.Disabled && fillGaps.ButtonPressed,
-                    (float)projectionInset.Value / 100, !maskDepth.Disabled && maskDepth.ButtonPressed, preview.ButtonPressed);
+                    (float)projectionInset.Value / 100, !maskDepth.Disabled && maskDepth.ButtonPressed, preview.ButtonPressed, simplify.Editable ? (float)simplify.Value : 0);
             }
             dialog.QueueFree();
         };
@@ -233,7 +236,7 @@ public partial class MotionTrackingWorkspace
 
     private async Task FuseAlignedDepth(MotionTrackingDocument project, AlignedDepthInput[] inputs, int longest,
         float threshold, float voxel, int output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
-        bool maskDepth, bool preview)
+        bool maskDepth, bool preview, float simplifyError = 0)
     {
         if (_work != null || inputs.Length < 2) return;
         long sourceSignature = ReconstructionSource(project);
@@ -262,7 +265,7 @@ public partial class MotionTrackingWorkspace
                 foreach (var input in inputs)
                     views.Add(await ReadAlignedDepth(input, decoder, probe, longest, threshold, output == 0, operation.Token,
                         maskDepth).ConfigureAwait(false));
-                return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset);
+                return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset, simplifyError);
             }, operation.Token);
             if (!IsInsideTree() || document != project || _work != operation || operation.IsCancellationRequested) return;
             if (sourceSignature != ReconstructionSource(project))
@@ -295,7 +298,7 @@ public partial class MotionTrackingWorkspace
 
     internal static (FootageDepthFusion.Cloud? Cloud, FootageTextureAtlas.Atlas? Atlas) FuseAlignedViews(
         FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
-        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0)
+        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
     {
         if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null);
         var dimensions = views[0].PixelSize!.Value;
@@ -304,10 +307,18 @@ public partial class MotionTrackingWorkspace
         var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation);
         if (cloud == null || cloud.ViewsUsed < 2) return (null, null);
         if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, dimensions, lens, voxel, cancellation);
+        if (surface && cloud != null && simplifyError > 0)
+            cloud = FootageSurfaceSimplifier.Simplify(cloud, simplifyError, cancellation);
         var atlas = textured && cloud != null
             ? FootageTextureAtlas.Bake(cloud, verified, dimensions, lens, voxel, cancellation, balance, fillGaps, frameInset) : null;
         return (cloud, atlas);
     }
+
+    private static SpinBox SurfaceSimplificationControl() => new()
+    {
+        MinValue = 0, MaxValue = 10000, Step = .001, Value = 0, Suffix = " units",
+        TooltipText = "Optional maximum vertex movement before texturing. Zero keeps the full mesh. Measured edges and holes are preserved."
+    };
 
     private static OptionButton ProjectionBalancePicker()
     {

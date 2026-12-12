@@ -72,6 +72,8 @@ public partial class MotionTrackingWorkspace
             duration.Editable = regions.Editable = !shotRange.Disabled && shotRange.ButtonPressed;
         }
         shotRange.Toggled += _ => UpdateRange();
+        var simplify = SurfaceSimplificationControl();
+        simplify.Editable = false;
         var balance = ProjectionBalancePicker();
         var projectionInset = ProjectionInsetControl();
         var fillGaps = ProjectionGapToggle();
@@ -85,6 +87,7 @@ public partial class MotionTrackingWorkspace
         {
             bool fuse = choice != 0;
             spacing.Editable = fuse;
+            simplify.Editable = choice == (long)SweepOutput.ColorSurface || choice == (long)SweepOutput.TexturedSurface;
             UpdateRange();
             balance.Disabled = choice != (long)SweepOutput.TexturedSurface;
             projectionInset.Editable = !balance.Disabled;
@@ -110,6 +113,7 @@ public partial class MotionTrackingWorkspace
         Setting(form, "Shot range duration", duration);
         Setting(form, "Reference regions", regions);
         Setting(form, "Voxel spacing", spacing);
+        Setting(form, "Simplification error", simplify);
         form.AddChild(crossCheck);
         form.AddChild(confidence);
         form.AddChild(excludeMoving);
@@ -157,12 +161,13 @@ public partial class MotionTrackingWorkspace
                 float voxelSize = kind != SweepOutput.Depth ? (float)spacing.Value : 0;
                 double rangeDuration = !shotRange.Disabled && shotRange.ButtonPressed ? duration.Value : 0;
                 int regionCount = (int)regions.Value;
+                float simplifyError = simplify.Editable ? (float)simplify.Value : 0;
                 Callable.From(() =>
                 {
                     if (GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
                         sourceSignature == ReconstructionSource(project))
                         _ = EstimateDepthSweep(project, frames, reference, minimum, maximum, longest, levels, window,
-                            includeConfidence, verifyMatches, voxelSize, kind, matching, fillTextureGaps, frameInset, maskMotion, fixedMask, rangeDuration, regionCount);
+                            includeConfidence, verifyMatches, voxelSize, kind, matching, fillTextureGaps, frameInset, maskMotion, fixedMask, rangeDuration, regionCount, simplifyError);
                 }).CallDeferred();
             }
             dialog.QueueFree();
@@ -241,7 +246,7 @@ public partial class MotionTrackingWorkspace
     private async Task EstimateDepthSweep(MotionTrackingDocument project, SweepFrame[] frames, SweepFrame reference,
         float near, float far, int longest, int levels, double window, bool includeConfidence, bool verifyMatches,
         float voxelSize, SweepOutput output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
-        bool excludeMoving, string fixedMask, double rangeDuration = 0, int regionCount = 4)
+        bool excludeMoving, string fixedMask, double rangeDuration = 0, int regionCount = 4, float simplifyError = 0)
     {
         if (_work != null) return;
         long sourceSignature = ReconstructionSource(project);
@@ -341,6 +346,8 @@ public partial class MotionTrackingWorkspace
                     var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, verified, size, lens, voxelSize, operation.Token);
+                    if (surfaceMesh && fused != null && simplifyError > 0)
+                        fused = FootageSurfaceSimplifier.Simplify(fused, simplifyError, operation.Token);
                     var texture = output == SweepOutput.TexturedSurface && fused != null
                         ? FootageTextureAtlas.Bake(fused, verified, size, lens, voxelSize, operation.Token, balance, fillGaps, frameInset) : null;
                     return ((FootageDepthSweep.Result?)null, fused, texture);
@@ -362,6 +369,8 @@ public partial class MotionTrackingWorkspace
                     var fused = FootageDepthFusion.Fuse(solvedViews, size, lens, voxelSize, operation.Token);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, solvedViews, size, lens, voxelSize, operation.Token);
+                    if (surfaceMesh && fused != null && simplifyError > 0)
+                        fused = FootageSurfaceSimplifier.Simplify(fused, simplifyError, operation.Token);
                     var texture = output == SweepOutput.TexturedSurface && fused != null
                         ? FootageTextureAtlas.Bake(fused, solvedViews, size, lens, voxelSize, operation.Token, balance, fillGaps, frameInset) : null;
                     return (initial, fused, texture);

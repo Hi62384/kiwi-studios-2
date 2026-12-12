@@ -25,6 +25,7 @@ public partial class SceneReconstructionTest : Node
             CheckExposure();
             CheckLargeRegistration();
             CheckShotRange();
+            CheckSimplification();
             CheckMonocularCalibration();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
@@ -184,6 +185,37 @@ public partial class SceneReconstructionTest : Node
         var rotationOnly = frames.Select(f => f with { Camera = Transform3D.Identity }).ToArray();
         Check(MotionTrackingWorkspace.PlanShotSweeps(rotationOnly, rotationOnly[40], Array.Empty<double>(), 4, 2, 12, 8).Length == 0,
             "Shot range cannot invent geometry from stationary camera centers");
+    }
+
+    private void CheckSimplification()
+    {
+        const int side = 14;
+        var points = Enumerable.Range(0, side * side).Select(i =>
+            new Vector3(i % side * .1f, i / side * .1f, -4)).ToArray();
+        var triangles = new List<int>();
+        for (int y = 0; y < side - 1; y++)
+        for (int x = 0; x < side - 1; x++)
+        {
+            if (x is >= 5 and <= 7 && y is >= 5 and <= 7) continue;
+            int a = y * side + x, b = a + 1, c = a + side, d = c + 1;
+            triangles.AddRange(new[] { a, c, b, b, c, d });
+        }
+        var g = new FootageDepthMesher.Geometry(points, Enumerable.Repeat(Vector3.Back, points.Length).ToArray(),
+            new Vector2[points.Length], triangles.ToArray());
+        var cloud = new FootageDepthFusion.Cloud(g, Enumerable.Repeat(Colors.White, points.Length).ToArray(), 2);
+        var simplified = FootageSurfaceSimplifier.Simplify(cloud, .36f, default).Geometry;
+        Check(simplified.Indices.Length < g.Indices.Length && simplified.Indices.Length > 0 &&
+            simplified.Vertices.All(p => Math.Abs(p.Z + 4) < .0001f) &&
+            points.Where((p, i) => i % side == 0 || i % side == side - 1 || i / side == 0 || i / side == side - 1)
+                .All(p => simplified.Vertices.Contains(p)),
+            $"Error-bounded simplification reduces planar triangles ({g.Indices.Length / 3} to {simplified.Indices.Length / 3}) and preserves the outer boundary");
+        Check(!simplified.Indices.Chunk(3).Any(triangle =>
+        {
+            var center = (simplified.Vertices[triangle[0]] + simplified.Vertices[triangle[1]] + simplified.Vertices[triangle[2]]) / 3;
+            return center.X is > .501f and < .799f && center.Y is > .501f and < .799f;
+        }), "Mesh simplification does not bridge the measured hole");
+        Check(ReferenceEquals(FootageSurfaceSimplifier.Simplify(cloud, 0, default), cloud),
+            "Zero simplification error preserves the original reconstruction");
     }
 
     private void CheckMonocularCalibration()
