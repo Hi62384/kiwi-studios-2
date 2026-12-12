@@ -730,9 +730,13 @@ public partial class MotionTrackingWorkspace : Control
         bool detect = direction == 0 || detectAndTrack;
         if (!detect && originalSamples.Count == 0) return;
         double cursor = document.cursor;
+        // Never seed a new shot from a nearby observation in another shot.
+        var candidates = originalSamples.Where(item => !item.Lost && item.Point.IsFinite() &&
+            FootageShotCuts.SameShot(document.shot_cuts, item.Time, cursor)).ToArray();
+        if (!detect && candidates.Length == 0)
+        { _status.Text = "Correct a point in this shot before tracking this section."; return; }
         var seed = detect ? new Sample(cursor, Vector2.Zero, 1, true, false)
-            : originalSamples.Where(item => !item.Lost).DefaultIfEmpty(originalSamples[0]).MinBy(item => Math.Abs(item.Time - cursor));
-        if (seed.Lost) { _status.Text = "Correct a point before tracking this section."; return; }
+            : candidates.MinBy(item => Math.Abs(item.Time - cursor));
         if (detect && document.tracks.Count >= 64) { _status.Text = "The document already has 64 point tracks."; return; }
         var previewSize = DecodeDimensions();
         int width = previewSize.X, height = previewSize.Y;
@@ -845,12 +849,33 @@ public partial class MotionTrackingWorkspace : Control
         double threshold, bool recover, CancellationToken cancellation, bool adaptScale = false, bool adaptRotation = false,
         double[]? shotCuts = null)
     {
-        const int maximumLostFrames = 8;
+        const int frequentRecoveryFrames = 8;
+        const int recoveryInterval = 4;
         if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         var point = seed.Point * dimensions;
         var velocity = Vector2.Zero;
         int trusted = first, lost = 0;
-        var samples = new List<Sample> { seed with { Time = frames[first].Seconds } };
+        // Manual keys may have been placed at a subframe time. Preserve that
+        // authored timestamp instead of creating a second key on the decoded frame.
+        var samples = new List<Sample> { seed.Manual ? seed : seed with { Time = frames[first].Seconds } };
+        var anchors = new Dictionary<int, Sample>();
+        foreach (var correction in manual)
+        {
+            if (!correction.Manual || correction.Lost || !correction.Point.IsFinite() ||
+                !double.IsFinite(correction.Time)) continue;
+            int nearest = NearestFrameInShot(frames, correction.Time, shotCuts ?? Array.Empty<double>());
+            if (nearest < 0) continue;
+            // Do not pull a key from outside this bounded decode window.
+            double interval = double.PositiveInfinity;
+            if (nearest > 0) interval = Math.Min(interval, frames[nearest].Seconds - frames[nearest - 1].Seconds);
+            if (nearest + 1 < frames.Count) interval = Math.Min(interval, frames[nearest + 1].Seconds - frames[nearest].Seconds);
+            double tolerance = double.IsFinite(interval) ? Math.Max(.00001, interval * .5) : .00001;
+            double distance = Math.Abs(correction.Time - frames[nearest].Seconds);
+            if (distance > tolerance + .00001) continue;
+            if (!anchors.TryGetValue(nearest, out var existing) ||
+                distance < Math.Abs(existing.Time - frames[nearest].Seconds))
+                anchors[nearest] = correction;
+        }
         for (int index = first + direction; index >= 0 && index < frames.Count; index += direction)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -858,8 +883,7 @@ public partial class MotionTrackingWorkspace : Control
             // A cut starts a different shot. Do not manufacture a match or
             // automatically reacquire an unrelated feature across it.
             if (shotCuts is { Length: > 0 } && !FootageShotCuts.SameShot(shotCuts, frames[first].Seconds, frame.Seconds)) break;
-            var anchor = Array.Find(manual, item => Math.Abs(item.Time - frame.Seconds) <= .00001);
-            if (anchor.Manual)
+            if (anchors.TryGetValue(index, out var anchor))
             {
                 point = anchor.Point * dimensions;
                 velocity = Vector2.Zero;
@@ -869,7 +893,16 @@ public partial class MotionTrackingWorkspace : Control
                 continue;
             }
 
-            int bounds = lost == 0 ? search : Math.Max(search, Math.Min(96, search + lost * 4));
+            // Long occlusions stay explicitly lost. After eight consecutive
+            // attempts, retry periodically rather than exhausting the CPU on
+            // every frame; a manual key always takes precedence.
+            if (lost >= frequentRecoveryFrames && lost % recoveryInterval != 0)
+            {
+                samples.Add(new Sample(frame.Seconds, point / dimensions, 0, false, true));
+                lost++;
+                continue;
+            }
+            int bounds = lost == 0 ? search : Math.Max(search, Math.Min(96, search + Math.Min(lost, 24) * 4));
             double elapsed = frame.Seconds - frames[trusted].Seconds;
             var estimate = point + (velocity * (float)elapsed).LimitLength(bounds);
             double confidence = lost == 0 ? threshold : Math.Min(.995, Math.Max(.83, threshold + .07));
@@ -878,7 +911,8 @@ public partial class MotionTrackingWorkspace : Control
             if (!match.Found)
             {
                 samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, true));
-                if (!recover || ++lost >= maximumLostFrames) break;
+                if (!recover) break;
+                lost++;
                 continue;
             }
 

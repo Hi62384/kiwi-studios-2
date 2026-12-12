@@ -10,7 +10,10 @@ using System.Threading.Tasks;
 
 internal static partial class FootageTrackingDecode
 {
-    public const int MemoryBudget = 48 * 1024 * 1024;
+    // Leave headroom for cached half-resolution luma pyramids (at most
+    // one third of the base image bytes). Base frames plus pyramids remain
+    // within approximately 48 MiB, excluding fixed decoder/runtime overhead.
+    public const int MemoryBudget = 36 * 1024 * 1024;
     public const int FrameLimit = 240;
 
     internal sealed record TimedFrame(double Seconds, FootageLumaFrame Image);
