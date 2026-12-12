@@ -184,13 +184,19 @@ public partial class MotionTrackingWorkspace
         dialog.Canceled+=dialog.QueueFree;dialog.CloseRequested+=dialog.QueueFree;dialog.PopupCentered();
     }
 
-    internal static bool FeatureAllowed(Vector2 point, Rect2 region, Rect2[] excluded) =>
-        point.IsFinite() && (!region.HasArea() || region.HasPoint(point)) &&
-        !excluded.Any(rect=>rect.HasArea() && rect.HasPoint(point));
+    internal static bool FeatureAllowed(Vector2 point, Rect2 region, Rect2[] excluded)
+    {
+        if(!point.IsFinite() || region.HasArea() && !region.HasPoint(point))return false;
+        foreach(var rect in excluded)if(rect.HasArea() && rect.HasPoint(point))return false;
+        return true;
+    }
 
-    internal static List<Sample> ReadCameraSamples(MotionTrackingDocument project, Settings track) =>
-        ReadSamples(track).Select(sample=>!sample.Observed || !FeatureAllowed(sample.Point,default,project.camera_exclusion_regions)
+    internal static List<Sample> ReadCameraSamples(MotionTrackingDocument project, Settings track)
+    {
+        var exclusions=project.camera_exclusion_regions.ToArray();
+        return ReadSamples(track).Select(sample=>!sample.Observed || !FeatureAllowed(sample.Point,default,exclusions)
             ? sample with {Lost=true}:sample).ToList();
+    }
 
     private void OpenFeatureRegions()
     {
@@ -200,7 +206,7 @@ public partial class MotionTrackingWorkspace
         var rows=new VBoxContainer{CustomMinimumSize=new Vector2(340,0)};dialog.AddChild(rows);
         var action=new OptionButton();foreach(string item in new[]{"Draw feature detection region","Draw camera exclusion rectangle","Clear detection region","Clear camera exclusions"})action.AddItem(item);
         rows.AddChild(action);
-        rows.AddChild(new Label{Text=$"Camera exclusions: {document.camera_exclusion_regions.Length}/32. Rectangles are in normalized source coordinates and affect automatic feature discovery and camera solves.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        rows.AddChild(new Label{Text=$"Camera exclusions: {document.camera_exclusion_regions.Count}/32. Rectangles are in normalized source coordinates and affect automatic feature discovery and camera solves.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
         var project=document;
         dialog.Confirmed+=()=>
         {
@@ -215,7 +221,7 @@ public partial class MotionTrackingWorkspace
                 {
                     var before=project.Snapshot();
                     if(action.Selected==2)project.feature_region=default;
-                    else{project.camera_exclusion_regions=Array.Empty<Rect2>();InvalidateCameraSolve();}
+                    else{project.camera_exclusion_regions=new();InvalidateCameraSolve();}
                     Commit(before,true);
                 }
             }
@@ -228,12 +234,12 @@ public partial class MotionTrackingWorkspace
     {
         int mode=_featureDrawMode;_featureDrawMode=0;
         if(_work!=null||!rect.HasArea()||!rect.Position.IsFinite()||!rect.Size.IsFinite())return;
-        if(mode==2 && document.camera_exclusion_regions.Length>=32){_status.Text="Clear a region before adding more camera exclusions.";return;}
+        if(mode==2 && document.camera_exclusion_regions.Count>=32){_status.Text="Clear a region before adding more camera exclusions.";return;}
         var before=document.Snapshot();
         if(mode==1)document.feature_region=rect;
         else if(mode==2)
         {
-            document.camera_exclusion_regions=document.camera_exclusion_regions.Append(rect).ToArray();
+            document.camera_exclusion_regions.Add(rect);
             InvalidateCameraSolve();
         }
         Commit(before,true);

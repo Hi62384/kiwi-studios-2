@@ -448,8 +448,10 @@ public partial class CompositorProjectWorkflowTest : Node
             new Rect2I(1, 1, 4, 2), new Vector2(.25f, .75f), KiwiSpriteSheet.Playback.PingPong, true, true);
         try
         {
-            var spriteAction = workspace.FindChildren("*", "Button", true, false).OfType<Button>().Single(button => button.Text == "Sprite Sheet…");
-            spriteAction.EmitSignal(BaseButton.SignalName.Pressed);
+            var outputMenu = workspace.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>().Single(button => button.Text == "Output");
+            var popup = outputMenu.GetPopup();
+            int spriteAction = Enumerable.Range(0,popup.ItemCount).Single(index=>popup.GetItemText(index)=="Sprite Sheet…");
+            popup.EmitSignal(PopupMenu.SignalName.IdPressed,(long)popup.GetItemId(spriteAction));
             var dialog = workspace.GetChildren().OfType<ConfirmationDialog>().Single(window => window.Title == "Bake Sprite Sheet");
             Check(dialog.Visible && dialog.GetChildren().OfType<TabContainer>().Any(tabs => tabs.GetTabCount() == 2),
                 "The sprite sheet toolbar action opens the frame and playback controls");

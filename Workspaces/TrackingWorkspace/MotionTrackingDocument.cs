@@ -14,7 +14,7 @@ public partial class MotionTrackingDocument : Resource
     [Export] public Godot.Collections.Array<Settings> planar_original_samples { get; set; } = new();
     [Export] public Settings planar_smoothing_settings { get; set; } = new();
     [Export] public Rect2 feature_region { get; set; }
-    [Export] public Rect2[] camera_exclusion_regions { get; set; } = System.Array.Empty<Rect2>();
+    [Export] public Godot.Collections.Array<Rect2> camera_exclusion_regions { get; set; } = new();
     [Export] public double[] shot_cuts { get; set; } = System.Array.Empty<double>();
     [Export] public Rect2 planar_reference { get; set; }
     [Export] public Rect2 object_region { get; set; }
@@ -52,7 +52,7 @@ public partial class MotionTrackingDocument : Resource
         ResourceName = ResourceName, ResourceLocalToScene = ResourceLocalToScene,
         title = title, footage = footage, source_scene_id = source_scene_id, linked_actor_id = linked_actor_id,
         tracks = tracks.Duplicate(true), planar_samples = planar_samples.Duplicate(true), planar_original_samples = planar_original_samples.Duplicate(true), planar_smoothing_settings = planar_smoothing_settings.Duplicate(true), shot_cuts = (double[])shot_cuts.Clone(),
-        feature_region = feature_region, camera_exclusion_regions = (Rect2[])camera_exclusion_regions.Clone(),
+        feature_region = feature_region, camera_exclusion_regions = new Godot.Collections.Array<Rect2>(camera_exclusion_regions),
         planar_reference = planar_reference, object_region = object_region, object_reference_time = object_reference_time,
         object_model = object_model, object_samples = object_samples.Duplicate(true),
         object_tracks = new Godot.Collections.Array<MotionObjectTrack>(object_tracks.Select(track => track.Snapshot())),

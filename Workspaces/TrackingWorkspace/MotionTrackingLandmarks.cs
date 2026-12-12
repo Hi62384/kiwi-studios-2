@@ -78,9 +78,10 @@ public partial class MotionTrackingWorkspace
             rows.AddChild(useRegion);
         }
         string headModel = _headModel;
-        var faceSource = new OptionButton();
+        OptionButton? faceSource = null;
         if (face)
         {
+            faceSource = new OptionButton();
             if (region.HasArea())
             {
                 faceSource.AddItem("Object region · " + selected!.title);
@@ -135,7 +136,7 @@ public partial class MotionTrackingWorkspace
             {
                 if (face) { _faceModel = model; _headModel = headModel; }
                 else _bodyModel = model;
-                string body = face ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
+                string body = faceSource != null ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
                 bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
                     follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body);
@@ -287,7 +288,7 @@ public partial class MotionTrackingWorkspace
             foreach (var (joint,samples) in joints)
             {
                 int near = Nearest(samples,times[i],tolerance);
-                if (near < 0 || samples[near].Lost || samples[near].Uncertain || !samples[near].Point.IsFinite() ||
+                if (near < 0 || !samples[near].Observed ||
                     !FootageShotCuts.SameShot(project.shot_cuts,times[i],samples[near].Time)) continue;
                 points[joint]=samples[near].Point*dimensions;
             }

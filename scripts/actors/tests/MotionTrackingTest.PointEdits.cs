@@ -26,13 +26,13 @@ public partial class MotionTrackingTest
             estimated.Point.DistanceTo(new Vector2(.375f,.4f))<.0001f,
             "Interpolated gap is visible but never presented as an image measurement");
         using var document=new MotionTrackingDocument{feature_region=new Rect2(.1f,.1f,.8f,.8f),
-            camera_exclusion_regions=new[]{new Rect2(.15f,.15f,.15f,.15f)}};
+            camera_exclusion_regions=new Godot.Collections.Array<Rect2>{new Rect2(.15f,.15f,.15f,.15f)}};
         document.tracks.Add(track);
         var camera=MotionTrackingWorkspace.ReadCameraSamples(document,track);
         Check(camera[0].Lost && camera[2].Lost && camera[3].Observed &&
-            !MotionTrackingWorkspace.FeatureAllowed(new Vector2(.2f,.2f),document.feature_region,document.camera_exclusion_regions) &&
-            !MotionTrackingWorkspace.FeatureAllowed(new Vector2(.99f,.99f),document.feature_region,document.camera_exclusion_regions) &&
-            MotionTrackingWorkspace.FeatureAllowed(new Vector2(.5f,.5f),document.feature_region,document.camera_exclusion_regions),
+            !MotionTrackingWorkspace.FeatureAllowed(new Vector2(.2f,.2f),document.feature_region,document.camera_exclusion_regions.ToArray()) &&
+            !MotionTrackingWorkspace.FeatureAllowed(new Vector2(.99f,.99f),document.feature_region,document.camera_exclusion_regions.ToArray()) &&
+            MotionTrackingWorkspace.FeatureAllowed(new Vector2(.5f,.5f),document.feature_region,document.camera_exclusion_regions.ToArray()),
             "Normalized region masks exclude camera observations and automatic features without deleting point data");
         using var snapshot=document.Snapshot();
         Check(snapshot.feature_region==document.feature_region && snapshot.camera_exclusion_regions.SequenceEqual(document.camera_exclusion_regions),

@@ -262,7 +262,7 @@ public partial class MotionTrackingWorkspace : Control
     {
         ["document"] = document, ["undo"] = _undo, ["redo"] = _redo, ["path"] = path, ["saved"] = _saved,
         ["dirty"] = dirty, ["recover_short_gaps"] = _recover.ButtonPressed, ["adapt_to_zoom"] = _adaptScale.ButtonPressed,
-        ["adapt_to_rotation"] = _adaptRotation.ButtonPressed, ["analysis_detail"] = _trackingDetail.Selected, ["object_tools_open"] = _objectTools.Visible
+        ["adapt_to_rotation"] = _adaptRotation.ButtonPressed, ["analysis_detail"] = _trackingDetail.Selected, ["feature_limit"] = _featureLimit.Value, ["object_tools_open"] = _objectTools.Visible
     };
 
     public void open_source(Variant value, Settings state)
@@ -282,6 +282,7 @@ public partial class MotionTrackingWorkspace : Control
         _adaptScale.SetPressedNoSignal(state.GetValueOrDefault("adapt_to_zoom", false).AsBool());
         _adaptRotation.SetPressedNoSignal(state.GetValueOrDefault("adapt_to_rotation", false).AsBool());
         _trackingDetail.Select(Math.Clamp(state.GetValueOrDefault("analysis_detail", 0).AsInt32(), 0, 2));
+        _featureLimit.SetValueNoSignal(Math.Clamp(state.GetValueOrDefault("feature_limit",18d).AsDouble(),1,64));
         _objectTools.Visible = state.GetValueOrDefault("object_tools_open",
             document.object_tracks.Count > 0 || document.object_region.HasArea()).AsBool();
         _adding = _correcting = false;
@@ -407,7 +408,7 @@ public partial class MotionTrackingWorkspace : Control
         document.footage = input;
         document.tracks.Clear();
         document.feature_region = default;
-        document.camera_exclusion_regions = Array.Empty<Rect2>();
+        document.camera_exclusion_regions = new();
         document.object_region = default;
         document.object_reference_time = 0;
         document.object_samples.Clear();
@@ -647,7 +648,7 @@ public partial class MotionTrackingWorkspace : Control
     {
         var markers = new List<(Vector2 Point, bool Selected, bool Lost)>();
         _canvas.FeatureRegion = document.feature_region;
-        _canvas.CameraExclusions = document.camera_exclusion_regions;
+        _canvas.CameraExclusions = document.camera_exclusion_regions.ToArray();
         var observations = new Dictionary<string, Vector2>();
         using var active = Current();
         bool face = (active?.GetValueOrDefault("face_group", "").AsString() ?? "").Length > 0;
@@ -786,7 +787,7 @@ public partial class MotionTrackingWorkspace : Control
         int radius = (int)_radius.Value, search = (int)_search.Value;
         double threshold = _threshold.Value;
         Rect2 featureRegion = project.feature_region;
-        Rect2[] masks = (Rect2[])project.camera_exclusion_regions.Clone();
+        Rect2[] masks = project.camera_exclusion_regions.ToArray();
         int detectionLimit = (int)_featureLimit.Value;
         bool recover = _recover.ButtonPressed;
         bool adaptScale = _adaptScale.ButtonPressed;

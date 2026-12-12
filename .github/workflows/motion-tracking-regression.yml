@@ -66,7 +66,7 @@ jobs:
       - name: Tracking, correction, landmarks, camera and real-footage checks
         id: tracking
         run: |
-          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 420 --report tracking_gl motion_tracking_test
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 420 --verbose-engine --report tracking_gl motion_tracking_test
       - name: Scene handoff, linked footage and compositor regressions
         if: always() && steps.tracking.outcome != 'skipped' && !cancelled()
         run: |
@@ -74,7 +74,7 @@ jobs:
       - name: Forward+ tracking and handoff
         if: always() && steps.tracking.outcome != 'skipped' && !cancelled()
         run: |
-          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 420 --report tracking_forward motion_tracking_test application_handoff_smoke_test
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 420 --verbose-engine --report tracking_forward motion_tracking_test application_handoff_smoke_test
       - name: Print failing assertions and errors
         if: always() && !cancelled()
         run: |
