@@ -1,0 +1,200 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+public partial class SceneReconstructionTest : Node
+{
+    private int _checks, _failures;
+    public override void _Ready() => Callable.From(Run).CallDeferred();
+    private void Check(bool result, string message)
+    {
+        _checks++;
+        if (!result) _failures++;
+        GD.Print(result ? "PASS " : "FAIL ", message);
+    }
+
+    private async void Run()
+    {
+        try
+        {
+            CheckValidation();
+            CheckExposure();
+            string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
+            if (!string.IsNullOrEmpty(fixtures))
+                foreach (string name in new[] { "cones", "teddy" })
+                    await CheckCapturedSequence(fixtures, name);
+            else GD.Print("Captured sequence benchmarks not requested.");
+        }
+        catch (Exception error) { Check(false, error.ToString()); }
+        GD.Print($"Scene reconstruction checks={_checks} failures={_failures}");
+        GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private void CheckValidation()
+    {
+        var size = new Vector2I(32, 24);
+        int count = size.X * size.Y;
+        var lens = new FootageCameraCalibration.Intrinsics(50, size.X / (double)size.Y, Vector2.One * .5f);
+        var camera = Transform3D.Identity;
+        var other = new Transform3D(Basis.Identity, Vector3.Right * .25f);
+        var rotation = new Transform3D(Basis.FromEuler(new Vector3(0, .3f, 0)), Vector3.Zero);
+        var scaled = new Transform3D(Basis.FromScale(new Vector3(1, 1, 2)), Vector3.Zero);
+        var singular = new Transform3D(Basis.FromScale(new Vector3(1, 0, 1)), Vector3.Zero);
+        var reference = new FootageDepthSweep.View(camera, new byte[count]);
+        var peer = reference with { Camera = other };
+        Check(FootageCameraCalibration.ValidCamera(camera) && !FootageCameraCalibration.ValidCamera(scaled) &&
+            !FootageCameraCalibration.ValidCamera(singular), "Calibrated depth rejects non-rigid and singular poses");
+        Check(FootageDepthSweep.Estimate(reference, new[] { reference, reference with { Camera = rotation } },
+            size, lens, 1, 5, 32, default) == null, "Pure rotation cannot produce multiview depth");
+        Check(FootageDepthSweep.Estimate(reference, new[] { peer, peer }, size, lens, 1, 5, 32, default) == null,
+            "Duplicate camera centers cannot satisfy independent-view requirements");
+        Check(FootageDepthSweep.Estimate(reference, new[] { peer, peer with { Camera = scaled } },
+            size, lens, 1, 5, 32, default) == null, "A non-rigid view cannot supply depth evidence");
+
+        FootageDepthConsistency.DepthView DepthView(Transform3D pose, float value = 4)
+        {
+            var rgba = Enumerable.Repeat((byte)255, count * 4).ToArray();
+            return new(new FootageDepthSweep.View(pose, Array.Empty<byte>(), rgba),
+                new FootageDepthSweep.Result(Enumerable.Repeat(value, count).ToArray(),
+                    Enumerable.Repeat((byte)255, count).ToArray(), count), 0, size, lens);
+        }
+        var first = DepthView(camera);
+        var second = DepthView(other);
+        var invalid = DepthView(singular);
+        var malformed = second with { Result = new FootageDepthSweep.Result(new float[1], new byte[1], 1) };
+        var verified = FootageDepthConsistency.VerifyView(first, new[] { malformed, invalid, second }, size, lens, default);
+        Check(verified.ValidPixels > count / 2, "Malformed witnesses are ignored without losing valid overlap");
+        var rejected = FootageDepthConsistency.VerifyView(first, new[] { first }, size, lens, default);
+        Check(rejected.ValidPixels == 0, "Self-witnesses cannot validate depth");
+        var conflict = DepthView(new Transform3D(Basis.Identity, Vector3.Left * .25f), 5);
+        var tie = FootageDepthConsistency.VerifyView(first, new[] { second, second, conflict }, size, lens, default);
+        Check(tie.Depth[(size.Y / 2) * size.X + size.X / 2] == 0, "Duplicate views cannot outvote contradictory depth");
+
+        bool budget = false;
+        try { FootageDepthFusion.Fuse(new[] { first, second }, size, lens, .001f, default, voxelBudget: 8); }
+        catch (InvalidOperationException error) { budget = error.Message.Contains("voxel budget"); }
+        Check(budget, "Fusion aborts cleanly before exceeding its explicit voxel budget");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        bool stopped = false;
+        try { FootageDepthFusion.Fuse(new[] { first, second }, size, lens, .1f, cancelled.Token); }
+        catch (OperationCanceledException) { stopped = true; }
+        Check(stopped, "Fusion respects cancellation before allocating geometry");
+
+        var channels = new float[count * 3];
+        for (int i = 0; i < count; i++) { channels[3 * i] = 4; channels[3 * i + 1] = .7f; }
+        channels[1] = 0;
+        channels[4] = float.NaN;
+        channels[6] = float.PositiveInfinity;
+        using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbf, FootageMonocularDepth.ToBytes(channels));
+        var (_, depth) = MotionTrackingWorkspace.ReadDepthChannels(image, "confidence fixture", 32, 0, true);
+        Check(depth.ValidPixels == count - 3 && depth.Confidence.Take(3).All(value => value == 0),
+            "Zero-confidence, non-finite confidence and non-finite depth remain invalid at threshold zero");
+
+        var pairs = new[] { new Vector3(-2, 0, 0), new Vector3(2, 0, 0), new Vector3(0, -2, 0), new Vector3(0, 2, 0) }
+            .Select((point, i) => new FootageShotAlignment.Pair(point, point * 2 + Vector3.Back * (i < 2 ? .3f : -.3f))).ToArray();
+        var alignment = FootageShotAlignment.Match(pairs, true, .4);
+        Check(alignment is { } fit && Math.Abs(fit.Scale - 2) < .001 && fit.Rms < .31,
+            "Shot registration uses least-squares scale instead of inflating scale from orthogonal noise");
+    }
+
+    private void CheckExposure()
+    {
+        var size = new Vector2I(96, 72);
+        int count = size.X * size.Y;
+        var lens = new FootageCameraCalibration.Intrinsics(50, size.X / (double)size.Y, Vector2.One * .5f);
+        FootageDepthSweep.View View(float offset, int exposure)
+        {
+            var camera = new Transform3D(Basis.Identity, Vector3.Right * offset);
+            var luma = new byte[count];
+            for (int y = 0; y < size.Y; y++)
+            for (int x = 0; x < size.X; x++)
+            {
+                var ray = FootageCameraCalibration.WorldRay(lens, camera, new Vector2((x + .5f) / size.X, (y + .5f) / size.Y));
+                var hit = camera.Origin - ray * (4 / ray.Z);
+                double value = 128 + 42 * Math.Sin(hit.X * 15 + hit.Y * 11) +
+                    30 * Math.Sin(hit.X * 23 - hit.Y * 17) + 18 * Math.Cos(hit.Y * 25) + exposure;
+                luma[y * size.X + x] = (byte)Math.Clamp((int)Math.Round(value), 0, 255);
+            }
+            return new FootageDepthSweep.View(camera, luma);
+        }
+        var result = FootageDepthSweep.Estimate(View(0, 0), new[] { View(-.42f, 28), View(.48f, -28) },
+            size, lens, 2.5f, 6.5f, 64, default);
+        var errors = result?.Depth.Where(value => value > 0).Select(value => Math.Abs(value - 4)).Order().ToArray()
+            ?? Array.Empty<float>();
+        Check(errors.Length > count / 6 && errors[errors.Length / 2] < .18f,
+            $"Depth with opposing exposure offsets: {errors.Length}/{count} measured, median error {(errors.Length == 0 ? float.NaN : errors[errors.Length / 2]):F3}");
+    }
+
+    // Middlebury 2003: real rectified nine-view sequences. View 2 and 6 are
+    // separated by four equal translations; GT encodes quarter-pixel disparity.
+    // Focal and baseline here set an arbitrary similarity scale only.
+    private async Task CheckCapturedSequence(string folder, string name)
+    {
+        var size = new Vector2I(288, 240);
+        int count = size.X * size.Y;
+        const float focal = 450, baseline = 1;
+        var lens = new FootageCameraCalibration.Intrinsics(2 * Math.Atan(375 / (2.0 * focal)) * 180 / Math.PI,
+            450.0 / 375, Vector2.One * .5f);
+        using var truth = Image.LoadFromFile(Path.Combine(folder, name + "-disp2.png"));
+        if (truth == null || truth.GetSize() != new Vector2I(450, 375))
+            throw new InvalidDataException("Missing captured disparity fixture: " + name);
+        truth.Convert(Image.Format.L8);
+        var gt = truth.GetData();
+        var disparity = new float[count];
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++)
+            disparity[y * size.X + x] = gt[(int)((y + .5f) * 375 / size.Y) * 450 + (int)((x + .5f) * 450 / size.X)] / 4f;
+        var known = disparity.Where(d => d > 0).Order().ToArray();
+        if (known.Length < count / 2) throw new InvalidDataException("Insufficient real ground truth.");
+        float near = focal * baseline / (known[(known.Length - 1) * 99 / 100] * 1.15f);
+        float far = focal * baseline / Math.Max(.5f, known[(known.Length - 1) / 100] * .8f);
+        if (near >= far) throw new InvalidDataException("Invalid captured disparity range.");
+
+        string path = Path.Combine(folder, name + ".mkv");
+        string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+        var index = await CompositeFootageDecoder.ReadIndex(ffprobe, path, limit.Token);
+        if (index.Times.Length != 9) throw new InvalidDataException("Expected nine real captured views.");
+        var views = new List<FootageDepthSweep.View>();
+        foreach (int ordinal in new[] { 2, 0, 4, 6 })
+        {
+            var pose = new Transform3D(Basis.Identity, Vector3.Right * ((ordinal - 2) * baseline / 4));
+            var raw = await CompositeFootageDecoder.Decode(ffmpeg, path, index.Times[ordinal], size.X, size.Y, limit.Token, index.Color);
+            var rgba = index.Color.LinearDecode ? MotionTrackingWorkspace.LinearProjectionBytes(raw, size.X, size.Y, limit.Token) : raw;
+            var luma = new byte[count];
+            for (int i = 0; i < count; i++)
+                luma[i] = (byte)((54 * rgba[i * 4] + 183 * rgba[i * 4 + 1] + 19 * rgba[i * 4 + 2] + 128) >> 8);
+            views.Add(new FootageDepthSweep.View(pose, luma, rgba));
+        }
+        var reference = views[0];
+        var supports = views.Skip(1).ToArray();
+        var solved = await Task.Run(() => FootageDepthSweep.Estimate(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
+        if (solved == null) { Check(false, name + " captured sweep failed"); return; }
+        var errors = Enumerable.Range(0, count)
+            .Where(i => disparity[i] > 0 && solved.Confidence[i] > 0 && solved.Depth[i] > 0)
+            .Select(i => Math.Abs(focal * baseline / solved.Depth[i] - disparity[i])).Order().ToArray();
+        float median = errors.Length == 0 ? float.PositiveInfinity : errors[errors.Length / 2];
+        float p80 = errors.Length == 0 ? float.PositiveInfinity : errors[(errors.Length - 1) * 4 / 5];
+        Check(errors.Length > known.Length * .18 && median < 2.5f && p80 < 6,
+            $"{name}: measured {errors.Length}/{known.Length}, median disparity error {median:F3}px, p80 {p80:F3}px (original raster)");
+        var peers = await Task.Run(() => FootageDepthConsistency.SolvePeers(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
+        var first = new FootageDepthConsistency.DepthView(reference, solved, (1 / near - 1 / far) / 95);
+        var verified = FootageDepthFusion.VerifyViews(peers.Prepend(first).ToArray(), size, lens, limit.Token);
+        float spacing = focal * baseline / known[known.Length / 2] * .05f;
+        var cloud = FootageDepthFusion.Fuse(verified, size, lens, spacing, limit.Token);
+        Check(cloud is { ViewsUsed: >= 2, Geometry.Vertices.Length: > 100 } &&
+            cloud.Geometry.Vertices.All(point => point.IsFinite()) && cloud.Colors.Length == cloud.Geometry.Vertices.Length,
+            $"{name}: real captured depth fuses into {cloud?.Geometry.Vertices.Length ?? 0} finite colored world points");
+        if (cloud == null) return;
+        var surface = FootageSurfaceFusion.Build(cloud, verified, size, lens, spacing, limit.Token);
+        Check(surface is { Geometry.Indices.Length: > 120 } &&
+            surface.Geometry.Indices.All(i => (uint)i < (uint)surface.Geometry.Vertices.Length) &&
+            surface.Geometry.Normals.All(n => n.IsFinite()),
+            $"{name}: real captured depth produces {surface?.Geometry.Indices.Length / 3 ?? 0} valid surface triangles");
+    }
+}
