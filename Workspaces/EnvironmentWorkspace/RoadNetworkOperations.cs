@@ -14,23 +14,43 @@ public partial class RoadNetworkOperations : RefCounted
     => () => WorldGenerationCallbacks.Cancelled(state);
     private static int CompareText(string a,string b)
     {var first=a.EnumerateRunes().GetEnumerator();var last=b.EnumerateRunes().GetEnumerator();while(true){bool x=first.MoveNext(),y=last.MoveNext();if(!x||!y)return x?1:y?-1:0;int compared=first.Current.Value.CompareTo(last.Current.Value);if(compared!=0)return compared;}}
-    private sealed class NodeEntry
-    {internal string Id="";internal Vector3 Position;}
+    private static (long X,long Y,long Z) NodeCell(Vector3 p)
+    {
+        long Axis(float v)=>(long)Math.Clamp(Math.Floor((double)v/.001),-9e18,9e18);
+        return (Axis(p.X),Axis(p.Y),Axis(p.Z));
+    }
+    private sealed record NodeEntry(string Id,Vector3 Position,int Order);
     private sealed class NodeIndex
     {
         internal readonly Settings Nodes;
-        private readonly List<NodeEntry> _ordered=new();
-        private readonly Dictionary<string,NodeEntry> _ids=new(StringComparer.Ordinal);
-        internal NodeIndex(Settings nodes){Nodes=nodes;foreach(var pair in nodes){var entry=new NodeEntry {Id=pair.Key.AsString(),Position=pair.Value.AsVector3()};_ordered.Add(entry);_ids[entry.Id]=entry;}}
+        private readonly Dictionary<(long,long,long),List<NodeEntry>> _cells=new();
+        private readonly HashSet<string> _ids=new(StringComparer.Ordinal);
+        private int _order;
+        private void Insert(string id,Vector3 position)
+        {
+            var cell=NodeCell(position);
+            if(!_cells.TryGetValue(cell,out var entries))_cells[cell]=entries=new();
+            entries.Add(new NodeEntry(id,position,_order++));_ids.Add(id);
+        }
+        internal NodeIndex(Settings nodes){Nodes=nodes;foreach(var pair in nodes)Insert(pair.Key.AsString(),pair.Value.AsVector3());}
         internal string Find(Vector3 position,string prefix)
-        {foreach(var entry in _ordered)if(entry.Position.DistanceTo(position)<.001)return entry.Id;string id=prefix+Variant.From(position.Snapped(Vector3.One*.001f)).ToString();Nodes[id]=position;if(_ids.TryGetValue(id,out var old))old.Position=position;else{var entry=new NodeEntry {Id=id,Position=position};_ids[id]=entry;_ordered.Add(entry);}return id;}
+        {
+            var cell=NodeCell(position);NodeEntry? match=null;
+            for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+                if(_cells.TryGetValue((cell.X+x,cell.Y+y,cell.Z+z),out var entries))
+                    foreach(var entry in entries)if((match==null||entry.Order<match.Order)&&entry.Position.DistanceTo(position)<.001)match=entry;
+            if(match!=null)return match.Id;
+            string basis=prefix+Variant.From(position.Snapped(Vector3.One*.001f)).ToString(),id=basis;
+            for(int suffix=1;_ids.Contains(id);suffix++)id=basis+":"+suffix;
+            Nodes[id]=position;Insert(id,position);return id;
+        }
     }
     public string node(Settings nodes,Vector3 position,string prefix)=>new NodeIndex(nodes).Find(position,prefix);
     public Settings canonical(Settings input)
     {
-        var result=new Settings();var aliases=new Settings();var cells=new Dictionary<Vector3I,List<string>>();var keys=input.Keys.ToList();keys.Sort((a,b)=>CompareText(a.ToString(),b.ToString()));foreach(var key in keys)
+        var result=new Settings();var aliases=new Settings();var cells=new Dictionary<(long,long,long),List<string>>();var keys=input.Keys.ToList();keys.Sort((a,b)=>CompareText(a.ToString(),b.ToString()));foreach(var key in keys)
         {
-            var point=input[key].AsVector3();var cell=(Vector3I)(point/.001f).Floor();string found="";for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)if(cells.TryGetValue(cell+new Vector3I(x,y,z),out var candidates))foreach(string candidate in candidates)if(result[candidate].AsVector3().DistanceTo(point)<.001&&(found.Length==0||CompareText(candidate,found)<0))found=candidate;
+            var point=input[key].AsVector3();var cell=NodeCell(point);string found="";for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)if(cells.TryGetValue((cell.X+x,cell.Y+y,cell.Z+z),out var candidates))foreach(string candidate in candidates)if(result[candidate].AsVector3().DistanceTo(point)<.001&&(found.Length==0||CompareText(candidate,found)<0))found=candidate;
             if(found.Length==0){found=key.ToString();result[found]=point;if(!cells.TryGetValue(cell,out var list)){list=new List<string>();cells[cell]=list;}list.Add(found);}aliases[key]=found;
         }
         return new Settings {["nodes"]=result,["aliases"]=aliases};
@@ -52,14 +72,48 @@ public partial class RoadNetworkOperations : RefCounted
     internal Settings Graph(Resource source,Func<bool> cancelled,Settings settlementLayout)
     {
         var input=source.Get("nodes").AsGodotDictionary().Duplicate();input.Merge(Get(settlementLayout,"nodes",new Settings()).AsGodotDictionary(),true);var canonicalNodes=canonical(input);var nodes=canonicalNodes["nodes"].AsGodotDictionary();var aliases=canonicalNodes["aliases"].AsGodotDictionary();var index=new NodeIndex(nodes);var edges=new Godot.Collections.Array<Settings>();var warnings=new List<string>();var paths=new List<Path>();var roads=source.Get("roads").AsGodotArray().ToList();roads.AddRange(Get(settlementLayout,"roads",new GArray()).AsGodotArray());var field=source.Get("terrain_field").As<RefCounted>();
+        using var regionIndex=new WorldSpatialIndex();regionIndex.cell_size=Math.Max(16,source.Get("region_size").AsDouble());
+        var regionBounds=new List<Rect2>();
+        foreach(var value in source.Get("regions").AsGodotArray())
+        {var bounds=value.AsGodotDictionary()["bounds"].AsRect2();regionIndex.add(bounds,regionBounds.Count);regionBounds.Add(bounds);}
+        int sampled=0;
         foreach(var value in roads)
         {
-            var road=value.AsGodotDictionary().Duplicate(true);road["from"]=Get(aliases,road["from"],road["from"]);road["to"]=Get(aliases,road["to"],road["to"]);if(!Get(road,"enabled",true).AsBool())continue;
+            if(cancelled())return new Settings {["cancelled"]=true};var road=value.AsGodotDictionary().Duplicate(true);road["from"]=Get(aliases,road["from"],road["from"]);road["to"]=Get(aliases,road["to"],road["to"]);if(!Get(road,"enabled",true).AsBool())continue;
             var controls = road["points"].AsVector3Array();
-            var points = Get(road, "linear_profile", false).AsBool() ? controls : _geometry.sample(controls, 2);
+            var points = Get(road,"mode","Ground").AsString()=="Tunnel"?RoadTunnelGeometry.Sample(road,_geometry):Get(road, "linear_profile", false).AsBool() ? controls : _geometry.sample(controls, 2);
+            if(points.Length<2)return new Settings {["errors"]=new[]{"A road path is invalid or exceeds the tunnel sampling budget."}};
+            sampled+=points.Length;if(sampled>65536)return new Settings {["errors"]=new[]{"Road sampling exceeds 65,536 points. Generate smaller regions or simplify road paths."}};
             points[0]=nodes[road["from"]].AsVector3();points[^1]=nodes[road["to"]].AsVector3();
             if(Get(road,"mode","Ground").AsString()=="Ground"&&Get(road,"follow_terrain",false).AsBool()&&field!=null){bool warned=false;for(int point=1;point<points.Length-1;point++){var coordinate=new Vector2(points[point].X,points[point].Z);var surface=field is WorldTerrainField terrain?terrain.sample(coordinate):field.Call("sample",coordinate).AsGodotDictionary();if(surface.Count==0)continue;points[point].Y=(float)(surface["height"].AsDouble()+.03);if(Get(surface,"water",false).AsBool()&&!warned){warnings.Add(Get(road,"name","Road").AsString()+" crosses water. Use bridge mode or route around it.");warned=true;}}}
-            var markers=new List<Marker>{new(0,0,road["from"].AsString()),new(points.Length-2,1,road["to"].AsString())};paths.Add(new Path(road,points,markers));foreach(var regionValue in source.Get("regions").AsGodotArray()){var bounds=regionValue.AsGodotDictionary()["bounds"].AsRect2();var corners=new[]{bounds.Position,new Vector2(bounds.End.X,bounds.Position.Y),bounds.End,new Vector2(bounds.Position.X,bounds.End.Y)};for(int segment=0;segment<points.Length-1;segment++){var a=new Vector2(points[segment].X,points[segment].Z);var b=new Vector2(points[segment+1].X,points[segment+1].Z);for(int border=0;border<4;border++){var cross=Geometry2D.SegmentIntersectsSegment(a,b,corners[border],corners[(border+1)%4]);if(cross.VariantType!=Variant.Type.Vector2)continue;double t=a.DistanceTo(cross.AsVector2())/Math.Max(.0001,a.DistanceTo(b));var position=points[segment].Lerp(points[segment+1],(float)t);markers.Add(new Marker(segment,t,index.Find(position,"border:")));}}}
+            var markers=new List<Marker>{new(0,0,road["from"].AsString()),new(points.Length-2,1,road["to"].AsString())};paths.Add(new Path(road,points,markers));
+            // Visit only tiles overlapping each sampled segment, retaining legacy hit order.
+            var hits=new List<(int Region,int Segment,int Border,Vector2 Point)>();
+            for(int segment=0;segment<points.Length-1;segment++)
+            {
+                if(cancelled())return new Settings {["cancelled"]=true};
+                var a=new Vector2(points[segment].X,points[segment].Z);var b=new Vector2(points[segment+1].X,points[segment+1].Z);
+                using var nearby=regionIndex.query(new Rect2(a.Min(b),a.Max(b)-a.Min(b)).Grow(.001f));
+                foreach(var candidate in nearby)
+                {
+                    int r=candidate.AsInt32();var bounds=regionBounds[r];
+                    var corners=new[]{bounds.Position,new Vector2(bounds.End.X,bounds.Position.Y),bounds.End,new Vector2(bounds.Position.X,bounds.End.Y)};
+                    for(int border=0;border<4;border++)
+                    {
+                        var cross=Geometry2D.SegmentIntersectsSegment(a,b,corners[border],corners[(border+1)%4]);
+                        if(cross.VariantType!=Variant.Type.Vector2)continue;
+                        hits.Add((r,segment,border,cross.AsVector2()));
+                        if(hits.Count>131072)return new Settings {["errors"]=new[]{"A road crosses too many region boundaries. Simplify region bounds."}};
+                    }
+                }
+            }
+            hits.Sort((a,b)=>{int r=a.Region.CompareTo(b.Region);if(r!=0)return r;r=a.Segment.CompareTo(b.Segment);return r!=0?r:a.Border.CompareTo(b.Border);});
+            foreach(var hit in hits)
+            {
+                int segment=hit.Segment;var a=new Vector2(points[segment].X,points[segment].Z);var b=new Vector2(points[segment+1].X,points[segment+1].Z);
+                double t=a.DistanceTo(hit.Point)/Math.Max(.0001,a.DistanceTo(b));
+                markers.Add(new Marker(segment,t,index.Find(points[segment].Lerp(points[segment+1],(float)t),"border:")));
+            }
         }
         var candidates=Candidates(paths.Select(path=>path.Points).ToArray(),cancelled);if(candidates.Cancelled)return new Settings {["cancelled"]=true};if(candidates.Error.Length>0)return new Settings {["errors"]=new[]{candidates.Error}};
         foreach(var pair in candidates.Pairs)
@@ -68,8 +122,8 @@ public partial class RoadNetworkOperations : RefCounted
         }
         foreach(var entry in paths)
         {
-            entry.Markers.Sort((a,b)=>(a.Segment+a.T).CompareTo(b.Segment+b.T));var unique=new List<Marker>();foreach(var marker in entry.Markers)if(unique.Count==0||unique[^1].Node!=marker.Node)unique.Add(marker);for(int cut=0;cut<unique.Count-1;cut++){var first=unique[cut];var last=unique[cut+1];if(first.Node==last.Node)continue;var points=new List<Vector3>{nodes[first.Node].AsVector3()};var path=entry.Points;for(int point=first.Segment+1;point<=last.Segment;point++)if(new Vector2(points[^1].X,points[^1].Z).DistanceTo(new Vector2(path[point].X,path[point].Z))>.001)points.Add(path[point]);var end=nodes[last.Node].AsVector3();if(new Vector2(points[^1].X,points[^1].Z).DistanceTo(new Vector2(end.X,end.Z))>.001)points.Add(end);else if(points.Count>1)points[^1]=end;if(points.Count<2)continue;var edge=entry.Source.Duplicate(true);edge["source_road_id"]=edge["id"];edge["source_from"]=edge["from"];edge["source_to"]=edge["to"];edge["id"]=edge["id"].AsString()+":"+first.Node+":"+last.Node;edge["from"]=first.Node;edge["to"]=last.Node;edge["points"]=points.ToArray();double distance=Get(entry.Source,"distance_start",0.0).AsDouble();for(int segment=0;segment<first.Segment;segment++)distance+=path[segment].DistanceTo(path[segment+1]);distance+=path[first.Segment].DistanceTo(nodes[first.Node].AsVector3());edge["distance_start"]=distance;edges.Add(edge);}
+            var cumulative=new double[entry.Points.Length];for(int segment=1;segment<cumulative.Length;segment++)cumulative[segment]=cumulative[segment-1]+entry.Points[segment-1].DistanceTo(entry.Points[segment]);entry.Markers.Sort((a,b)=>(a.Segment+a.T).CompareTo(b.Segment+b.T));var unique=new List<Marker>();foreach(var marker in entry.Markers)if(unique.Count==0||unique[^1].Node!=marker.Node)unique.Add(marker);for(int cut=0;cut<unique.Count-1;cut++){var first=unique[cut];var last=unique[cut+1];if(first.Node==last.Node)continue;var points=new List<Vector3>{nodes[first.Node].AsVector3()};var path=entry.Points;for(int point=first.Segment+1;point<=last.Segment;point++)if(new Vector2(points[^1].X,points[^1].Z).DistanceTo(new Vector2(path[point].X,path[point].Z))>.001)points.Add(path[point]);var end=nodes[last.Node].AsVector3();if(new Vector2(points[^1].X,points[^1].Z).DistanceTo(new Vector2(end.X,end.Z))>.001)points.Add(end);else if(points.Count>1)points[^1]=end;if(points.Count<2)continue;var edge=entry.Source.Duplicate(true);edge["source_road_id"]=edge["id"];edge["source_from"]=edge["from"];edge["source_to"]=edge["to"];edge["id"]=edge["id"].AsString()+":"+first.Node+":"+last.Node;edge["from"]=first.Node;edge["to"]=last.Node;edge["points"]=points.ToArray();double distance=Get(entry.Source,"distance_start",0.0).AsDouble()+cumulative[first.Segment];distance+=path[first.Segment].DistanceTo(nodes[first.Node].AsVector3());edge["distance_start"]=distance;edges.Add(edge);}
         }
-        var adjacency=new Settings();foreach(var edge in edges)foreach(var id in new[]{edge["from"],edge["to"]}){if(!adjacency.ContainsKey(id))adjacency[id]=new GArray();adjacency[id].AsGodotArray().Add(edge["id"]);}return new Settings {["nodes"]=nodes,["edges"]=edges,["adjacency"]=adjacency,["warnings"]=warnings.ToArray(),["node_aliases"]=aliases};
+        var adjacency=new Settings();foreach(var edge in edges)foreach(var id in new[]{edge["from"],edge["to"]}){if(!adjacency.ContainsKey(id))adjacency[id]=new GArray();adjacency[id].AsGodotArray().Add(edge["id"]);}var lanes=RoadLaneConnectivity.Build(new GArray(edges.Select(edge=>Variant.From(edge))),cancelled);if(Get(lanes,"cancelled",false).AsBool())return new Settings {["cancelled"]=true};if(Get(lanes,"limited",false).AsBool())warnings.Add("Lane connectivity reached its bounded metadata budget.");return new Settings {["nodes"]=nodes,["edges"]=edges,["adjacency"]=adjacency,["warnings"]=warnings.ToArray(),["node_aliases"]=aliases,["lane_graph"]=lanes};
     }
 }

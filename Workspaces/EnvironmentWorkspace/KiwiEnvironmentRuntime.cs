@@ -56,6 +56,46 @@ public partial class KiwiEnvironmentRuntime : Node3D
     internal DirectionalLight3D? MoonLight;
     internal EnvironmentThunderRuntime? Thunder;
     internal readonly EnvironmentFoliageRuntime Foliage = new();
+    internal readonly WorldRoadAssetStream RoadAssets = new();
+    internal long EffectiveUploadBudget {get;private set;}=4000;
+    // A fixed per-frame budget starves a large stream when software rendering
+    // or a complex scene takes hundreds of milliseconds to draw a frame.
+    // Preserve the normal 60 Hz budget and explicit tiny/manual budgets; only
+    // increase throughput on slow large-world frames, with a hard batch cap.
+    private ulong _lastUploadFrameUsec;
+    internal static long StreamUploadBudget(long baseline,double frameSeconds,bool large)
+    {
+        if(!large||baseline<1000||!double.IsFinite(frameSeconds)||frameSeconds<=0)return baseline;
+        double ratio=System.Math.Clamp(frameSeconds*120-1,1,48);
+        return (long)System.Math.Min(System.Math.Max(baseline,192000L),baseline*ratio);
+    }
+    internal void BeginUploadFrame(double delta)
+    {
+        ulong now=Time.GetTicksUsec();
+        double frameSeconds=delta;
+        // Godot's process delta can be clamped by the physics catch-up limit.
+        // Use measured wall time too, but ignore long pauses and manual pumps.
+        if(delta>0&&_lastUploadFrameUsec!=0&&now>=_lastUploadFrameUsec)
+        {
+            double elapsed=(now-_lastUploadFrameUsec)/1000000.0;
+            if(elapsed<=2)frameSeconds=System.Math.Max(delta,elapsed);
+        }
+        _lastUploadFrameUsec=delta>0?now:0;
+        EffectiveUploadBudget=StreamUploadBudget(upload_budget_usec,frameSeconds,progressive&&RoadAssets.Count>=256);
+    }
+    internal readonly System.Collections.Generic.Queue<string> AssetUploadOrder = new();
+    internal void RebuildAssetUploadOrder()
+    {
+        AssetUploadOrder.Clear();
+        foreach(var key in pending_assets.Keys)AssetUploadOrder.Enqueue(key.AsString());
+    }
+    internal string NextAssetUpload()
+    {
+        while(AssetUploadOrder.TryDequeue(out string? key))if(pending_assets.ContainsKey(key))return key;
+        // External test/editor code can replace the pending dictionary directly.
+        RebuildAssetUploadOrder();
+        return AssetUploadOrder.TryDequeue(out var first)?first:"";
+    }
     internal readonly EnvironmentTerrainWind TerrainWind = new();
     internal readonly EnvironmentPrecipitationSurfaces PrecipitationSurfaces = new();
     internal readonly EnvironmentGroundWetness GroundWetness = new();

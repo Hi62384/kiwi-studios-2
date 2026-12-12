@@ -205,6 +205,57 @@ public partial class WorldWorkspaceTest
         Check(extended.Any(finding => finding.Type == WorldRoadDiagnostics.Kind.PlotOverlap) &&
             extended.Any(finding => finding.Type == WorldRoadDiagnostics.Kind.PlotAccess),
             "The report detects a plot intruding on a road with frontage in a disconnected network");
+        // A pair of parallel streets can collide without their centerlines crossing.
+        using var parallelNodes=new Settings {["a"]=new Vector3(-20,0,0),["b"]=new Vector3(20,0,0),
+            ["c"]=new Vector3(-20,0,4),["d"]=new Vector3(20,0,4),["e"]=new Vector3(-20,12,0),["f"]=new Vector3(20,12,0)};
+        using var parallelEdges=new GArray();
+        void Parallel(string id,string a,string b,string mode)
+        {
+            parallelEdges.Add(new Settings {["id"]=id,["name"]=id,["from"]=a,["to"]=b,["width"]=6.0,["mode"]=mode,
+                ["points"]=new[]{parallelNodes[a].AsVector3(),parallelNodes[b].AsVector3()}});
+        }
+        Parallel("Street A","a","b","Ground");Parallel("Street B","c","d","Ground");Parallel("High deck","e","f","Bridge");
+        using var parallelGraph=new Settings {["nodes"]=parallelNodes,["edges"]=parallelEdges};
+        using var volumes=new GArray
+        {
+            new Settings {["owner"]="high building",["polygon"]=new[]{new Vector2(-1,-1),new Vector2(1,-1),new Vector2(1,1),new Vector2(-1,1)},["vertical_range"]=new Vector2(8,14)},
+            new Settings {["owner"]="small low object",["polygon"]=new[]{new Vector2(-1,-1),new Vector2(1,-1),new Vector2(1,1),new Vector2(-1,1)},["vertical_range"]=new Vector2(0,2)}
+        };
+        var widthReport=WorldRoadDiagnostics.Inspect(parallelGraph,null,occupied:volumes);
+        Check(widthReport.Count(finding=>finding.Type==WorldRoadDiagnostics.Kind.RoadEnvelopeOverlap)==1,
+            "Parallel road edges collide while a vertically separated deck clears them");
+        Check(widthReport.Count(finding=>finding.Type==WorldRoadDiagnostics.Kind.OccupiedOverlap)==2&&
+            widthReport.Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.OccupiedOverlap&&finding.Message.Contains("High deck")),
+            "Height-aware occupancy catches bridge-deck obstructions without confusing vertically separated objects");
+        using var model=new KiwiModelDocument();
+        var root=new KiwiModelComponent {id="volumes",title="World"};model.components.Add(root);
+        Check(!WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.StructureCollision),
+            "Disjoint vertical ranges allow stacked structures");
+        volumes.Add(new Settings {["owner"]="overlap",["polygon"]=volumes[0].AsGodotDictionary()["polygon"],["vertical_range"]=new Vector2(9,10)});
+        Check(WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.StructureCollision),
+            "Intersecting three-dimensional structure reservations are diagnosed");
+        var support=new KiwiModelComponent {id=root.id+":road:bridge:supports",parent_id=root.id,title="Supports",
+            transform=new Transform3D(Basis.Identity,new Vector3(0,4,0)),mesh=KiwiModelPrimitives.box(new Vector3(.6f,8,.8f)),
+            parameters=new Settings {["world_owner"]=root.id}};
+        model.components.Add(support);
+        Check(WorldVolumeDiagnostics.Inspect(model,root.id,volumes,()=>false).Any(finding=>finding.Type==WorldRoadDiagnostics.Kind.SupportCollision),
+            "Actual bridge support boxes are tested against structure heights");
+        using var large=KiwiModelPrimitives.box(Vector3.One*4);
+        using var small=KiwiModelPrimitives.box(Vector3.One*.5f);
+        var budget=new WorldMeshContacts.Budget(()=>false);
+        var outer=WorldMeshContacts.MeshData.Create(large,Transform3D.Identity,budget);
+        var contained=WorldMeshContacts.MeshData.Create(small,Transform3D.Identity,budget);
+        var crossing=WorldMeshContacts.MeshData.Create(small,new Transform3D(Basis.Identity,new Vector3(1.9f,0,0)),budget);
+        var separated=WorldMeshContacts.MeshData.Create(small,new Transform3D(Basis.Identity,new Vector3(3,0,0)),budget);
+        Check(outer!=null&&contained!=null&&crossing!=null&&separated!=null&&
+            outer.Intersects(contained,budget,out _)==WorldMeshContacts.Result.Contact&&
+            outer.Intersects(crossing,budget,out _)==WorldMeshContacts.Result.Contact&&
+            outer.Intersects(separated,budget,out _)==WorldMeshContacts.Result.Clear,
+            "Mesh narrow phase distinguishes solid containment, crossing surfaces and separated solids");
+        var triangleA=new WorldMeshContacts.Triangle(Vector3.Zero,new Vector3(2,0,0),new Vector3(0,2,0));
+        var triangleB=new WorldMeshContacts.Triangle(new Vector3(1.2f,1.2f,0),new Vector3(2,1.2f,0),new Vector3(1.2f,2,0));
+        Check(triangleA.Box.Overlaps(triangleB.Box)&&!WorldMeshContacts.Overlap(triangleA,triangleB),
+            "Coplanar triangles with overlapping bounds but separated surfaces do not collide");
         Check(extended.Any(finding => finding.Type == WorldRoadDiagnostics.Kind.Protected &&
             finding.Message == "Wet slope crosses Reserved habitat."),
             "The report identifies authored roads that cross a named protected region");

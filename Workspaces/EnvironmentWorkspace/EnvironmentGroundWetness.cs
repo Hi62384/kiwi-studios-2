@@ -17,6 +17,7 @@ internal sealed class EnvironmentGroundWetness
     private readonly Dictionary<(ulong, int), Slot> _slots = new();
     private readonly HashSet<(ulong, int)> _active = new();
     private readonly EnvironmentRoofSnow _roofs = new();
+    private readonly EnvironmentShaderWetness _materialWetness = new();
     private readonly EnvironmentRoofSnow _objectSnow = new();
     private const int ObjectMeshBudget = 256;
     private readonly Dictionary<ulong, (MeshInstance3D Mesh, Vector3 Response, Variant Original)> _wetShaderMeshes = new();
@@ -54,6 +55,7 @@ internal sealed class EnvironmentGroundWetness
         _seasonShaderMeshesActive.Clear();
         _roofs.Begin();
         _objectSnow.Begin();
+        _materialWetness.Begin();
         int objectMeshes = 0;
         bool roofSnow = climate.ground_snow_enabled && climate.roof_snow_enabled;
         bool roofRain = climate.ground_wetness_enabled && climate.roof_wetness_enabled;
@@ -109,7 +111,20 @@ internal sealed class EnvironmentGroundWetness
                         if (amount != Vector2I.Zero)
                         {
                             var contract = Contract(shader);
-                            if (amount.X > 0 && contract.Wet) ApplyShaderWetness(chunk, amount.X, climate);
+                            if (amount.X > 0 && contract.Wet)
+                            {
+                                // Built-in procedural materials share ordinary-uniform
+                                // variants. Keep per-instance opt-in shaders (including
+                                // terrain snow and seasons) on their original path.
+                                if(shader.GetMeta("kiwi_weather_material_uniform",false).AsBool())
+                                {
+                                    if(chunk.MaterialOverride==null||surface==0)
+                                        _materialWetness.Apply(chunk,chunk.MaterialOverride!=null?-1:surface,
+                                            new Vector3(amount.X/100f,(float)Math.Clamp(climate.ground_wet_darkening,0,1),
+                                                (float)Math.Clamp(climate.ground_wet_roughness,0,1)));
+                                }
+                                else ApplyShaderWetness(chunk, amount.X, climate);
+                            }
                             if (amount.Y > 0 && contract.Snow) ApplyShaderSnow(chunk, amount.Y, climate);
                         }
                     }
@@ -120,6 +135,7 @@ internal sealed class EnvironmentGroundWetness
         }
         _roofs.Trim();
         _objectSnow.Trim();
+        _materialWetness.Trim();
         TrimShaderWetness();
         TrimShaderSnow();
         TrimSeason();
@@ -324,6 +340,7 @@ internal sealed class EnvironmentGroundWetness
         foreach (ulong id in _shaderContracts.Keys.ToArray()) ForgetContract(id);
         _roofs.Reset();
         _objectSnow.Reset();
+        _materialWetness.Reset();
     }
 
     private static void Release(Slot slot)

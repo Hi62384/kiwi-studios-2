@@ -10,8 +10,10 @@ public partial class BuildingGeometryOperations
     internal static Topology? Roof(Resource source,List<string> warnings)
     {
         var footprint=source.Get("footprint").AsVector2Array();int kind=source.Get("roof_type").AsInt32();if(kind==0)return ModelPrimitives.Prism(footprint,source.Get("slab_thickness").AsDouble(),0,1);var bounds=new Rect2(footprint[0],Vector2.Zero);foreach(var point in footprint)bounds=bounds.Expand(point);
-        if(footprint.Length!=4){warnings.Add("Sloped roofs currently require a rectangular footprint. Use a flat roof for this plan.");return null;}
-        foreach(var point in footprint)if(!(Mathf.IsEqualApprox(point.X,bounds.Position.X)||Mathf.IsEqualApprox(point.X,bounds.End.X))||!(Mathf.IsEqualApprox(point.Y,bounds.Position.Y)||Mathf.IsEqualApprox(point.Y,bounds.End.Y))){warnings.Add("Sloped roofs require an axis-aligned rectangular plan.");return null;}
+        bool rectangle=footprint.Length==4&&footprint.All(point=>
+            (Mathf.IsEqualApprox(point.X,bounds.Position.X)||Mathf.IsEqualApprox(point.X,bounds.End.X))&&
+            (Mathf.IsEqualApprox(point.Y,bounds.Position.Y)||Mathf.IsEqualApprox(point.Y,bounds.End.Y)));
+        if(!rectangle)return PolygonRoof(source,footprint,kind,warnings);
         double width=bounds.Size.X+source.Get("roof_overhang").AsDouble()*2,depth=bounds.Size.Y+source.Get("roof_overhang").AsDouble()*2,rise=Math.Tan(Mathf.DegToRad(Math.Clamp(source.Get("roof_pitch").AsDouble(),1,75)))*(kind==3?Math.Min(width,depth):width)*.5;var mesh=new Topology();
         if(kind is 1 or 2)
         {

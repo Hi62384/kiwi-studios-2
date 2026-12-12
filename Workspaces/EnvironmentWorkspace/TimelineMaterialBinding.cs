@@ -31,8 +31,10 @@ public partial class TimelineMaterialBinding : Resource
     }
     // The scene adapter supplies WeakRefs before crossing the CLR boundary, so
     // even argument conversion cannot retain a disposable preview material.
-    public void setup_weak(WeakRef source, WeakRef target)
+    public void setup_weak(WeakRef source, WeakRef target) => SetupWeak(source,target,false);
+    internal void SetupWeak(WeakRef source,WeakRef target,bool scatterClimate)
     {
+        _state["scatter_climate"]=scatterClimate;
         long identity = unchecked((long)GetInstanceId());
         TimelineMaterialLink.Listen(_state["source"], identity, false);
         TimelineMaterialLink.Listen(_state["shader"], identity, false);

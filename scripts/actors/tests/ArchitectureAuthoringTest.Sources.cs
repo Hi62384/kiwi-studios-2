@@ -143,6 +143,50 @@ public partial class ArchitectureAuthoringTest
         using var unsupported = BuildingSource.rectangular();
         unsupported.footprint = new Vector2[] { Vector2.Zero, new(5, 0), new(4, 4), new(0, 4) };
         Check(!Valid(BuildingLayout.generate(unsupported)), "Unsupported footprints are explicitly rejected");
+        // A consistent authored perimeter is required. Exercise rotated, trapezoid
+        // and L-shaped outlines rather than accepting a mismatched rectangle.
+        foreach (var outline in new[]
+        {
+            new Vector2[] { new(-6,-5), new(6,-5), new(5,5), new(-5,5) },
+            new Vector2[] { new(-6,-6), new(6,-6), new(6,2), new(2,2), new(2,6), new(-6,6) },
+            new Vector2[] {new(-8,-8),new(8,-8),new(8,8),new(3,8),new(3,-3),new(-3,-3),new(-3,8),new(-8,8)},
+            new Vector2[] {new(-8,-8),new(-3,-8),new(-3,-2.5f),new(3,-2.5f),new(3,-8),new(8,-8),new(8,8),new(3,8),new(3,2.5f),new(-3,2.5f),new(-3,8),new(-8,8)},
+            new Vector2[] {new(-8,-8),new(8,-8),new(8,8),new(3,8),new(3,-3),new(-3,-3),new(-3,8),new(-8,8)}.Select(p=>new Vector2(p.X+p.Y*.12f,p.Y)).ToArray(),
+            new Vector2[] { new(-5,-6), new(5,-6), new(5,6), new(-5,6) }.Select(p => p.Rotated(.43f)).ToArray()
+        })
+        {
+            using var irregular = BuildingSource.rectangular();
+            irregular.footprint = outline;
+            var floor = irregular.floors[0];
+            var walls = new GArray();
+            for (int i = 0; i < outline.Length; i++)
+                walls.Add(new Settings { ["id"] = "perimeter" + i, ["a"] = outline[i],
+                    ["b"] = outline[(i+1)%outline.Length], ["height_mode"] = "level", ["openings"] = new GArray() });
+            floor["walls"] = walls;
+            floor["rooms"] = new GArray { new Settings { ["id"] = "original", ["name"] = "Original", ["polygon"] = outline } };
+            using var generatedPlan = BuildingLayout.generate(irregular, 4, 1.2);
+            Check(Valid(generatedPlan), "Consistent nonrectangular outline generates a connected corridor plan");
+            if (!Valid(generatedPlan)) continue;
+            var generatedSource = generatedPlan["source"].As<BuildingSource>();
+            using var navigation = BuildingLayout.connectivity(generatedSource);
+            var polygons2 = generatedSource.floors[0]["rooms"].AsGodotArray()
+                .Select(row => row.AsGodotDictionary()["polygon"].AsVector2Array()).ToArray();
+            Check(polygons2.Length == 5 && Math.Abs(polygons2.Sum(Area) - Area(outline)) < .02 &&
+                navigation["reachable"].AsGodotDictionary().Count == 6 &&
+                navigation["warnings"].AsStringArray().Length == 0,
+                "Irregular rooms tile their original footprint and have real door connections");
+            using var regenerated = BuildingLayout.generate(irregular, 4, 1.2);
+            Check(SameFloors(generatedSource, regenerated["source"].As<BuildingSource>()) &&
+                irregular.floors[0]["rooms"].AsGodotArray().Count == 1,
+                "Irregular generation is deterministic and leaves the source intact");
+            Check(generatedSource.floors[0]["walls"].AsGodotArray().SelectMany(row=>row.AsGodotDictionary()["openings"].AsGodotArray())
+                .Count(row=>row.AsGodotDictionary()["type"].AsString()=="window")>0,
+                "Irregular layout creates exterior windows without overwriting authored openings");
+            using var irregularGeometry = BuildingGeometry.generate(generatedSource);
+            Check(Valid(irregularGeometry) && irregularGeometry["document"].As<KiwiModelDocument>().validate().Length == 0,
+                "Irregular layouts generate native editable wall and slab geometry");
+        }
+        Check(!Valid(BuildingLayout.generate(plan, 5, double.NaN)), "Nonfinite hallway widths fail without mutating the plan");
         const string path = "user://connected_building.res";
         try
         {

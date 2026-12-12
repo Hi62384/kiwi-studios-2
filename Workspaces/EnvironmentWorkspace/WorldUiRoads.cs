@@ -15,7 +15,17 @@ public partial class WorldUiOperations
         {
             if (owner is KiwiEnvironmentWorkspace workspace) ShowRoadDiagnostics(workspace, item.Get("id").AsString());
         });
+        Button(owner, parent, "Check mesh contacts…", () =>
+        {
+            if(owner is KiwiEnvironmentWorkspace workspace)ShowRoadDiagnostics(workspace,item.Get("id").AsString(),true);
+        });
         Button(owner, parent, "Routing costs…", () => ShowRoutingCosts(owner, item.Get("id").AsString()));
+        if(item.Get("parameters").AsGodotDictionary().TryGetValue("world_quality",out var qualityValue))
+        {
+            var quality=qualityValue.AsGodotDictionary();
+            parent.AddChild(new Label {Text="Last generation: "+Get(quality,"issues",0).AsInt32()+" issue(s) · "+
+                Get(quality,"advisories",0).AsInt32()+" advisory finding(s)",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        }
         string id=item.Get("id").AsString();var roads=source.Get("roads").AsGodotArray();int index=Math.Clamp(owner.GetMeta("world_road_index",0).AsInt32(),0,Math.Max(0,roads.Count-1));Choice(owner,parent,roads.Select(value=>Get(value.AsGodotDictionary(),"name","Road").AsString()).ToArray(),index,next=>{owner.SetMeta("world_road_index",next);var tool=RoadTool(owner);tool.Set("road_index",next);tool.Set("point_index",0);owner.Call("_refresh_properties");});if(roads.Count==0)return;var road=roads[index].AsGodotDictionary();parent.AddChild(new Label {Text="━ "+Get(road,"name","Road").AsString()});
         Choice(owner,parent,types,Math.Max(0,Array.IndexOf(types,Get(road,"type","Residential Street").AsString())),value=>ModifyEntry(owner,id,"roads",index,next=>next.Merge(new RoadSectionOperations().defaults(types[value]),true),"Change road type"));var modes=new[]{"Ground","Bridge","Tunnel"};Choice(owner,parent,modes,Math.Max(0,Array.IndexOf(modes,Get(road,"mode","Ground").AsString())),value=>ModifyEntry(owner,id,"roads",index,next=>next["mode"]=modes[value],"Change road crossing"));
         Value(owner,parent,"Elevation",road["points"].AsVector3Array()[0].Y,-1000,1000,.1,value=>Modify(owner,id,next=>{var entries=next.Get("roads").AsGodotArray();if(index>=entries.Count)return;var entry=entries[index].AsGodotDictionary();var points=entry["points"].AsVector3Array();double offset=value-points[0].Y;for(int point=0;point<points.Length;point++)points[point]+=Vector3.Up*(float)offset;entry["points"]=points;entry["follow_terrain"]=false;var nodes=next.Get("nodes").AsGodotDictionary();nodes[entry["from"]]=points[0];nodes[entry["to"]]=points[^1];},"Set road elevation"));
@@ -58,6 +68,36 @@ public partial class WorldUiOperations
                     _ => tool.tunnel_terrain(session, id, current, index)
                 };
                 EditedResult(owner, id, result, actions[(int)action]);
+            };
+        }
+        if(mode=="Ground")
+        {
+            var roundabout=new MenuButton {Text="Build roundabout…"};fitting.AddChild(roundabout);
+            for(int other=0;other<roads.Count;other++)
+                if(other!=index&&Get(roads[other].AsGodotDictionary(),"mode","Ground").AsString()=="Ground")
+                    roundabout.GetPopup().AddItem(Get(roads[other].AsGodotDictionary(),"name","Road").AsString(),other);
+            roundabout.Disabled=roundabout.GetPopup().ItemCount==0;
+            roundabout.GetPopup().IdPressed+=other=>
+            {
+                if(!Fresh(roundabout,owner))return;
+                var current=Source(owner,id);if(current==null)return;
+                using var tool=new WorldTerrainOperations();
+                EditedResult(owner,id,tool.roundabout(Session(owner),id,current,index,(int)other),"Build roundabout");
+            };
+        }
+        if(mode=="Bridge")
+        {
+            var interchange=new MenuButton {Text="Build diamond interchange…"};fitting.AddChild(interchange);
+            for(int other=0;other<roads.Count;other++)
+                if(other!=index&&Get(roads[other].AsGodotDictionary(),"mode","Ground").AsString() is ("Ground" or "Bridge"))
+                    interchange.GetPopup().AddItem(Get(roads[other].AsGodotDictionary(),"name","Road").AsString(),other);
+            interchange.Disabled=interchange.GetPopup().ItemCount==0;
+            interchange.GetPopup().IdPressed+=other=>
+            {
+                if(!Fresh(interchange,owner))return;
+                var current=Source(owner,id);if(current==null)return;
+                using var tool=new WorldTerrainOperations();
+                EditedResult(owner,id,tool.diamond_interchange(Session(owner),id,current,index,(int)other),"Build diamond interchange");
             };
         }
         var operations=new HFlowContainer();parent.AddChild(operations);foreach(string caption in new[]{"Reverse","Split","Delete point","Extend"})Button(owner,operations,caption,()=>
@@ -105,7 +145,7 @@ public partial class WorldUiOperations
         dialog.PopupCentered();
     }
 
-    private static void ShowRoadDiagnostics(KiwiEnvironmentWorkspace workspace, string id)
+    private static void ShowRoadDiagnostics(KiwiEnvironmentWorkspace workspace, string id,bool meshOnly=false)
     {
         var root = workspace.session.document.component(id);
         if (root == null || !root.parameters.TryGetValue("world_graph", out var data) ||
@@ -126,8 +166,20 @@ public partial class WorldUiOperations
         using var plots = Get(root.parameters, "world_plots", new Godot.Collections.Array()).AsGodotArray();
         using var protectedAreas = source == null ? new Godot.Collections.Array() :
             new Godot.Collections.Array(source.exclusions.Select(area => Variant.From(area)));
-        var findings = WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas);
-        var dialog = new AcceptDialog { Title = "Road network", OkButtonText = "Done" };
+        using var occupied=new Godot.Collections.Array();
+        if(source!=null)
+        {
+            using var snapshot=source.copy();snapshot.respect_existing_objects=true;
+            using var placement=new WorldPlacementOperations();
+            string captureError=placement.capture(workspace.session,id,snapshot);
+            if(captureError.Length>0){workspace.status.Text=captureError;return;}
+            foreach(var entry in snapshot.occupied)occupied.Add(entry);
+        }
+        using var reservations=WorldVolumeDiagnostics.Reservations(workspace.session.document,id,occupied);
+        var findings = meshOnly?WorldMeshDiagnostics.Inspect(workspace.session.document,id,()=>false):WorldRoadDiagnostics.Inspect(graph, terrain, plots, protectedAreas, reservations)
+            .Concat(WorldQualityReport.PlotFindings(plots,Get(root.parameters,"world_blocks",new Godot.Collections.Array()).AsGodotArray(),()=>false))
+            .Concat(WorldVolumeDiagnostics.Inspect(workspace.session.document,id,reservations,()=>false)).ToArray();
+        var dialog = new AcceptDialog { Title = meshOnly?"Mesh contacts":"Road network", OkButtonText = "Done" };
         workspace.AddChild(dialog);
         var content = new VBoxContainer { CustomMinimumSize = new Vector2(480, 260) };
         dialog.AddChild(content);
@@ -148,14 +200,21 @@ public partial class WorldUiOperations
                 WorldRoadDiagnostics.Kind.Water => "Water crossing",
                 WorldRoadDiagnostics.Kind.Clearance => "Crossing clearance",
                 WorldRoadDiagnostics.Kind.RoadOverlap => "Road overlap",
+                WorldRoadDiagnostics.Kind.RoadEnvelopeOverlap => "Road width collision",
+                WorldRoadDiagnostics.Kind.StructureCollision => "Structure volume collision",
+                WorldRoadDiagnostics.Kind.SupportCollision => "Bridge support collision",
+                WorldRoadDiagnostics.Kind.MeshContact => "Mesh contact",
                 WorldRoadDiagnostics.Kind.PlotAccess => "Plot access",
                 WorldRoadDiagnostics.Kind.PlotOverlap => "Plot overlap",
+                WorldRoadDiagnostics.Kind.OccupiedOverlap => "Structure overlap",
+                WorldRoadDiagnostics.Kind.BuildingOutsidePlot => "Building footprint",
+                WorldRoadDiagnostics.Kind.PlotOutsideBlock => "Block boundary",
                 WorldRoadDiagnostics.Kind.Protected => "Protected land",
                 _ => "Scan limit"
             };
             list.AddItem(label + "  ·  " + finding.Message);
         }
-        if (findings.Length == 0) list.SetItemDisabled(list.AddItem("No road issues found."), true);
+        if (findings.Length == 0) list.SetItemDisabled(list.AddItem(meshOnly?"No contacts found in scanned native geometry.":"No road issues found."), true);
         var frame = new Button { Text = "Frame finding", Disabled = true };
         content.AddChild(frame);
         void Frame(int index)

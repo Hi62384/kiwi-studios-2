@@ -29,6 +29,28 @@ public partial class BuildingGeometryOperations
     public void opening(Resource document,Resource wall,Settings opening,double length,Resource source)
     {
         float width=(float)Get(opening,"width",1.0).AsDouble(),height=(float)Get(opening,"height",2.0).AsDouble(),bottom=(float)Get(opening,"bottom",0.0).AsDouble(),center=(float)(Get(opening,"t",.5).AsDouble()*length),thickness=(float)source.Get("wall_thickness").AsDouble(),trim=.07f;string id=wall.Get("parent_id").AsString()+":opening:"+Get(opening,"id","opening").AsString(),kind=Get(opening,"type","door").AsString(),wallId=wall.Get("id").AsString();if(kind=="arch")return;
+        trim=Math.Min(trim,Math.Min(width,height)*.2f);
+        if(kind=="round_window")
+        {
+            const int segments=48;
+            var ring=new Topology();var glass=new Vector2[segments];
+            Vector2 Profile(int index,bool inner)
+            {
+                double angle=index*Math.Tau/segments;float inset=inner?trim:0;
+                return new Vector2(center+(width*.5f-inset)*(float)Math.Cos(angle),
+                    bottom+height*.5f+(height*.5f-inset)*(float)Math.Sin(angle));
+            }
+            for(int i=0;i<segments;i++)
+            {
+                glass[i]=Profile(i,true);
+                var piece=ModelPrimitives.Prism(new[]{Profile(i,false),Profile(i+1,false),Profile(i+1,true),glass[i]},thickness+.06f,0,1);
+                Swizzle(piece);ring.Append(piece,Transform3D.Identity);
+            }
+            item(document,id+":frame","Round window frame",wallId,ring.Build(),Transform3D.Identity,source,3,"trim");
+            var pane=ModelPrimitives.Prism(glass,.015,0,1);Swizzle(pane);
+            item(document,id+":glass","Round glass",wallId,pane.Build(),Transform3D.Identity,source,4,"window");
+            return;
+        }
         var frame=new Topology();foreach(var part in new[]{(new Vector3(trim,height,thickness+.06f),new Vector3(center-width*.5f+trim*.5f,bottom+height*.5f,0)),(new Vector3(trim,height,thickness+.06f),new Vector3(center+width*.5f-trim*.5f,bottom+height*.5f,0)),(new Vector3(width,trim,thickness+.06f),new Vector3(center,bottom+height-trim*.5f,0))})frame.Append(ModelPrimitives.Box(part.Item1),new Transform3D(Basis.Identity,part.Item2));
         // Include the sill before publishing the frame so derived mesh signatures stay valid.
         if(kind=="window")frame.Append(ModelPrimitives.Box(new Vector3(width,.07f,thickness+.06f)),new Transform3D(Basis.Identity,new Vector3(center,bottom+.035f,0)));
