@@ -74,7 +74,11 @@ public partial class CompositingEvaluator
             time, "depth:" + path, camera);
         result.pixel_aspect_ratio = pixelAspect;
         if (asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular || asset?.DepthUnits == 3)
+        {
             result.depth_units = "approximate";
+            if (asset is { CalibrationAnchorCount: > 0 })
+                result.InputInterpretation = $"Estimated depth fitted to {asset.CalibrationAnchorCount} {(asset.CalibrationMetricAnchors ? "metric" : "relative")} landmarks · inverse-depth residual {asset.CalibrationRelativeRms:P1}. Not measured depth.";
+        }
         else if (asset?.DepthUnits == 2 || interpretation == 3)
             result.depth_units = "relative";
         return result;

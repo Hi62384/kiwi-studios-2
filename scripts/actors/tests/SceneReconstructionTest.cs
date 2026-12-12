@@ -24,6 +24,7 @@ public partial class SceneReconstructionTest : Node
             CheckValidation();
             CheckExposure();
             CheckLargeRegistration();
+            CheckMonocularCalibration();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
                 foreach (string name in new[] { "cones", "teddy" })
@@ -166,6 +167,33 @@ public partial class SceneReconstructionTest : Node
                 return a.DistanceTo(b) < .3f && a.DistanceTo(c) < .3f;
             }), "Sparse tiled meshing keeps distant observed surfaces without bridging the gaps");
         Check(FootageDepthFusion.BoundedSide(512, 24) <= 354, "Multi-shot analysis stays within the total raster budget");
+    }
+
+    private void CheckMonocularCalibration()
+    {
+        var anchors = Enumerable.Range(0, 12).Select(i =>
+        {
+            float model = .1f + i * .065f;
+            float depth = 1 / (.2f + .6f * model);
+            if (i is 2 or 9) depth *= 2.2f;
+            return new FootageMonocularDepthCalibration.Anchor(model, depth,
+                new Vector2(.1f + .25f * (i % 4), .1f + .35f * (i / 4)));
+        }).ToArray();
+        var fit = FootageMonocularDepthCalibration.Estimate(anchors, default);
+        Check(fit is { Anchors: 10 } result && Math.Abs(result.Slope - .6) < .0001 &&
+            Math.Abs(result.Offset - .2) < .0001 && result.RelativeRms < .001,
+            "Robust inverse-depth calibration recovers scale and shift despite bad landmark matches");
+        Check(fit is { } solution && Math.Abs(solution.DepthAt(.5f) - 2) < .001f &&
+            solution.DepthAt(0) == 0 && solution.DepthAt(1) == 0 && solution.DepthAt(float.NaN) == 0,
+            "Calibrated learned depth refuses unsupported extrapolation and non-finite model output");
+        var flat = anchors.Select(a => a with { Inverse = .5f }).ToArray();
+        Check(FootageMonocularDepthCalibration.Estimate(flat, default) == null,
+            "A flat model prediction cannot establish scene scale");
+        var clustered = anchors.Select((a, i) => a with { Pixel = new Vector2(.4f + i * .001f, .4f) }).ToArray();
+        Check(FootageMonocularDepthCalibration.Estimate(clustered, default) == null,
+            "Clustered landmarks cannot certify full-image scale");
+        var mapped = FootageMonocularDepth.ToApproximateDepth(new[] { float.NaN, 0f, 1f }, 2, 10);
+        Check(mapped[0] == 0 && mapped[1] == 10 && mapped[2] == 2, "Invalid model pixels stay unknown even in manual-range depth");
     }
 
     // Middlebury 2003: real rectified nine-view sequences. View 2 and 6 are

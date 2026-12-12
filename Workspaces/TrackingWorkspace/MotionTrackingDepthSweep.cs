@@ -389,7 +389,8 @@ public partial class MotionTrackingWorkspace
     private async Task SaveDepthMap(MotionTrackingDocument project, CancellationTokenSource operation, Image image,
         string title, double coverage, KiwiFootageDepthMap.Method method, double time, Transform3D? camera,
         FootageCameraCalibration.Intrinsics lens, string source, bool confidence = false, Vector2 approximateRange = default,
-        string secondaryImage = "", long? expectedSource = null)
+        string secondaryImage = "", long? expectedSource = null,
+        FootageMonocularDepthCalibration.Fit? monocularCalibration = null)
     {
         int depthUnits = method == KiwiFootageDepthMap.Method.Monocular ? 3 :
             method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2;
@@ -419,7 +420,12 @@ public partial class MotionTrackingWorkspace
                 VerticalFov = lens.VerticalFov, LensAspect = lens.Aspect, Principal = lens.Principal,
                 Radial = new Vector2((float)lens.K1, (float)lens.K2), Tangential = new Vector2((float)lens.P1, (float)lens.P2),
                 ProjectionModel = (int)lens.Model,
-                ApproximateRange = approximateRange
+                ApproximateRange = approximateRange,
+                CalibrationAnchorCount = monocularCalibration?.Anchors ?? 0,
+                CalibrationInverseFit = monocularCalibration is { } fit ? new Vector2((float)fit.Slope, (float)fit.Offset) : Vector2.Zero,
+                CalibrationInverseSupport = monocularCalibration is { } support ? new Vector2(support.Minimum, support.Maximum) : Vector2.Zero,
+                CalibrationRelativeRms = monocularCalibration?.RelativeRms ?? 0,
+                CalibrationMetricAnchors = monocularCalibration.HasValue && project.metric_scale_known
             };
             saved = ResourceSaver.Save(asset, path, ResourceSaver.SaverFlags.Compress);
             if (saved == Error.Ok) FileOperationsNative.UpdateDepthThumbnail(path, asset);
