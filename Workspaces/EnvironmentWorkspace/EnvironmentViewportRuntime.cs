@@ -72,7 +72,7 @@ public partial class EnvironmentViewportRuntime : RefCounted
             else
             {
                 Vector3 direction = state["sun_direction"].AsVector3(); double elevation = state["sun_elevation"].AsDouble(); sun.Visible = Get(sunlight, "enabled", true).AsBool() && elevation > Mathf.DegToRad(-10); sun.Basis = EnvironmentClimateOperations.SunBasis(direction.Normalized());
-                sun.LightColor = Get(sunlight, "color", Colors.White).AsColor().Lerp(new Color(1, .55f, .3f), (float)(Math.Clamp(1 - Math.Abs(elevation) / .25, 0, 1) * .55)); sun.LightEnergy = Get(sunlight, "energy", 1.5).AsSingle() * state["sunlight_energy"].AsSingle();
+                sun.LightColor = Get(sunlight, "color", Colors.White).AsColor().Lerp(new Color(1, .55f, .3f), (float)(Math.Clamp(1 - Math.Abs(elevation) / .25, 0, 1) * .55)); sun.LightEnergy = Get(sunlight, "energy", 1.5).AsSingle() * state["sunlight_energy"].AsSingle(); sun.LightColor *= state.GetValueOrDefault("sunlight_tint", Colors.White).AsColor();
             }
         }
         if (lights.Count > 1) ((DirectionalLight3D)lights[1]).Visible = false;

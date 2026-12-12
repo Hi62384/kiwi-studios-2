@@ -30,6 +30,7 @@ uniform float texture_blend = 1.0;
 uniform float normal_strength = 0.25;
 uniform float liquid_time = 0.0;
 uniform bool terrain_surface = false;
+instance uniform vec4 kiwi_water_weather = vec4(0.0);
 uniform float wave_strength = 0.03;
 uniform float wave_scale = 1.0;
 uniform vec2 wave_direction = vec2(0.8,0.3);
@@ -48,9 +49,10 @@ float bubble_pattern(vec2 position, float time) {
 void vertex() {
  if (terrain_surface) {
   vec2 direction = COLOR.b > 0.5 ? UV2 : wave_direction;
-  direction = normalize(direction + vec2(0.00001));
+  float wind_strength = length(kiwi_water_weather.xy);
+  direction = normalize(direction + kiwi_water_weather.xy * 0.05 + vec2(0.00001));
   float phase = dot(VERTEX.xz,direction) * wave_scale - liquid_time * flow_speed;
-  float amplitude = wave_strength * smoothstep(0.0,0.3,COLOR.g * 20.0);
+  float amplitude = (wave_strength + wind_strength * 0.004) * smoothstep(0.0,0.3,COLOR.g * 20.0) * (1.0-kiwi_water_weather.w);
   VERTEX.y += sin(phase) * amplitude;
   NORMAL = normalize(NORMAL-vec3(direction.x*cos(phase)*amplitude*wave_scale,0.0,direction.y*cos(phase)*amplitude*wave_scale));
  }
@@ -97,6 +99,14 @@ void fragment() {
   if (opacity_invert) { coverage = 1.0 - coverage; }
   ALPHA *= mix(1.0,coverage,clamp(opacity_blend,0.0,1.0));
  }
- if (terrain_surface) { ALPHA *= smoothstep(0.0,0.08,COLOR.g*20.0); }
+ if (terrain_surface) {
+  float ice=clamp(kiwi_water_weather.w,0.0,1.0);
+  float rainfall=clamp(kiwi_water_weather.z,0.0,1.0);
+  float pattern=sin(world_position.x*23.0+liquid_time*13.0)*sin(world_position.z*19.0-liquid_time*11.0);
+  ROUGHNESS=mix(ROUGHNESS,0.35+0.12*pattern,rainfall*(1.0-ice)*0.55);
+  ALBEDO=mix(ALBEDO,vec3(.55,.75,.84)*(0.94+0.06*pattern),ice*0.88);
+  ROUGHNESS=mix(ROUGHNESS,.29,ice);
+  ALPHA=mix(ALPHA,1.0,ice)*smoothstep(0.0,0.08,COLOR.g*20.0);
+ }
  if (has_normal) { NORMAL_MAP = texture(normal_texture,p.xz).rgb; NORMAL_MAP_DEPTH = normal_strength; }
 }

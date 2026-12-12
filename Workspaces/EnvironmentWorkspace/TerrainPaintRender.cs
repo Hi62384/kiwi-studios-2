@@ -17,6 +17,7 @@ public partial class TerrainPaintRender : RefCounted
         using var source=Image.CreateFromData(resolution,resolution,false,Image.Format.Rf,bytes); source.GenerateMipmaps();
         var result=owner.HasMeta("paint_render_material")?owner.GetMeta("paint_render_material").As<ShaderMaterial>():null;
         result ??= new ShaderMaterial {Shader=GD.Load<Shader>("res://Workspaces/EnvironmentWorkspace/terrain/terrain_paint.gdshader")};
+        result.Shader.SetMeta("kiwi_weather_wetting",true);result.Shader.SetMeta("kiwi_weather_snow",true);
         var texture=result.GetShaderParameter("paint_mask").As<ImageTexture>();
         if(texture!=null && texture.GetSize()==new Vector2(resolution,resolution)) texture.Update(source);else texture=ImageTexture.CreateFromImage(source);
         result.SetShaderParameter("paint_mask",texture);result.SetShaderParameter("terrain_size",dimensions);

@@ -415,13 +415,20 @@ public partial class EnvironmentRuntimeNativeTest : Node
         }
         finally
         {
+            foreach (var node in FindChildren("*", "CollisionShape3D", true, false))
+                ((CollisionShape3D)node).Shape = null;
             viewport?.QueueFree();
+            // Physics-server commands from shape removal can be deferred until
+            // the next physics tick, particularly with Jolt and several worlds.
+            for (int frame = 0; frame < 3; frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             // Release the fixture's worlds on the main thread after their viewports retire.
             foreach (var world in _worlds) world.Dispose();
             _worlds.Clear();
             GC.Collect();
             GC.WaitForPendingFinalizers();
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             DirAccess.RemoveAbsolute(path);
             GD.Print($"ENVIRONMENT RUNTIME: {_checks} checks, {_failures} failures");

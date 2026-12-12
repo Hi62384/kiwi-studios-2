@@ -28,7 +28,9 @@ public partial class EnvironmentWeatherRuntime : RefCounted
             environment.MoonLight?.Hide();
             environment.Thunder?.Stop();
             environment.Foliage.Reset();
+            environment.WaterWeather.Reset();
             environment.GroundWetness.Reset();
+            environment.AccumulationHistory.Reset();
             environment.RainPuddles.Hide();
             environment.PrecipitationSurfaces.Detach();
             return;
@@ -49,35 +51,71 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         wind = environment.TerrainWind.Sample(environment, camera.GlobalPosition, wind, wakeDirection);
         travel = environment.TerrainWind.Sample(environment, camera.GlobalPosition, travel, wakeDirection);
         environment.Foliage.Update(environment, state, worldToLocal);
+        environment.WaterWeather.Update(environment,state,worldToLocal);
         using var regions = state.GetValueOrDefault("precipitation_regions", new Godot.Collections.Array()).AsGodotArray();
         var weatherBounds = new Aabb(camera.GlobalPosition - EnvironmentWeatherBatch.Extent / 2, EnvironmentWeatherBatch.Extent);
         var localBounds = worldToLocal * weatherBounds;
-        var shelters = environment.PrecipitationShelters.Near(regions, localBounds);
+        var shelters = environment.PrecipitationShelters.Near(regions, localBounds, time);
         EnvironmentPrecipitationField? field = null;
         if (environment.document?.climate is { } climate && state.TryGetValue("precipitation_base", out var global))
         {
             var candidate = environment.PrecipitationField;
             var amounts = global.VariantType == Variant.Type.Vector4 ? global.AsVector4()
                 : new Vector4(global.AsVector3().X, global.AsVector3().Y, 0, global.AsVector3().Z);
-            candidate.Prepare(regions, localBounds, amounts, climate);
+            candidate.Prepare(regions, localBounds, amounts, climate,time);
             if (candidate.Spatial) field = candidate;
         }
         var weatherBasis = localToWorld.Basis.Orthonormalized();
+        EnvironmentPrecipitationWind? windField = null;
+        bool precipitation = false;
+        foreach (var (key, kind) in PrecipitationKinds)
+            precipitation |= (field?.Maximum(kind) ?? state.GetValueOrDefault(key, 0.0).AsDouble()) > .015;
+        if (precipitation && environment.document?.climate is { } windClimate &&
+            state.TryGetValue("precipitation_global_wind", out var globalWind) && globalWind.AsVector3().IsFinite() &&
+            state.TryGetValue("precipitation_global_travel", out var globalTravel) && globalTravel.AsVector3().IsFinite() &&
+            environment.PrecipitationWind.Prepare(environment, windClimate, camera.GlobalPosition, globalWind.AsVector3(), worldToLocal, time))
+        {
+            windField = environment.PrecipitationWind;
+            // Anchor the analytic particle trajectories to the global field;
+            // local wakes then bend the falling paths over their flight age.
+            wind = globalWind.AsVector3();
+            travel = globalTravel.AsVector3();
+        }
+        var profile=EnvironmentPrecipitationProfile.From(environment.document?.climate);
         bool occlude = state.GetValueOrDefault("precipitation_geometry_occlusion", false).AsBool();
         float splashStrength = Math.Clamp(state.GetValueOrDefault("rain_splash_strength", 0f).AsSingle(), 0, 1);
-        var surfaces = occlude || splashStrength > .001f
+        var surfaces = occlude || profile.Water || splashStrength > .001f
             ? environment.PrecipitationSurfaces : null;
-        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition);
+        uint collisionMask = occlude || splashStrength > .001f ? EnvironmentPrecipitationSurfaces.CollisionMask : 0u;
+        if (surfaces != null) surfaces.Prepare(environment, localToWorld, camera.GlobalPosition, profile.Water, collisionMask);
         else environment.PrecipitationSurfaces.Detach();
         var space = surfaces == null ? null : environment.GetWorld3D()?.DirectSpaceState;
         using var query = space != null ? new PhysicsRayQueryParameters3D
         {
-            CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false
+            CollisionMask = collisionMask, CollideWithAreas = false
         } : null;
+        EnvironmentAnimatedOcclusion? animatedOcclusion = null;
+        if (environment.document?.climate is { } accumulation &&
+            (accumulation.ground_wetness_enabled || accumulation.ground_snow_enabled || accumulation.puddles_enabled))
+        {
+            using var authored = state.TryGetValue("climate_overrides", out var raw) ? raw.AsGodotDictionary() : new Settings();
+            var actor = environment.GetParent() as EnvironmentActorRuntime;
+            if (occlude && surfaces != null) animatedOcclusion = surfaces.CaptureAnimated(environment);
+            environment.AccumulationHistory.Prepare(accumulation, time, authored, actor?.actor,
+                actor?.ClimateHistoryClip, actor?.ClimateHistoryOverrides, animatedOcclusion);
+        }
+        else environment.AccumulationHistory.Reset();
+        surfaces?.SetHistoricalMode(animatedOcclusion?.Signature ?? 0);
+        var excluded = animatedOcclusion != null ? new Godot.Collections.Array<Rid>(animatedOcclusion.Exclusions) : null;
+        using var historyQuery = excluded != null ? new PhysicsRayQueryParameters3D
+        {
+            CollisionMask = EnvironmentPrecipitationSurfaces.CollisionMask, CollideWithAreas = false, Exclude = excluded
+        } : null;
+        var accumulationQuery = historyQuery ?? query;
         environment.GroundWetness.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
-            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null);
+            occlude ? surfaces : null, occlude ? space : null, occlude ? accumulationQuery : null);
         environment.RainPuddles.Update(environment, state, worldToLocal, environment.PrecipitationShelters.All,
-            occlude ? surfaces : null, occlude ? space : null, occlude ? query : null, camera.GlobalPosition);
+            occlude ? surfaces : null, occlude ? space : null, occlude ? accumulationQuery : null, camera.GlobalPosition);
         foreach (var (key, kind) in PrecipitationKinds)
         {
             bool rain = kind == EnvironmentPrecipitationKind.Rain;
@@ -106,10 +144,10 @@ public partial class EnvironmentWeatherRuntime : RefCounted
                 splashes = environment.RainSplashes;
             }
             else if (rain) environment.RainSplashes?.Hide();
-            bool traceSurface = occlude || splashes != null;
+            bool traceSurface = occlude || profile.Water || splashes != null;
             batch.Update(time, camera.GlobalPosition, weatherBasis * wind, weatherBasis * travel, amount, seed,
                 worldToLocal, shelters, environment.PrecipitationShelters.Revision, field,
-                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength);
+                traceSurface ? surfaces : null, traceSurface ? space : null, traceSurface ? query : null, splashes, splashStrength, windField,profile);
         }
     }
 
@@ -156,7 +194,8 @@ public partial class EnvironmentWeatherRuntime : RefCounted
     private static void UpdateMoonlight(KiwiEnvironmentRuntime environment, Settings state)
     {
         float energy = state.GetValueOrDefault("moon_energy", 0f).AsSingle();
-        if (!(energy > .0001f) || !float.IsFinite(energy))
+        if (environment.GetParent() is EnvironmentActorRuntime && !environment.Get("include_lighting").AsBool() ||
+            !(energy > .0001f) || !float.IsFinite(energy))
         {
             environment.MoonLight?.Hide();
             return;
@@ -180,6 +219,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         var up = Math.Abs(direction.Dot(Vector3.Up)) > .99f ? Vector3.Right : Vector3.Up;
         environment.MoonLight.Basis = Basis.LookingAt(-direction, up);
         environment.MoonLight.LightEnergy = energy;
+        environment.MoonLight.LightColor = state.GetValueOrDefault("moonlight_color",new Color(.71f,.8f,1)).AsColor();
         environment.MoonLight.Show();
     }
 
@@ -187,6 +227,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
     {
         if (runtime is not KiwiEnvironmentRuntime environment) return;
         environment.GroundWetness.Reset();
+        environment.AccumulationHistory.Reset();
         environment.WeatherFlash?.QueueFree();
         environment.WeatherFlash = null;
         environment.WeatherBolt?.Node.QueueFree();
@@ -198,6 +239,7 @@ public partial class EnvironmentWeatherRuntime : RefCounted
         environment.Thunder?.Release();
         environment.Thunder = null;
         environment.Foliage.Reset();
+        environment.WaterWeather.Reset();
         foreach (var batch in environment.WeatherBatches.Values)
         {
             batch.Node.Hide();
@@ -215,7 +257,7 @@ internal sealed class EnvironmentWeatherBatch
     private readonly MultiMesh _mesh;
     private readonly float[] _buffer;
     private readonly Vector4[] _seeds;
-    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash)? _previous;
+    private (double Time, Vector3 Center, Vector3 Wind, Vector3 Travel, int Count, int Seed, Transform3D WorldToLocal, int Shelters, int Field, int Surfaces, float Splash, int WindField, EnvironmentPrecipitationProfile Profile)? _previous;
     private int? _previousSeed;
 
     public MultiMeshInstance3D Node { get; }
@@ -259,12 +301,13 @@ internal sealed class EnvironmentWeatherBatch
     public void Update(double time, Vector3 camera, Vector3 wind, Vector3 travel, double amount, int seed,
         Transform3D worldToLocal, IReadOnlyList<EnvironmentPrecipitationShelters.Shelter> shelters, int shelterRevision,
         EnvironmentPrecipitationField? field, EnvironmentPrecipitationSurfaces? surfaces,
-        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength)
+        PhysicsDirectSpaceState3D? space, PhysicsRayQueryParameters3D? query, EnvironmentRainSplashes? splashes, float splashStrength, EnvironmentPrecipitationWind? windField = null,EnvironmentPrecipitationProfile? configured=null)
     {
         Node.Show();
-        int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount), 1, _seeds.Length);
+        var profile=configured??EnvironmentPrecipitationProfile.From(null);
+        int count = Mathf.Clamp((int)Math.Round(_seeds.Length * amount * profile.Density), 1, _seeds.Length);
         var input = (time, camera, wind, travel, count, seed, worldToLocal, shelterRevision,
-            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0);
+            field?.Revision ?? -1, space != null ? surfaces!.Revision : -1, splashes != null ? splashStrength : 0, windField?.Revision ?? -1,profile);
         if (_previous == input)
         {
             splashes?.Finish();
@@ -284,20 +327,35 @@ internal sealed class EnvironmentWeatherBatch
         // The field is sampled from authored time and camera position. It can be
         // drawn immediately after a seek without advancing any GPU particle state.
         Node.GlobalPosition = camera;
-        float windFactor = rain ? .35f : hail ? .22f : .9f;
+        float windFactor = profile.Wind(_kind);
         var drift = wind * windFactor;
         var displacement = travel * windFactor;
         splashes?.Begin(camera);
+        Func<Vector3, Vector3>? sampleWind = windField == null ? null : windField.Sample;
+        Func<Vector3, float>? sampleHeight = space != null && query != null && profile.PathSamples > 1
+            ? point => surfaces!.HeightAt(point, space, query) : null;
         int visibleCount = 0;
         for (int i = 0; i < count; i++)
         {
             var sample = _seeds[i];
-            float speed = rain ? Mathf.Lerp(18, 27, sample.W) : hail ? Mathf.Lerp(12, 22, sample.W) : Mathf.Lerp(.5f, 2.2f, sample.W);
-            double flutter = rain || hail ? 0 : Math.Sin(time * (1 + sample.W) + sample.X * Math.Tau) * .8;
+            float speed = (rain ? Mathf.Lerp(18, 27, sample.W) : hail ? Mathf.Lerp(12, 22, sample.W) : Mathf.Lerp(.5f, 2.2f, sample.W))*profile.Speed(_kind);
+            double flutter = rain || hail ? 0 : Math.Sin(time * (1 + sample.W) + sample.X * Math.Tau) * .8*profile.SnowFlutter;
             var position = new Vector3(
                 Wrap((sample.X - .5) * Extent.X + displacement.X + flutter - camera.X, Extent.X),
                 Wrap((sample.Y - .5) * Extent.Y + displacement.Y - speed * time - camera.Y, Extent.Y),
                 Wrap((sample.Z - .5) * Extent.Z + displacement.Z - flutter - camera.Z, Extent.Z));
+            var localDrift = drift;
+            if (windField != null)
+            {
+                localDrift = windField.Sample(camera + position) * windFactor;
+                float age = Math.Clamp((Extent.Y * .5f - position.Y) / speed, 0, 4);
+                var offset = profile.PathSamples>1?EnvironmentPrecipitationTransport.Deflect(camera+position,drift,speed,age,windFactor,profile.PathSamples,sampleWind!):(localDrift-drift)*age;
+                // This is a bounded visual deflection, not a fluid solver.
+                if (profile.PathSamples==1 && offset.LengthSquared() > 64) offset = offset.Normalized() * 8;
+                position = new Vector3(Wrap(position.X + offset.X, Extent.X),
+                    Wrap(position.Y + offset.Y, Extent.Y), Wrap(position.Z + offset.Z, Extent.Z));
+                localDrift = windField.Sample(camera + position) * windFactor;
+            }
             var world = camera + position;
             var local = worldToLocal * world;
             float weatherThreshold = ((sample.W * 3.1731f + sample.Z * 1.319f) % 1) * (float)amount;
@@ -316,10 +374,18 @@ internal sealed class EnvironmentWeatherBatch
             }
             if (space != null && query != null)
             {
+                if(profile.PathSamples>1)
+                {
+                    var velocity=localDrift-Vector3.Up*speed;
+                    float age=Math.Clamp((Extent.Y*.5f-position.Y)/Math.Max(.1f,-velocity.Y),0,4);
+                    if(EnvironmentPrecipitationTransport.Impact(world,velocity,age,profile.PathSamples,
+                        sampleHeight!,out var impact,out float sinceImpact))
+                    {splashes?.Add(impact,sinceImpact,sample.W,splashStrength);continue;}
+                }
                 float height = surfaces!.HeightAt(world, space, query);
                 if (world.Y < height)
                 {
-                    float age = (height - world.Y) / Math.Max(1, speed - drift.Y);
+                    float age = (height - world.Y) / Math.Max(1, speed - localDrift.Y);
                     splashes?.Add(new Vector3(world.X, height, world.Z), age, sample.W, splashStrength);
                     continue;
                 }
@@ -327,11 +393,12 @@ internal sealed class EnvironmentWeatherBatch
             var basis = Basis.Identity;
             if (rain)
             {
-                var velocity = drift - Vector3.Up * speed;
+                var velocity = localDrift - Vector3.Up * speed;
                 if (velocity.LengthSquared() > .000001f)
                     basis = new Basis(new Quaternion(Vector3.Down, velocity.Normalized()));
             }
             else if (hail) basis = basis.Scaled(Vector3.One * Mathf.Lerp(.65f, 1.45f, sample.W));
+            if(profile.Size(_kind)!=1)basis=basis.Scaled(Vector3.One*profile.Size(_kind));
             SetTransform(visibleCount++ * 12, basis, position);
         }
         Array.Clear(_buffer, visibleCount * 12, _buffer.Length - visibleCount * 12);

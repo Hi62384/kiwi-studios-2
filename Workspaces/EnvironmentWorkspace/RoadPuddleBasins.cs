@@ -57,21 +57,24 @@ internal sealed partial class TerrainPuddleBasins
         var spill = new float[ground.Count];
         Array.Fill(spill, float.PositiveInfinity);
         var flood = new PriorityQueue<int, (float Height, int Index)>();
+        var downstream=new int[ground.Count];Array.Fill(downstream,-1);
+        var order=new List<int>(ground.Count);
         foreach (var (edge, count) in edges)
         {
             adjacent[edge.X].Add(edge.Y);
             adjacent[edge.Y].Add(edge.X);
             if (count == 2) continue;
             float curb = count == 1 ? Crest(ground[edge.X], ground[edge.Y]) : float.NegativeInfinity;
-            Offer(edge.X, Math.Max(ground[edge.X].Y, curb));
-            Offer(edge.Y, Math.Max(ground[edge.Y].Y, curb));
+            Offer(edge.X, Math.Max(ground[edge.X].Y, curb),-1);
+            Offer(edge.Y, Math.Max(ground[edge.Y].Y, curb),-1);
         }
 
         while (flood.TryDequeue(out int point, out var priority))
         {
             if (priority.Height != spill[point]) continue;
+            order.Add(point);
             foreach (int neighbor in adjacent[point])
-                Offer(neighbor, Math.Max(ground[neighbor].Y, priority.Height));
+                Offer(neighbor, Math.Max(ground[neighbor].Y, priority.Height),point);
         }
 
         var labels = new int[ground.Count];
@@ -107,6 +110,14 @@ internal sealed partial class TerrainPuddleBasins
         }
         var ranked = basins.Where(basin => basin.Triangles.Count > 0)
             .OrderByDescending(basin => (basin.Spill - basin.Floor.Y) * basin.Triangles.Count).Take(32).ToArray();
+        var weights=new float[ground.Count];
+        foreach(var triangle in triangles)
+        {
+            var a=ground[triangle.A];var b=ground[triangle.B];var c=ground[triangle.C];
+            float area=Math.Abs((b.X-a.X)*(c.Z-a.Z)-(b.Z-a.Z)*(c.X-a.X))/6;
+            weights[triangle.A]+=area;weights[triangle.B]+=area;weights[triangle.C]+=area;
+        }
+        AttachCatchments(ground,labels,basins,ranked,downstream,order,weights);
         return new TerrainPuddleBasins(ground.ToArray(), labels, ranked, null, .5f);
 
         int Vertex(Vector3 position)
@@ -125,10 +136,11 @@ internal sealed partial class TerrainPuddleBasins
             edges[key] = edges.GetValueOrDefault(key) + 1;
         }
 
-        void Offer(int index, float height)
+        void Offer(int index, float height,int parent)
         {
             if (height >= spill[index]) return;
             spill[index] = height;
+            downstream[index]=parent;
             flood.Enqueue(index, (height, index));
         }
 
