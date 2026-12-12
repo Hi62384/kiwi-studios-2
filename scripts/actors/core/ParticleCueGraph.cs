@@ -932,7 +932,8 @@ internal sealed partial class ParticleCueGraph
                 double last = Math.Clamp(Finite(node.GetValueOrDefault("random_max", 1.0).AsDouble(), 1), 0, 1);
                 int levels = node.GetValueOrDefault("levels", 0).AsInt32();
                 levels = levels < 2 ? 0 : Math.Min(levels, 256);
-                amountResult = new RandomAmount(SeedFor(input.From, node.GetValueOrDefault("seed", 1L).AsInt64()),
+                amountResult = new RandomAmount(SeedFor(eventSeedScope.Length == 0 ? input.From : eventSeedScope + "/" + input.From,
+                    node.GetValueOrDefault("seed", 1L).AsInt64()),
                     Math.Min(first, last), Math.Max(first, last), levels);
             }
             if (portValues != null) portValues[(input.From, input.Output)] = amountResult;
@@ -958,7 +959,8 @@ internal sealed partial class ParticleCueGraph
             }
             else if (kind == RandomOffsetKind)
             {
-                var variation = new RandomOffset(SeedFor(input.From, node.GetValueOrDefault("seed", 1L).AsInt64()),
+                var variation = new RandomOffset(SeedFor(eventSeedScope.Length == 0 ? input.From : eventSeedScope + "/" + input.From,
+                    node.GetValueOrDefault("seed", 1L).AsInt64()),
                     new Vector3(node.GetValueOrDefault("first_x", 0f).AsSingle(), node.GetValueOrDefault("first_y", 0f).AsSingle(), node.GetValueOrDefault("first_z", 0f).AsSingle()),
                     new Vector3(node.GetValueOrDefault("last_x", 0f).AsSingle(), node.GetValueOrDefault("last_y", 0f).AsSingle(), node.GetValueOrDefault("last_z", 0f).AsSingle()),
                     node.GetValueOrDefault("shape", 0).AsInt32());
@@ -987,7 +989,8 @@ internal sealed partial class ParticleCueGraph
             }
             else if (kind == RandomTintKind)
             {
-                var variation = new RandomTint(SeedFor(input.From, node.GetValueOrDefault("seed", 1L).AsInt64()),
+                var variation = new RandomTint(SeedFor(eventSeedScope.Length == 0 ? input.From : eventSeedScope + "/" + input.From,
+                    node.GetValueOrDefault("seed", 1L).AsInt64()),
                     node.GetValueOrDefault("color_a", Colors.White).AsColor(),
                     node.GetValueOrDefault("color_b", Colors.White).AsColor(),
                     node.GetValueOrDefault("independent_channels", false).AsBool());
@@ -1025,7 +1028,8 @@ internal sealed partial class ParticleCueGraph
                 if (!axis.IsFinite() || axis.IsZeroApprox()) axis = Vector3.Up;
                 axis = axis.Clamp(Vector3.One * -100, Vector3.One * 100);
                 double angle = Math.Clamp(Finite(node.GetValueOrDefault("cone_angle", 180.0).AsDouble(), 180), 0, 180);
-                var cone = new RandomCone(SeedFor(input.From, node.GetValueOrDefault("seed", 1L).AsInt64()), axis, (float)Math.Cos(angle * Math.PI / 180));
+                var cone = new RandomCone(SeedFor(eventSeedScope.Length == 0 ? input.From : eventSeedScope + "/" + input.From,
+                    node.GetValueOrDefault("seed", 1L).AsInt64()), axis, (float)Math.Cos(angle * Math.PI / 180));
                 return Trace((DirectionSource.Random, cone));
             }
             if (kind is not (EventDirectionKind or DirectionInputKind)) return null;
@@ -1082,7 +1086,8 @@ internal sealed partial class ParticleCueGraph
             double chance = Math.Clamp(Finite(node.GetValueOrDefault("chance", .5).AsDouble(), .5), 0, 1);
             if (chance == 0) return [];
             if (chance == 1) return input;
-            ulong seed = SeedFor(eventSeedScope + id, node.GetValueOrDefault("seed", 1L).AsInt64());
+            ulong seed = SeedFor(eventSeedScope.Length == 0 ? id : eventSeedScope + "/" + id,
+                node.GetValueOrDefault("seed", 1L).AsInt64());
             return input.Select(cue => cue with
             {
                 Gates = (cue.Gates ?? Array.Empty<ProbabilityGate>()).Append(new ProbabilityGate(seed, chance, cue.Stage)).ToArray()

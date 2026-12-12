@@ -260,6 +260,10 @@ internal sealed partial class ParticleCueGraph
             if (kind == GraphResourceReferenceKind) input.Write(node.GetValueOrDefault("resource_path", "").AsString());
             if (kind == LinkedGraphKind)
             {
+                // Linked random streams now include their full call path. Old
+                // linked schedules must be rebuilt; unrelated root graphs keep
+                // their previous signature and random samples.
+                input.Write(1);
                 string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, id.AsString(), node.GetValueOrDefault("graph_path", "").AsString());
                 input.Write(path);
                 ParticleLinkedSubgraph.WriteBindings(input, node);

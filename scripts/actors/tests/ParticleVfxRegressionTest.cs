@@ -682,6 +682,75 @@ public partial class ParticleVfxRegressionTest : Node
             "A degenerate event remap fails closed");
     }
 
+    private void VerifyLinkedRandomStreams()
+    {
+        const string path = "user://vfx_random_streams_subgraph.res";
+        using var childNodes = new Settings
+        {
+            ["amount"] = new Settings { ["kind"] = ParticleCueGraph.RandomAmountKind, ["random_min"] = .2, ["random_max"] = 1.0 },
+            ["out_amount"] = new Settings { ["kind"] = ParticleCueGraph.AmountOutputKind },
+            ["tint"] = new Settings { ["kind"] = ParticleCueGraph.RandomTintKind, ["color_a"] = Colors.Red, ["color_b"] = Colors.Blue },
+            ["out_tint"] = new Settings { ["kind"] = ParticleCueGraph.TintOutputKind },
+            ["offset"] = new Settings { ["kind"] = ParticleCueGraph.RandomOffsetKind, ["last_x"] = 1.0, ["last_y"] = 2.0, ["last_z"] = 3.0 },
+            ["out_offset"] = new Settings { ["kind"] = ParticleCueGraph.OffsetOutputKind },
+            ["heading"] = new Settings { ["kind"] = ParticleCueGraph.RandomDirectionKind, ["cone_angle"] = 90.0 },
+            ["out_heading"] = new Settings { ["kind"] = ParticleCueGraph.DirectionOutputKind }
+        };
+        using var child = new Settings { ["nodes"] = childNodes };
+        ParticleEventGraphAsset.WriteEdges(child, new List<ParticleCueGraph.Edge>
+        {
+            new("amount", 0, "out_amount", 0), new("tint", 0, "out_tint", 0),
+            new("offset", 0, "out_offset", 0), new("heading", 0, "out_heading", 0)
+        });
+        using var asset = new ParticleEventGraphAsset { graph_id = "random_streams", graph = child };
+        if (!asset.IsValid() || ResourceSaver.Save(asset, path) != Error.Ok)
+        { Check(false, "Random subgraph saves"); return; }
+        try
+        {
+            using var nodes = new Settings
+            {
+                ["start"] = new Settings { ["kind"] = 0 },
+                ["repeat"] = new Settings { ["kind"] = 2, ["count"] = 5, ["seconds"] = .5 },
+                ["left"] = new Settings { ["kind"] = ParticleCueGraph.LinkedGraphKind, ["graph_path"] = path },
+                ["right"] = new Settings { ["kind"] = ParticleCueGraph.LinkedGraphKind, ["graph_path"] = path },
+                ["a"] = new Settings { ["kind"] = 3, ["emitter"] = "a", ["seconds"] = .3 },
+                ["b"] = new Settings { ["kind"] = 3, ["emitter"] = "b", ["seconds"] = .3 }
+            };
+            using var graph = new Settings { ["nodes"] = nodes };
+            ParticleEventGraphAsset.WriteEdges(graph, new List<ParticleCueGraph.Edge>
+            {
+                new("start", 0, "repeat", 0), new("repeat", 0, "a", 0), new("repeat", 0, "b", 0),
+                new("left", 4, "a", 6), new("left", 2, "a", 8), new("left", 3, "a", 9), new("left", 9, "a", 7),
+                new("right", 4, "b", 6), new("right", 2, "b", 8), new("right", 3, "b", 9), new("right", 9, "b", 7)
+            });
+            (float Amount, Vector3 Offset, Color Tint, Vector3 Direction)? Sample(ParticleCueGraph plan, string id, double at)
+            {
+                if (!plan.TryWindow(id, at, 0, null, out _, out _, out _, out var amount, out var offset, out var tint, out var direction) ||
+                    !offset.HasValue || !tint.HasValue || !direction.HasValue) return null;
+                return (amount, offset.Value, tint.Value, direction.Value);
+            }
+            var live = ParticleCueGraph.Compile(graph);
+            var a = Sample(live, "a", .1);
+            var b = Sample(live, "b", .1);
+            Check(a.HasValue && b.HasValue && a.Value.Amount != b.Value.Amount &&
+                a.Value.Offset != b.Value.Offset && a.Value.Tint != b.Value.Tint &&
+                a.Value.Direction != b.Value.Direction, "Linked calls have independently seeded amount, offset, tint and direction streams");
+            using var bake = ParticleCueGraph.Bake(graph);
+            graph[ParticleCueGraph.BakeProperty] = bake;
+            var replay = ParticleCueGraph.Compile(graph);
+            bool equal = ParticleCueGraph.HasCurrentBake(graph);
+            for (int i = 4; i >= 0; i--)
+            {
+                double at = i * .5 + .1;
+                var left = Sample(live, "a", at); var right = Sample(live, "b", at);
+                equal &= left.HasValue && right.HasValue && left == Sample(replay, "a", at) &&
+                    right == Sample(replay, "b", at) && left != right;
+            }
+            Check(equal, "Each linked random stream survives baked out-of-order seeks");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifyEventTuples()
     {
         const string path = "user://vfx_event_data_subgraph.res";
@@ -927,6 +996,7 @@ public partial class ParticleVfxRegressionTest : Node
         {
             VerifyEventNumbers();
             VerifyEventCurves();
+            VerifyLinkedRandomStreams();
             VerifyEventTuples();
             VerifyGraphResources();
             VerifyReferenceTransforms();
