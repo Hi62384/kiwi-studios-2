@@ -339,6 +339,119 @@ public partial class NaturalEnvironmentTest
         finally{view.QueueFree();await Frames();}
     }
 
+    private async Task GrassRenderLod()
+    {
+        using var model=new KiwiModelSession();
+        var item=model.add("Plant / Grass",new Settings{["branches"]=8,["curve"]=.5})!;
+        using var native=item.render_mesh();
+        int surface=-1;
+        for(int i=0;i<native.GetSurfaceCount();i++)
+            if(native.SurfaceGetMaterial(i)?.GetMeta("kiwi_natural_foliage",false).AsBool()==true){surface=i;break;}
+        Check(surface>=0,"Native grass has an authored blade surface");if(surface<0)return;
+        using var arrays=native.SurfaceGetArrays(surface);
+        using var allLevels=native.GetMeta("environment_lods").AsGodotArray();
+        using var lod=allLevels[surface].AsGodotDictionary();
+        var indices=arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+        var uv=arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array();
+        Check(lod.Count==2&&lod.Values.All(value=>value.AsInt32Array().Length<indices.Length)&&
+            lod.Values.All(value=>value.AsInt32Array().Count(i=>uv[i].Y<.001f)>=8),
+            "Grass ribbon LOD reduces segments while retaining all blade roots");
+        if(lod.Count==0||DisplayServer.GetName()=="headless")return;
+        var view=WorldView(new Vector2I(360,360),Colors.Black);
+        try
+        {
+            using var mesh=new ArrayMesh();mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays,new Godot.Collections.Array<GArray>(),lod);
+            mesh.SurfaceSetMaterial(0,native.SurfaceGetMaterial(surface));
+            using var multi=new MultiMesh{TransformFormat=MultiMesh.TransformFormatEnum.Transform3D,Mesh=mesh,InstanceCount=36};
+            for(int i=0;i<36;i++)multi.SetInstanceTransform(i,new Transform3D(new Basis(Vector3.Up,i*.618f),new Vector3(i%6-2.5f,0,i/6-2.5f)));
+            var batch=new MultiMeshInstance3D{Multimesh=multi};view.AddChild(batch);
+            Look(view,new Vector3(5,4,7),new Vector3(0,.45f,0),8);
+            int Green(Image image)
+            {
+                int pixels=0;
+                for(int y=0;y<image.GetHeight();y+=2)for(int x=0;x<image.GetWidth();x+=2)
+                {var c=image.GetPixel(x,y);if(c.G>.03f&&c.G>c.R*1.08f&&c.G>c.B*1.08f)pixels++;}
+                return pixels;
+            }
+            view.MeshLodThreshold=0;
+            using var full=await Capture(view,6);
+            int near=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+            view.MeshLodThreshold=1000;
+            using var reduced=await Capture(view,6);
+            int far=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+            int a=Green(full),b=Green(reduced);
+            GD.Print($"Grass LOD primitives={near}/{far} green_samples={a}/{b}");
+            Check(near>far&&far>=36*8*2&&a>25&&b>a*.4,"Native instanced grass reduces detail without losing clumps");
+        }
+        finally{view.QueueFree();await Frames();}
+    }
+
+    private async Task SpeciesVisuals()
+    {
+        if(DisplayServer.GetName()=="headless")throw new InvalidOperationException("Species coverage requires a native renderer.");
+        const int cell=200,columns=8;
+        using var kinds=KiwiNaturalGenerator.kinds();
+        var cases=kinds.Select(value=>(Kind:value.AsString(),Name:value.AsString(),Parameters:new Settings())).ToList();
+        cases.Add(("Tree / Oak","Oak · sparse young",new Settings{["levels"]=0,["branches"]=3,["growth_stage"]=1,["crown_width"]=.35,["foliage"]=.2}));
+        cases.Add(("Tree / Pine","Pine · broad mature",new Settings{["levels"]=1,["branches"]=16,["crown_width"]=1.5,["crown_density"]=1.5}));
+        cases.Add(("Tree / Palm","Palm · curved crown",new Settings{["branches"]=12,["lean"]=.65,["leaf_width"]=1.5}));
+        cases.Add(("Tree / Mangrove","Mangrove · roots",new Settings{["roots"]=16,["radius"]=.35,["levels"]=1}));
+        using var sheet=Image.CreateEmpty(cell*columns,cell*((cases.Count+columns-1)/columns),false,Image.Format.Rgba8);
+        sheet.Fill(Colors.Black);
+        var manifest=new System.Text.StringBuilder();
+        var view=WorldView(new Vector2I(cell,cell),Colors.Black,.8f);
+        var sun=new DirectionalLight3D{RotationDegrees=new Vector3(-50,-35,0),LightEnergy=1.4f};view.AddChild(sun);
+        var camera=new Camera3D{Projection=Camera3D.ProjectionType.Orthogonal,Current=true,Near=.01f,Far=2000};
+        view.AddChild(camera);view.MeshLodThreshold=0;
+        try
+        {
+            ModelNaturalGenerator.ClearCache();
+            for(int index=0;index<cases.Count;index++)
+            {
+                var (kind,name,parameters)=cases[index];
+                long memoryBefore=(long)OS.GetStaticMemoryUsage();ulong start=Time.GetTicksUsec();
+                using var generated=KiwiNaturalGenerator.generate(kind,parameters);
+                double generationMs=(Time.GetTicksUsec()-start)/1000.0;
+                if(generated.GetValueOrDefault("mesh").AsGodotObject() is not KiwiModelMesh topology)
+                {Check(false,"Native source generation: "+name);continue;}
+                long meshBytes=topology.vertices.Length*12L+topology.materials.Length*4L;
+                foreach(int[] face in topology.faces)meshBytes+=face.Length*12L; // position/index/UV payload estimate, not GPU allocation
+                using var mesh=topology.render_mesh(KiwiNaturalGenerator.materials(kind,parameters));
+                var bounds=mesh.GetAabb();float diagonal=bounds.Size.Length();
+                if(mesh.GetSurfaceCount()==0||!bounds.Position.IsFinite()||!float.IsFinite(diagonal)||diagonal<.0001f)
+                {Check(false,"Finite native mesh: "+name);continue;}
+                var visual=new MeshInstance3D{Mesh=mesh};view.AddChild(visual);
+                var center=bounds.GetCenter();camera.Size=diagonal*1.12f;
+                camera.Position=center+new Vector3(1.4f,.85f,1.7f).Normalized()*Math.Max(.1f,diagonal*2.5f);
+                camera.LookAt(center);
+                ulong frameStart=Time.GetTicksUsec();
+                using var image=await Capture(view,4);
+                double frameMs=(Time.GetTicksUsec()-frameStart)/4000.0;
+                int colored=0;
+                for(int y=0;y<cell;y+=2)for(int x=0;x<cell;x+=2)
+                {var c=image.GetPixel(x,y);if(Math.Max(c.R,Math.Max(c.G,c.B))>.045f)colored++;}
+                int primitives=view.GetRenderInfo(Viewport.RenderInfoType.Visible,Viewport.RenderInfo.PrimitivesInFrame);
+                Check(primitives>0&&colored>=12&&colored<cell*cell/4,"Rendered native silhouette: "+name);
+                image.Convert(Image.Format.Rgba8);sheet.BlitRect(image,new Rect2I(0,0,cell,cell),new Vector2I((index%columns)*cell,(index/columns)*cell));
+                manifest.AppendLine($"{index/columns+1},{index%columns+1},{name}");
+                GD.Print($"Species visual {name}: generation_ms={generationMs:F2} mesh_payload_bytes={meshBytes} tracked_delta_bytes={(long)OS.GetStaticMemoryUsage()-memoryBefore} primitives={primitives} capture_ms_per_requested_frame={frameMs:F2} colored_samples={colored}");
+                visual.Free();
+                parameters.Dispose();
+            }
+            string renderer=RenderingServer.GetCurrentRenderingMethod();
+            string dir=ProjectSettings.GlobalizePath("res://.godot/verification");
+            DirAccess.MakeDirRecursiveAbsolute(dir);
+            string prefix=dir+"/vegetation_ci_species_"+renderer;
+            Check(sheet.SavePng(prefix+".png")==Error.Ok,"Saved native rendered species contact sheet");
+            System.IO.File.WriteAllText(prefix+"_index.txt",manifest.ToString());
+            using var process=System.Diagnostics.Process.GetCurrentProcess();
+            process.Refresh();long peak=0;
+            try{peak=process.PeakWorkingSet64;}catch(PlatformNotSupportedException){}
+            GD.Print($"Species visual summary renderer={renderer} cases={cases.Count} process_peak_working_set_bytes={peak} tracked_bytes={OS.GetStaticMemoryUsage()}");
+        }
+        finally{view.QueueFree();ModelNaturalGenerator.ClearCache();await Frames();}
+    }
+
     private async Task ScatterPicking()
     {
         var layer=new Node3D();AddChild(layer);
@@ -409,9 +522,12 @@ public partial class NaturalEnvironmentTest
             Check(elapsed < 10000 && delta < 300000000, "Population generation and upload stay within the CPU and memory budgets");
             if (DisplayServer.GetName() != "headless")
             {
+                ulong frameStart=Time.GetTicksUsec();
                 using var frame = await Capture(view, 6);
+                double frameMs=(Time.GetTicksUsec()-frameStart)/6000.0;
                 int primitives = view.GetRenderInfo(Viewport.RenderInfoType.Visible, Viewport.RenderInfo.PrimitivesInFrame);
                 Check(primitives > 20000, "Native rendering retains grass silhouettes at distant LOD");
+                GD.Print($"Grass population capture_ms_per_requested_frame={frameMs:F2}");
                 GD.Print($"Grass population rendered {primitives} primitives");
             }
             GD.Print($"Grass population count={count} batches={batches.Length} ms={elapsed:F2} tracked_bytes={delta}");

@@ -384,7 +384,7 @@ public partial class NaturalEnvironmentTest
             ScatterVariantGroups.Affinity(2,1,wet)>ScatterVariantGroups.Affinity(1,1,wet),
             "Within-family structural affinity favors exposed or sheltered geometry");
         var plan=NaturalScatterVariants.Plan(component,4,321,.2f,true,true);
-        var repeated=NaturalScatterVariants.Plan(component,4,321,.2f,true);
+        var repeated=NaturalScatterVariants.Plan(component,4,321,.2f,true,true);
         Check(plan.Zip(repeated).All(pair=>pair.First.RecursiveEqual(pair.Second))&&plan.Select(p=>p["seed"].AsInt64()).Distinct().Count()==4,
             "Structural variant plans have reproducible distinct seeds and correlated growth");
         var models=new System.Collections.Generic.List<KiwiModelDocument>();

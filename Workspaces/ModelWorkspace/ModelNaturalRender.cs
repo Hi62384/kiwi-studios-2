@@ -24,11 +24,9 @@ public partial class ModelNaturalRender : RefCounted
             var material=optimized.SurfaceGetMaterial(surface);
             using var arrays=optimized.SurfaceGetArrays(surface);
             if(material!=null&&material.GetMeta("kiwi_natural_foliage",false).AsBool())
-                // Tiny blade clumps already cost very little. Native MultiMesh
-                // LOD on these disconnected thin strips can drop entire grass
-                // populations on some renderers; retain full clumps and use
-                // cluster distance/streaming instead.
-                levels[surface]=kind=="Plant / Grass"?new Settings():NaturalFoliageLod.Build(arrays);
+                // Grass reduces ribbon segments rather than selecting a few
+                // disconnected islands: every blade remains visible.
+                levels[surface]=kind=="Plant / Grass"?NaturalGrassLod.Build(arrays):NaturalFoliageLod.Build(arrays);
             result.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,arrays,new Godot.Collections.Array<GArray>(),levels[surface].AsGodotDictionary());result.SurfaceSetMaterial(surface,material);
         }
         foreach(StringName name in optimized.GetMetaList()) result.SetMeta(name,optimized.GetMeta(name));result.SetMeta("environment_lods",levels);result.SetMeta("kiwi_natural_lods",true);return result;

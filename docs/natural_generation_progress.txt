@@ -228,3 +228,7 @@ Diagnostic follow-up
 
 Habitat-driven structural pools
 - Generate correlated tree crown/height/radius/lean/foliage forms for dry/exposed and humid/sheltered locations. Existing habitat still controls suitability and total weight; the independent variant roll selects within the family, preserving unrelated palette species. Artist-editable form and influence plus detach. Shallow-copy palette entries and clone only habitat metadata to avoid discarded mesh copies. Added selection stability, affinity and persistence checks. Corrected diagnostic refresh throttling and viewport projection scaling. Await latest native CI.
+
+Blade LOD and species rendering follow-up
+- Grass uses native UV-ring ribbon decimation (six, three or two longitudinal segments) without deleting entire blades. Custom or ambiguous topology falls back to full detail. Actual MultiMesh render fixture compares reduced primitive and foliage pixel counts. Full-detail scatter still strips LODs when disabled.
+- Native per-source visual coverage renders all registered natural species plus four extreme tree cases sequentially; writes indexed contact sheets and reports generation time, estimated authored mesh payload, static allocation delta, measured viewport capture cost and peak process working set. No app export. Corrected the repeated environmental variant test to use identical parameters. Await CI.

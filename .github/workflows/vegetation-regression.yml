@@ -70,7 +70,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report vegetation_ci_full \
             natural_async_test natural_cache_test natural_cluster_test natural_material_browser_test \
-            natural_material_scene_render_test natural_material_test natural_forest_test natural_render_test natural_vine_test \
+            natural_material_scene_render_test natural_material_test natural_forest_test natural_render_test natural_species_visual_test natural_vine_test \
             natural_wind_test natural_workspace_test world_forests_test world_forest_workspace_test environment_climate_test \
             environment_document_test environment_generation_test environment_workspace_test environment_runtime_test \
             environment_scene_integration_test environment_save_workflow_test environment_portability_test \
@@ -91,7 +91,7 @@ jobs:
           set +e
           xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer forward_plus --timeout 240 --report vegetation_ci_forward \
-            natural_source_ui_test natural_generator_test natural_render_test natural_wind_test natural_forest_test \
+            natural_source_ui_test natural_generator_test natural_render_test natural_species_visual_test natural_wind_test natural_forest_test \
             environment_scatter_test environment_inline_scatter_test environment_scatter_async_test natural_cave_scatter_test natural_lod_collision_test \
             natural_foliage_lod_test natural_population_test natural_scatter_picking_test terrain_lod_test
           status=$?
@@ -103,7 +103,7 @@ jobs:
       - name: Report failed assertions and measured population costs
         if: always()
         run: |
-          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^NATURAL_ENVIRONMENT|^Forest population|^Grass population' .godot/verification/vegetation_ci*.log || true
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|^NATURAL_ENVIRONMENT|^Forest population|^Grass population|^Grass LOD|^Species visual' .godot/verification/vegetation_ci*.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
