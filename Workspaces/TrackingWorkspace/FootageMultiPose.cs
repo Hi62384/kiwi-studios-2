@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Sample = MotionTrackingWorkspace.Sample;
+using Settings = Godot.Collections.Dictionary;
 
 // Local MoveNet MultiPose output: six rows of 17 y/x/score joints, box and person score.
 // Association uses transient motion, clothing-region appearance and body proportions, never facial identity.
@@ -26,12 +27,62 @@ internal static class FootageMultiPose
         internal readonly List<Sample>[] Joints = Enumerable.Range(0, 17).Select(_ => new List<Sample>()).ToArray();
         internal Subject(Detection first, double time)
         { Last = first; LastTime = time; Appearance = first.Color; LowerAppearance = first.LowerColor; }
+        // Only one lightweight, non-biometric checkpoint per subject is kept.
+        // Its joint positions bind the evidence to the last actual observation;
+        // corrections, relinking or retracking older frames cannot silently
+        // borrow appearance/motion evidence from a different anchor.
+        internal Settings AssociationCheckpoint()
+        {
+            int observed = 0;
+            for (int i = 0; i < 17; i++)
+                if (Last.Joints[i].Observed && float.IsFinite(Last.Joints[i].Quality) &&
+                    Last.Joints[i].Quality > 0 && Last.Joints[i].Quality <= 1) observed |= 1 << i;
+            return new Settings
+            {
+                ["time"] = LastTime, ["box"] = Last.Box, ["velocity"] = Velocity,
+                ["upper"] = Appearance, ["lower"] = LowerAppearance ?? new Vector3(-1, -1, -1),
+                ["quality"] = Last.Quality, ["points"] = Last.Joints.Select(j => j.Point).ToArray(),
+                ["observed"] = observed
+            };
+        }
+
+        internal bool RestoreAssociation(Settings state)
+        {
+            double time = state.GetValueOrDefault("time", double.NaN).AsDouble();
+            if (!double.IsFinite(time) || Math.Abs(time - LastTime) > 1e-5) return false;
+            var points = state.GetValueOrDefault("points", Array.Empty<Vector2>()).AsVector2Array();
+            int observed = state.GetValueOrDefault("observed", 0).AsInt32();
+            if (points.Length != 17 || observed == 0 || (observed & ~((1 << 17) - 1)) != 0) return false;
+            for (int i = 0; i < 17; i++)
+            {
+                var joint = Last.Joints[i];
+                if (joint.Manual || joint.Observed != ((observed & (1 << i)) != 0) ||
+                    joint.Observed && (!points[i].IsFinite() || joint.Point.DistanceSquaredTo(points[i]) > 1e-10f))
+                    return false;
+            }
+            var box = state.GetValueOrDefault("box", new Rect2()).AsRect2();
+            var velocity = state.GetValueOrDefault("velocity", Vector2.Zero).AsVector2();
+            var upper = state.GetValueOrDefault("upper", new Vector3(-1, -1, -1)).AsVector3();
+            var lower = state.GetValueOrDefault("lower", new Vector3(-1, -1, -1)).AsVector3();
+            float quality = state.GetValueOrDefault("quality", 0f).AsSingle();
+            if (!box.Position.IsFinite() || !box.Size.IsFinite() || !box.HasArea() ||
+                box.Position.X < 0 || box.Position.Y < 0 || box.End.X > 1.0001f || box.End.Y > 1.0001f ||
+                !velocity.IsFinite() || !float.IsFinite(quality) || quality <= 0 || quality > 1)
+                return false;
+            Last = Last with { Box = box, Quality = quality };
+            Velocity = velocity.LimitLength(2);
+            Appearance = ValidColor(upper) ? upper : new Vector3(-1, -1, -1);
+            LowerAppearance = ValidColor(lower) ? lower : null;
+            return true;
+        }
+
         internal void Append(double time, Detection? hit, bool uncertain)
         {
             if (hit != null)
             {
                 double dt = time - LastTime;
-                if (dt > .0001) Velocity = Velocity.Lerp(((hit.Box.GetCenter() - Last.Box.GetCenter()) / (float)dt).LimitLength(2), .6f);
+                if (dt > 1.5) Velocity = Vector2.Zero;
+                else if (dt > .0001) Velocity = Velocity.Lerp(((hit.Box.GetCenter() - Last.Box.GetCenter()) / (float)dt).LimitLength(2), .6f);
                 // Do not contaminate the stable appearance model after a
                 // prolonged gap or from a low-confidence detection.
                 if (hit.Quality >= .65f && dt >= 0 && dt <= .5)
@@ -47,14 +98,16 @@ internal static class FootageMultiPose
             {
                 var joint = hit?.Joints[i] ?? default;
                 var prior = Joints[i].Count > 0 ? Joints[i][^1].Point : Last.Joints[i].Point;
-                Joints[i].Add(hit != null && !joint.Lost
+                if (!prior.IsFinite()) prior = Last.Box.GetCenter();
+                Joints[i].Add(hit != null && joint.Observed && float.IsFinite(joint.Quality) && joint.Quality > 0 && joint.Quality <= 1
                     ? joint with { Time = time }
                     : new Sample(time, prior, 0, false, true, uncertain));
             }
         }
     }
     private static double Area(Rect2 r) => r.Size.X * r.Size.Y;
-    private static bool ValidColor(Vector3 c) => c.IsFinite() && c.X >= 0 && c.Y >= 0 && c.Z >= 0;
+    private static bool ValidColor(Vector3 c) => c.IsFinite() &&
+        c.X is >= 0 and <= 1 && c.Y is >= 0 and <= 1 && c.Z is >= 0 and <= 1;
     private static double ColorDistance(Vector3 a, Vector3 b)
     {
         // Chromaticity is less sensitive to moderate exposure variation;
@@ -105,11 +158,10 @@ internal static class FootageMultiPose
             bool strong = upperKnown && lowerKnown && upper < .14 && bottom < .14 &&
                 ratio < .65 && proportion is { } shape && shape < .24;
             if (strong) return .12 + .18*Math.Min(1,distance/scale) + .5*color + .18*ratio + .18*proportion!.Value;
-            // Do not let an attractive but stale position prediction override
-            // a contradictory observed clothing region. Averaging the two
-            // regions can conceal a strong mismatch in one of them.
-            if ((upperKnown && upper > .25) || (lowerKnown && bottom > .25) ||
-                distance > scale * .4 || color > .25) return double.PositiveInfinity;
+            // Position alone after a long absence cannot establish continuity.
+            // Leave the old identity lost instead of silently attaching it to
+            // an unrelated person who happens to occupy the predicted region.
+            return double.PositiveInfinity;
         }
         if (distance > Math.Min(.32, scale * (.55 + Math.Min(age, 1) * .5))) return double.PositiveInfinity;
         return distance / scale + .38 * ratio + .48 * color + .12 * (1 - candidate.Quality) + .12*(proportion??0);
@@ -139,10 +191,15 @@ internal static class FootageMultiPose
     {
         maximum = Math.Clamp(maximum, 1, 6);
         var subjects = seeds ?? new List<Subject>();
+        double previousTime = subjects.Select(s => s.LastTime).DefaultIfEmpty(double.NegativeInfinity).Max();
         foreach (var frame in frames)
         {
             token.ThrowIfCancellationRequested();
-            var people = frame.People.Where(p => p.Box.HasArea() && p.Box.Position.IsFinite() && p.Box.Size.IsFinite() && p.Joints.Length == 17)
+            if (!double.IsFinite(frame.Time) || frame.Time < previousTime - 1e-5) continue;
+            previousTime = Math.Max(previousTime, frame.Time);
+            var people = frame.People.Where(p => p.Box.HasArea() && p.Box.Position.IsFinite() && p.Box.Size.IsFinite() &&
+                    float.IsFinite(p.Quality) && p.Quality > 0 && p.Quality <= 1 && p.Joints.Length == 17 &&
+                    p.Joints.Count(j => j.Observed && float.IsFinite(j.Quality) && j.Quality > 0 && j.Quality <= 1) >= 4)
                 .OrderByDescending(p => p.Quality).Take(6).ToArray();
             int n = subjects.Count, m = people.Length;
             var costs = new double[n,m];

@@ -56,24 +56,10 @@ public partial class MotionTrackingWorkspace
         { _status.Text="Unlock the subject tracks before continuing this session."; return; }
         if(session.Length>0)
         {
-            var groups=project.tracks.Where(t=>t.GetValueOrDefault("body_session","").AsString()==session).GroupBy(t=>t.GetValueOrDefault("body_group","").AsString());
-            foreach(var group in groups)
-            {
-                var byJoint=group.GroupBy(t=>t.GetValueOrDefault("body_joint",-1).AsInt32()).ToDictionary(g=>g.Key,g=>ReadSamples(g.First()));
-                var time=byJoint.Values.SelectMany(s=>s).Where(s=>!s.Lost&&s.Time<=cursor+.5/fps&&FootageShotCuts.SameShot(cuts,cursor,s.Time)).Select(s=>s.Time).DefaultIfEmpty(double.NaN).Max();
-                if(!double.IsFinite(time)){ _status.Text="Cannot continue all subjects in this shot; start a new session.";return; }
-                var joints=new Sample[17];
-                for(int j=0;j<17;j++)
-                {
-                    var near=byJoint.TryGetValue(j,out var samples)?samples.Where(s=>Math.Abs(s.Time-time)<.55/fps&&!s.Lost).OrderBy(s=>Math.Abs(s.Time-time)).FirstOrDefault():default;
-                    joints[j]=near.Quality>0?near:new Sample(time,Vector2.Zero,0,false,true);
-                }
-                var valid=joints.Where(j=>!j.Lost).Select(j=>j.Point).ToArray();
-                if(valid.Length<4){_status.Text="Continue at a frame with reliable joints for every subject.";return;}
-                var lo=valid.Aggregate((a,b)=>a.Min(b));var hi=valid.Aggregate((a,b)=>a.Max(b));
-                var box=new Rect2(lo,hi-lo).Grow(.025f);
-                seeds.Add(new FootageMultiPose.Subject(new FootageMultiPose.Detection(box,joints,1,new Vector3(-1,-1,-1)),time){Group=group.Key});
-            }
+            var restored = RestorePeopleSeeds(project, session, cuts, cursor, fps);
+            if (restored == null || restored.Count == 0)
+            { _status.Text="Cannot continue all subjects in this shot; choose a frame with reliable joints or start a new session."; return; }
+            seeds = restored;
         }
         maximum=Math.Clamp(maximum,1,6);
         if(seeds.Count>maximum){_status.Text="Increase maximum people to retain every subject in the session.";return;}
@@ -85,7 +71,8 @@ public partial class MotionTrackingWorkspace
             string ffmpeg=ActorVideo.executable("ffmpeg"),path=ProjectSettings.GlobalizePath(project.footage);
             var source=await FootageTrackingDecode.ReadRgb(ffmpeg,path,w,h,from,to,operation.Token);
             if(document!=project||_work!=operation)return;
-            source.RemoveAll(f=>!FootageShotCuts.SameShot(cuts,cursor,f.Seconds));
+            double seedTime = seeds.Select(s => s.LastTime).DefaultIfEmpty(double.NegativeInfinity).Max();
+            source.RemoveAll(f=>!FootageShotCuts.SameShot(cuts,cursor,f.Seconds) || f.Seconds < seedTime - 1e-5);
             if(source.Count==0)return;
             var subjects=await Task.Run(()=>FootageMultiPose.Analyze(model,source,w,h,Math.Clamp(confidence,.1f,.95f),maximum,operation.Token,seeds),operation.Token);
             if(document!=project||_work!=operation)return;
@@ -100,6 +87,47 @@ public partial class MotionTrackingWorkspace
         catch(Exception error){if(_work==operation&&IsInsideTree())_status.Text=error.Message;}
         finally{if(_work==operation&&IsInsideTree()){_work=null;SchedulePreview();Refresh();}}
     }
+    internal static List<FootageMultiPose.Subject>? RestorePeopleSeeds(MotionTrackingDocument project,
+        string session, double[] cuts, double cursor, double fps)
+    {
+        if (string.IsNullOrEmpty(session) || !double.IsFinite(cursor) || !double.IsFinite(fps) || fps <= 0) return null;
+        var seeds = new List<FootageMultiPose.Subject>();
+        var groups = project.tracks.Where(t => t.GetValueOrDefault("body_session", "").AsString() == session)
+            .GroupBy(t => t.GetValueOrDefault("body_group", "").AsString());
+        foreach (var group in groups)
+        {
+            if (string.IsNullOrEmpty(group.Key)) return null;
+            var byJoint = group.GroupBy(t => t.GetValueOrDefault("body_joint", -1).AsInt32())
+                .ToDictionary(g => g.Key, g => ReadSamples(g.First()).OrderBy(s => s.Time).ToArray());
+            double time = byJoint.Values.SelectMany(s => s).Where(s => s.Observed && s.Time <= cursor + .5 / fps &&
+                FootageShotCuts.SameShot(cuts, cursor, s.Time)).Select(s => s.Time).DefaultIfEmpty(double.NaN).Max();
+            if (!double.IsFinite(time)) return null;
+            var joints = new Sample[17];
+            for (int j = 0; j < 17; j++)
+            {
+                // Find the nearest sample INCLUDING lost observations: do
+                // not replace an explicitly lost joint with a neighbor.
+                int nearest = byJoint.TryGetValue(j, out var samples) ? Nearest(samples, time, .55 / fps) : -1;
+                var near = nearest >= 0 ? samples![nearest] : default;
+                joints[j] = nearest >= 0 && near.Observed && near.Quality > 0 &&
+                    FootageShotCuts.SameShot(cuts, time, near.Time) ? near : new Sample(time, Vector2.Zero, 0, false, true);
+            }
+            var valid = joints.Where(j => j.Observed).Select(j => j.Point).ToArray();
+            if (valid.Length < 4) return null;
+            var lo = valid.Aggregate((a,b) => a.Min(b)); var hi = valid.Aggregate((a,b) => a.Max(b));
+            var box = new Rect2(lo, hi - lo).Grow(.025f).Intersection(new Rect2(Vector2.Zero, Vector2.One));
+            if (!box.HasArea()) return null;
+            var subject = new FootageMultiPose.Subject(new FootageMultiPose.Detection(box, joints, 1,
+                new Vector3(-1, -1, -1)), time) { Group = group.Key };
+            var checkpoint = group.FirstOrDefault(t => t.GetValueOrDefault("body_joint", -1).AsInt32() == 0);
+            if (checkpoint != null && checkpoint.TryGetValue("body_association", out var association) &&
+                association.VariantType == Variant.Type.Dictionary)
+                subject.RestoreAssociation(association.AsGodotDictionary());
+            seeds.Add(subject);
+        }
+        return seeds;
+    }
+
     internal static void StorePeople(MotionTrackingDocument project,List<FootageMultiPose.Subject> subjects,string session,double[] cuts)
     {
         foreach(var subject in subjects)
@@ -121,7 +149,17 @@ public partial class MotionTrackingWorkspace
                 var anchors=ManualFrameAnchors(times,history.Where(s=>s.Manual).ToArray(),cuts);
                 history.AddRange(subject.Joints[j].Where((s,i)=>!anchors.ContainsKey(i)));Store(track,history);
                 if(!has)project.tracks.Add(track);
-                if(j==0)project.selected_track=track["id"].AsString();
+                if(j==0)
+                {
+                    project.selected_track=track["id"].AsString();
+                    double previous = double.NegativeInfinity;
+                    if (track.TryGetValue("body_association", out var checkpoint) && checkpoint.VariantType == Variant.Type.Dictionary)
+                        previous = checkpoint.AsGodotDictionary().GetValueOrDefault("time", double.NegativeInfinity).AsDouble();
+                    // A backwards edit must not destroy a later valid
+                    // continuation checkpoint; restoration checks the anchor.
+                    if (!double.IsFinite(previous) || subject.LastTime >= previous - 1e-5)
+                        track["body_association"] = subject.AssociationCheckpoint();
+                }
             }
         }
     }

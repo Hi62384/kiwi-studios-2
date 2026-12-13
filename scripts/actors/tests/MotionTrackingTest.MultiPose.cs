@@ -26,6 +26,38 @@ public partial class MotionTrackingTest
         Check(distant.Count==2&&!distant[0].Joints[0][2].Lost&&!distant[1].Joints[0][2].Lost&&
             Math.Abs(distant[0].Joints[0][2].Point.X-.78f)<.001f,
             "Independent clothing regions permit conservative distant reacquisition after a long absence");
+        // Split tracking into two separate, persisted sessions, as happens
+        // when a user tracks beyond the bounded decode window.
+        using var resumedDocument = new MotionTrackingDocument();
+        var initial = FootageMultiPose.Associate(new[]{At(0,Clothes(.2f,dark),Clothes(.8f,light)),
+            At(.1,Clothes(.23f,dark),Clothes(.77f,light)),At(.2)},6,default);
+        MotionTrackingWorkspace.StorePeople(resumedDocument,initial,"resume",Array.Empty<double>());
+        using var reopened = resumedDocument.Snapshot();
+        var restored = MotionTrackingWorkspace.RestorePeopleSeeds(reopened,"resume",Array.Empty<double>(),2.4,30);
+        Check(restored is { Count:2 } && restored[0].LastTime == .1 &&
+            restored[0].LowerAppearance == dark && restored[0].Velocity.Length() > 0,
+            "A saved tracking snapshot retains bounded appearance and velocity at the last observed frame");
+        if (restored is { Count:2 })
+        {
+            var resumed = FootageMultiPose.Associate(new[]{At(.05,Clothes(.1f,dark)),At(2.5,Clothes(.78f,dark),Clothes(.22f,light))},6,default,restored);
+            Check(resumed.Count==2 && resumed.All(s=>s.Joints[0].Count==1 && !s.Joints[0][0].Lost) &&
+                Math.Abs(resumed[0].Joints[0][0].Point.X-.78f)<.001f && resumed[0].Velocity==Vector2.Zero,
+                "Resumed long-gap reacquisition retains identities, rejects earlier frames and resets stale velocity");
+        }
+        var firstGroup = reopened.tracks[0];
+        var points = firstGroup["points"].AsVector2Array();
+        if (points.Length>1)
+        {
+            points[1] += new Vector2(.01f,0);
+            firstGroup["points"] = points;
+        }
+        var corrected = MotionTrackingWorkspace.RestorePeopleSeeds(reopened,"resume",Array.Empty<double>(),2.4,30);
+        Check(corrected is { Count:2 } && corrected[0].LowerAppearance==null &&
+            corrected[0].Velocity==Vector2.Zero && corrected[1].LowerAppearance==light,
+            "An edited anchor invalidates only that subject's appearance checkpoint");
+        var unknown = FootageMultiPose.Associate(new[]{At(0,Person(.4f,red)),At(.1),At(2.5,Person(.4f,red))},6,default);
+        Check(unknown.Count==2 && unknown[0].Joints[0][2].Lost,
+            "An identical position without independent appearance evidence does not establish identity after a long gap");
         var duplicates=FootageMultiPose.Associate(new[]{At(0,Clothes(.2f,dark),Clothes(.8f,dark)),At(.1),
             At(2.5,Clothes(.5f,dark))},6,default);
         Check(duplicates.Count==2&&duplicates.All(s=>s.Joints[0][2].Lost&&s.Joints[0][2].Uncertain),
