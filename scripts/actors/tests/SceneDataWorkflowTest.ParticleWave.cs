@@ -108,6 +108,8 @@ public partial class SceneDataWorkflowTest
             string centerSignature = KiwiPhysicsSettings.fingerprint(Model);
             Model.edit_property(source, definition, ParticleEmitterStack.Property, surfaceStack);
             Check(centerSignature != KiwiPhysicsSettings.fingerprint(Model), "Changing wave contact mode invalidates physics replay");
+            await Seek(.05);
+            Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface-contact wave waits at an early sample");
             await Seek(.1);
             Check(Mathf.IsZeroApprox(Velocity(target).X), "Surface mode waits until the wavefront reaches the near face");
             await Seek(.3);

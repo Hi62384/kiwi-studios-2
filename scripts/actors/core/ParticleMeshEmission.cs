@@ -17,8 +17,9 @@ internal static class ParticleMeshEmission
         return sample.Points.Length == 0 ? null : (Texture(sample.Points), Texture(sample.Normals), sample.Points.Length);
     }
 
-    internal static Samples SurfaceSamples(Vector3[] vertices, uint seed, Vector2[]? uv = null, Func<Vector2, bool>? filter = null)
+    internal static Samples SurfaceSamples(Vector3[] vertices, uint seed, Vector2[]? uv = null, Func<Vector2, bool>? filter = null, int sampleCount = SampleCount)
     {
+        sampleCount = Math.Clamp(sampleCount, 1, SampleCount);
         if (vertices.Length < 3 || vertices.Length % 3 != 0 || vertices.Length / 3 > MaximumFaces)
             return new(Array.Empty<Vector3>(), Array.Empty<Vector3>(), "Choose a mesh with up to 100,000 triangle faces.");
         bool masked = filter != null;
@@ -45,14 +46,14 @@ internal static class ParticleMeshEmission
         if (!(totalArea > 0))
             return new(Array.Empty<Vector3>(), Array.Empty<Vector3>(), "The emission mesh has no usable triangle area.");
 
-        var points = new Vector3[SampleCount];
-        var normals = new Vector3[SampleCount];
+        var points = new Vector3[sampleCount];
+        var normals = new Vector3[sampleCount];
         using var random = new RandomNumberGenerator { Seed = seed };
         int count = 0;
-        int attempts = masked ? SampleCount * 16 : SampleCount;
-        for (int i = 0; i < attempts && count < SampleCount; i++)
+        int attempts = masked ? sampleCount * 16 : sampleCount;
+        for (int i = 0; i < attempts && count < sampleCount; i++)
         {
-            double area = (masked ? random.Randf() : (i + random.Randf()) / SampleCount) * totalArea;
+            double area = (masked ? random.Randf() : (i + random.Randf()) / sampleCount) * totalArea;
             int low = 0, high = triangles.Count - 1;
             while (low < high)
             {
@@ -76,8 +77,16 @@ internal static class ParticleMeshEmission
 
     internal static (Texture2D Points, Texture2D? Normals, int Count)? PrepareVolume(Mesh source, uint seed)
     {
+        var sample = ReadSamples(source, seed, true);
+        return sample.Points.Length == 0 ? null : (Texture(sample.Points), null, sample.Points.Length);
+    }
+
+    internal static Samples ReadSamples(Mesh source, uint seed, bool volume)
+    {
         var faces = source.GetFaces();
-        if (faces.Length < 12 || faces.Length / 3 > MaximumFaces) return null;
+        if (!volume) return SurfaceSamples(faces, seed);
+        if (faces.Length < 12 || faces.Length / 3 > MaximumFaces)
+            return new(Array.Empty<Vector3>(), Array.Empty<Vector3>(), "Choose a closed mesh with up to 100,000 triangle faces.");
         using var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
         arrays[(int)Mesh.ArrayType.Vertex] = faces;
@@ -85,8 +94,7 @@ internal static class ParticleMeshEmission
         using var item = new Settings { ["local"] = Transform3D.Identity, ["surfaces"] = surfaces };
         using var meshes = new Godot.Collections.Array { item };
         using var geometry = new Settings { ["meshes"] = meshes };
-        var sample = VolumeSamples(geometry, seed);
-        return sample.Points.Length == 0 ? null : (Texture(sample.Points), null, sample.Points.Length);
+        return VolumeSamples(geometry, seed);
     }
 
     internal static Samples VolumeSamples(Settings geometry, uint seed)

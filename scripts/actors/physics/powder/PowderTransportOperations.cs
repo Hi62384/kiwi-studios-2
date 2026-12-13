@@ -32,6 +32,23 @@ public partial class PowderTransportOperations:RefCounted
     }
     public void fields(Resource definition,GArray rows){foreach(var value in rows){var row=value.AsGodotArray();string key=row[0].AsString();var hints=row[3].AsGodotDictionary().Duplicate(true);if(key is not ("powder_deposition" or "powder_adhesion" or "powder_settling" or "powder_displacement" or "powder_erosion" or "powder_airborne"))hints["advanced"]=true;_definition.add(definition,key,row[1].AsString(),row[2],"Deposition & Transport",hints,true);}}
     public void release(Settings state,int index,Vector3 velocity){var data=new State(state);data.Release(index,velocity);data.Commit();}
+    internal static void ApplyVfxImpulses(Settings state, Vector3[] velocities,
+        System.Collections.Generic.IEnumerable<int> changed, System.Collections.Generic.IEnumerable<int> released)
+    {
+        var data = new State(state);
+        if (velocities.Length != data.Velocities.Length) return;
+        foreach (int index in released)
+            if ((uint)index < (uint)data.Phase.Length && data.Phase[index] == 1 && velocities[index].IsFinite())
+                data.Release(index, velocities[index]);
+        foreach (int index in changed)
+            if ((uint)index < (uint)data.Velocities.Length && velocities[index].IsFinite())
+            {
+                data.Velocities[index] = velocities[index];
+                data.Sleep[index] = 0;
+                data.Settle[index] = 0;
+            }
+        data.Commit();
+    }
     private Settings Config(KiwiTimelinePhysics controller,string id,double time){var actor=controller.prototypes[id].AsGodotDictionary()["actor"].As<ActorData>();return _settings.sample(actor,controller._local(actor,time));}
     private static int ProxyIndex(string proxy)
     {

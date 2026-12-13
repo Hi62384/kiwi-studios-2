@@ -11,7 +11,7 @@ using GArray = Godot.Collections.Array;
 internal sealed partial class ParticleCueGraph
 {
     internal const string BakeProperty = "event_bake";
-    private const int BakeVersion = 2;
+    private const int BakeVersion = 4;
 
     private static void WriteCurve(BinaryWriter output, Curve? curve)
     {
@@ -29,7 +29,7 @@ internal sealed partial class ParticleCueGraph
         }
     }
 
-    private static string AuthoredSignature(Settings graph)
+    internal static string AuthoredSignature(Settings graph)
     {
         using var buffer = new MemoryStream();
         using var input = new BinaryWriter(buffer, Encoding.UTF8, true);
@@ -42,6 +42,7 @@ internal sealed partial class ParticleCueGraph
     private static void WriteSignature(BinaryWriter input, Settings graph, HashSet<string> parents, ref int remaining)
     {
         using var nodes = Nodes(graph);
+        var inputs = ParticleLinkedSubgraph.ValidInputs(graph, nodes);
         int count = 0;
         foreach (var (id, raw) in nodes.OrderBy(entry => entry.Key.AsString(), StringComparer.Ordinal))
         {
@@ -55,7 +56,7 @@ internal sealed partial class ParticleCueGraph
             input.Write(kind);
             var seconds = node.GetValueOrDefault("seconds", default(Variant));
             input.Write(seconds.VariantType == Variant.Type.Nil ? double.NaN : Math.Round(seconds.AsDouble(), 9));
-            input.Write(node.GetValueOrDefault("count", 8).AsInt32());
+            input.Write(node.GetValueOrDefault("count", kind is OnceKind or CooldownKind or CounterKind or RateLimitKind ? 1 : 8).AsInt32());
             input.Write(node.GetValueOrDefault("enabled", true).AsBool());
             input.Write(node.GetValueOrDefault("emitter", "").AsString());
             input.Write(node.GetValueOrDefault("source_actor", "").AsString());
@@ -69,6 +70,27 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
                 input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
                 input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
+            }
+            if (kind == EventValueKind)
+            {
+                input.Write(node.GetValueOrDefault("event_metric", 0).AsInt32());
+                input.Write(node.GetValueOrDefault("event_value", 1.0).AsDouble());
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+            }
+            if (kind == EventMathKind)
+            {
+                input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
+                input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
+                input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
+            }
+            if (kind == EventBranchKind) input.Write(node.GetValueOrDefault("event_value", 1.0).AsDouble());
+            if (kind == EventNumberInputKind) input.Write(node.GetValueOrDefault("event_value", 0.0).AsDouble());
+            if (kind == StaticToEventNumberKind) input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
+            if (kind is EventVectorKind or EventVectorInputKind or EventColorKind or EventColorInputKind)
+            {
+                bool color = kind is EventColorKind or EventColorInputKind;
+                foreach (char field in color ? "abcd" : "abc")
+                    input.Write(node.GetValueOrDefault(field.ToString(), color ? 1.0 : 0.0).AsDouble());
             }
             if (kind == ClampKind) input.Write(node.GetValueOrDefault("c", 1.0).AsDouble());
             if (kind is CombineVectorKind or VectorInputKind)
@@ -85,7 +107,7 @@ internal sealed partial class ParticleCueGraph
                 foreach (string component in new[] { "translate", "rotation", "scale" })
                     foreach (char axis in "xyz")
                         input.Write(node.GetValueOrDefault(component + "_" + axis, component == "scale" ? 1.0 : 0.0).AsDouble());
-            if (kind == TransformVectorKind)
+            if (kind is TransformVectorKind or TransformEventVectorKind)
             {
                 input.Write(node.GetValueOrDefault("is_direction", false).AsBool());
                 input.Write(node.GetValueOrDefault("inverse", false).AsBool());
@@ -158,7 +180,7 @@ internal sealed partial class ParticleCueGraph
                         input.Write(value.R); input.Write(value.G); input.Write(value.B); input.Write(value.A);
                     }
             }
-            if (kind == CurveSampleKind)
+            if (kind is CurveSampleKind or EventCurveKind)
             {
                 input.Write(node.GetValueOrDefault("curve_position", .5).AsDouble());
                 WriteCurve(input, ReadCurve(node));
@@ -169,13 +191,13 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("curve_output_length", 1.0).AsDouble());
                 WriteCurve(input, ReadCurve(node));
             }
-            if (kind is RemapKind or DistanceFalloffKind)
+            if (kind is RemapKind or EventRemapKind or DistanceFalloffKind)
             {
                 input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
                 input.Write(node.GetValueOrDefault("b", 0.0).AsDouble());
-                input.Write(node.GetValueOrDefault("c", kind == RemapKind ? 1.0 : 10.0).AsDouble());
-                input.Write(node.GetValueOrDefault("d", kind == RemapKind ? 0.0 : 1.0).AsDouble());
-                if (kind == RemapKind)
+                input.Write(node.GetValueOrDefault("c", kind is RemapKind or EventRemapKind ? 1.0 : 10.0).AsDouble());
+                input.Write(node.GetValueOrDefault("d", kind is RemapKind or EventRemapKind ? 0.0 : 1.0).AsDouble());
+                if (kind is RemapKind or EventRemapKind)
                 {
                     input.Write(node.GetValueOrDefault("e", 1.0).AsDouble());
                     input.Write(node.GetValueOrDefault("clamp_range", true).AsBool());
@@ -235,9 +257,14 @@ internal sealed partial class ParticleCueGraph
             if (kind == 3 && node.TryGetValue("amount_ratio", out var amount)) input.Write(amount.AsDouble());
             if (kind == 6 && node.TryGetValue("maximum_energy", out var maximum)) input.Write(maximum.AsDouble());
             if (kind == 6 && node.GetValueOrDefault("keyframe_path", "").AsString() is { Length: > 0 } keyPath) input.Write(keyPath);
+            if (kind == GraphResourceReferenceKind) input.Write(node.GetValueOrDefault("resource_path", "").AsString());
             if (kind == LinkedGraphKind)
             {
-                string path = node.GetValueOrDefault("graph_path", "").AsString();
+                // Linked random streams now include their full call path. Old
+                // linked schedules must be rebuilt; unrelated root graphs keep
+                // their previous signature and random samples.
+                input.Write(1);
+                string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, id.AsString(), node.GetValueOrDefault("graph_path", "").AsString());
                 input.Write(path);
                 ParticleLinkedSubgraph.WriteBindings(input, node);
                 string identity = ParticleLinkedSubgraph.Identity(path);
@@ -274,65 +301,109 @@ internal sealed partial class ParticleCueGraph
             using var values = new GArray();
             foreach (var cue in cues)
             {
-                using var entry = new Settings
-                {
-                    ["time"] = cue.Time, ["interval"] = cue.Interval, ["count"] = cue.Count, ["duration"] = cue.Duration
-                };
-                if (cue.Amount != 1) entry["amount_ratio"] = cue.Amount;
-                if (cue.LocalOffset is { } offset) entry["local_offset"] = offset;
-                if (cue.OffsetVariation is { } offsetVariation)
-                {
-                    entry["random_offset_seed"] = unchecked((long)offsetVariation.Seed);
-                    entry["random_offset_first"] = offsetVariation.First;
-                    entry["random_offset_last"] = offsetVariation.Last;
-                    if (offsetVariation.Shape != 0) entry["random_offset_shape"] = offsetVariation.Shape;
-                }
-                if (cue.Tint is { } tint) entry["tint"] = tint;
-                if (cue.TintVariation is { } tintVariation)
-                {
-                    entry["tint_seed"] = unchecked((long)tintVariation.Seed);
-                    entry["tint_first"] = tintVariation.First;
-                    entry["tint_last"] = tintVariation.Last;
-                    if (tintVariation.Independent) entry["tint_independent"] = true;
-                }
-                if (cue.Energy is { } energy)
-                {
-                    entry["energy_map"] = new[] { energy.Minimum, energy.Maximum, energy.Exponent };
-                    if (energy.Response != null) entry["energy_response"] = energy.Response;
-                    if (energy.UseSpeed) entry["energy_input_speed"] = true;
-                }
-                if (cue.Variation is { } variation)
-                {
-                    entry["variation_seed"] = unchecked((long)variation.Seed);
-                    entry["variation_range"] = new[] { variation.Minimum, variation.Maximum };
-                    if (variation.Levels > 0) entry["variation_levels"] = variation.Levels;
-                }
-                if (cue.Direction != DirectionSource.Authored) entry["impact_direction"] = (int)cue.Direction;
-                if (cue.Cone is { } cone)
-                {
-                    entry["direction_seed"] = unchecked((long)cone.Seed);
-                    entry["direction_cone"] = new[] { cone.Axis.X, cone.Axis.Y, cone.Axis.Z, cone.Cosine };
-                }
-                if (cue.Gates is { Length: > 0 } gates)
-                {
-                    entry["probability_seeds"] = gates.Select(gate => unchecked((long)gate.Seed)).ToArray();
-                    entry["probability_chances"] = gates.Select(gate => gate.Chance).ToArray();
-                }
-                if (cue.Trigger is { } trigger)
-                {
-                    entry["source_actor"] = trigger.Actor;
-                    entry["event_kind"] = trigger.Kind;
-                    entry["minimum_energy"] = trigger.MinimumEnergy;
-                    if (trigger.MaximumEnergy >= 0) entry["maximum_energy"] = trigger.MaximumEnergy;
-                    if (trigger.Speed is { } speed) entry["speed_range"] = new[] { speed.Minimum, speed.Maximum };
-                    if (!string.IsNullOrEmpty(trigger.PropertyPath)) entry["keyframe_path"] = trigger.PropertyPath;
-                    entry["use_position"] = trigger.UsePosition;
-                }
+                using var entry = WriteCue(cue);
                 values.Add(entry);
             }
             entries[id] = values;
         }
-        return new Settings { ["version"] = BakeVersion, ["signature"] = AuthoredSignature(graph), ["cues"] = entries };
+        using var state = new GArray();
+        foreach (var plan in schedule._statePlans)
+        {
+            using var inputs = new GArray();
+            foreach (var cue in plan.Inputs)
+            {
+                using var value = WriteCue(cue);
+                inputs.Add(value);
+            }
+            using var item = new Settings { ["mode"] = (int)plan.Mode, ["seconds"] = plan.Seconds, ["count"] = plan.Count, ["inputs"] = inputs };
+            state.Add(item);
+        }
+        return new Settings { ["version"] = BakeVersion, ["signature"] = AuthoredSignature(graph), ["cues"] = entries, ["state_plans"] = state };
+    }
+
+    private static Settings WriteCue(Cue cue)
+    {
+        var entry = new Settings
+        {
+            ["time"] = cue.Time, ["interval"] = cue.Interval, ["count"] = cue.Count, ["duration"] = cue.Duration
+        };
+        if (cue.Amount != 1) entry["amount_ratio"] = cue.Amount;
+        if (cue.StateChecks is { Length: > 0 } checks) entry["state_checks"] = checks.SelectMany(check => new[] { check.Plan, check.Route }).ToArray();
+        if (cue.EventAmount is { } program) entry["event_amount"] = program.ToData();
+        if (cue.EventOffset is { } eventOffset)
+        {
+            using var data = eventOffset.ToData(); entry["event_offset"] = data;
+        }
+        if (cue.EventTint is { } eventTint)
+        {
+            using var data = eventTint.ToData(); entry["event_tint"] = data;
+        }
+        if (cue.EventHeading is { } eventHeading)
+        {
+            using var data = eventHeading.ToData(); entry["event_heading"] = data;
+        }
+        if (cue.EventConditions is { Length: > 0 } conditions)
+        {
+            using var saved = new GArray();
+            foreach (var condition in conditions)
+            {
+                using var item = new Settings { ["program"] = condition.Program.ToData(), ["accepted"] = condition.Accepted };
+                item["stage"] = (condition.Stage ?? cue.Stage).Data();
+                saved.Add(item);
+            }
+            entry["event_conditions"] = saved;
+        }
+        if (cue.LocalOffset is { } offset) entry["local_offset"] = offset;
+        if (cue.OffsetVariation is { } offsetVariation)
+        {
+            entry["random_offset_seed"] = unchecked((long)offsetVariation.Seed);
+            entry["random_offset_first"] = offsetVariation.First;
+            entry["random_offset_last"] = offsetVariation.Last;
+            if (offsetVariation.Shape != 0) entry["random_offset_shape"] = offsetVariation.Shape;
+        }
+        if (cue.Tint is { } tint) entry["tint"] = tint;
+        if (cue.TintVariation is { } tintVariation)
+        {
+            entry["tint_seed"] = unchecked((long)tintVariation.Seed);
+            entry["tint_first"] = tintVariation.First;
+            entry["tint_last"] = tintVariation.Last;
+            if (tintVariation.Independent) entry["tint_independent"] = true;
+        }
+        if (cue.Energy is { } energy)
+        {
+            entry["energy_map"] = new[] { energy.Minimum, energy.Maximum, energy.Exponent };
+            if (energy.Response != null) entry["energy_response"] = energy.Response;
+            if (energy.UseSpeed) entry["energy_input_speed"] = true;
+        }
+        if (cue.Variation is { } variation)
+        {
+            entry["variation_seed"] = unchecked((long)variation.Seed);
+            entry["variation_range"] = new[] { variation.Minimum, variation.Maximum };
+            if (variation.Levels > 0) entry["variation_levels"] = variation.Levels;
+        }
+        if (cue.Direction != DirectionSource.Authored) entry["impact_direction"] = (int)cue.Direction;
+        if (cue.Cone is { } cone)
+        {
+            entry["direction_seed"] = unchecked((long)cone.Seed);
+            entry["direction_cone"] = new[] { cone.Axis.X, cone.Axis.Y, cone.Axis.Z, cone.Cosine };
+        }
+        if (cue.Gates is { Length: > 0 } gates)
+        {
+            entry["probability_seeds"] = gates.Select(gate => unchecked((long)gate.Seed)).ToArray();
+            entry["probability_chances"] = gates.Select(gate => gate.Chance).ToArray();
+            entry["probability_stages"] = gates.SelectMany(gate => (gate.Stage ?? cue.Stage).Data()).ToArray();
+        }
+        if (cue.Trigger is { } trigger)
+        {
+            entry["source_actor"] = trigger.Actor;
+            entry["event_kind"] = trigger.Kind;
+            entry["minimum_energy"] = trigger.MinimumEnergy;
+            if (trigger.MaximumEnergy >= 0) entry["maximum_energy"] = trigger.MaximumEnergy;
+            if (trigger.Speed is { } speed) entry["speed_range"] = new[] { speed.Minimum, speed.Maximum };
+            if (!string.IsNullOrEmpty(trigger.PropertyPath)) entry["keyframe_path"] = trigger.PropertyPath;
+            entry["use_position"] = trigger.UsePosition;
+        }
+        return entry;
     }
 
     internal static bool HasCurrentBake(Settings graph) => ReadBake(graph) != null;
@@ -374,7 +445,7 @@ internal sealed partial class ParticleCueGraph
                     }
                 }
             }
-            if (kind != 6) continue;
+            if (kind is not (6 or ActorReferenceKind)) continue;
             if (node.GetValueOrDefault("event_kind", "").AsString() == "timeline_marker")
             {
                 string id = node.GetValueOrDefault("marker_id", "").AsString();
@@ -396,7 +467,7 @@ internal sealed partial class ParticleCueGraph
         {
             if (pair.Value.VariantType != Variant.Type.Dictionary) continue;
             using var row = pair.Value.AsGodotDictionary();
-            foreach (string field in new[] { "bolt_start_actor", "bolt_end_actor" })
+            foreach (string field in new[] { "bolt_start_actor", "bolt_end_actor", "emission_actor", "cpu_fog_actor", "cpu_fluid_actor", "cpu_powder_actor", "cpu_deformable_actor" })
             {
                 string id = row.GetValueOrDefault(field, "").AsString();
                 if (id.Length == 0) continue;
@@ -442,6 +513,30 @@ internal sealed partial class ParticleCueGraph
         using var entries = raw.AsGodotDictionary();
         if (entries.Count > MaximumLinkedNodes) return null;
         var result = new ParticleCueGraph();
+        if (!baked.TryGetValue("state_plans", out var rawPlans) || rawPlans.VariantType != Variant.Type.Array) return null;
+        using var plans = rawPlans.AsGodotArray();
+        if (plans.Count > 64) return null;
+        int routeCount = 0;
+        foreach (var rawPlan in plans)
+        {
+            if (rawPlan.VariantType != Variant.Type.Dictionary) return null;
+            using var planData = rawPlan.AsGodotDictionary();
+            if (!planData.TryGetValue("inputs", out var rawInputs) || rawInputs.VariantType != Variant.Type.Array) return null;
+            using var inputs = rawInputs.AsGodotArray();
+            if (inputs.Count == 0 || (routeCount += inputs.Count) > MaximumLinkedNodes) return null;
+            var parsedInputs = new Cue[inputs.Count];
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                if (inputs[i].VariantType != Variant.Type.Dictionary) return null;
+                using var inputData = inputs[i].AsGodotDictionary();
+                if (ReadCue(inputData, result._statePlans) is not { } parsed) return null;
+                parsedInputs[i] = parsed;
+            }
+            var plan = new StatePlan((StateMode)planData.GetValueOrDefault("mode", -1).AsInt32(),
+                planData.GetValueOrDefault("seconds", 0.0).AsDouble(), planData.GetValueOrDefault("count", 0).AsInt32(), parsedInputs);
+            if (!plan.Valid) return null;
+            result._statePlans.Add(plan);
+        }
         int total = 0;
         foreach (var (key, entry) in entries)
         {
@@ -453,119 +548,182 @@ internal sealed partial class ParticleCueGraph
             {
                 if (data[index].VariantType != Variant.Type.Dictionary) return null;
                 using var cue = data[index].AsGodotDictionary();
-                double time = cue.GetValueOrDefault("time", 0.0).AsDouble(), interval = cue.GetValueOrDefault("interval", 0.0).AsDouble();
-                int count = cue.GetValueOrDefault("count", 1).AsInt32();
-                double duration = cue.GetValueOrDefault("duration", -1.0).AsDouble();
-                float amount = cue.GetValueOrDefault("amount_ratio", 1.0).AsSingle();
-                if (!double.IsFinite(time) || time < 0 || !double.IsFinite(interval) || interval is < 0 or > 86400 ||
-                    count is < 1 or > 16384 ||
-                    !double.IsFinite(duration) || duration is < -1 or > 86400 ||
-                    !float.IsFinite(amount) || amount is < 0 or > 1) return null;
-                Source? trigger = null;
-                if (cue.ContainsKey("source_actor"))
-                {
-                    double energy = cue.GetValueOrDefault("minimum_energy", 0.0).AsDouble();
-                    double ceiling = cue.GetValueOrDefault("maximum_energy", -1.0).AsDouble();
-                    if (!double.IsFinite(energy) || energy < 0 || !double.IsFinite(ceiling) || ceiling < -1) return null;
-                    SpeedRange? speed = null;
-                    if (cue.TryGetValue("speed_range", out var packedSpeed))
-                    {
-                        if (packedSpeed.VariantType != Variant.Type.PackedFloat64Array ||
-                            packedSpeed.AsFloat64Array() is not [double lower, double upper]) return null;
-                        speed = new SpeedRange(lower, upper);
-                        if (!speed.Value.Valid) return null;
-                    }
-                    trigger = new Source(cue["source_actor"].AsString(), cue.GetValueOrDefault("event_kind", "").AsString(),
-                        energy, cue.GetValueOrDefault("use_position", true).AsBool(), ceiling, speed,
-                        cue.GetValueOrDefault("keyframe_path", "").AsString());
-                }
-                Vector3? localOffset = null;
-                if (cue.TryGetValue("local_offset", out var authored))
-                {
-                    if (authored.VariantType != Variant.Type.Vector3) return null;
-                    var offset = authored.AsVector3();
-                    if (!offset.IsFinite() || offset.Abs() != offset.Abs().Min(Vector3.One * 100000)) return null;
-                    localOffset = offset;
-                }
-                EnergyMapping? mapping = null;
-                if (cue.TryGetValue("energy_map", out var rawMapping))
-                {
-                    if (rawMapping.VariantType != Variant.Type.PackedFloat64Array || !trigger.HasValue ||
-                        rawMapping.AsFloat64Array() is not [double minimum, double maximum, double exponent]) return null;
-                    float[]? response = null;
-                    if (cue.TryGetValue("energy_response", out var rawResponse))
-                    {
-                        if (rawResponse.VariantType != Variant.Type.PackedFloat32Array) return null;
-                        response = rawResponse.AsFloat32Array();
-                    }
-                    var energy = new EnergyMapping(minimum, maximum, exponent, response,
-                        cue.GetValueOrDefault("energy_input_speed", false).AsBool());
-                    if (!energy.Valid) return null;
-                    mapping = energy;
-                }
-                ProbabilityGate[]? gates = null;
-                if (cue.TryGetValue("probability_seeds", out var seedValues))
-                {
-                    if (seedValues.VariantType != Variant.Type.PackedInt64Array ||
-                        !cue.TryGetValue("probability_chances", out var chanceValues) ||
-                        chanceValues.VariantType != Variant.Type.PackedFloat64Array) return null;
-                    var seeds = seedValues.AsInt64Array();
-                    var chances = chanceValues.AsFloat64Array();
-                    if (seeds.Length == 0 || seeds.Length > MaximumLinkedNodes || seeds.Length != chances.Length ||
-                        chances.Any(chance => !double.IsFinite(chance) || chance is <= 0 or >= 1)) return null;
-                    gates = seeds.Select((seed, slot) => new ProbabilityGate(unchecked((ulong)seed), chances[slot])).ToArray();
-                }
-                Color? tint = null;
-                if (cue.TryGetValue("tint", out var tintValue))
-                {
-                    if (tintValue.VariantType != Variant.Type.Color || !ValidTint(tintValue.AsColor())) return null;
-                    tint = tintValue.AsColor();
-                }
-                RandomTint? tintVariation = null;
-                if (cue.TryGetValue("tint_seed", out var tintSeed))
-                {
-                    if (tintSeed.VariantType != Variant.Type.Int || !cue.TryGetValue("tint_first", out var first) ||
-                        first.VariantType != Variant.Type.Color || !cue.TryGetValue("tint_last", out var last) ||
-                        last.VariantType != Variant.Type.Color) return null;
-                    tintVariation = new RandomTint(unchecked((ulong)tintSeed.AsInt64()), first.AsColor(), last.AsColor(),
-                        cue.GetValueOrDefault("tint_independent", false).AsBool());
-                    if (!tintVariation.Value.Valid) return null;
-                }
-                RandomOffset? offsetVariation = null;
-                if (cue.TryGetValue("random_offset_seed", out var offsetSeed))
-                {
-                    if (offsetSeed.VariantType != Variant.Type.Int || !cue.TryGetValue("random_offset_first", out var firstOffset) ||
-                        firstOffset.VariantType != Variant.Type.Vector3 || !cue.TryGetValue("random_offset_last", out var lastOffset) ||
-                        lastOffset.VariantType != Variant.Type.Vector3) return null;
-                    offsetVariation = new RandomOffset(unchecked((ulong)offsetSeed.AsInt64()), firstOffset.AsVector3(), lastOffset.AsVector3(),
-                        cue.GetValueOrDefault("random_offset_shape", 0).AsInt32());
-                    if (!offsetVariation.Value.Valid) return null;
-                }
-                RandomAmount? variation = null;
-                if (cue.TryGetValue("variation_seed", out var seed))
-                {
-                    if (seed.VariantType != Variant.Type.Int || !cue.TryGetValue("variation_range", out var range) ||
-                        range.VariantType != Variant.Type.PackedFloat64Array || range.AsFloat64Array() is not [double low, double high]) return null;
-                    variation = new RandomAmount(unchecked((ulong)seed.AsInt64()), low, high,
-                        cue.GetValueOrDefault("variation_levels", 0).AsInt32());
-                    if (!variation.Value.Valid) return null;
-                }
-                var direction = (DirectionSource)cue.GetValueOrDefault("impact_direction", 0).AsInt32();
-                if (direction is not (DirectionSource.Authored or DirectionSource.Normal or DirectionSource.Velocity or DirectionSource.Random or DirectionSource.ReflectedVelocity or DirectionSource.VelocityWithSpeed) ||
-                    direction is DirectionSource.Normal or DirectionSource.Velocity or DirectionSource.ReflectedVelocity or DirectionSource.VelocityWithSpeed && !trigger.HasValue) return null;
-                RandomCone? cone = null;
-                if (direction == DirectionSource.Random)
-                {
-                    if (!cue.TryGetValue("direction_seed", out var coneSeed) || coneSeed.VariantType != Variant.Type.Int ||
-                        !cue.TryGetValue("direction_cone", out var parameters) || parameters.VariantType != Variant.Type.PackedFloat32Array ||
-                        parameters.AsFloat32Array() is not [float x, float y, float z, float cosine]) return null;
-                    cone = new RandomCone(unchecked((ulong)coneSeed.AsInt64()), new Vector3(x, y, z), cosine);
-                    if (!cone.Value.Valid) return null;
-                }
-                cues[index] = new Cue(time, interval, count, duration, trigger, amount, localOffset, mapping, gates, tint, variation, direction, cone, TintVariation: tintVariation, OffsetVariation: offsetVariation);
+                if (ReadCue(cue, result._statePlans) is not { } parsed) return null;
+                cues[index] = parsed;
             }
             result._emitters[key.AsString()] = cues;
         }
         return result;
+    }
+
+    private static Cue? ReadCue(Settings cue, IReadOnlyList<StatePlan> plans)
+    {
+        double time = cue.GetValueOrDefault("time", 0.0).AsDouble(), interval = cue.GetValueOrDefault("interval", 0.0).AsDouble();
+        int count = cue.GetValueOrDefault("count", 1).AsInt32();
+        double duration = cue.GetValueOrDefault("duration", -1.0).AsDouble();
+        float amount = cue.GetValueOrDefault("amount_ratio", 1.0).AsSingle();
+        if (!double.IsFinite(time) || time < 0 || !double.IsFinite(interval) || interval is < 0 or > 86400 ||
+            count is < 1 or > 16384 ||
+            !double.IsFinite(duration) || duration is < -1 or > 86400 ||
+            !float.IsFinite(amount) || amount is < 0 or > 1) return null;
+        Source? trigger = null;
+        if (cue.ContainsKey("source_actor"))
+        {
+            double energy = cue.GetValueOrDefault("minimum_energy", 0.0).AsDouble();
+            double ceiling = cue.GetValueOrDefault("maximum_energy", -1.0).AsDouble();
+            if (!double.IsFinite(energy) || energy < 0 || !double.IsFinite(ceiling) || ceiling < -1) return null;
+            SpeedRange? speed = null;
+            if (cue.TryGetValue("speed_range", out var packedSpeed))
+            {
+                if (packedSpeed.VariantType != Variant.Type.PackedFloat64Array ||
+                    packedSpeed.AsFloat64Array() is not [double lower, double upper]) return null;
+                speed = new SpeedRange(lower, upper);
+                if (!speed.Value.Valid) return null;
+            }
+            trigger = new Source(cue["source_actor"].AsString(), cue.GetValueOrDefault("event_kind", "").AsString(),
+                energy, cue.GetValueOrDefault("use_position", true).AsBool(), ceiling, speed,
+                cue.GetValueOrDefault("keyframe_path", "").AsString());
+        }
+        Vector3? localOffset = null;
+        if (cue.TryGetValue("local_offset", out var authored))
+        {
+            if (authored.VariantType != Variant.Type.Vector3) return null;
+            var offset = authored.AsVector3();
+            if (!offset.IsFinite() || offset.Abs() != offset.Abs().Min(Vector3.One * 100000)) return null;
+            localOffset = offset;
+        }
+        EnergyMapping? mapping = null;
+        if (cue.TryGetValue("energy_map", out var rawMapping))
+        {
+            if (rawMapping.VariantType != Variant.Type.PackedFloat64Array || !trigger.HasValue ||
+                rawMapping.AsFloat64Array() is not [double minimum, double maximum, double exponent]) return null;
+            float[]? response = null;
+            if (cue.TryGetValue("energy_response", out var rawResponse))
+            {
+                if (rawResponse.VariantType != Variant.Type.PackedFloat32Array) return null;
+                response = rawResponse.AsFloat32Array();
+            }
+            var energy = new EnergyMapping(minimum, maximum, exponent, response,
+                cue.GetValueOrDefault("energy_input_speed", false).AsBool());
+            if (!energy.Valid) return null;
+            mapping = energy;
+        }
+        ProbabilityGate[]? gates = null;
+        if (cue.TryGetValue("probability_seeds", out var seedValues))
+        {
+            if (seedValues.VariantType != Variant.Type.PackedInt64Array ||
+                !cue.TryGetValue("probability_chances", out var chanceValues) ||
+                chanceValues.VariantType != Variant.Type.PackedFloat64Array) return null;
+            var seeds = seedValues.AsInt64Array();
+            var chances = chanceValues.AsFloat64Array();
+            if (seeds.Length == 0 || seeds.Length > MaximumLinkedNodes || seeds.Length != chances.Length ||
+                chances.Any(chance => !double.IsFinite(chance) || chance is <= 0 or >= 1)) return null;
+            if (!cue.TryGetValue("probability_stages", out var packedStages) || packedStages.VariantType != Variant.Type.PackedFloat64Array) return null;
+            var stages = packedStages.AsFloat64Array();
+            if (stages.Length != seeds.Length * 3) return null;
+            gates = new ProbabilityGate[seeds.Length];
+            for (int i = 0; i < gates.Length; i++)
+            {
+                if (EventStage.Read(stages.AsSpan(i * 3, 3).ToArray()) is not { } stage) return null;
+                gates[i] = new ProbabilityGate(unchecked((ulong)seeds[i]), chances[i], stage);
+            }
+        }
+        Color? tint = null;
+        if (cue.TryGetValue("tint", out var tintValue))
+        {
+            if (tintValue.VariantType != Variant.Type.Color || !ValidTint(tintValue.AsColor())) return null;
+            tint = tintValue.AsColor();
+        }
+        RandomTint? tintVariation = null;
+        if (cue.TryGetValue("tint_seed", out var tintSeed))
+        {
+            if (tintSeed.VariantType != Variant.Type.Int || !cue.TryGetValue("tint_first", out var first) ||
+                first.VariantType != Variant.Type.Color || !cue.TryGetValue("tint_last", out var last) ||
+                last.VariantType != Variant.Type.Color) return null;
+            tintVariation = new RandomTint(unchecked((ulong)tintSeed.AsInt64()), first.AsColor(), last.AsColor(),
+                cue.GetValueOrDefault("tint_independent", false).AsBool());
+            if (!tintVariation.Value.Valid) return null;
+        }
+        RandomOffset? offsetVariation = null;
+        if (cue.TryGetValue("random_offset_seed", out var offsetSeed))
+        {
+            if (offsetSeed.VariantType != Variant.Type.Int || !cue.TryGetValue("random_offset_first", out var firstOffset) ||
+                firstOffset.VariantType != Variant.Type.Vector3 || !cue.TryGetValue("random_offset_last", out var lastOffset) ||
+                lastOffset.VariantType != Variant.Type.Vector3) return null;
+            offsetVariation = new RandomOffset(unchecked((ulong)offsetSeed.AsInt64()), firstOffset.AsVector3(), lastOffset.AsVector3(),
+                cue.GetValueOrDefault("random_offset_shape", 0).AsInt32());
+            if (!offsetVariation.Value.Valid) return null;
+        }
+        RandomAmount? variation = null;
+        if (cue.TryGetValue("variation_seed", out var seed))
+        {
+            if (seed.VariantType != Variant.Type.Int || !cue.TryGetValue("variation_range", out var range) ||
+                range.VariantType != Variant.Type.PackedFloat64Array || range.AsFloat64Array() is not [double low, double high]) return null;
+            variation = new RandomAmount(unchecked((ulong)seed.AsInt64()), low, high,
+                cue.GetValueOrDefault("variation_levels", 0).AsInt32());
+            if (!variation.Value.Valid) return null;
+        }
+        var direction = (DirectionSource)cue.GetValueOrDefault("impact_direction", 0).AsInt32();
+        if (direction is not (DirectionSource.Authored or DirectionSource.Normal or DirectionSource.Velocity or DirectionSource.Random or DirectionSource.ReflectedVelocity or DirectionSource.VelocityWithSpeed) ||
+            direction is DirectionSource.Normal or DirectionSource.Velocity or DirectionSource.ReflectedVelocity or DirectionSource.VelocityWithSpeed && !trigger.HasValue) return null;
+        RandomCone? cone = null;
+        if (direction == DirectionSource.Random)
+        {
+            if (!cue.TryGetValue("direction_seed", out var coneSeed) || coneSeed.VariantType != Variant.Type.Int ||
+                !cue.TryGetValue("direction_cone", out var parameters) || parameters.VariantType != Variant.Type.PackedFloat32Array ||
+                parameters.AsFloat32Array() is not [float x, float y, float z, float cosine]) return null;
+            cone = new RandomCone(unchecked((ulong)coneSeed.AsInt64()), new Vector3(x, y, z), cosine);
+            if (!cone.Value.Valid) return null;
+        }
+        EventNumberProgram? eventAmount = null;
+        if (cue.TryGetValue("event_amount", out var rawAmount))
+        {
+            if (rawAmount.VariantType != Variant.Type.PackedFloat64Array ||
+                (eventAmount = EventNumberProgram.Read(rawAmount.AsFloat64Array())) == null) return null;
+        }
+        EventTupleProgram? eventOffset = null, eventTint = null, eventHeading = null;
+        if (cue.TryGetValue("event_offset", out var rawOffset) && (eventOffset = EventTupleProgram.Read(rawOffset, 3)) == null) return null;
+        if (cue.TryGetValue("event_tint", out var rawTint) && (eventTint = EventTupleProgram.Read(rawTint, 4)) == null) return null;
+        if (cue.TryGetValue("event_heading", out var rawHeading) && (eventHeading = EventTupleProgram.Read(rawHeading, 3)) == null) return null;
+        EventCondition[]? conditions = null;
+        if (cue.TryGetValue("event_conditions", out var rawConditions))
+        {
+            if (rawConditions.VariantType != Variant.Type.Array) return null;
+            using var dataConditions = rawConditions.AsGodotArray();
+            if (dataConditions.Count is < 1 or > MaximumLinkedNodes) return null;
+            conditions = new EventCondition[dataConditions.Count];
+            int instructions = 0;
+            for (int slot = 0; slot < conditions.Length; slot++)
+            {
+                if (dataConditions[slot].VariantType != Variant.Type.Dictionary) return null;
+                using var item = dataConditions[slot].AsGodotDictionary();
+                if (!item.TryGetValue("program", out var rawProgram) || rawProgram.VariantType != Variant.Type.PackedFloat64Array ||
+                    EventNumberProgram.Read(rawProgram.AsFloat64Array()) is not { } program ||
+                    !item.TryGetValue("accepted", out var accepted) || accepted.VariantType != Variant.Type.Bool ||
+                    (instructions += program.Count) > EventNumberProgram.MaximumConditionInstructions) return null;
+                if (!item.TryGetValue("stage", out var rawStage) || rawStage.VariantType != Variant.Type.PackedFloat64Array ||
+                    EventStage.Read(rawStage.AsFloat64Array()) is not { } stage) return null;
+                conditions[slot] = new EventCondition(program, accepted.AsBool(), stage);
+            }
+        }
+        StateCheck[]? checks = null;
+        if (cue.TryGetValue("state_checks", out var rawChecks))
+        {
+            if (rawChecks.VariantType != Variant.Type.PackedInt32Array) return null;
+            var packed = rawChecks.AsInt32Array();
+            if (packed.Length == 0 || packed.Length > 128 || packed.Length % 2 != 0) return null;
+            checks = new StateCheck[packed.Length / 2];
+            int previous = -1;
+            for (int i = 0; i < checks.Length; i++)
+            {
+                int plan = packed[2 * i], route = packed[2 * i + 1];
+                if (plan <= previous || plan >= plans.Count || route < 0 || route >= plans[plan].Inputs.Length) return null;
+                checks[i] = new StateCheck(plan, route);
+                previous = plan;
+            }
+        }
+        return new Cue(time, interval, count, duration, trigger, amount, localOffset, mapping, gates, tint, variation, direction, cone,
+            TintVariation: tintVariation, OffsetVariation: offsetVariation, EventAmount: eventAmount, EventConditions: conditions,
+            EventOffset: eventOffset, EventTint: eventTint, EventHeading: eventHeading, StateChecks: checks);
     }
 }

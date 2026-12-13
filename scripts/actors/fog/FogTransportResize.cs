@@ -19,11 +19,18 @@ public partial class FogTransportOperations
         var oldDensity = state["fog_density"].AsFloat32Array();
         var oldVelocity = state["fog_velocity"].AsVector3Array();
         if (oldDensity.Length != before * before * before || oldVelocity.Length != oldDensity.Length) return false;
+        var oldHeat = state.GetValueOrDefault("fog_heat", Array.Empty<float>()).AsFloat32Array();
+        bool thermal = oldHeat.Length == oldDensity.Length;
+        using var trappedHeat = state.GetValueOrDefault("fog_trapped_heat", new Settings()).AsGodotDictionary();
         using var trapped = state["fog_trapped"].AsGodotDictionary();
         foreach (var entry in trapped)
         {
             int index = entry.Key.AsInt32();
-            if ((uint)index < oldDensity.Length) oldDensity[index] += Math.Max(0f, entry.Value.AsSingle());
+            if ((uint)index < oldDensity.Length)
+            {
+                oldDensity[index] += Math.Max(0f, entry.Value.AsSingle());
+                if (thermal && trappedHeat.TryGetValue(entry.Key, out var value)) oldHeat[index] += Math.Max(0f, value.AsSingle());
+            }
         }
 
         var xMap = Coverage(before, n, previousSize.X, size.X);
@@ -31,6 +38,7 @@ public partial class FogTransportOperations
         var zMap = Coverage(before, n, previousSize.Z, size.Z);
         int count = n * n * n;
         var density = new float[count];
+        var heat = thermal ? new float[count] : Array.Empty<float>();
         var velocity = new Vector3[count];
         double cellVolume = (double)size.X * size.Y * size.Z / count;
         double retained = 0;
@@ -38,7 +46,7 @@ public partial class FogTransportOperations
         for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
         {
-            double mass = 0, intersectedVolume = 0;
+            double mass = 0, heatMass = 0, intersectedVolume = 0;
             double momentumX = 0, momentumY = 0, momentumZ = 0;
             double flowX = 0, flowY = 0, flowZ = 0;
             foreach (var priorZ in zMap[z])
@@ -50,12 +58,14 @@ public partial class FogTransportOperations
                 double amount = (float.IsFinite(oldDensity[cell]) ? Math.Max(0, oldDensity[cell]) : 0) * share;
                 var priorVelocity = oldVelocity[cell].IsFinite() ? oldVelocity[cell] : Vector3.Zero;
                 mass += amount;
+                if (thermal && float.IsFinite(oldHeat[cell])) heatMass += Math.Clamp((double)oldHeat[cell], 0, Math.Max(0, oldDensity[cell])) * share;
                 intersectedVolume += share;
                 momentumX += priorVelocity.X * amount; momentumY += priorVelocity.Y * amount; momentumZ += priorVelocity.Z * amount;
                 flowX += priorVelocity.X * share; flowY += priorVelocity.Y * share; flowZ += priorVelocity.Z * share;
             }
             int index = x + n * (y + n * z);
             density[index] = (float)(mass / cellVolume);
+            if (thermal) heat[index] = (float)Math.Min(mass / cellVolume, heatMass / cellVolume);
             // A small volume or low density still carries a valid velocity.
             // Avoid a fixed mass threshold that changes behavior with scale.
             velocity[index] = mass > 0 ? new Vector3((float)(momentumX / mass), (float)(momentumY / mass), (float)(momentumZ / mass)) :
@@ -69,6 +79,8 @@ public partial class FogTransportOperations
         state["fog_n"] = n;
         state["fog_size"] = size;
         state["fog_density"] = density;
+        if (thermal) state["fog_heat"] = heat; else state.Remove("fog_heat");
+        state.Remove("fog_trapped_heat");
         state["fog_velocity"] = velocity;
         state["fog_pressure"] = new float[count];
         state["fog_solid"] = new byte[count];

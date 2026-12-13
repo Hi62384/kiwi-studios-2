@@ -54,6 +54,9 @@ public partial class FogMotionDefinition : RefCounted
         new GArray { "fog_dissipation_enabled", "Dissipation enabled", true, "Transport", new Settings() },
         new GArray { "fog_dissipation_variation", "Dissipation variation", 0.0, "Transport", new Settings { ["min"] = 0.0, ["max"] = 1.0 } },
         new GArray { "fog_buoyancy", "Buoyancy acceleration", 0.0, "Transport", new Settings { ["min"] = -32.0, ["max"] = 32.0 } },
+        new GArray { "fog_thermal_cooling", "Fire / smoke cooling (1/s)", 1.0, "Transport", new Settings { ["min"] = 0.0, ["max"] = 32.0 } },
+        new GArray { "fog_thermal_buoyancy", "Hot smoke buoyancy (m/s²)", 4.0, "Transport", new Settings { ["min"] = 0.0, ["max"] = 32.0 } },
+        new GArray { "fog_thermal_emission", "Fire volume emission", 4.0, "Transport", new Settings { ["min"] = 0.0, ["max"] = 16.0 } },
         new GArray { "fog_velocity_damping", "Velocity damping", .1, "Transport", new Settings { ["min"] = 0.0, ["max"] = 16.0 } },
         new GArray
         {

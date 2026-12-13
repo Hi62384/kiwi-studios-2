@@ -111,5 +111,63 @@ public partial class DestructionBridgeOperations:RefCounted
     private int SurfaceAt(KiwiDestructionBridge owner,KiwiTimelinePhysics controller,string id,Settings state,Settings values,Vector3 point,double time){if(!_materials.has_surface_regions(values))return -1;var source=SourceAt(owner,controller,id,state,time);return source["error"].AsString().Length==0?DestructionGeometryOperations.NearestSurface(source["mesh"].As<Resource>(),point):-1;}
     public double mass(KiwiDestructionBridge owner,KiwiTimelinePhysics controller,string id,Settings state,Settings values,double fallback){if(!Get(values,"destruction_use_density",false).AsBool())return fallback;var material=_materials.resolve(values,Vector3.Zero);if(material==null)return fallback;var data=source(owner,controller,id,state);if(data["error"].AsString().Length>0)return fallback;return Math.Max(.0001,_geometry.volume(data["mesh"].As<Resource>())*Math.Abs(state["pose"].AsTransform3D().Basis.Determinant())*Get(material.Get("values").AsGodotDictionary(),"density",1000).AsDouble());}
     public void hide(KiwiDestructionBridge owner){foreach(var value in owner.nodes.Values)foreach(var item in value.AsGodotArray()){var node=item.AsGodotObject() as MeshInstance3D;if(GodotObject.IsInstanceValid(node))node!.Hide();}}
-    public void interpolate(Settings result,Settings left,Settings right,double fraction){if(Get(left,"destruction_detached",false).AsBool()!=Get(right,"destruction_detached",false).AsBool()){foreach(string key in new[]{"destruction_geometry","destruction_detached","destruction_fragments"}){if(!left.TryGetValue(key,out var value)){result.Remove(key);continue;}result[key]=value.VariantType==Variant.Type.Array?Variant.From(value.AsGodotArray().Duplicate(true)):value.VariantType==Variant.Type.Dictionary?Variant.From(value.AsGodotDictionary().Duplicate(true)):value;}return;}var a=Get(left,"destruction_fragments",new GArray()).AsGodotArray();var b=Get(right,"destruction_fragments",new GArray()).AsGodotArray();bool same=a.Count==b.Count;if(same)for(int i=0;i<a.Count;i++)if(a[i].AsGodotDictionary()["id"].AsString()!=b[i].AsGodotDictionary()["id"].AsString()||a[i].AsGodotDictionary()["mesh"].AsGodotObject()!=b[i].AsGodotDictionary()["mesh"].AsGodotObject()){same=false;break;}if(!same){result["destruction_fragments"]=a.Duplicate(true);return;}for(int i=0;i<a.Count;i++)if(a[i].AsGodotDictionary()["id"].AsString()==b[i].AsGodotDictionary()["id"].AsString())result["destruction_fragments"].AsGodotArray()[i].AsGodotDictionary()["pose"]=a[i].AsGodotDictionary()["pose"].AsTransform3D().InterpolateWith(b[i].AsGodotDictionary()["pose"].AsTransform3D(),(float)fraction);}
+    private static readonly string[] DiscreteDestructionFields =
+    {
+        "destruction_geometry", "destruction_detached", "destruction_fragments",
+        "destruction_damage", "destruction_damage_cells", "destruction_damage_serial",
+        "destruction_applied", "destruction_failed", "destruction_sweeps",
+        "destruction_impacts", "destruction_events", "destruction_error",
+        "directed_impacts", "debris_recent"
+    };
+
+    public void interpolate(Settings result, Settings left, Settings right, double fraction)
+    {
+        // Live display starts from the ceiling snapshot; bake interpolation
+        // starts from the floor snapshot. Select one coherent discrete state
+        // in either case. Topology, damage history and event counters cannot
+        // be interpolated or revealed before their fixed-step sample.
+        bool atRight = fraction >= 1;
+        var sample = atRight ? right : left;
+        foreach (string key in DiscreteDestructionFields)
+        {
+            if (!sample.TryGetValue(key, out var value))
+            {
+                result.Remove(key);
+                continue;
+            }
+            result[key] = value.VariantType switch
+            {
+                Variant.Type.Dictionary => Variant.From(value.AsGodotDictionary().Duplicate(true)),
+                Variant.Type.Array => Variant.From(value.AsGodotArray().Duplicate(true)),
+                _ => value
+            };
+        }
+
+        // The selected fragment state is independent of solver checkpoints.
+        // Interpolate only poses of matching surviving geometry. A fracture,
+        // replacement mesh or changed fragment identity stays discrete.
+        if (atRight || !double.IsFinite(fraction) || fraction <= 0 ||
+            !Get(left, "destruction_detached", false).AsBool() ||
+            !Get(right, "destruction_detached", false).AsBool() ||
+            !left.ContainsKey("destruction_fragments") || !right.ContainsKey("destruction_fragments")) return;
+        using var a = left["destruction_fragments"].AsGodotArray();
+        using var b = right["destruction_fragments"].AsGodotArray();
+        if (a.Count != b.Count || a.Count == 0) return;
+        for (int index = 0; index < a.Count; index++)
+        {
+            using var previous = a[index].AsGodotDictionary();
+            using var next = b[index].AsGodotDictionary();
+            if (previous["id"].AsString() != next["id"].AsString() ||
+                previous["mesh"].AsGodotObject() != next["mesh"].AsGodotObject()) return;
+        }
+        using var fragments = result["destruction_fragments"].AsGodotArray();
+        for (int index = 0; index < a.Count; index++)
+        {
+            using var previous = a[index].AsGodotDictionary();
+            using var next = b[index].AsGodotDictionary();
+            using var displayed = fragments[index].AsGodotDictionary();
+            displayed["pose"] = previous["pose"].AsTransform3D().InterpolateWith(
+                next["pose"].AsTransform3D(), (float)Math.Clamp(fraction, 0, 1));
+        }
+    }
 }

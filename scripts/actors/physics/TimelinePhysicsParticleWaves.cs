@@ -9,7 +9,7 @@ public partial class TimelinePhysicsOperations
     internal static bool HasParticleWaveImpact(ActorData actor)
     {
         if (actor.type_id != "particles_3d") return false;
-        if (actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "wave_physics"])) return true;
+        if (actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, ("wave_physics" or "bolt_damage_energy")])) return true;
         if (!actor.values.TryGetValue(ParticleEmitterStack.Property, out var raw) ||
             raw.VariantType != Variant.Type.Dictionary) return false;
         using var stack = raw.AsGodotDictionary();
@@ -18,7 +18,7 @@ public partial class TimelinePhysicsOperations
         {
             if (entry.Value.VariantType != Variant.Type.Dictionary) continue;
             using var row = entry.Value.AsGodotDictionary();
-            if (row.GetValueOrDefault("wave_physics", false).AsBool()) return true;
+            if (row.GetValueOrDefault("wave_physics", false).AsBool() || row.GetValueOrDefault("bolt_damage_energy", 0.0).AsDouble() > 0) return true;
         }
         return false;
     }
@@ -30,7 +30,22 @@ public partial class TimelinePhysicsOperations
         if (data.VariantType != Variant.Type.Dictionary) return Array.Empty<string>();
         using var stack = data.AsGodotDictionary();
         using var graph = stack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
-        return graph.Count == 0 ? Array.Empty<string>() : ParticleCueGraph.Compile(graph).SceneSourceActors();
+        var linked = new HashSet<string>(graph.Count == 0 ? Array.Empty<string>() : ParticleCueGraph.Compile(graph).SceneSourceActors(), StringComparer.Ordinal);
+        using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
+        foreach (var raw in rows.Values)
+        {
+            if (raw.VariantType != Variant.Type.Dictionary) continue;
+            using var row = raw.AsGodotDictionary();
+            if (row.GetValueOrDefault("render_mode", 0).AsInt32() != ParticleBolt.LayerKind) continue;
+            foreach (string field in new[] { "bolt_start_actor", "bolt_end_actor" })
+            {
+                string id = row.GetValueOrDefault(field, "").AsString();
+                if (id.Length > 0) linked.Add(id);
+            }
+            foreach (string id in row.GetValueOrDefault("bolt_targets", Array.Empty<string>()).AsStringArray().Take(32))
+                if (id.Length > 0) linked.Add(id);
+        }
+        return linked.ToArray();
     }
 
     private IReadOnlyList<ParticleCueGraph.SceneCue> ParticlePhysicsCues(KiwiTimelinePhysics owner, ActorData actor,
@@ -40,12 +55,12 @@ public partial class TimelinePhysicsOperations
             return TimelineEditorOperations.TimelineMarkerCue(owner._model as ActorTimeline, clip, query,
                 at => owner.animated_world(actor.id, at, true).Origin);
         if (query.Source.Kind is not ("lightning" or "weather_override_key" or "rain_override_key" or "wind_override_key"
-            or "clip_start" or "clip_end" or "keyframe_pulse"))
+            or "clip_start" or "clip_end" or "keyframe_pulse" or "any_keyframe"))
             return TimelineEditorOperations.DestructionCues(owner.states, clip, time, query.Source, query);
         string target = query.Source.Actor;
         if (_stepScene is not { } scene || !scene.Clips.TryGetValue(target, out var sourceClip))
             return [];
-        if (query.Source.Kind is "clip_start" or "clip_end" or "keyframe_pulse")
+        if (query.Source.Kind is "clip_start" or "clip_end" or "keyframe_pulse" or "any_keyframe")
             return TimelineEditorOperations.TimelineCues(scene.Actors.GetValueOrDefault(target), sourceClip, clip, query,
                 at => owner.animated_world(target, at, true));
         if (owner._runtime(target) is not EnvironmentActorRuntime source)
@@ -110,6 +125,11 @@ public partial class TimelinePhysicsOperations
             {
                 if (!rows.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) continue;
                 using var row = raw.AsGodotDictionary();
+                if (row.GetValueOrDefault("enabled", true).AsBool() && row.GetValueOrDefault("render_mode", 0).AsInt32() == ParticleBolt.LayerKind)
+                {
+                    if (!reversed) ApplyBoltStrikeImpacts(owner, actor, clip, row, graph, id, intervalStart, intervalEnd, time, dt);
+                    continue;
+                }
                 if (!row.GetValueOrDefault("enabled", true).AsBool() ||
                     !row.GetValueOrDefault("wave_physics", false).AsBool() ||
                     row.GetValueOrDefault("render_mode", 0).AsInt32() is not (1 or 2)) continue;

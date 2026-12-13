@@ -16,7 +16,7 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), 18 => new Color("#d4b2ff"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -598,7 +598,7 @@ internal sealed partial class ParticleCueGraphEditor
         {
             using var nodes = ParticleCueGraph.Nodes(data);
             if (nodes.Count >= ParticleCueGraph.MaximumNodes) return false;
-            if (kind is ParticleCueGraph.GraphOutputKind or ParticleCueGraph.SecondsOutputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetOutputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberOutputKind or ParticleCueGraph.VectorOutputKind or ParticleCueGraph.ColorOutputKind or ParticleCueGraph.BooleanOutputKind or ParticleCueGraph.DirectionOutputKind or ParticleCueGraph.TransformOutputKind or ParticleCueGraph.EnergyOutputKind &&
+            if (kind is ParticleCueGraph.GraphOutputKind or ParticleCueGraph.SecondsOutputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetOutputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberOutputKind or ParticleCueGraph.VectorOutputKind or ParticleCueGraph.ColorOutputKind or ParticleCueGraph.BooleanOutputKind or ParticleCueGraph.DirectionOutputKind or ParticleCueGraph.TransformOutputKind or ParticleCueGraph.EnergyOutputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorOutputKind &&
                 ParticleEventGraphAsset.HasOutput(nodes, kind)) return false;
             using var added = new Settings { ["kind"] = kind, ["position"] = placement };
             nodes[id] = added;
@@ -626,6 +626,16 @@ internal sealed partial class ParticleCueGraphEditor
     {
         var authored = AuthoredEdge(edge);
         bool refreshRoutes = edge != authored;
+        using (var current = Stack())
+        using (var graph = current.GetValueOrDefault("graph", new Settings()).AsGodotDictionary())
+        using (var nodes = ParticleCueGraph.Nodes(graph))
+        {
+            if (nodes.TryGetValue(authored.To, out var raw) && raw.VariantType == Variant.Type.Dictionary)
+            {
+                using var target = raw.AsGodotDictionary();
+                refreshRoutes |= ParticleCueGraph.InputType(target.GetValueOrDefault("kind", -1).AsInt32(), authored.Input) == 18;
+            }
+        }
         bool changed = Change(data =>
         {
             using var nodes = ParticleCueGraph.Nodes(data);
@@ -637,7 +647,7 @@ internal sealed partial class ParticleCueGraphEditor
             }
             else if (!edges.Remove(authored)) return false;
             ParticleEventGraphAsset.WriteEdges(data, edges);
-            return true;
+            return ParticleLinkedSubgraph.Acyclic(data, _sourcePath);
         }, refreshRoutes);
         if (changed)
         {
@@ -902,10 +912,10 @@ internal sealed partial class ParticleCueGraphEditor
                 Set(id, "curve", saved);
             };
         }
-        void EmitterPicker(string label, string key)
+        void EmitterPicker(string label, string key, int input = 0, int output = 0)
         {
             var picker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(120, 0) };
-            Row(label).AddChild(picker);
+            Row(label, input, output).AddChild(picker);
             picker.AddItem("Choose…");
             picker.SetItemMetadata(0, "");
             string selected = data.GetValueOrDefault(key, "").AsString();
@@ -918,6 +928,27 @@ internal sealed partial class ParticleCueGraphEditor
                 if (selected == emitter) picker.Select(picker.ItemCount - 1);
             }
             picker.ItemSelected += index => Set(id, key, picker.GetItemMetadata((int)index).AsString());
+        }
+
+        if (kind == ParticleCueGraph.GraphResourceReferenceKind)
+        {
+            string path = data.GetValueOrDefault("resource_path", "").AsString();
+            var choose = new Button { Text = path.Length == 0 ? "Choose graph…" : path.GetFile() };
+            Row("Graph asset", 0, 18).AddChild(choose);
+            choose.Pressed += () => ChooseGraph("Choose VFX graph resource", selected =>
+            {
+                using var asset = ParticleLinkedSubgraph.Load(selected);
+                if (asset == null) { Notice("The graph resource could not be opened."); return; }
+                if (!Change(graph =>
+                {
+                    using var nodes = ParticleCueGraph.Nodes(graph);
+                    if (!nodes.TryGetValue(id, out var raw)) return false;
+                    using var row = raw.AsGodotDictionary();
+                    row["resource_path"] = selected;
+                    return ParticleLinkedSubgraph.Acyclic(graph, _sourcePath);
+                }, true)) Notice("The graph resource creates a cycle or exceeds the nesting limit.");
+            });
+            return;
         }
 
         if (kind == ParticleCueGraph.LinkedGraphKind)
@@ -934,12 +965,21 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Direction input / output", 9, 9);
             Row("Transform input / output", 10, 10);
             Row("Event energy input / output", 6, 6);
-            string path = data.GetValueOrDefault("graph_path", "").AsString();
-            var replace = new Button { Text = path.GetFile(), TooltipText = "Choose a different shared graph" };
-            Row("Shared file").AddChild(replace);
+            Row("Event number input / output", 13, 13);
+            Row("Event vector input / output", 14, 14);
+            Row("Event color input / output", 15, 15);
+            using var authoredStack = Stack();
+            using var authoredGraph = authoredStack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
+            using var authoredNodes = ParticleCueGraph.Nodes(authoredGraph);
+            var resourceInputs = ParticleLinkedSubgraph.ValidInputs(authoredGraph, authoredNodes);
+            bool wired = resourceInputs.ContainsKey((id, 15));
+            string path = ParticleLinkedSubgraph.EffectivePath(authoredNodes, resourceInputs, id, data.GetValueOrDefault("graph_path", "").AsString());
+            var replace = new Button { Text = path.Length == 0 ? "Choose graph…" : path.GetFile(), Disabled = wired,
+                TooltipText = wired ? "The resource input overrides the authored file. Disconnect to choose a local source." : "Choose a different shared graph" };
+            Row("Shared file / resource", 18).AddChild(replace);
             replace.Pressed += () => ChooseLinkedGraph(id);
             var open = new Button { Text = "Edit Source" };
-            var unique = new Button { Text = "Make Unique" };
+            var unique = new Button { Text = "Make Unique", Disabled = wired };
             var actions = Row("");
             actions.AddChild(open);
             actions.AddChild(unique);
@@ -1247,6 +1287,76 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Return event energy to parent", 6);
             return;
         }
+        if (kind == ParticleCueGraph.EventNumberInputKind)
+        {
+            Number(Row("Default event number", 0, 13), "event_value", 0, -100000, 100000, .001);
+            return;
+        }
+        if (kind == ParticleCueGraph.StaticToEventNumberKind)
+        {
+            Number(Row("Static number → event number", 3, 13), "a", 0, -100000, 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorOutputKind)
+        {
+            Row("Return per-event value to parent", ParticleCueGraph.InputType(kind, 0));
+            return;
+        }
+        if (kind is ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or ParticleCueGraph.EventVectorInputKind or ParticleCueGraph.EventColorInputKind)
+        {
+            bool color = kind is ParticleCueGraph.EventColorKind or ParticleCueGraph.EventColorInputKind;
+            bool inlet = kind is ParticleCueGraph.EventVectorInputKind or ParticleCueGraph.EventColorInputKind;
+            Row(color ? "RGBA per event" : "Vector3 per event", 0, color ? 15 : 14);
+            string labels = color ? "RGBA" : "XYZ";
+            for (int i = 0; i < labels.Length; i++)
+                Number(Row(labels[i] + " · default", inlet ? 0 : 13), "abcd"[i].ToString(), color ? 1 : 0,
+                    color ? 0 : -100000, color ? (i == 3 ? 1 : 8) : 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind)
+        {
+            bool color = kind == ParticleCueGraph.SplitEventColorKind;
+            Row(color ? "Event color" : "Event vector", color ? 15 : 14);
+            foreach (char channel in color ? "RGBA" : "XYZ") Row(channel.ToString(), 0, 13);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventValueKind)
+        {
+            var picker = new OptionButton();
+            Row("Per-event value", 0, 13).AddChild(picker);
+            foreach (string label in ParticleCueGraph.EventMetrics) picker.AddItem(label);
+            picker.Select(Math.Clamp(data.GetValueOrDefault("event_metric", 0).AsInt32(), 0, ParticleCueGraph.EventMetrics.Length - 1));
+            picker.ItemSelected += index => Set(id, "event_metric", (int)index);
+            Number(Row("Constant value"), "event_value", 1, -100000, 100000, .001);
+            Number(Row("Random seed"), "seed", 1, 0, int.MaxValue, 1);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventMathKind)
+        {
+            var picker = new OptionButton();
+            Row("Per-event operation", 0, 13).AddChild(picker);
+            foreach (string label in ParticleCueGraph.EventMathOperations) picker.AddItem(label);
+            picker.Select(Math.Clamp(data.GetValueOrDefault("operation", 0).AsInt32(), 0, ParticleCueGraph.EventMathOperations.Length - 1));
+            picker.ItemSelected += index => Set(id, "operation", (int)index);
+            Number(Row("A · unconnected default", 13), "a", 0, -100000, 100000, .001);
+            Number(Row("B · unconnected default", 13), "b", 1, -100000, 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.OnceKind or ParticleCueGraph.CooldownKind or ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind)
+        {
+            Row("Event", 1, 1);
+            if (kind is ParticleCueGraph.CooldownKind or ParticleCueGraph.RateLimitKind)
+                Number(Row("Interval (seconds)", 2), "seconds", 1, .016, 86400, .016);
+            if (kind is ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind)
+                Number(Row(kind == ParticleCueGraph.CounterKind ? "Every N events" : "Max events per interval", 0), "count", 1, 1, 4096, 1);
+            return;
+        }
+        if (kind == ParticleCueGraph.EventBranchKind)
+        {
+            Row("Event / true (> 0)", 1, 1);
+            Number(Row("Condition / false (≤ 0)", 13, 1), "event_value", 1, -100000, 100000, .001);
+            return;
+        }
         if (kind == ParticleCueGraph.ScalarKind)
         {
             Number(Row("Number", 0, 3), "a", 0, -100000, 100000, .001);
@@ -1290,9 +1400,10 @@ internal sealed partial class ParticleCueGraphEditor
             Number(Row("Maximum", 3), "c", 1, -100000, 100000, .001);
             return;
         }
-        if (kind == ParticleCueGraph.CurveSampleKind)
+        if (kind is ParticleCueGraph.CurveSampleKind or ParticleCueGraph.EventCurveKind)
         {
-            Number(Row("Position", 3, 3), "curve_position", .5, 0, 1, .01);
+            int type = kind == ParticleCueGraph.EventCurveKind ? 13 : 3;
+            Number(Row("Position", type, type), "curve_position", .5, 0, 1, .01);
             CurveControl();
             return;
         }
@@ -1304,13 +1415,14 @@ internal sealed partial class ParticleCueGraphEditor
             CurveControl();
             return;
         }
-        if (kind == ParticleCueGraph.RemapKind)
+        if (kind is ParticleCueGraph.RemapKind or ParticleCueGraph.EventRemapKind)
         {
-            Number(Row("Value", 3, 3), "a", 0, -100000, 100000, .001);
-            Number(Row("Input start", 3), "b", 0, -100000, 100000, .001);
-            Number(Row("Input end", 3), "c", 1, -100000, 100000, .001);
-            Number(Row("Output start", 3), "d", 0, -100000, 100000, .001);
-            Number(Row("Output end", 3), "e", 1, -100000, 100000, .001);
+            int type = kind == ParticleCueGraph.EventRemapKind ? 13 : 3;
+            Number(Row("Value", type, type), "a", 0, -100000, 100000, .001);
+            Number(Row("Input start", type), "b", 0, -100000, 100000, .001);
+            Number(Row("Input end", type), "c", 1, -100000, 100000, .001);
+            Number(Row("Output start", type), "d", 0, -100000, 100000, .001);
+            Number(Row("Output end", type), "e", 1, -100000, 100000, .001);
             var clamp = new CheckButton { ButtonPressed = data.GetValueOrDefault("clamp_range", true).AsBool() };
             Row("Clamp to range").AddChild(clamp);
             clamp.Toggled += value => Set(id, "clamp_range", value);
@@ -1412,9 +1524,38 @@ internal sealed partial class ParticleCueGraphEditor
             Triple(Row(isInput ? "Default scale" : "Scale", isInput ? 0 : 5), "scale", 1);
             return;
         }
-        if (kind == ParticleCueGraph.TransformVectorKind)
+        if (kind == ParticleCueGraph.ActorReferenceKind)
         {
-            Row("Vector", 5, 5);
+            var picker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(130, 0) };
+            Row("Actor", 0, 16).AddChild(picker);
+            picker.AddItem("Choose…");
+            picker.SetItemMetadata(0, "");
+            string selected = data.GetValueOrDefault("source_actor", "").AsString();
+            foreach (var actor in _model.actors.Where(ParticleEventGraphAsset.IsSceneSource))
+            {
+                int item = picker.ItemCount;
+                picker.AddItem(actor.display_name);
+                picker.SetItemMetadata(item, actor.id);
+                if (selected == actor.id) picker.Select(item);
+            }
+            if (selected.Length > 0 && picker.Selected <= 0)
+            {
+                picker.AddItem("Missing source actor");
+                picker.SetItemMetadata(picker.ItemCount - 1, selected);
+                picker.Select(picker.ItemCount - 1);
+            }
+            picker.ItemSelected += index => Set(id, "source_actor", picker.GetItemMetadata((int)index).AsString());
+            return;
+        }
+        if (kind == ParticleCueGraph.EmitterReferenceKind)
+        {
+            EmitterPicker("Emitter", "emitter", 0, 17);
+            return;
+        }
+        if (kind is ParticleCueGraph.TransformVectorKind or ParticleCueGraph.TransformEventVectorKind)
+        {
+            int vectorType = kind == ParticleCueGraph.TransformEventVectorKind ? 14 : 5;
+            Row("Vector", vectorType, vectorType);
             Row("Transform", 10);
             var mode = new OptionButton();
             mode.AddItem("Position");
@@ -1625,9 +1766,10 @@ internal sealed partial class ParticleCueGraphEditor
         }
         if (kind == ParticleCueGraph.NativeSubEmitterKind)
         {
-            if (!ParticleCueGraph.SupportsSubEmitters) Row("Requires a RenderingDevice renderer");
-            EmitterPicker("Parent emitter", "source_emitter");
-            EmitterPicker("Secondary emitter", "emitter");
+            Row(ParticleCueGraph.SupportsSubEmitters ? "GPU → GPU, CPU → CPU, CPU → GPU bursts" : "CPU → CPU or CPU → GPU bursts");
+            Row("Mixed CPU→GPU: terminal single burst; no inherited velocity. Use CPU conversion for other mixed chains.");
+            EmitterPicker("Parent emitter", "source_emitter", 17);
+            EmitterPicker("Secondary emitter", "emitter", 17);
             var trigger = new OptionButton();
             Row("Trigger").AddChild(trigger);
             foreach (string label in ParticleCueGraph.SubEmitterTriggers) trigger.AddItem(label);
@@ -1655,7 +1797,7 @@ internal sealed partial class ParticleCueGraphEditor
         }
         if (kind == 6)
         {
-            Row("Scene event", 0, 1);
+            Row("Scene event / actor reference", 16, 1);
             var actorPicker = new OptionButton { FitToLongestItem = false, CustomMinimumSize = new Vector2(130, 0) };
             var sourceRow = Row("Source actor");
             sourceRow.AddChild(actorPicker);
@@ -1816,7 +1958,11 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Emission direction", 9).TooltipText = "Connect Impact Direction or Random Direction to steer a 3D emitter.";
             Row("Random tint", 11).TooltipText = "Multiply the emitter, wave, or bolt tint by a stable random color per event.";
             Row("Random offset", 12).TooltipText = "Add a stable local-space random offset per event.";
-            EmitterPicker("Emitter", "emitter");
+            Row("Per-event amount", 13).TooltipText = "Evaluate event data and math at every occurrence; multiply the existing emission amount (0–1).";
+            Row("Per-event local offset", 14).TooltipText = "Add the computed local-space vector to authored and random offsets.";
+            Row("Per-event tint", 15).TooltipText = "Multiply authored and random tint by computed RGBA.";
+            Row("Per-event world direction", 14).TooltipText = "A nonzero finite vector overrides the event heading; missing values keep the authored direction.";
+            EmitterPicker("Emitter", "emitter", 17);
         }
         if (kind == 5)
         {
