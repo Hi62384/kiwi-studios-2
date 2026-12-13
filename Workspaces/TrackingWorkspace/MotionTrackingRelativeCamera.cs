@@ -58,6 +58,16 @@ public partial class MotionTrackingWorkspace
         dialog.PopupCentered();
     }
 
+    internal static FootageCameraCalibration.Intrinsics RelativeSolveLens(MotionTrackingDocument project,
+        double frameAspect, double fieldOfView, FootageCameraCalibration.Intrinsics? preset)
+    {
+        var existing = Lens(project);
+        // Preserve normalized calibrated intrinsics instead of replacing
+        // Fx/Fy with the display aspect when applying a preset or re-solving.
+        var selected = preset ?? (project.camera_samples.Count > 0 ? existing : existing with { Aspect = frameAspect });
+        return selected with { VerticalFov = fieldOfView };
+    }
+
     internal async Task SolveRelativeCamera(double first, double second, double baseline, double fieldOfView,
         bool automatic = false, FootageCameraCalibration.Intrinsics? preset = null, bool measuredScale = false)
     {
@@ -108,7 +118,7 @@ public partial class MotionTrackingWorkspace
             }
         }
 
-        var lens = (preset ?? Lens(project)) with { VerticalFov = fieldOfView, Aspect = FootageAspect() };
+        var lens = RelativeSolveLens(project, FootageAspect(), fieldOfView, preset);
         double tolerance = Math.Clamp(2 / _video.GetValueOrDefault("height", 720.0).AsDouble(), .001, .006);
         long signature = ReconstructionSource(project);
         using var operation = new CancellationTokenSource();

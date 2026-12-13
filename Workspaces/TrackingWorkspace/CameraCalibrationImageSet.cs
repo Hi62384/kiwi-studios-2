@@ -339,7 +339,7 @@ internal sealed partial class CameraCalibrationImageSet : AcceptDialog
         var lens = result.Lens;
         using var preset = new KiwiCameraCalibrationPreset
         {
-            ResourceName = "Checkerboard Calibration", FrameSize = _original, VerticalFov = lens.VerticalFov,
+            ResourceName = "Checkerboard Calibration", FrameSize = _original, FramePixelAspect = 1, VerticalFov = lens.VerticalFov,
             LensAspect = lens.Aspect, Principal = lens.Principal, Radial = new Vector2((float)lens.K1, (float)lens.K2),
             Tangential = new Vector2((float)lens.P1, (float)lens.P2), ProjectionModel = (int)lens.Model
         };

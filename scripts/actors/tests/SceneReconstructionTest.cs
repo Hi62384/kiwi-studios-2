@@ -27,6 +27,7 @@ public partial class SceneReconstructionTest : Node
             CheckShotRange();
             CheckAxialShotRange();
             CheckDepthSampling();
+            CheckLensGeometry();
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
@@ -256,6 +257,36 @@ public partial class SceneReconstructionTest : Node
         var valid = empty with { Result = smooth };
         var verified = FootageDepthConsistency.VerifyView(reference, new[] { empty, valid }, size, lens, default);
         Check(verified.ValidPixels > 0, "An empty duplicate witness cannot suppress measured depth from the same camera");
+    }
+
+    private void CheckLensGeometry()
+    {
+        using var preset = new KiwiCameraCalibrationPreset
+        {
+            VerticalFov = 57, LensAspect = 1.43, Principal = new Vector2(.47f, .53f),
+            FrameSize = new Vector2I(640, 480), FramePixelAspect = 1
+        };
+        Check(preset.IsValid() && preset.MatchesFrame(new Vector2I(1280, 960), 1),
+            "Calibrated unequal focal lengths survive isotropic source resizing");
+        Check(!preset.MatchesFrame(new Vector2I(480, 640), 1) &&
+            !preset.MatchesFrame(new Vector2I(640, 480), 1.2) &&
+            !preset.MatchesFrame(new Vector2I(1280, 720), 1),
+            "Lens preset rejects incompatible orientation, pixel aspect and crop");
+        using var project = new MotionTrackingDocument();
+        var resolved = MotionTrackingWorkspace.RelativeSolveLens(project, 4.0 / 3, 57, preset.Lens);
+        Check(Math.Abs(resolved.Aspect - 1.43) < 1e-9 &&
+            Math.Abs(resolved.Fx - preset.Lens.Fx) < 1e-9 &&
+            resolved.Principal == preset.Principal,
+            "Relative camera solve preserves the full calibrated focal ratio and principal point");
+        var camera = new Transform3D(Basis.FromScale(new Vector3(1, 1, 1.1f)), Vector3.Zero);
+        var points = Enumerable.Range(0, 8).Select(slot =>
+        {
+            var world = new Vector3((slot % 4 - 1.5f) * .3f, (slot / 4 - .5f) * .4f, -3 - slot * .1f);
+            return new FootageCameraResection.Observation(world,
+                FootageCameraCalibration.Project(preset.Lens, Transform3D.Identity, world));
+        }).ToArray();
+        Check(FootageCameraResection.Solve(preset.Lens, points, camera, .01, default) == null,
+            "Camera resection rejects a scaled, non-rigid pose seed");
     }
 
     private void CheckSimplification()
