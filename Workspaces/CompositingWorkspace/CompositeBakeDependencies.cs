@@ -205,7 +205,7 @@ internal static class CompositeBakeDependencies
     }
 
     private static HashState ReadDigest(Stamp stamp, string root, bool requireRecordedTime,
-        CancellationToken cancel, out string digest)
+        CancellationToken cancel, byte[] buffer, out string digest)
     {
         digest = "";
         try
@@ -217,9 +217,8 @@ internal static class CompositeBakeDependencies
             long modified = info.LastWriteTimeUtc.Ticks, bytes = info.Length;
             if (bytes != stamp.Bytes || requireRecordedTime && modified != stamp.Modified) return HashState.Changed;
             using var file = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read,
-                64 * 1024, FileOptions.SequentialScan);
+                1, FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = new byte[64 * 1024];
             long remaining = bytes;
             while (remaining > 0)
             {
@@ -248,6 +247,7 @@ internal static class CompositeBakeDependencies
     internal static Stamp[] HashContents(Stamp[] captured, string root, CancellationToken cancel, long budget = ContentBudget)
     {
         var result = (Stamp[])captured.Clone();
+        var buffer = new byte[64 * 1024];
         long remaining = Math.Clamp(budget, 0, ContentBudget);
         for (int i = 0; i < result.Length; i++)
         {
@@ -257,7 +257,7 @@ internal static class CompositeBakeDependencies
             if (!IsPortable(stamp.Path) || stamp.Modified <= 0 || stamp.Bytes < 0 || stamp.Bytes > remaining) continue;
             // Count attempted reads against the bound as well as successful reads.
             remaining -= stamp.Bytes;
-            var state = ReadDigest(stamp, root, true, cancel, out string hash);
+            var state = ReadDigest(stamp, root, true, cancel, buffer, out string hash);
             if (state is HashState.Changed or HashState.Missing)
                 throw new InvalidOperationException("A bake input changed during content capture: " + stamp.Path);
             if (state == HashState.Read) result[i] = stamp with { Sha256 = hash };
@@ -268,6 +268,7 @@ internal static class CompositeBakeDependencies
     internal static ContentAudit VerifyContent(Stamp[] stamps, string root, CancellationToken cancel, long budget = ContentBudget)
     {
         long remaining = Math.Clamp(budget, 0, ContentBudget);
+        var buffer = new byte[64 * 1024];
         int matched = 0, changed = 0, missing = 0, unreadable = 0, uncheckedCount = 0;
         string first = "";
         foreach (var stamp in stamps.Take(MaxFiles + 1))
@@ -276,7 +277,7 @@ internal static class CompositeBakeDependencies
             if (!IsPortable(stamp.Path) || !ValidDigest(stamp.Sha256) || stamp.Bytes < 0 || stamp.Bytes > remaining)
             { uncheckedCount++; continue; }
             remaining -= stamp.Bytes;
-            var state = ReadDigest(stamp, root, false, cancel, out string actual);
+            var state = ReadDigest(stamp, root, false, cancel, buffer, out string actual);
             if (state == HashState.Read && string.Equals(actual, stamp.Sha256, StringComparison.OrdinalIgnoreCase))
             { matched++; continue; }
             if (state == HashState.Missing) missing++;
