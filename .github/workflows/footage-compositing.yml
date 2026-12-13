@@ -1,0 +1,122 @@
+name: Footage manipulation and integrated compositing regressions
+on:
+  push:
+    branches: [dev/footage-compositing-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: footage-compositing-verification
+  cancel-in-progress: true
+jobs:
+  footage-compositing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      KIWI_TEST_VAULT: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LP_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Godot .NET 4.6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          executable=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux.x86_64' -print -quit)
+          test -n "$executable"
+          chmod +x "$executable"
+          echo "GODOT=$executable" >> "$GITHUB_ENV"
+          sdk=$(find "$(dirname "$executable")" -type f -iname "Godot.NET.Sdk.4.6.1.nupkg" -print -quit)
+          test -n "$sdk" || { echo "::error::Godot 4.6.1 bundled SDK package not found"; exit 1; }
+          packages=$(dirname "$sdk")
+          echo "GODOT_NUGET_PACKAGES=$packages" >> "$GITHUB_ENV"
+          printf "Godot bundled packages:\n"
+          ls -1 "$packages"/*.nupkg
+      - name: Configure runner-specific bundled NuGet source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked-in configuration points to a Windows-local Godot installation.
+          # Override only this CI checkout; the SDK resolver also reads NuGet.Config.
+          dotnet nuget update source GodotBundled --source "$GODOT_NUGET_PACKAGES" --configfile NuGet.Config
+          dotnet nuget list source --configfile NuGet.Config
+      - name: Build C# project with one MSBuild worker
+        id: build
+        run: dotnet build KiwiStudios2.csproj -c Debug -m:1 -p:UseSharedCompilation=false
+      - name: Import project
+        id: import
+        run: timeout 600 "$GODOT" --headless --editor --path . --rendering-method gl_compatibility --import
+      - name: Ensure video decoding tools
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install bounded ONNX fixture and obtain recorded footage
+        run: |
+          python -m pip install --only-binary=:all: "numpy<2" "onnx==1.17.0" "onnxruntime==1.20.1"
+          python scripts/actors/tests/create_matte_fixture.py
+          sample="$RUNNER_TEMP/vtest.avi"
+          curl -fL --retry 2 https://raw.githubusercontent.com/opencv/opencv/71d3237a093b60a27601c20e9ee6c3e52154e8b1/samples/data/vtest.avi -o "$sample"
+          test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
+          echo "KIWI_MATTE_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+          echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+      - name: Footage editor, matte sequences and compositor core (Compatibility)
+        id: targeted
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 420 --report footage_core \
+            compositing_core_test compositing_workspace_test
+      - name: Merged tracking, reconstruction and timeline interoperability
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer gl_compatibility --timeout 420 --report footage_integrated \
+            motion_tracking_test scene_reconstruction_test application_handoff_smoke_test particle_vfx_regression_test environment_accumulation_test
+      - name: Forward+ native compositor and subject matte workflows
+        if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
+        run: |
+          set -euo pipefail
+          if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          fi
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_ICD_FILENAMES"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+          set +e
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
+            --godot "$GODOT" --renderer forward_plus --timeout 420 --report footage_forward compositing_workspace_test
+          result=$?
+          set -e
+          for log in .godot/verification/footage_forward*.log; do
+            grep -qE 'Vulkan.*Forward\+' "$log" || { echo "::error::Forward+ renderer not active in $log"; exit 1; }
+          done
+          exit "$result"
+      - name: Print bounded regression diagnostics
+        if: always()
+        run: |
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|checks=.*failures=|Learned matte diagnostic' .godot/verification/footage_*.log | head -n 180 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: footage-compositing-regressions
+          path: .godot/verification/footage_*
+          include-hidden-files: true
+          if-no-files-found: ignore

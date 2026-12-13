@@ -1,0 +1,186 @@
+using Godot;
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class CompositorProjectWorkflowTest
+{
+    private void VerifyLearnedMattePlanning()
+    {
+        var index = new CompositeFootageDecoder.Index(new[] { 0d, .04, .09, .17, .22 });
+        var times = CompositeLearnedMatteSequence.Plan(index, .045, .17);
+        Check(times.SequenceEqual(new[] { .04, .09 }), "Subject sequence starts on the held VFR frame and excludes its end boundary");
+        bool rejected = false;
+        try
+        {
+            CompositeLearnedMatteSequence.Plan(new CompositeFootageDecoder.Index(
+                Enumerable.Range(0, 300).Select(i => i / 30d).ToArray()), 0, 10);
+        }
+        catch (InvalidOperationException) { rejected = true; }
+        Check(rejected, "Oversized subject ranges are rejected instead of silently dropping source frames");
+
+        using var document = new CompositingDocument { duration = 2 };
+        var video = Add(document, CompositeLayer.Kind.Video, "VFR source");
+        video.source_path = "user://subject-clip.mkv";
+        video.start_time = .2; video.end_time = 1; video.source_time_offset = .05; video.playback_speed = 2;
+        using var settings = new Settings
+        {
+            [CompositeRotoTiming.Property] = video.id,
+            [CompositePaintedMatte.SourceIdentity] = video.source_path,
+            [CompositePaintedMatte.SourceStart] = .05,
+            [CompositePaintedMatte.SourceEnd] = .25
+        };
+        bool atFrame = CompositePaintedMatte.TrySourceClock(document, settings, .24, out double sample, out bool active);
+        bool outside = CompositePaintedMatte.TrySourceClock(document, settings, .31, out _, out bool outsideActive);
+        Check(atFrame && active && Math.Abs(sample - .13) < 1e-8 && outside && !outsideActive,
+            "A learned matte follows source trim and speed and becomes transparent outside the analyzed interval");
+        video.source_path = "user://other-clip.mkv";
+        Check(!CompositePaintedMatte.TrySourceClock(document, settings, .24, out _, out _),
+            "A generated matte refuses to follow a different footage source");
+    }
+
+    private async Task VerifyLearnedMatteSequence(string model)
+    {
+        string folder = ProjectSettings.GlobalizePath("user://learned-matte-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var workspace = new CompositingWorkspace();
+        AddChild(workspace);
+        try
+        {
+            await Frame();
+            const int width = 64, height = 40;
+            var size = new Vector2I(width, height);
+            string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
+            for (int i = 0; i < 3; i++)
+            {
+                using var image = Image.CreateEmpty(width, height, false, Image.Format.Rgba8);
+                image.Fill(Colors.Black);
+                image.FillRect(new Rect2I(i == 0 ? 5 : 39, 10, 16, 20), Colors.White);
+                if (image.SavePng(Path.Combine(folder, $"frame{i:D2}.png")) != Error.Ok)
+                    throw new IOException("Could not write learned matte video fixture.");
+            }
+            string footage = Path.Combine(folder, "subject.mkv");
+            using var log = new Godot.Collections.Array();
+            if (OS.Execute(ffmpeg, new[] { "-nostdin", "-v", "error", "-threads", "1", "-framerate", "10",
+                "-i", Path.Combine(folder, "frame%02d.png"), "-c:v", "ffv1", "-threads", "1",
+                "-pix_fmt", "bgr0", footage }, log, true) != 0)
+                throw new IOException("Could not encode subject video: " + string.Join(" ", log));
+
+            using var doc = new CompositingDocument { canvas_size = size, duration = .6, frame_rate = 20 };
+            var video = Add(doc, CompositeLayer.Kind.Video, "Moving foreground");
+            video.source_path = footage;
+            video.start_time = .2; video.end_time = .3; video.source_time_offset = .05; video.playback_speed = 2;
+            workspace.open_source(doc, new Settings());
+            workspace.selected_id = video.id;
+            workspace._refresh_inspector();
+            var actual = (CompositeLayer)((CompositingDocument)workspace.document).layer(video.id)!;
+            var launch = workspace.inspector.GetChildren().OfType<Button>()
+                .Single(button => button.Name == "GenerateLearnedMatte");
+            launch.EmitSignal(Button.SignalName.Pressed);
+            var dialog = workspace.GetChildren().OfType<AcceptDialog>().Single(window => window.Title == "Generate Subject Matte Sequence");
+            var buttons = dialog.FindChildren("*", "Button", true, false).OfType<Button>().ToArray();
+            buttons.Single(button => button.Text.StartsWith("Choose local U²-Net", StringComparison.Ordinal)).EmitSignal(Button.SignalName.Pressed);
+            var picker = dialog.GetChildren().OfType<FileDialog>().Single();
+            picker.Hide();
+            picker.EmitSignal(FileDialog.SignalName.FileSelected, model);
+            await Frame();
+            buttons.Single(button => button.Text.StartsWith("Destination:", StringComparison.Ordinal)).EmitSignal(Button.SignalName.Pressed);
+            picker = dialog.GetChildren().OfType<FileDialog>().Single(window => !window.IsQueuedForDeletion());
+            picker.Hide();
+            picker.EmitSignal(FileDialog.SignalName.DirSelected, folder);
+            dialog.FindChildren("*", "CheckButton", true, false).OfType<CheckButton>()
+                .Single().ButtonPressed = true;
+            var generate = (Button)dialog.FindChild("RunLearnedMatte", true, false)!;
+            generate.EmitSignal(Button.SignalName.Pressed);
+            ulong deadline = Time.GetTicksMsec() + 45_000;
+            while (GodotObject.IsInstanceValid(dialog) && generate.Disabled && Time.GetTicksMsec() < deadline) await Frame();
+            var composition = (CompositingDocument)workspace.document;
+            var matte = composition.layers.OfType<CompositeLayer>().SingleOrDefault(layer => layer.name == "Learned Subject Matte");
+            Check(matte != null && actual.mask_id == matte.id, "Video inspector generates and attaches one editable learned matte layer");
+            if (matte == null)
+            {
+                if (GodotObject.IsInstanceValid(dialog))
+                    GD.Print("Learned matte diagnostic: ", string.Join(" | ", dialog.FindChildren("*", "Label", true, false).OfType<Label>().Select(label => label.Text)));
+                return;
+            }
+            string matteId = matte.id;
+            var frames = CompositePaintedMatte.Frames(matte.settings);
+            Check(frames.Count == 3 && frames.Select(f => Math.Round(f.Time, 3)).SequenceEqual(new[] { 0d, .1, .2 }) &&
+                frames.All(f => File.Exists(CompositeSourceAssets.Resolve(f.Path, ProjectAssetReference.Root()))),
+                "The matte layer references one disk-backed editable PNG for each distinct source presentation frame");
+            using var renderer = new CompositingEvaluator();
+            float Alpha(double time, int x)
+            {
+                using var buffer = renderer.evaluate_layer_preview(composition, matteId, time);
+                using var raster = buffer?.image;
+                return raster?.GetPixel(x, 20).A ?? -1;
+            }
+            float first = Alpha(.22, 12), firstOther = Alpha(.22, 46), second = Alpha(.24, 46), secondOther = Alpha(.24, 12);
+            Check(first is > .6f and < .95f && second is > .6f and < .95f && firstOther is >= 0 and < .06f && secondOther is >= 0 and < .06f,
+                $"Inference follows changing source pixels and preserves fractional alpha ({first:F3}, {firstOther:F3}, {second:F3}, {secondOther:F3}) · {renderer.last_error}");
+            Check(Alpha(.19, 12) is >= 0 and < .01f && Alpha(.31, 46) is >= 0 and < .01f,
+                "No learned alpha is extrapolated into unprocessed composition time");
+            actual.position += Vector2.Right * 8;
+            Check(Alpha(.22, 24) > .6f && Alpha(.22, 8) is >= 0 and < .08f,
+                "The generated matte follows a subsequent footage framing edit");
+            actual.position -= Vector2.Right * 8;
+            actual.source_path = Path.Combine(folder, "different.mkv");
+            using (var wrong = renderer.evaluate_layer_preview(composition, matteId, .22))
+                Check(wrong == null && renderer.last_error.Contains("different footage"), "A relink does not silently reuse stale learned alpha");
+            actual.source_path = footage;
+
+            string saved = ProjectSettings.LocalizePath(Path.Combine(folder, "composition.tres"));
+            Check(ResourceSaver.Save(composition, saved) == Error.Ok, "A composition with disk-backed learned frames can be saved");
+            using var restored = ResourceLoader.Load<CompositingDocument>(saved, cacheMode: ResourceLoader.CacheMode.Ignore);
+            using var reopened = restored == null ? null : renderer.evaluate_layer_preview(restored, matteId, .24);
+            using var reopenedImage = reopened?.image;
+            Check(reopenedImage?.GetPixel(46, 20).A > .6f, "Reloaded generated matte preserves its source link and fractional coverage");
+
+            workspace.undo();
+            var before = (CompositingDocument)workspace.document;
+            Check(before.layer(matteId) == null && ((CompositeLayer)before.layer(actual.id)!).mask_id.Length == 0,
+                "One undo removes the generated mask layer and its attachment");
+            workspace.redo();
+            var after = (CompositingDocument)workspace.document;
+            Check(after.layer(matteId) is CompositeLayer returned && CompositePaintedMatte.Frames(returned.settings).Count == 3 &&
+                ((CompositeLayer)after.layer(actual.id)!).mask_id == matteId,
+                "Redo restores the same editable generated files and attachment");
+
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            bool canceled = false;
+            int previousFolders = Directory.GetDirectories(folder).Length;
+            try
+            {
+                await CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe, size, 0, .2,
+                    CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original, 0, 0, null, cancel.Token);
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            Check(canceled && Directory.GetDirectories(folder).Length == previousFolders,
+                "Cancellation does not publish or leave an unused generated matte directory");
+
+            if (System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE") is { Length: > 0 } real)
+            {
+                using var timeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var batch = await Task.Run(() => CompositeLearnedMatteSequence.Generate(real, model, folder, ffmpeg, ffprobe,
+                    new Vector2I(160, 120), .1, .32, CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original,
+                    0, 0, null, timeLimit.Token));
+                try
+                {
+                    Check(batch.Frames.Count >= 2 && batch.Frames.All(f => File.Exists(f.Path)),
+                        "Real outdoor footage decodes and produces a bounded editable matte sequence (inference ABI fixture, not model accuracy)");
+                }
+                finally { CompositeLearnedMatteSequence.Discard(batch); }
+            }
+        }
+        finally
+        {
+            workspace.QueueFree();
+            await Frame();
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+}

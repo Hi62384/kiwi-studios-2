@@ -21,9 +21,17 @@ public partial class CompositingWorkspace
         var transparent = new CheckButton { Text = "Transparent before first frame" };
         var luminance = new CheckButton { Text = "Use luminance × alpha", TooltipText = "Use white for full coverage and black for zero coverage." };
         foreach (var toggle in new[] { enabled, blend, align, transparent, luminance }) column.AddChild(toggle);
+        double Clock()
+        {
+            using var settings = layer.Get("settings").AsGodotDictionary();
+            if (CompositePaintedMatte.SourceBound(settings) &&
+                CompositePaintedMatte.TrySourceClock(active, settings, preview_time, out double sourceTime, out _))
+                return Math.Max(0, sourceTime);
+            return evaluator.source_time_for_layer(layer, preview_time);
+        }
         var clock = new SpinBox { MinValue = 0, MaxValue = 86400, AllowGreater = true, Step = .000001,
-            Suffix = " s", TooltipText = "Mask source time, measured from its trim offset." };
-        clock.Value = evaluator.source_time_for_layer(layer, preview_time);
+            Suffix = " s", TooltipText = "Source timestamp of the correction frame." };
+        clock.Value = Clock();
         var frameRow = new HBoxContainer();
         column.AddChild(frameRow);
         frameRow.AddChild(new Label { Text = "Frame time", SizeFlagsHorizontal = SizeFlags.ExpandFill });
@@ -34,7 +42,7 @@ public partial class CompositingWorkspace
         frameRow.AddChild(retime);
         usePlayhead.Pressed += () =>
         {
-            if (Current()) clock.Value = evaluator.source_time_for_layer(layer, preview_time);
+            if (Current()) clock.Value = Clock();
         };
         var frames = new ItemList { CustomMinimumSize = new Vector2(0, 145) };
         column.AddChild(frames);
@@ -71,7 +79,10 @@ public partial class CompositingWorkspace
             }
             enabled.SetPressedNoSignal(settings.GetValueOrDefault(CompositePaintedMatte.Enabled, false).AsBool());
             blend.SetPressedNoSignal(settings.GetValueOrDefault(CompositePaintedMatte.BlendFrames, false).AsBool());
-            align.SetPressedNoSignal(settings.GetValueOrDefault(CompositePaintedMatte.Align, false).AsBool());
+            bool sourceBound = CompositePaintedMatte.SourceBound(settings);
+            align.SetPressedNoSignal(!sourceBound && settings.GetValueOrDefault(CompositePaintedMatte.Align, false).AsBool());
+            align.Disabled = sourceBound;
+            if (sourceBound) align.TooltipText = "This generated matte already follows the source video framing.";
             transparent.SetPressedNoSignal(settings.GetValueOrDefault(CompositePaintedMatte.TransparentBefore, false).AsBool());
             luminance.SetPressedNoSignal(settings.GetValueOrDefault(CompositePaintedMatte.Luminance, false).AsBool());
             edit.Disabled = remove.Disabled = fromSelection.Disabled = retime.Disabled = Selected() == null;
@@ -178,6 +189,9 @@ public partial class CompositingWorkspace
                         return;
                     }
                     var size = active.Get("canvas_size").AsVector2I();
+                    using (var options = layer.Get("settings").AsGodotDictionary())
+                        if (CompositePaintedMatte.SourceBound(options))
+                            size = options.GetValueOrDefault(CompositePaintedMatte.RasterSize, size).AsVector2I();
                     if (size.X <= 0 || size.Y <= 0 || (long)size.X * size.Y > 16_777_216)
                     {
                         message.Text = "The canvas exceeds the new matte image size limit. Link an existing image instead.";

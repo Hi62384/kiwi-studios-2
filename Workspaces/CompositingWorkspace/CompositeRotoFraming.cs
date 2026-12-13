@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Linq;
 using Items = Godot.Collections.Array;
+using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositingEvaluator
 {
@@ -108,6 +109,27 @@ public partial class CompositingEvaluator
         var raster = CompositeFootageGeometry.Fit((Vector2I)mapping.RasterExtent, checked(size.X * size.Y));
         using var local = CompositeRoto.Render(raster, shapes, sourceTime);
         return Buffer(ApplyRotoFraming(local, size, mapping), time, identity, document);
+    }
+
+    private CompositeBuffer? RenderFramedPaintedMatte(Resource document, Resource layer, Settings settings, double time)
+    {
+        if (!CompositePaintedMatte.TrySourceClock(document, settings, time, out _, out bool active))
+            return Fail("This subject matte belongs to missing or different footage.");
+        var size = Canvas(document);
+        string identity = "roto_aligned:" + Text(layer, "id");
+        if (!active) return Buffer(Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8), time, identity, document);
+        string videoId = Value(settings, CompositeRotoTiming.Property, "").AsString();
+        if (RotoVideoMapping(document, videoId, time, out var error, out bool hidden) is not { } mapping)
+            return Fail(error);
+        if (hidden) return Buffer(Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8), time, identity, document);
+        var raster = CompositeFootageGeometry.Fit((Vector2I)mapping.RasterExtent, checked(size.X * size.Y));
+        using var local = RenderPaintedMatte(document, layer, settings, time, raster);
+        using var image = local?.image;
+        if (image == null) return null;
+        var result = Buffer(ApplyRotoFraming(image, size, mapping), time, identity, document);
+        result.channel_layout = "mask_coverage";
+        result.InputInterpretation = local!.InputInterpretation;
+        return result;
     }
 
     private Image ApplyRotoFraming(Image local, Vector2I size, CompositeRotoMapping mapping)

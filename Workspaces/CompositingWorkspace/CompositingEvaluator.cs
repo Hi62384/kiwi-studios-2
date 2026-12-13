@@ -905,7 +905,9 @@ public partial class CompositingEvaluator : RefCounted
         int kind = layer.Get("kind").AsInt32();
         using var settings = Options(layer);
         if (kind == (int)CompositeLayer.Kind.Mask && Value(settings, CompositePaintedMatte.Enabled, false).AsBool())
-            return RenderPaintedMatte(document, layer, settings, time);
+            return CompositePaintedMatte.SourceBound(settings)
+                ? RenderFramedPaintedMatte(document, layer, settings, time)
+                : RenderPaintedMatte(document, layer, settings, time);
         string linkedMatte = kind == (int)CompositeLayer.Kind.Mask
             ? Value(settings, CompositingWorkspace.LinkedMatte, "").AsString() : "";
         if (linkedMatte.Length > 0) return RenderLinkedMatte(document, layer, linkedMatte, time);

@@ -13,6 +13,40 @@ internal static class CompositePaintedMatte
     internal const string TransparentBefore = "painted_matte_transparent_before";
     internal const string Luminance = "painted_matte_luminance";
     internal const string Prefix = "painted_matte_at_";
+    // Generated mattes are authored on actual source presentation timestamps,
+    // not composition-frame indices or the mask layer's independent clock.
+    internal const string SourceIdentity = "painted_matte_source_footage";
+    internal const string SourceStart = "painted_matte_source_start";
+    internal const string SourceEnd = "painted_matte_source_end";
+    internal const string RasterSize = "painted_matte_raster_size";
+
+    internal static bool SourceBound(Settings settings) =>
+        settings.GetValueOrDefault(SourceIdentity, "").AsString().Length > 0;
+
+    internal static bool TrySourceClock(Resource document, Settings settings, double time,
+        out double sourceTime, out bool active)
+    {
+        sourceTime = double.NaN;
+        active = false;
+        string id = settings.GetValueOrDefault(CompositeRotoTiming.Property, "").AsString();
+        string path = settings.GetValueOrDefault(SourceIdentity, "").AsString();
+        if (id.Length == 0 || path.Length == 0 ||
+            !CompositeRotoTiming.TryResolve(document, id, out var timing)) return false;
+        using var layers = document.Get("layers").AsGodotArray();
+        foreach (var value in layers)
+        {
+            if (value.As<Resource>() is not { } video || video.Get("id").AsString() != id) continue;
+            if (!CompositeFootageRelink.SameSource(path, video.Get("source_path").AsString())) return false;
+            double start = settings.GetValueOrDefault(SourceStart, double.NaN).AsDouble();
+            double end = settings.GetValueOrDefault(SourceEnd, double.NaN).AsDouble();
+            if (!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start) return false;
+            sourceTime = timing.SourceTime(time);
+            if (!double.IsFinite(sourceTime)) return false;
+            active = timing.Contains(time) && sourceTime >= start - .0000005 && sourceTime < end - .0000005;
+            return true;
+        }
+        return false;
+    }
     internal const int MaximumFrames = 256;
     internal readonly record struct Frame(string Key, double Time, string Path);
 
@@ -56,11 +90,21 @@ public partial class CompositingEvaluator
         var frames = CompositePaintedMatte.Frames(settings);
         var size = extent ?? Canvas(document);
         double at = source_time_for_layer(layer, time);
+        bool sourceBound = CompositePaintedMatte.SourceBound(settings);
+        bool active = true;
+        if (sourceBound && !CompositePaintedMatte.TrySourceClock(document, settings, time, out at, out active))
+            return Fail("This subject matte belongs to missing or different footage. Restore the source or generate a new matte.");
         if (!double.IsFinite(at)) return Fail("The painted matte time is invalid.");
         int next = frames.FindIndex(frame => frame.Time > at + .0000005);
         int left = next < 0 ? frames.Count - 1 : Math.Max(0, next - 1);
         string identity = "painted matte:" + Text(layer, "id");
-        if (frames.Count == 0 || next == 0 && Value(settings, CompositePaintedMatte.TransparentBefore, false).AsBool())
+        // Never hold the last inference into a range that has not been analyzed.
+        // Likewise, an edited/deleted key may not hold across a source shot cut.
+        var plate = sourceBound ? _documents.layer_resource(document,
+            Value(settings, CompositeRotoTiming.Property, "").AsString()) : null;
+        var shot = plate != null ? SourceShotBounds(plate, at) : (Start: double.NegativeInfinity, End: double.PositiveInfinity);
+        if (!active || frames.Count == 0 || next == 0 && Value(settings, CompositePaintedMatte.TransparentBefore, false).AsBool() ||
+            left >= 0 && frames[left].Time < shot.Start - .0000005)
         {
             var clear = Buffer(Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8), time, identity, document);
             clear.channel_layout = "mask_coverage";
@@ -71,10 +115,13 @@ public partial class CompositingEvaluator
         if (coverage == null) return null;
         float[]? target = null;
         float weight = 0;
-        bool interpolate = next > 0 && Value(settings, CompositePaintedMatte.BlendFrames, false).AsBool() && at > frames[left].Time;
+        bool interpolate = next > 0 && Value(settings, CompositePaintedMatte.BlendFrames, false).AsBool() &&
+            at > frames[left].Time && frames[next].Time < shot.End;
         double[]? leftMotion = null, rightMotion = null;
-        string detail = "";
-        if (Value(settings, CompositePaintedMatte.Align, false).AsBool())
+        string detail = sourceBound ? "Subject matte · source presentation time" : "";
+        // The source-framed renderer already follows the video's transform and
+        // stabilization. Applying a second linked planar warp would double it.
+        if (!sourceBound && Value(settings, CompositePaintedMatte.Align, false).AsBool())
         {
             if (TryPaintedMotion(document, layer, settings, time, frames[left].Time,
                 interpolate ? frames[next].Time : null, out leftMotion, out rightMotion))

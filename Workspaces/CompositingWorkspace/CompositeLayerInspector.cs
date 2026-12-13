@@ -284,7 +284,10 @@ public partial class CompositeLayerInspector : RefCounted
                 });
             }
             if (workspace is CompositingWorkspace compositor)
+            {
                 compositor.AddSourceLaunchControl(parent, path, CompositeEditableSource.Footage);
+                compositor.AddLearnedMatteControl(parent, layer);
+            }
         }
         void RelinkVideo(string selected)
         {
