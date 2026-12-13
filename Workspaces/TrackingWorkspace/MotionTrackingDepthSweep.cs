@@ -82,7 +82,7 @@ public partial class MotionTrackingWorkspace
         var fillGaps = ProjectionGapToggle();
         balance.Disabled = fillGaps.Disabled = true;
         projectionInset.Editable = false;
-        projectionInset.ValueChanged += inset => fillGaps.Disabled = balance.Disabled || inset > 0;
+        projectionInset.ValueChanged += inset => fillGaps.Disabled = output.Selected != (int)SweepOutput.TexturedSurface || inset > 0;
         var spacing = new SpinBox { Name = "DepthFusionSpacing", MinValue = .0001, MaxValue = 10000, Step = .0001,
             Value = Math.Sqrt(near.Value * far.Value) / 200, Suffix = " units", Editable = false,
             TooltipText = "Samples in the same 3D cell merge. Smaller cells retain more detail." };
@@ -92,9 +92,9 @@ public partial class MotionTrackingWorkspace
             spacing.Editable = fuse;
             simplify.Editable = choice == (long)SweepOutput.ColorSurface || choice == (long)SweepOutput.TexturedSurface;
             UpdateRange();
-            balance.Disabled = choice != (long)SweepOutput.TexturedSurface;
-            projectionInset.Editable = !balance.Disabled;
-            fillGaps.Disabled = balance.Disabled || projectionInset.Value > 0;
+            balance.Disabled = !fuse;
+            projectionInset.Editable = choice == (long)SweepOutput.TexturedSurface;
+            fillGaps.Disabled = !projectionInset.Editable || projectionInset.Value > 0;
             confidence.Disabled = crossCheck.Disabled = fuse;
             dialog.OkButtonText = (SweepOutput)choice switch
             {
@@ -119,7 +119,7 @@ public partial class MotionTrackingWorkspace
         };
         Setting(form, "Quality preset", preset);
         Setting(form, "Output", output);
-        Setting(form, "Texture matching", balance);
+        Setting(form, "Color matching", balance);
         Setting(form, "Projection inset", projectionInset);
         form.AddChild(fillGaps);
         Setting(form, "Nearest depth", near);
@@ -369,7 +369,7 @@ public partial class MotionTrackingWorkspace
                     cache.Clear();
                     ((IProgress<string>)progress).Report("Cross-checking depth and fusing points…");
                     var verified = FootageDepthFusion.VerifyViews(solved.ToArray(), size, lens, operation.Token);
-                    var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token);
+                    var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, verified, size, lens, voxelSize, operation.Token);
                     if (surfaceMesh && fused != null && simplifyError > 0)
@@ -392,7 +392,7 @@ public partial class MotionTrackingWorkspace
                         (1 / near - 1 / far) / Math.Max(1, levels - 1), ProjectionMask: first.AnalysisMask);
                     var peers = FootageDepthConsistency.SolvePeers(first, matches, size, lens, near, far, levels, operation.Token);
                     var solvedViews = FootageDepthFusion.VerifyViews(peers.Prepend(referenceDepth).ToArray(), size, lens, operation.Token);
-                    var fused = FootageDepthFusion.Fuse(solvedViews, size, lens, voxelSize, operation.Token);
+                    var fused = FootageDepthFusion.Fuse(solvedViews, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, solvedViews, size, lens, voxelSize, operation.Token);
                     if (surfaceMesh && fused != null && simplifyError > 0)

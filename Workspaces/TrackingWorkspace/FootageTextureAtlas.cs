@@ -200,7 +200,7 @@ internal static class FootageTextureAtlas
         return false;
     }
 
-    private static Vector3[] MatchViews(Vector3[] points, FootageDepthConsistency.DepthView[] views,
+    internal static Vector3[] MatchViews(Vector3[] points, FootageDepthConsistency.DepthView[] views,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float spacing, float frameInset, Balance balance, CancellationToken cancellation)
     {
         var gains = Enumerable.Repeat(Vector3.One, views.Length).ToArray();

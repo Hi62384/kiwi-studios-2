@@ -71,6 +71,27 @@ public partial class SceneReconstructionTest : Node
         }
         var first = DepthView(camera);
         var second = DepthView(other);
+        // The same measured surface has different exposure in the two
+        // source frames. Test the real point-fusion path and its opt-out.
+        FootageDepthConsistency.DepthView Tint(FootageDepthConsistency.DepthView view, byte value)
+        {
+            var pixels = new byte[count * 4];
+            for (int i = 0; i < count; i++)
+            {
+                pixels[i * 4] = pixels[i * 4 + 1] = pixels[i * 4 + 2] = value;
+                pixels[i * 4 + 3] = 255;
+            }
+            return view with { View = view.View with { Rgba = pixels } };
+        }
+        var exposureViews = new[] { Tint(first, 120), Tint(second, 150) };
+        var balanced = FootageDepthFusion.Fuse(exposureViews, size, lens, .12f, default);
+        var unbalanced = FootageDepthFusion.Fuse(exposureViews, size, lens, .12f, default,
+            balance: FootageTextureAtlas.Balance.Off);
+        Check(balanced != null && unbalanced != null &&
+            balanced.Geometry.Vertices.SequenceEqual(unbalanced.Geometry.Vertices) &&
+            balanced.Colors.All(color => Math.Abs(color.R * 255 - 120) < 1.5f) &&
+            unbalanced.Colors.Any(color => color.R * 255 > 135),
+            "Point fusion balances overlapping exposure without changing geometry; Off preserves source colors");
         var invalid = DepthView(singular);
         var malformed = second with { Result = new FootageDepthSweep.Result(new float[1], new byte[1], 1) };
         var verified = FootageDepthConsistency.VerifyView(first, new[] { malformed, invalid, second }, size, lens, default);

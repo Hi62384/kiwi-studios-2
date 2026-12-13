@@ -50,7 +50,7 @@ public partial class MotionTrackingWorkspace
         var cutoff = new SpinBox { MinValue = 0, MaxValue = 1, Step = .01,
             TooltipText = "Set above zero when the maps store confidence in the green channel." };
         Setting(grid, "Output", output);
-        Setting(grid, "Texture matching", balance);
+        Setting(grid, "Color matching", balance);
         Setting(grid, "Projection inset", projectionInset);
         grid.AddChild(fillGaps);
         grid.AddChild(maskDepth);
@@ -65,9 +65,9 @@ public partial class MotionTrackingWorkspace
             var entries = picks.Select(read => read()).Where(value => value.HasValue).Select(value => value!.Value).ToArray();
             bool masked = entries.Any(entry => entry.ProjectionMask.Length > 0);
             maskDepth.Disabled = !masked;
-            balance.Disabled = output.Selected != 0;
+            balance.Disabled = false;
             simplify.Editable = output.Selected != 2;
-            projectionInset.Editable = !balance.Disabled;
+            projectionInset.Editable = output.Selected == 0;
             fillGaps.Disabled = output.Selected != 0 || masked || projectionInset.Value > 0;
             fillGaps.TooltipText = masked || projectionInset.Value > 0 ? "Texture gaps remain transparent when projections are masked or inset."
                 : "Turn off to leave texels transparent where every view was blocked or failed the depth check.";
@@ -308,7 +308,7 @@ public partial class MotionTrackingWorkspace
         var dimensions = views[0].PixelSize!.Value;
         var lens = views[0].Calibration!.Value;
         var verified = FootageDepthFusion.VerifyViews(views, dimensions, lens, cancellation);
-        var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation);
+        var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation, balance: balance);
         if (cloud == null || cloud.ViewsUsed < 2) return (null, null);
         if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, dimensions, lens, voxel, cancellation);
         if (surface && cloud != null && simplifyError > 0)
