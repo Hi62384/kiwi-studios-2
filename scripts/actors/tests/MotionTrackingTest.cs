@@ -41,6 +41,34 @@ public partial class MotionTrackingTest : Node
         return new FootageLumaFrame(Width, Height, pixels);
     }
 
+    private void CheckLightPhotometry()
+    {
+        var size = new Vector2I(48,24);
+        var image = new byte[size.X*size.Y*8];
+        var half = System.Runtime.InteropServices.MemoryMarshal.Cast<byte,Half>(image.AsSpan());
+        for(int y=0;y<size.Y;y++)
+        for(int x=0;x<size.X;x++)
+        {
+            int i=(y*size.X+x)*4;
+            half[i]=(Half)(x<24?.45f:.15f);
+            half[i+1]=(Half)(x<24?.30f:.15f);
+            half[i+2]=(Half)(x<24?.225f:.15f);
+            half[i+3]=(Half)1;
+        }
+        var lit=new Vector2(.25f,.5f); var shade=new Vector2(.75f,.5f);
+        var match=FootageLightPhotometry.Estimate(image,size,true,lit,shade,4,.5);
+        Check(match is { } light && light.Tint.R > light.Tint.G && light.Tint.G > light.Tint.B &&
+            Math.Abs(light.Energy - .5*(.3*.2126+.15*.7152+.075*.0722)/.15)<.005,
+            "Neutral patch photometry estimates warm tint and relative direct-light energy in linear space");
+        Check(FootageLightPhotometry.Estimate(image,size,true,shade,lit,4,.5)==null &&
+            FootageLightPhotometry.Estimate(image,size,true,lit,lit,4,.5)==null,
+            "Photometry rejects reversed and overlapping patch measurements");
+        for(int y=8;y<17;y++)
+        for(int x=8;x<17;x++) half[(y*size.X+x)*4]=(Half)1;
+        Check(FootageLightPhotometry.Estimate(image,size,true,lit,shade,4,.5)==null,
+            "Clipped plate samples do not produce false light estimates");
+    }
+
     private void CheckShadowLight()
     {
         var calibration = new FootageCameraCalibration.Intrinsics(54, 1.5, new Vector2(.47f, .53f), -.03, .01, .002, -.003);
@@ -180,6 +208,7 @@ public partial class MotionTrackingTest : Node
         try
         {
             CheckShadowLight();
+            CheckLightPhotometry();
             CheckObjectRecovery();
             var before = Frame(0, 0);
             var after = Frame(7, -4, 29);

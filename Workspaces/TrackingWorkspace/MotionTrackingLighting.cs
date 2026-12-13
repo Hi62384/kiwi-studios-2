@@ -2,6 +2,8 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 public partial class MotionTrackingWorkspace
 {
@@ -190,6 +192,77 @@ public partial class MotionTrackingWorkspace
         Setting(form, "Light energy", energy);
         Setting(form, "Shadow softness", softness);
         Setting(form, "Light size (degrees)", angularSize);
+        // Estimate color and relative strength from user-authored patches of
+        // the same neutral matte receiver, not from arbitrary objects.
+        var litTrack = new OptionButton { FitToLongestItem = false };
+        var shadedTrack = new OptionButton { FitToLongestItem = false };
+        foreach (var observation in observations)
+        {
+            litTrack.AddItem(observation.Title);
+            shadedTrack.AddItem(observation.Title);
+        }
+        litTrack.Select(0); shadedTrack.Select(1);
+        var radius = new SpinBox { MinValue = 2, MaxValue = 32, Step = 1, Value = 6, Suffix = " px" };
+        var ambientReference = new SpinBox { MinValue = .001, MaxValue = 16, Step = .01, Value = .25 };
+        var estimate = new Button { Text = "Estimate tint and relative energy from plate" };
+        var estimateStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "Choose tracked patches on the same neutral matte surface (lit and shadowed). Relative energy uses your ambient reference; absolute intensity cannot be recovered." };
+        Setting(form, "Lit patch center", litTrack);
+        Setting(form, "Shadow patch center", shadedTrack);
+        Setting(form, "Sample radius (preview)", radius);
+        Setting(form, "Scene ambient reference", ambientReference);
+        form.AddChild(estimate);
+        form.AddChild(estimateStatus);
+        CancellationTokenSource? estimateWork = null;
+        void StopEstimate() { estimateWork?.Cancel(); }
+        dialog.TreeExiting += StopEstimate;
+        estimate.Pressed += async () =>
+        {
+            if (estimateWork != null || document != project || litTrack.Selected == shadedTrack.Selected)
+            { estimateStatus.Text = "Choose two distinct patch centers."; return; }
+            var lit = observations[litTrack.Selected].Point;
+            var shaded = observations[shadedTrack.Selected].Point;
+            var size = DecodeDimensions();
+            // Preserve source aspect while bounding the image used for lighting.
+            double scale = Math.Min(1, 640.0 / Math.Max(size.X, size.Y));
+            size = new Vector2I(Math.Max(1, (int)Math.Round(size.X * scale)), Math.Max(1, (int)Math.Round(size.Y * scale)));
+            int patchRadius = (int)radius.Value;
+            double ambient = ambientReference.Value;
+            string path = ProjectSettings.GlobalizePath(project.footage);
+            string probe = ActorVideo.executable("ffprobe"), decoder = ActorVideo.executable("ffmpeg");
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            estimateWork = request; estimate.Disabled = true;
+            estimateStatus.Text = "Decoding and measuring the original presentation frame…";
+            try
+            {
+                var match = await Task.Run(async () =>
+                {
+                    var index = await CompositeFootageDecoder.ReadIndex(probe, path, request.Token).ConfigureAwait(false);
+                    byte[] image = await CompositeFootageDecoder.Decode(decoder, path, index.At(time), size.X, size.Y,
+                        request.Token, index.Color).ConfigureAwait(false);
+                    return FootageLightPhotometry.Estimate(image, size, index.Color.LinearDecode, lit, shaded, patchRadius, ambient);
+                }, request.Token);
+                if (!GodotObject.IsInstanceValid(dialog) || dialog.IsQueuedForDeletion() || document != project) return;
+                if (match == null)
+                {
+                    estimateStatus.Text = "No reliable photometric difference. Avoid saturated, textured, overlapping or very dark patches.";
+                    return;
+                }
+                tint.Color = match.Value.Tint;
+                energy.Value = Math.Clamp(match.Value.Energy, energy.MinValue, energy.MaxValue);
+                estimateStatus.Text = $"Direct / ambient luminance ≈ {match.Value.Contrast:F2} · relative scene energy {match.Value.Energy:F2}. Review tint and exposure manually.";
+            }
+            catch (Exception error)
+            {
+                if (GodotObject.IsInstanceValid(dialog) && !dialog.IsQueuedForDeletion())
+                    estimateStatus.Text = error is OperationCanceledException ? "Plate sample canceled or timed out." : error.Message;
+            }
+            finally
+            {
+                if (estimateWork == request) estimateWork = null;
+                if (GodotObject.IsInstanceValid(estimate)) estimate.Disabled = false;
+            }
+        };
         var summary = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         form.AddChild(summary);
         var lens = Lens(project);
@@ -251,6 +324,7 @@ public partial class MotionTrackingWorkspace
             dialog.QueueFree();
         };
         dialog.Canceled += dialog.QueueFree;
+        dialog.CloseRequested += dialog.QueueFree;
         Update();
         dialog.PopupCentered();
     }
