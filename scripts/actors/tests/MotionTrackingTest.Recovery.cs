@@ -37,6 +37,24 @@ public partial class MotionTrackingTest
             "Variable-rate manual keys use the appropriate adjacent frame midpoint");
         var across = MotionTrackingWorkspace.ManualFrameAnchors(variable, new[] { late }, new[] { .2 });
         Check(across.Count == 0, "A correction cannot attach to a neighboring frame across a shot boundary");
+        // The same continuation must preserve trusted templates and lost
+        // counts across window boundaries, in both directions.
+        async Task CompareWindows()
+        {
+            var times = frames.Select(frame => frame.Seconds).ToArray();
+            Task<List<FootageTrackingDecode.TimedFrame>> Read(int at,int count,System.Threading.CancellationToken token)
+                => Task.FromResult(frames.Skip(at).Take(count).ToList());
+            var split = await MotionTrackingWorkspace.TrackIndexedPoint(times,1,3,start,Array.Empty<MotionTrackingWorkspace.Sample>(),
+                dimensions,12,18,.7,true,false,false,Array.Empty<double>(),Read,default);
+            Check(split.Samples.SequenceEqual(tracked) && split.Times.SequenceEqual(times),
+                "Bounded-window tracking retains the trusted reference and recovery cadence across a long loss");
+            var reverse = MotionTrackingWorkspace.TrackFrames(frames,frames.Length-1,-1,tracked[^1],
+                Array.Empty<MotionTrackingWorkspace.Sample>(),dimensions,12,18,.7,true,default);
+            var reverseSplit = await MotionTrackingWorkspace.TrackIndexedPoint(times,-1,4,tracked[^1],
+                Array.Empty<MotionTrackingWorkspace.Sample>(),dimensions,12,18,.7,true,false,false,Array.Empty<double>(),Read,default);
+            Check(reverseSplit.Samples.SequenceEqual(reverse), "Reverse window tracking matches the contiguous solver");
+        }
+        CompareWindows().GetAwaiter().GetResult();
         CheckPlanarSafety();
         var malformed = new FootageLumaFrame(Width, Height, new byte[3]);
         Check(!FootagePointTracker.Track(malformed, images[0], Feature, Feature, 12, 18, .7).Found &&

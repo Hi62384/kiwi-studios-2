@@ -34,7 +34,7 @@ public partial class MotionTrackingWorkspace : Control
     private readonly HSlider _timeline = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Step = .001 };
     private readonly MotionTrackingDiagnostics _diagnostics = new() { Name = "TrackingDiagnostics", Visible = false };
     private readonly SpinBox _time = new() { Step = .001, Suffix = " s", CustomMinimumSize = new Vector2(115, 0) };
-    private readonly SpinBox _span = new() { MinValue = .1, MaxValue = 12, Step = .1, Value = 3, Suffix = " s" };
+    private readonly SpinBox _span = new() { MinValue = .1, MaxValue = 600, Step = .1, Value = 3, Suffix = " s", TooltipText = "Selected point tracking streams longer ranges in bounded decode windows. Other tracking modes use their bounded analysis range." };
     private readonly SpinBox _radius = new() { MinValue = 4, MaxValue = 48, Step = 1, Value = 12, Suffix = " px" };
     private readonly SpinBox _search = new() { MinValue = 2, MaxValue = 192, Step = 1, Value = 28, Suffix = " px" };
     private readonly SpinBox _threshold = new() { MinValue = .3, MaxValue = .98, Step = .01, Value = .68 };
@@ -777,6 +777,11 @@ public partial class MotionTrackingWorkspace : Control
         int width = previewSize.X, height = previewSize.Y;
         int maximumFrames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (width * height));
         double fps = FrameRate(), length = Math.Min(_span.Value, Math.Max(1.05 / fps, (maximumFrames - 3) / fps));
+        if (!detect && selected != null && direction is -1 or 1 && _span.Value > length + .5 / fps)
+        {
+            await TrackLongPointAsync(selected, originalSamples, seed, direction, previewSize, _span.Value);
+            return;
+        }
         var project = document;
         // Snapshot editor state before handing tracking work to a worker.
         double[] shotCuts = (double[])project.shot_cuts.Clone();
@@ -885,69 +890,18 @@ public partial class MotionTrackingWorkspace : Control
         double threshold, bool recover, CancellationToken cancellation, bool adaptScale = false, bool adaptRotation = false,
         double[]? shotCuts = null)
     {
-        const int frequentRecoveryFrames = 8;
-        const int recoveryInterval = 4;
         if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
-        var point = seed.Point * dimensions;
-        var velocity = Vector2.Zero;
-        int trusted = first, lost = 0;
-        // Manual keys may have been placed at a subframe time. Preserve that
-        // authored timestamp instead of creating a second key on the decoded frame.
         var samples = new List<Sample> { seed.Manual ? seed : seed with { Time = frames[first].Seconds } };
+        var state = new PointContinuation(frames[first], seed, dimensions, radius, search, threshold, recover, adaptScale, adaptRotation);
         var anchors = ManualFrameAnchors(frames.Select(frame => frame.Seconds).ToArray(), manual,
             shotCuts ?? Array.Empty<double>());
         for (int index = first + direction; index >= 0 && index < frames.Count; index += direction)
         {
             cancellation.ThrowIfCancellationRequested();
             var frame = frames[index];
-            // A cut starts a different shot. Do not manufacture a match or
-            // automatically reacquire an unrelated feature across it.
             if (shotCuts is { Length: > 0 } && !FootageShotCuts.SameShot(shotCuts, frames[first].Seconds, frame.Seconds)) break;
-            if (anchors.TryGetValue(index, out var anchor))
-            {
-                if (!anchor.Observed)
-                {
-                    samples.Add(anchor);
-                    lost++;
-                    continue; // Never use an occluded or interpolated key as an image template.
-                }
-                point = anchor.Point * dimensions;
-                velocity = Vector2.Zero;
-                trusted = index;
-                lost = 0;
-                samples.Add(anchor);
-                continue;
-            }
-
-            // Long occlusions stay explicitly lost. After eight consecutive
-            // attempts, retry periodically rather than exhausting the CPU on
-            // every frame; a manual key always takes precedence.
-            if (lost >= frequentRecoveryFrames && lost % recoveryInterval != 0)
-            {
-                samples.Add(new Sample(frame.Seconds, point / dimensions, 0, false, true));
-                lost++;
-                continue;
-            }
-            int bounds = lost == 0 ? search : Math.Max(search, Math.Min(96, search + Math.Min(lost, 24) * 4));
-            double elapsed = frame.Seconds - frames[trusted].Seconds;
-            var estimate = point + (velocity * (float)elapsed).LimitLength(bounds);
-            double confidence = lost == 0 ? threshold : Math.Min(.995, Math.Max(.83, threshold + .07));
-            var match = FootagePointTracker.Track(frames[trusted].Image, frame.Image, point, estimate, radius, bounds,
-                confidence, cancellation, adaptScale, adaptRotation);
-            if (!match.Found)
-            {
-                samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, true));
-                if (!recover) break;
-                lost++;
-                continue;
-            }
-
-            velocity = Math.Abs(elapsed) > .000001 ? (match.Position - point) / (float)elapsed : Vector2.Zero;
-            point = match.Position;
-            trusted = index;
-            lost = 0;
-            samples.Add(new Sample(frame.Seconds, point / dimensions, (float)match.Quality, false, false,
-                ForwardBackwardError: double.IsFinite(match.ReprojectionError) ? (float)match.ReprojectionError : -1));
+            samples.Add(state.Step(frame, anchors.TryGetValue(index, out var anchor) ? anchor : null, cancellation));
+            if (state.Stopped) break;
         }
         return samples;
     }
