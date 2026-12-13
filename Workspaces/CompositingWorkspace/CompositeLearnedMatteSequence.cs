@@ -10,7 +10,13 @@ using Settings = Godot.Collections.Dictionary;
 // working raster and one inference are retained, not the complete video.
 internal static class CompositeLearnedMatteSequence
 {
-    internal sealed record Batch(string Folder, double Start, double End, Vector2I Size, List<CompositePaintedMatte.Frame> Frames);
+    internal sealed record Batch(string Folder, double Start, double End, Vector2I Size, List<CompositePaintedMatte.Frame> Frames)
+    {
+        internal (ulong Modified, long Length) SourceStamp { get; init; }
+        internal CompositeFootageDecoder.Fields Fields { get; init; }
+    }
+
+    internal const long MaximumOutputBytes = 2L * 1024 * 1024 * 1024;
 
     internal static double[] Plan(CompositeFootageDecoder.Index index, double start, double end)
     {
@@ -43,6 +49,9 @@ internal static class CompositeLearnedMatteSequence
             throw new ArgumentException("Use an analysis raster no larger than 1024 pixels per side.");
         if (!Directory.Exists(destination)) throw new DirectoryNotFoundException("Choose an existing matte destination folder.");
         if (!float.IsFinite(shift) || !float.IsFinite(feather)) throw new ArgumentException("Invalid matte edge settings.");
+        var sourceStamp = CompositingEvaluator.TrackingFileStamp(source);
+        if (sourceStamp.Modified == 0 || sourceStamp.Length <= 0)
+            throw new IOException("The source footage is missing or unreadable.");
         progress?.Report("Reading source timestamps…");
         CompositeFootageDecoder.Index index;
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
@@ -52,7 +61,9 @@ internal static class CompositeLearnedMatteSequence
         }
         var times = Plan(index, start, end);
         string folder = Path.Combine(destination, "SubjectMatte-" + Guid.NewGuid().ToString("N"));
-        var batch = new Batch(folder, start, end, size, new List<CompositePaintedMatte.Frame>(times.Length));
+        var batch = new Batch(folder, start, end, size, new List<CompositePaintedMatte.Frame>(times.Length))
+        { SourceStamp = sourceStamp, Fields = fields };
+        long outputBytes = 0;
         bool complete = false;
         try
         {
@@ -80,8 +91,13 @@ internal static class CompositeLearnedMatteSequence
                 string path = Path.Combine(folder, $"matte-{i:D4}.png");
                 batch.Frames.Add(new(CompositePaintedMatte.At(at), at, path));
                 if (image.SavePng(path) != Error.Ok) throw new IOException("Could not save " + Path.GetFileName(path));
+                outputBytes += new FileInfo(path).Length;
+                if (outputBytes > MaximumOutputBytes)
+                    throw new IOException("This matte sequence exceeds the 2 GiB output limit. Use a shorter range or smaller analysis raster.");
             }
             cancel.ThrowIfCancellationRequested();
+            if (CompositingEvaluator.TrackingFileStamp(source) != sourceStamp)
+                throw new IOException("The source footage changed during matte analysis.");
             complete = true;
             return batch;
         }
@@ -117,6 +133,15 @@ internal static class CompositeLearnedMatteSequence
         settings[CompositeRotoTiming.Property] = videoId;
         settings[CompositingEvaluator.RotoFramingProperty] = true;
         settings[CompositePaintedMatte.SourceIdentity] = ProjectAssetReference.Encode(source, projectRoot);
+        if (batch.SourceStamp.Modified != 0)
+        {
+            string resolved = CompositeSourceAssets.Resolve(source, projectRoot);
+            if (CompositingEvaluator.TrackingFileStamp(resolved) != batch.SourceStamp)
+                throw new InvalidOperationException("The source footage changed before publishing the matte.");
+            settings[CompositePaintedMatte.SourceModified] = (long)batch.SourceStamp.Modified;
+            settings[CompositePaintedMatte.SourceLength] = batch.SourceStamp.Length;
+            settings[CompositePaintedMatte.SourceFields] = (int)batch.Fields;
+        }
         settings[CompositePaintedMatte.SourceStart] = batch.Start;
         settings[CompositePaintedMatte.SourceEnd] = batch.End;
         settings[CompositePaintedMatte.RasterSize] = batch.Size;
@@ -186,7 +211,7 @@ public partial class CompositingWorkspace
         var feather = NumberField("Edge feather (px)", "LearnedMatteFeather", 0, 32, 0, 1);
         var attach = new CheckButton { Text = "Use as video layer mask (transparent outside generated range)", Disabled = Text(video, "mask_id").Length > 0 };
         form.AddChild(attach);
-        var status = new Label { Text = $"Maximum {CompositePaintedMatte.MaximumFrames} source frames per sequence.", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var status = new Label { Text = $"Maximum {CompositePaintedMatte.MaximumFrames:N0} source frames or 2 GiB of generated PNGs per sequence.", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         form.AddChild(status);
         var actions = new HBoxContainer(); form.AddChild(actions);
         var generate = new Button { Text = "Generate editable matte", Name = "RunLearnedMatte", Disabled = true };
@@ -222,7 +247,10 @@ public partial class CompositingWorkspace
         async void Generate()
         {
             if (!Current() || operation != null || generate.Disabled) return;
-            if (!CompositeRotoTiming.TryResolve(active, id, out var currentTiming) || currentTiming != timing ||
+            using var currentOptions = video.Get("settings").AsGodotDictionary();
+            if (Math.Clamp(currentOptions.GetValueOrDefault("deinterlace_fields", 0).AsInt32(), 0, 3) != (int)fields ||
+                CompositeInputColor.Read(currentOptions.GetValueOrDefault(CompositeInputColor.Property, 0)) != profile ||
+                !CompositeRotoTiming.TryResolve(active, id, out var currentTiming) || currentTiming != timing ||
                 !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
                 CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0)
             { status.Text = "The source or clip timing changed. Reopen this tool."; return; }
@@ -244,7 +272,11 @@ public partial class CompositingWorkspace
                 batch = await Task.Run(() => CompositeLearnedMatteSequence.Generate(path, chosenModel, chosenFolder,
                     decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token), job.Token);
                 job.Token.ThrowIfCancellationRequested();
-                if (!Current() || !CompositeRotoTiming.TryResolve(active, id, out var after) || after != timing ||
+                if (!Current()) throw new InvalidOperationException("The source layer is no longer editable.");
+                using var afterOptions = video.Get("settings").AsGodotDictionary();
+                if (Math.Clamp(afterOptions.GetValueOrDefault("deinterlace_fields", 0).AsInt32(), 0, 3) != (int)fields ||
+                    CompositeInputColor.Read(afterOptions.GetValueOrDefault(CompositeInputColor.Property, 0)) != profile ||
+                    !CompositeRotoTiming.TryResolve(active, id, out var after) || after != timing ||
                     !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
                     CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0 ||
                     ProjectAssetReference.Root() != root)

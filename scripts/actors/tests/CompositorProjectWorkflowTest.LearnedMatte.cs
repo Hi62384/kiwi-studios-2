@@ -18,11 +18,28 @@ public partial class CompositorProjectWorkflowTest
         var index = new CompositeFootageDecoder.Index(new[] { 0d, .04, .09, .17, .22 });
         var times = CompositeLearnedMatteSequence.Plan(index, .045, .17);
         Check(times.SequenceEqual(new[] { .04, .09 }), "Subject sequence starts on the held VFR frame and excludes its end boundary");
+        int capacity = CompositePaintedMatte.MaximumFrames;
+        var extended = new CompositeFootageDecoder.Index(Enumerable.Range(0, capacity + 1).Select(i => i / 30d).ToArray());
+        var full = CompositeLearnedMatteSequence.Plan(extended, 0, capacity / 30d);
+        Check(full.Length == capacity && full[^1] == (capacity - 1) / 30d && full.Length > 256,
+            "Long matte planning retains every presentation frame up to the expanded bounded capacity");
+        using var longSettings = new Settings();
+        // Deliberately insert keys in reverse order, with a malformed entry.
+        for (int i = full.Length - 1; i >= 0; i--)
+            longSettings[CompositePaintedMatte.At(full[i])] = "user://frame-" + i + ".png";
+        longSettings[CompositePaintedMatte.Prefix + "bad"] = "user://invalid.png";
+        var (left, right) = CompositePaintedMatte.Bracket(longSettings, (capacity - 3.5) / 30d);
+        Check(left?.Path == "user://frame-" + (capacity - 4) + ".png" &&
+            right?.Path == "user://frame-" + (capacity - 3) + ".png",
+            "Long-sequence playback finds adjacent presentation paths without sorting the sequence");
+        var (beforeFirst, firstFrame) = CompositePaintedMatte.Bracket(longSettings, -.5);
+        var (lastFrame, afterLast) = CompositePaintedMatte.Bracket(longSettings, capacity / 30d);
+        Check(beforeFirst == null && firstFrame?.Time == 0 && lastFrame?.Path == "user://frame-" + (capacity - 1) + ".png" &&
+            afterLast == null, "Long matte bracketing preserves before-first and after-last semantics");
         bool rejected = false;
         try
         {
-            CompositeLearnedMatteSequence.Plan(new CompositeFootageDecoder.Index(
-                Enumerable.Range(0, 300).Select(i => i / 30d).ToArray()), 0, 10);
+            CompositeLearnedMatteSequence.Plan(extended, 0, (capacity + 1) / 30d);
         }
         catch (InvalidOperationException) { rejected = true; }
         Check(rejected, "Oversized subject ranges are rejected instead of silently dropping source frames");
@@ -137,6 +154,20 @@ public partial class CompositorProjectWorkflowTest
             using (var wrong = renderer.evaluate_layer_preview(composition, matteId, .22))
                 Check(wrong == null && renderer.last_error.Contains("different footage"), "A relink does not silently reuse stale learned alpha");
             actual.source_path = footage;
+            var originalStamp = File.GetLastWriteTimeUtc(footage);
+            try
+            {
+                File.SetLastWriteTimeUtc(footage, originalStamp.AddSeconds(10));
+                using var replaced = renderer.evaluate_layer_preview(composition, matteId, .22);
+                Check(replaced == null && renderer.last_error.Contains("different footage"),
+                    "A generated matte rejects in-place replacement of its source, even at the original path");
+            }
+            finally { File.SetLastWriteTimeUtc(footage, originalStamp); }
+            actual.settings["deinterlace_fields"] = 2;
+            using (var reinterpreted = renderer.evaluate_layer_preview(composition, matteId, .22))
+                Check(reinterpreted == null && renderer.last_error.Contains("different footage"),
+                    "A generated matte rejects an incompatible change to source field decoding");
+            actual.settings["deinterlace_fields"] = 0;
 
             string saved = ProjectSettings.LocalizePath(Path.Combine(folder, "composition.tres"));
             Check(ResourceSaver.Save(composition, saved) == Error.Ok, "A composition with disk-backed learned frames can be saved");

@@ -59,11 +59,18 @@ public partial class CompositingEvaluator
                 {
                     if (Value(options, CompositePaintedMatte.Enabled, false).AsBool())
                     {
-                        foreach (var frame in CompositePaintedMatte.Frames(options))
+                        // Long disk-backed mattes sample and stamp only their
+                        // active raster(s). Skip thousands of file stats per
+                        // frame and disable outer-cache reuse, as for image sequences.
+                        if (options.Count > 512) imageSequences = true;
+                        else
                         {
-                            string resolved = CompositeSourceAssets.Resolve(frame.Path, ProjectAssetReference.Root());
-                            if (visited.Count >= 512) { imageSequences = true; break; }
-                            if (visited.Add(LinkedPath(resolved))) signature.Add(TrackingFileStamp(resolved));
+                            foreach (var frame in CompositePaintedMatte.Frames(options))
+                            {
+                                string resolved = CompositeSourceAssets.Resolve(frame.Path, ProjectAssetReference.Root());
+                                if (visited.Count >= 512) { imageSequences = true; break; }
+                                if (visited.Add(LinkedPath(resolved))) signature.Add(TrackingFileStamp(resolved));
+                            }
                         }
                     }
                     path = Value(options, CompositingWorkspace.LinkedMatte, "").AsString();
