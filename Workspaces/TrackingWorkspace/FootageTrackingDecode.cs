@@ -10,7 +10,10 @@ using System.Threading.Tasks;
 
 internal static partial class FootageTrackingDecode
 {
-    public const int MemoryBudget = 48 * 1024 * 1024;
+    // Leave headroom for cached half-resolution luma pyramids (at most
+    // one third of the base image bytes). Base frames plus pyramids remain
+    // within approximately 48 MiB, excluding fixed decoder/runtime overhead.
+    public const int MemoryBudget = 36 * 1024 * 1024;
     public const int FrameLimit = 240;
 
     internal sealed record TimedFrame(double Seconds, FootageLumaFrame Image);
@@ -42,7 +45,8 @@ internal static partial class FootageTrackingDecode
         double from, double to, bool rgb, CancellationToken cancellation, bool lowResource = false)
     {
         if (ffmpeg.Length == 0) throw new InvalidOperationException("FFmpeg is required to track footage.");
-        if (width is < 11 or > 960 || height is < 11 or > 960 || !double.IsFinite(from) || !double.IsFinite(to) || to <= from)
+        if (width is < 11 or > 4096 || height is < 11 or > 4096 ||
+            (long)width*height*(rgb?3:1) > MemoryBudget/2 || !double.IsFinite(from) || !double.IsFinite(to) || to <= from)
             throw new ArgumentException("The tracking frame size or time range is invalid.");
         string format = rgb ? "rgb24" : "gray";
         int frameBytes = width * height * (rgb ? 3 : 1);

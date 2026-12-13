@@ -14,7 +14,7 @@ public partial class MotionTrackingWorkspace
         {
             document.footage, document.tracks, document.camera_samples, document.camera_fov,
             document.camera_aspect, document.camera_principal, document.camera_radial, document.camera_tangential, document.calibration_plane, document.camera_projection,
-            document.reconstructed_points, document.shot_cuts, document.metric_scale_known
+            document.reconstructed_points, document.shot_cuts, document.camera_exclusion_regions, document.metric_scale_known
         };
         return GD.Hash(values);
     }
@@ -50,9 +50,9 @@ public partial class MotionTrackingWorkspace
         foreach (var track in project.tracks.Where(IsStaticTrack).Take(128))
         {
             var observations = new List<FootageTriangulation.Observation>();
-            foreach (var sample in ReadSamples(track))
+            foreach (var sample in ReadCameraSamples(project, track))
             {
-                if (sample.Lost || !double.IsFinite(sample.Time) || !sample.Point.IsFinite() || !FootageShotCuts.SameShot(cuts, referenceTime, sample.Time) ||
+                if (!sample.Observed || !FootageShotCuts.SameShot(cuts, referenceTime, sample.Time) ||
                     CameraAt(project, sample.Time, tolerance) is not { } camera) continue;
                 observations.Add(new FootageTriangulation.Observation(camera, sample.Point));
             }

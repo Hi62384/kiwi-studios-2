@@ -63,7 +63,8 @@ internal static class FootageBodyLandmarks
             var frame = frames[index];
             Rect2? crop = regions == null ? region : regions[index];
             if (crop is not { } box || !box.Position.IsFinite() || !box.Size.IsFinite() ||
-                box.Size.X * width < 8 || box.Size.Y * height < 8)
+                box.Size.X * width < 8 || box.Size.Y * height < 8 ||
+                !box.Intersection(new Rect2(Vector2.Zero, Vector2.One)).HasArea())
             {
                 for (int i = 0; i < Names.Length; i++)
                     result[i].Add(new Sample(frame.Seconds, previous[i], 0, false, true));
@@ -93,7 +94,7 @@ internal static class FootageBodyLandmarks
             }
             StorePixels(buffer, frame.Pixels, coordinates, width, height, channelLast, cancellation);
             var (values, actual) = session.Predict(buffer, shape, cancellation);
-            if (actual is not [1, 1, 17, 3] && actual is not [1, 17, 3])
+            if (values.Length != Names.Length * 3 || actual is not [1, 1, 17, 3] && actual is not [1, 17, 3])
                 throw new InvalidDataException("Use a MoveNet SinglePose model with y, x and score for 17 joints.");
             for (int i = 0; i < Names.Length; i++)
             {
@@ -101,7 +102,7 @@ internal static class FootageBodyLandmarks
                 var uv = (new Vector2(values[at + 1], values[at]) * inputSize - inset) / resized;
                 var point = box.Position + uv * box.Size;
                 float score = values[at + 2];
-                bool lost = !point.IsFinite() || !float.IsFinite(score) || score < confidence ||
+                bool lost = !point.IsFinite() || !float.IsFinite(score) || score < confidence || score is < 0 or > 1 ||
                     uv.X is < 0 or > 1 || uv.Y is < 0 or > 1 ||
                     point.X is < 0 or > 1 || point.Y is < 0 or > 1;
                 if (!lost) previous[i] = point;
@@ -112,7 +113,7 @@ internal static class FootageBodyLandmarks
         return result;
     }
 
-    private static void StorePixels(Array target, byte[] pixels, Vector2[] coordinates, int width, int height, bool channelLast,
+    internal static void StorePixels(Array target, byte[] pixels, Vector2[] coordinates, int width, int height, bool channelLast,
         CancellationToken cancellation)
     {
         if (width <= 0 || height <= 0 || (long)width * height * 3 != pixels.LongLength)

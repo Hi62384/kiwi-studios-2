@@ -235,6 +235,10 @@ public partial class ApplicationSmokeTest : Node
                 "The matched light handoff is a single undoable scene edit");
             tracking.camera_principal = new Vector2(.4f, .55f);
             var cameraPose = new Transform3D(Basis.FromEuler(new Vector3(.17f, -.42f, .08f)), new Vector3(1, 2, -3));
+            // A trimmed clip needs a genuine solved pose at its start. Do not
+            // require the handoff to invent a pose before the solved range.
+            tracking.camera_samples.Clear();
+            tracking.camera_samples.Add(new Settings { ["time"] = .125, ["pose"] = Transform3D.Identity });
             tracking.camera_samples.Add(new Settings { ["time"] = .5, ["pose"] = cameraPose });
             tabs._tracking_to_scene(tracking, "::camera::");
             var camera = timeline.model.actors.FirstOrDefault(actor => actor.display_name == "Calibrated Camera");
