@@ -113,6 +113,13 @@ public partial class MotionTrackingWorkspace
 
     private static FootageMonocularDepthCalibration.Anchor[] MonocularAnchors(MotionTrackingDocument project,
         float[] inverseDepth, Vector2I size, double time, Transform3D? camera, double tolerance)
+        => MonocularObservationGeometry(project, size, time, camera, tolerance)
+            .Where(anchor => anchor.Slot < inverseDepth.Length && float.IsFinite(inverseDepth[anchor.Slot]))
+            .Select(anchor => new FootageMonocularDepthCalibration.Anchor(inverseDepth[anchor.Slot], anchor.Depth, anchor.Pixel)).ToArray();
+
+    // Snapshot only small, plain-data anchor observations on the editor thread.
+    private static FootageLearnedReconstruction.Observation[] MonocularObservationGeometry(MotionTrackingDocument project,
+        Vector2I size, double time, Transform3D? camera, double tolerance)
     {
         if (!camera.HasValue || !FootageCameraCalibration.ValidCamera(camera.Value)) return [];
         var lens = Lens(project);
@@ -126,7 +133,7 @@ public partial class MotionTrackingWorkspace
             var point = row["position"].AsVector3();
             if (point.IsFinite()) points[id] = point;
         }
-        var anchors = new List<FootageMonocularDepthCalibration.Anchor>(128);
+        var anchors = new List<FootageLearnedReconstruction.Observation>(128);
         foreach (var track in project.tracks.Where(IsStaticTrack))
         {
             if (!points.TryGetValue(track.GetValueOrDefault("id", "").AsString(), out var world)) continue;
@@ -140,9 +147,7 @@ public partial class MotionTrackingWorkspace
             var projected = FootageCameraCalibration.ProjectCameraSpace(lens, local);
             if (!projected.IsFinite() || local.Z >= -.0001f || projected.DistanceTo(sample.Point) > .008f) continue;
             int slot = FootageDepthConsistency.PixelIndex(sample.Point, size);
-            float value = inverseDepth[slot];
-            if (!float.IsFinite(value)) continue;
-            anchors.Add(new FootageMonocularDepthCalibration.Anchor(value, -local.Z, sample.Point));
+            anchors.Add(new FootageLearnedReconstruction.Observation(slot, -local.Z, sample.Point));
             if (anchors.Count >= 128) break;
         }
         return anchors.ToArray();

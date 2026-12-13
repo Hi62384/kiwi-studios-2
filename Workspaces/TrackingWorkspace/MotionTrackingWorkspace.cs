@@ -183,6 +183,7 @@ public partial class MotionTrackingWorkspace : Control
         Button(settings, "Estimate Stereo Depth…", StereoDepthDialog);
         Button(settings, "Estimate Depth from Footage…", DepthSweepDialog);
         Button(settings, "Estimate Relative Depth…", OpenMonocularDepth);
+        Button(settings, "Reconstruct from Learned Depth…", OpenLearnedReconstruction);
         Button(settings, "Fuse aligned depth maps…", OpenAlignedDepthFusion);
         Button(settings, "Reconstruction assets…", OpenReconstructionAssets);
 

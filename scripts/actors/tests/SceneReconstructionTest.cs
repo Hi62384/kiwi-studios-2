@@ -28,6 +28,7 @@ public partial class SceneReconstructionTest : Node
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
+            CheckLearnedMultiview();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
                 foreach (string name in new[] { "cones", "teddy" })
@@ -266,6 +267,50 @@ public partial class SceneReconstructionTest : Node
             Check(project.reconstruction_assets.Count == 1, "Reference editing does not mutate prior reconstruction snapshots");
         }
         finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+
+    private void CheckLearnedMultiview()
+    {
+        var size = new Vector2I(64, 48);
+        var lens = new FootageCameraCalibration.Intrinsics(58, 64.0 / 48, new Vector2(.5f, .5f), 0, 0, 0, 0);
+        var views = new List<FootageLearnedReconstruction.CalibratedView>();
+        foreach (float offset in new[] { -.3f, .3f, .6f })
+        {
+            var camera = new Transform3D(Basis.Identity, new Vector3(offset, 0, 0));
+            var normal = new Vector3(.65f, .12f, 1);
+            var z = new float[size.X * size.Y];
+            for (int y = 0; y < size.Y; y++)
+            for (int x = 0; x < size.X; x++)
+            {
+                var ray = FootageCameraCalibration.WorldRay(lens, camera, new Vector2((x + .5f) / size.X, (y + .5f) / size.Y));
+                float distance = normal.Dot(new Vector3(0, 0, -4) - camera.Origin) / normal.Dot(ray);
+                z[y * size.X + x] = -(camera.AffineInverse() * (camera.Origin + ray * distance)).Z;
+            }
+            float min = z.Min(d => 1 / d), max = z.Max(d => 1 / d);
+            var inverse = z.Select(d => .1f + .8f * (1 / d - min) / (max - min)).ToArray();
+            var anchors = new List<FootageLearnedReconstruction.Observation>();
+            for (int y = 6; y < size.Y - 4; y += 10)
+            for (int x = 5; x < size.X - 4; x += 10)
+                anchors.Add(new FootageLearnedReconstruction.Observation(y * size.X + x, z[y * size.X + x],
+                    new Vector2((x + .5f) / size.X, (y + .5f) / size.Y)));
+            var mask = Enumerable.Repeat((byte)255, z.Length).ToArray();
+            mask[z.Length / 2] = 0;
+            var view = FootageLearnedReconstruction.Calibrate(inverse, Enumerable.Repeat((byte)220, z.Length * 4).ToArray(),
+                size, lens, camera, anchors.ToArray(), mask, CancellationToken.None);
+            Check(view != null && view.View.Result.Depth[z.Length / 2] == 0 &&
+                view.View.Result.Confidence.Max() <= 128 && view.View.Result.ValidPixels > z.Length / 2,
+                "Learned depth fits separate view scales, masks exclusions and limits heuristic confidence");
+            if (view != null) views.Add(view);
+        }
+        if (views.Count >= 2)
+        {
+            var cloud = FootageLearnedReconstruction.Fuse(views.ToArray(), size, lens, .05f, false, CancellationToken.None);
+            Check(cloud != null && cloud.Geometry.Vertices.Length > 100,
+                "Independently calibrated learned views produce a cross-checked world-space cloud");
+            Check(FootageLearnedReconstruction.Fuse(new[] { views[0], views[0] }, size, lens, .05f, false,
+                CancellationToken.None) == null, "Learned fusion rejects duplicate viewpoints");
+        }
     }
 
     private void CheckMonocularCalibration()

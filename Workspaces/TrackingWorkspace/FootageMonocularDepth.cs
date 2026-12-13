@@ -11,6 +11,12 @@ internal static class FootageMonocularDepth
     internal static float[] Estimate(byte[] frame, Vector2I size, string model, CancellationToken cancellation)
     {
         using var session = new LocalOnnxSession(model);
+        return Estimate(frame, size, session, cancellation);
+    }
+
+    // Reuse the model session across a shot instead of loading the network per view.
+    internal static float[] Estimate(byte[] frame, Vector2I size, LocalOnnxSession session, CancellationToken cancellation)
+    {
         var input = session.Input.Dimensions;
         if (session.Input.Type != LocalOnnxSession.Float32 || input.Length != 4 ||
             (input[0] > 0 && input[0] != 1) || (input[1] > 0 && input[1] != 3))
