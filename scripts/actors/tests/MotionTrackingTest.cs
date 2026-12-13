@@ -164,7 +164,7 @@ public partial class MotionTrackingTest : Node
         var calibrationPoints = points.Concat(Enumerable.Range(1, 21).Select(index =>
             points[0] + new Vector3(index % 6 * .13f, -(index / 6) * .14f, 0))).ToArray();
         var exposure = FootageTextureAtlas.Bake(new FootageDepthFusion.Cloud(
-            geometry with { Vertices = calibrationPoints }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
+            geometry with { Vertices = calibrationPoints, Normals = Enumerable.Repeat(Vector3.Back, calibrationPoints.Length).ToArray(), UV = new Vector2[calibrationPoints.Length] }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
             new[] { View(Vector3.Zero, 4, -1, 120), View(Vector3.Right * .15f, 4, -1, 150) }, size, calibration, .07f, default);
         Check(Math.Abs(exposure.Pixels[texel] - 120) <= 1 && exposure.Pixels[texel] == exposure.Pixels[texel + 1] &&
             exposure.Pixels[texel] == exposure.Pixels[texel + 2],
@@ -1088,7 +1088,7 @@ public partial class MotionTrackingTest : Node
             ((SpinBox)sweepDialog.FindChild("DepthSweepNear", true, false)).Value = 2.5;
             ((SpinBox)sweepDialog.FindChild("DepthSweepFar", true, false)).Value = 6.5;
             ((SpinBox)sweepDialog.FindChild("DepthSweepSize", true, false)).Value = Width;
-            sweepDialog.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+            sweepDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
             (await MeshPicker())._resolve(sweptExr);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var reconstructedDepth = Image.LoadFromFile(sweptExr) ?? throw new InvalidOperationException("Could not reopen the saved depth map.");
@@ -1231,6 +1231,18 @@ public partial class MotionTrackingTest : Node
             string proxyFile = folder.PathJoin("reference_plane.tres");
             written.Add(proxyFile);
             proxyDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+            ulong previewDeadline = Time.GetTicksMsec() + 50_000;
+            ConfirmationDialog? proxyPreview = null;
+            while (Time.GetTicksMsec() < previewDeadline)
+            {
+                proxyPreview = workspace.GetChildren().OfType<ConfirmationDialog>()
+                    .FirstOrDefault(window => window.Visible && !window.IsQueuedForDeletion() && window.Title == "Reconstruction Preview");
+                if (proxyPreview != null) break;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(proxyPreview != null, "The fitted proxy opens its editable reconstruction preview");
+            if (proxyPreview == null) throw new InvalidOperationException("The proxy preview did not open.");
+            proxyPreview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
             (await MeshPicker())._resolve(proxyFile);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var proxyMesh = ResourceLoader.Load<ArrayMesh>(proxyFile, cacheMode: ResourceLoader.CacheMode.Ignore);
@@ -1244,7 +1256,14 @@ public partial class MotionTrackingTest : Node
         finally
         {
             if (GodotObject.IsInstanceValid(workspace)) workspace!.QueueFree();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            // Let dialog continuations and native deferred deletions finish
+            // before the renderer and its subviewports are shut down.
+            for (int cleanup = 0; cleanup < 4; cleanup++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
             foreach (string path in written) DirAccess.RemoveAbsolute(path);
             DirAccess.RemoveAbsolute(folder);
             GD.Print($"MOTION_TRACKING checks={_checks} failures={_failures}");

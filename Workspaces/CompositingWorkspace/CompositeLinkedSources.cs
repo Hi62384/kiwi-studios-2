@@ -137,6 +137,20 @@ public partial class CompositingEvaluator
                     embeddedLensVersion = true;
                     signature.Add(MotionTrackingWorkspace.Lens(track));
                     signature.Add(track.metric_scale_known);
+                    // An embedded solve can change while its resource identity
+                    // and intrinsics remain unchanged. Include pose content in
+                    // the outer cache key, not just the individual node key.
+                    signature.Add(track.footage, StringComparer.Ordinal);
+                    signature.Add(track.source_frame_rate);
+                    signature.Add(track.camera_samples.Count);
+                    foreach (var row in track.camera_samples)
+                    {
+                        signature.Add(row.GetValueOrDefault("time", 0.0).AsDouble());
+                        signature.Add(row.GetValueOrDefault("valid", true).AsBool());
+                        signature.Add(row.ContainsKey("pose"));
+                        if (row.ContainsKey("pose")) signature.Add(row["pose"].AsTransform3D());
+                    }
+                    foreach (double cut in track.shot_cuts) signature.Add(cut);
                 }
                 return;
             }

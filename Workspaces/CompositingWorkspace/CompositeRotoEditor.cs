@@ -208,7 +208,7 @@ internal static class CompositeRotoEditor
             if (variant.As<Resource>() is { } layer && layer.Get("mask_id").AsString() == id)
                 layer.Set("mask_id", "");
         backing.Set("solo_layer_id", "");
-        var retry = new Timer { WaitTime = .12 };
+        var retry = new Timer { Name = "RotoPreviewRetry", WaitTime = .12 };
         dialog.AddChild(retry);
         bool waiting = false;
         bool matteDirty = false;

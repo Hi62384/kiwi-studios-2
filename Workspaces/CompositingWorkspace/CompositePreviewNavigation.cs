@@ -88,6 +88,9 @@ internal sealed class CompositePreviewNavigation
         {
             _pan = Vector2.Zero;
             _fit = true;
+            bool changed = FullResolution;
+            FullResolution = false;
+            if (changed) refresh();
             Layout();
         }, "FitCompositePreview");
         Add("−", "Zoom out", () => Zoom(.8f, _bounds.Size / 2), "ZoomOutCompositePreview");
