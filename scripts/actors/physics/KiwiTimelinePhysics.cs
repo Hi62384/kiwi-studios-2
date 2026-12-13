@@ -102,6 +102,7 @@ public partial class KiwiTimelinePhysics : RefCounted
     public Vector3 _gravity(Settings config) => _operations.gravity(config);
 
     public Vector3 _environment_wind(ActorData? actor, double time) => _operations.environment_wind(this, actor, time);
+    internal double WeatherEmission(Vector3 position,double time,int channel,string sourceId) => _operations.WeatherEmission(this,position,time,channel,sourceId);
 
     public Settings _events(Settings config, double local, double h) => _operations.events(config, local, h);
 

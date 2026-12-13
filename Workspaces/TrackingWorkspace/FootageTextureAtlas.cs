@@ -25,7 +25,8 @@ internal static class FootageTextureAtlas
         {
             var dimensions = view.PixelSize ?? sourceSize;
             long pixels = (long)dimensions.X * dimensions.Y;
-            return dimensions.X > 0 && dimensions.Y > 0 && pixels <= int.MaxValue / 4 &&
+            return FootageDepthConsistency.ValidDepthView(view, sourceSize, lens) &&
+                pixels <= int.MaxValue / 4 &&
                 view.View.Rgba?.LongLength == pixels * 4 && view.Result.Depth.LongLength == pixels &&
                 view.Result.Confidence.LongLength == pixels && view.Result.ValidPixels > 0;
         }).ToArray();
@@ -199,7 +200,7 @@ internal static class FootageTextureAtlas
         return false;
     }
 
-    private static Vector3[] MatchViews(Vector3[] points, FootageDepthConsistency.DepthView[] views,
+    internal static Vector3[] MatchViews(Vector3[] points, FootageDepthConsistency.DepthView[] views,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float spacing, float frameInset, Balance balance, CancellationToken cancellation)
     {
         var gains = Enumerable.Repeat(Vector3.One, views.Length).ToArray();

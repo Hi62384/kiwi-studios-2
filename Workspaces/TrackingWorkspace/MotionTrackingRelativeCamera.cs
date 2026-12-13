@@ -67,12 +67,13 @@ public partial class MotionTrackingWorkspace
         var shot = FootageShotCuts.Bounds(project.shot_cuts, project.cursor);
         var samples = project.tracks.Where(IsStaticTrack).Take(128).DistinctBy(track => track.GetValueOrDefault("id", "").AsString()).Select(track => (
             Id: track["id"].AsString(), Name: track.GetValueOrDefault("title", "Feature").AsString(),
-            Samples: ReadSamples(track).Where(sample => !sample.Lost && double.IsFinite(sample.Time) && sample.Point.IsFinite())
+            Samples: ReadCameraSamples(project, track).Where(sample => double.IsFinite(sample.Time))
                 .OrderBy(sample => sample.Time).ToArray())).ToArray();
         double Snap(double time) => samples.Select(item =>
             {
                 int index = Nearest(item.Samples, time, frameTolerance);
-                return index >= 0 ? item.Samples[index].Time : double.NaN;
+                return index >= 0 && item.Samples[index].Observed
+                    ? item.Samples[index].Time : double.NaN;
             })
             .Where(double.IsFinite).GroupBy(at => at).OrderByDescending(group => group.Count())
             .Select(group => group.Key).DefaultIfEmpty(double.NaN).First();
@@ -92,8 +93,13 @@ public partial class MotionTrackingWorkspace
                 return;
             }
             pairs = samples.Select(item =>
-                (item.Id, First: Nearest(item.Samples, first, .00001), Second: Nearest(item.Samples, second, .00001), item.Samples))
-                .Where(item => item.First >= 0 && item.Second >= 0).Select(item => new FootageRelativePose.Pair(
+                (item.Id, First: Nearest(item.Samples, first, frameTolerance), Second: Nearest(item.Samples, second, frameTolerance), item.Samples))
+                .Where(item => item.First >= 0 && item.Second >= 0 &&
+                    item.Samples[item.First].Observed && item.Samples[item.Second].Observed &&
+                    item.Samples[item.First].Point.IsFinite() && item.Samples[item.Second].Point.IsFinite() &&
+                    FootageShotCuts.SameShot(project.shot_cuts, first, item.Samples[item.First].Time) &&
+                    FootageShotCuts.SameShot(project.shot_cuts, second, item.Samples[item.Second].Time))
+                .Select(item => new FootageRelativePose.Pair(
                     item.Id, item.Samples[item.First].Point, item.Samples[item.Second].Point)).ToArray();
             if (pairs.Length < 8)
             {
@@ -122,7 +128,7 @@ public partial class MotionTrackingWorkspace
                 foreach (var sample in track.Samples)
                 {
                     operation.Token.ThrowIfCancellationRequested();
-                    if (sample.Time < shot.Start || sample.Time >= shot.End) continue;
+                    if (!sample.Observed || sample.Time < shot.Start || sample.Time >= shot.End) continue;
                     if (!frames.TryGetValue(sample.Time, out var observations)) frames.Add(sample.Time, observations = new());
                     observations[track.Id] = sample.Point;
                 }
@@ -186,8 +192,8 @@ public partial class MotionTrackingWorkspace
         foreach (var track in project.tracks.Where(IsStaticTrack).DistinctBy(track => track["id"].AsString()))
         {
             if (!worldPoints.TryGetValue(track["id"].AsString(), out var world) || !world.IsFinite()) continue;
-            foreach (var sample in ReadSamples(track)
-                .Where(sample => !sample.Lost && double.IsFinite(sample.Time) && sample.Point.IsFinite()).DistinctBy(sample => sample.Time))
+            foreach (var sample in ReadCameraSamples(project, track)
+                .Where(sample => sample.Observed).DistinctBy(sample => sample.Time))
             {
                 if (!frames.TryGetValue(sample.Time, out var points)) frames.Add(sample.Time, points = new());
                 points.Add(new FootageCameraResection.Observation(world, sample.Point));

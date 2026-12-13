@@ -423,7 +423,10 @@ public partial class CompositorProjectWorkflowTest
 
     private void VerifyRollingShutter()
     {
-        using var tracking = new MotionTrackingDocument();
+        // Synthetic raster, but the guide and tracking document must share
+        // a nonempty source identity just like real footage.
+        using var tracking = new MotionTrackingDocument { footage = "user://rolling-shutter-fixture.mkv",
+            planar_reference = new Rect2(Vector2.Zero, Vector2.One) };
         foreach (double time in new[] { .46, .5, .54 })
             tracking.planar_samples.Add(new Settings
             {

@@ -75,6 +75,7 @@ public partial class MotionTrackingWorkspace
             }
             _playing = false;
             _play.Text = "Play";
+            _featureDrawMode = 0;
             _correctObjectFrame = correction;
             _canvas.DrawObjectRegion = true;
             _status.Text = correction ? "Drag the corrected bounds on this frame." : "Drag a rectangle around the object.";
@@ -99,6 +100,7 @@ public partial class MotionTrackingWorkspace
         });
         _canvas.ObjectRegionSelected = rect =>
         {
+            if (_featureDrawMode != 0) { FinishFeatureRegion(rect); return; }
             if (_correctObjectFrame) CorrectObjectFrame(rect);
             else SetObjectRegion(rect);
         };
@@ -318,9 +320,9 @@ public partial class MotionTrackingWorkspace
                 .MinBy(row => Math.Abs(row["time"].AsDouble() - at));
             if (next != null) boundary = next["time"].AsDouble();
         }
-        var dimensions = DecodeDimensions();
+        var dimensions = TrackingDimensions();
         int maximumFrames = Math.Min(FootageTrackingDecode.FrameLimit, FootageTrackingDecode.MemoryBudget / (dimensions.X * dimensions.Y));
-        double span = Math.Min(_span.Value, Math.Max(.05, (maximumFrames - 4) / fps));
+        double span = Math.Min(_span.Value, Math.Max(1.05 / fps, (maximumFrames - 3) / fps));
         double from = Math.Max(0, at - (direction < 0 ? span : .7 / fps));
         double until = Math.Min(Duration(), at + (direction > 0 ? span : 1.2 / fps));
         double[] shotCuts = (double[])project.shot_cuts.Clone();
@@ -350,14 +352,14 @@ public partial class MotionTrackingWorkspace
         _status.Text = "Tracking features inside the object region…";
         try
         {
-            var frames = await FootageTrackingDecode.Read(encoder, footage, dimensions.X, dimensions.Y, from, until, operation.Token);
+            var frames = await FootageTrackingDecode.Read(encoder, footage, dimensions.X, dimensions.Y, from, until, operation.Token, lowResource: true);
             if (frames.Count < 2) throw new InvalidOperationException("Choose a region with footage in the tracking direction.");
             int first = NearestFrameInShot(frames, at, shotCuts);
             if (first < 0) throw new InvalidOperationException("No decoded frame is available in this shot.");
             var tracked = await Task.Run(() => ObjectFrames(frames, first, direction, seedRegion, dimensions, model, radius,
                 search, confidence, recover, operation.Token, shotCuts), operation.Token);
             if (document != project || _work != operation) return;
-            if (tracked.Count(sample => sample.Fit.HasValue) < 2)
+            if (tracked.Length == 0 || tracked.Count(sample => sample.Fit.HasValue) < 2 && active.samples.Count == 0)
             {
                 _status.Text = "The object needs more visible detail to track with this motion model.";
                 return;
@@ -476,6 +478,8 @@ public partial class MotionTrackingWorkspace
             bool referenceSeed = i == first && !fit.HasValue && recover;
             if (referenceSeed)
                 fit = new FootagePlanarSolver.Result(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, seeds.Length, 0);
+            if (fit is { } candidate && FootagePlanarSolver.ProjectRegion(appearanceBounds, candidate.Matrix).Length != 4)
+                fit = null;
             var center = fit.HasValue ? FootagePlanarSolver.Map(fit.Value.Matrix, referenceCenter) : lastCenter;
             bool uncertain = false;
             double elapsed = time - lastTime;
@@ -506,12 +510,28 @@ public partial class MotionTrackingWorkspace
                 // predicted center if feature matching cannot confirm it.
                 if (!fit.HasValue || uncertain)
                 {
+                    // A long loss cannot justify a full appearance search on
+                    // every frame. Continue recording lost samples and retry
+                    // periodically; a credible new feature fit is still checked.
+                    if (!fit.HasValue && gap >= 8 && gap % 4 != 0)
+                    {
+                        gap++;
+                        result.Add(new ObjectSample(time, null, 0, uncertain));
+                        continue;
+                    }
                     bool rejectedFit = uncertain;
                     fit = null;
                     var recovered = FootageObjectAppearance.Recover(reference.Image, frames[i].Image,
                         appearanceBounds, prediction, reach, Math.Max(.86, matchThreshold), token, out uncertain,
                         lastProjection, model >= Model.Scale, model >= Model.Similarity);
-                    if (recovered is { } match)
+                    // Wider search only after local recovery has failed for
+                    // a sustained interval, at the existing sparse retry cadence.
+                    // Never override a detected local ambiguity with another match.
+                    if (recovered == null && !uncertain && gap >= 8 && gap % 8 == 0)
+                        recovered = FootageObjectAppearance.RecoverWide(reference.Image, frames[i].Image,
+                            appearanceBounds, Math.Max(.9, matchThreshold), token, out uncertain,
+                            lastProjection, model >= Model.Scale, model >= Model.Similarity);
+                    if (recovered is { } match && FootagePlanarSolver.ProjectRegion(appearanceBounds, match.Matrix).Length == 4)
                     {
                         fit = new FootagePlanarSolver.Result(match.Matrix, 0, 0);
                         center = FootagePlanarSolver.Map(match.Matrix, referenceCenter);
@@ -539,10 +559,7 @@ public partial class MotionTrackingWorkspace
 
     internal static Vector2[] ObjectCorners(Rect2 region, double[] matrix)
     {
-        if (matrix.Length != 9 || !region.HasArea()) return Array.Empty<Vector2>();
-        return new[] { region.Position, new Vector2(region.End.X, region.Position.Y), region.End,
-            new Vector2(region.Position.X, region.End.Y) }
-            .Select(point => FootagePlanarSolver.Map(matrix, point)).Where(point => point.IsFinite()).ToArray();
+        return FootagePlanarSolver.ProjectRegion(region, matrix);
     }
 
     internal static double[]? ObjectProjectionAt(MotionTrackingDocument document, double time, double tolerance, string id = "",
@@ -601,6 +618,7 @@ public partial class MotionTrackingWorkspace
     {
         if (!_canvas.DrawObjectRegion || input is not InputEventKey { Pressed: true, Keycode: Key.Escape }) return;
         _canvas.CancelRegion();
+        _featureDrawMode = 0;
         GetViewport().SetInputAsHandled();
     }
 }

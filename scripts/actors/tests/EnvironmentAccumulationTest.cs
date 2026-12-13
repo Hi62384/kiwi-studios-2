@@ -5,6 +5,105 @@ using Settings = Godot.Collections.Dictionary;
 public partial class EnvironmentAccumulationTest : Node
 {
     private int _failures, _checks;
+    private void RegionalMixedWeatherAndCurves()
+    {
+        using var climate=new EnvironmentClimate{weather=0,weather_intensity=1,temperature=10,humidity=.4,
+            altitude_temperature_lapse=0,ground_wetness_enabled=true,ground_wetting_rate=1,ground_drying_rate=0,
+            ground_snow_enabled=true,ground_snowfall_rate=1,ground_melt_rate=0,surface_solar_melt_influence=1};
+        using var baseline=climate.evaluate(Vector3.Zero,1);
+        using var local=new Settings{["temperature_offset"]=-4.0,["humidity_offset"]=.3,
+            ["precipitation"]=new Vector3(.4f,.3f,.2f),["fog"]=.6,["dust"]=.8};
+        using var region=new Settings{["id"]="mixed",["shape"]="Box",["center"]=Vector3.Zero,
+            ["size"]=Vector3.One*10,["overrides"]=local};
+        climate.regions.Add(region);
+        using var state=climate.evaluate(Vector3.Zero,1);
+        var regions=new System.Collections.Generic.List<EnvironmentPrecipitationField.Region>();
+        using var authoredRegions=new Godot.Collections.Array{region};
+        EnvironmentPrecipitationField.ReadRegions(authoredRegions,regions,true,climate);
+        var sample=EnvironmentPrecipitationField.Sample(state["precipitation_base"].AsVector4(),
+            EnvironmentPrecipitationField.Thermal(climate),regions,Vector3.Zero,
+            baseline["humidity"].AsSingle(),Vector3.Zero,1,baseline["precipitation_global_atmosphere"].AsVector3());
+        Check(sample.Amount.IsEqualApprox(new Vector3(.4f,.3f,.2f))&&
+            Math.Abs(state["rain"].AsDouble()-sample.Amount.X)<.001&&
+            Math.Abs(state["snow"].AsDouble()-sample.Amount.Y)<.001&&
+            Math.Abs(state["hail"].AsDouble()-sample.Amount.Z)<.001,
+            "Mixed local precipitation matches compiled surface weather");
+        Check(Math.Abs(sample.Temperature-(baseline["temperature"].AsDouble()-4))<.001&&
+            Math.Abs(sample.Humidity-state["humidity"].AsDouble())<.001&&
+            Math.Abs(sample.Atmosphere.Y-state["fog"].AsDouble())<.001&&
+            Math.Abs(sample.Atmosphere.Z-state["dust"].AsDouble())<.001,
+            "Regional temperature humidity fog and dust overrides agree with surface climate");
+        var field=new EnvironmentPrecipitationField();
+        field.Prepare(authoredRegions,new Aabb(-Vector3.One*10,Vector3.One*20),state["precipitation_base"].AsVector4(),climate,1);
+        Check(Math.Abs(field.Maximum(EnvironmentPrecipitationKind.Hail)-.2)<.001&&
+            Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)-.8)<.001&&
+            field.Amount(Vector3.Right*20,EnvironmentPrecipitationKind.Dust)==0,
+            "Mixed local overrides allocate particle density and remain spatial");
+        var history=new EnvironmentAccumulationHistory();
+        using var overrides=new Settings();
+        history.Prepare(climate,1,overrides);
+        Check(history.Sample(climate,Vector3.Zero,1).X>0&&history.Sample(climate,Vector3.Right*20,1).X==0,
+            "Direct regional precipitation reaches persistent surface history");
+        history.Reset();
+        Check(climate.validate().Length==0,"Regional mixed weather validates");
+        local["humidity_offset"]=2;
+        Check(climate.validate().Length>0,"Invalid humidity offsets are rejected");
+        climate.regions.Clear();
+        using var cue=new Settings{["time"]=0.0,["duration"]=4.0,["weather"]="Rain",["intensity"]=1.0};
+        climate.schedule.Add(cue);
+        climate.weather_transition_curve=2;
+        using var easeIn=climate._scheduled_state(1);
+        cue["curve"]=3;
+        using var easeOut=climate._scheduled_state(1);
+        cue["curve"]=1;
+        using var linear=climate._scheduled_state(1);
+        Check(Math.Abs(easeIn["rain"].AsDouble()-.0625)<.001&&Math.Abs(easeOut["rain"].AsDouble()-.4375)<.001&&
+            Math.Abs(linear["rain"].AsDouble()-.25)<.001,"Weather curves preserve explicit per-cue easing and inherited defaults");
+        Check(EnvironmentClimateOperations.TransitionWeight(0,3)==0&&EnvironmentClimateOperations.TransitionWeight(1,2)==1,
+            "Weather curves reach exact transition endpoints");
+    }
+
+    private void ParticleFieldChannelParity()
+    {
+        using var climate=new EnvironmentClimate{temperature_precipitation=true,sleet_range=.6,altitude_temperature_lapse=.15};
+        using var authored=new Godot.Collections.Array();
+        for(int i=0;i<18;i++)
+        {
+            using var region=new Settings{["id"]="parity-"+i,["shape"]=i%2==0?"Box":"Ellipsoid",
+                ["center"]=new Vector3((i%6-3)*4,0,(i/6-1)*4),["size"]=Vector3.One*11,
+                ["priority"]=i,["blend_distance"]=2.0,
+                ["overrides"]=new Settings{["precipitation"]=new Vector3(.1f+i*.03f,.7f-i*.02f,.2f),
+                    ["temperature_offset"]=(double)(i%3-1),["dust"]=.6f}};
+            authored.Add(region);
+        }
+        var regions=new System.Collections.Generic.List<EnvironmentPrecipitationField.Region>();
+        EnvironmentPrecipitationField.ReadRegions(authored,regions);
+        var field=new EnvironmentPrecipitationField();
+        var global=new Vector4(.7f,.1f,.3f,1);
+        var bounds=new Aabb(-Vector3.One*24,Vector3.One*48);
+        bool parity=true;
+        foreach(bool thermal in new[]{false,true})
+        {
+            climate.temperature_precipitation=thermal;
+            field.Prepare(authored,bounds,global,climate,2,.3f);
+            for(int i=0;i<140;i++)
+            {
+                var point=new Vector3((i%17-8)*2.1f,(i%9-4)*1.2f,(i%13-6)*2.4f);
+                var expected=EnvironmentPrecipitationField.Sample(global,EnvironmentPrecipitationField.Thermal(climate),regions,point,time:2).Amount;
+                for(int channel=0;channel<3;channel++)
+                    parity &= Math.Abs(field.Amount(point,(EnvironmentPrecipitationKind)channel)-expected[channel])<.0001f;
+            }
+        }
+        Check(parity,"Specialized precipitation channels match the shared evaluator across overlapping regions and thermal partitioning");
+        using var dustOnly=new Godot.Collections.Array{new Settings{["id"]="dust-only",["shape"]="Box",["size"]=Vector3.One*20,
+            ["overrides"]=new Settings{["dust"]=.8f}}};
+        climate.temperature_precipitation=false;
+        field.Prepare(dustOnly,bounds,global,climate,2,.3f);
+        Check(field.SpatialFor(EnvironmentPrecipitationKind.Dust)&&!field.SpatialFor(EnvironmentPrecipitationKind.Rain)&&
+            !field.SpatialFor(EnvironmentPrecipitationKind.Snow)&&!field.SpatialFor(EnvironmentPrecipitationKind.Hail),
+            "Dust-only local controls do not force spatial sampling for uniform precipitation channels");
+    }
+
     private void Check(bool passed, string message)
     {
         _checks++;
@@ -111,6 +210,7 @@ public partial class EnvironmentAccumulationTest : Node
             BakeAndProfile();
             HistoricalBoxesAndEvaporation();
             HistoricalShapeCoverage();
+            BakedShelterTracks();
             SolarAndRainMelt();
             RoadDrainage();
             WindFieldsAndDirectedClimate();
@@ -121,6 +221,9 @@ public partial class EnvironmentAccumulationTest : Node
             SeasonalProfilesAndVariableWeather();
             CustomSkyAndPortableClimate();
             FieldDiagnostics();
+            DustAndHailImpacts();
+            RegionalMixedWeatherAndCurves();
+            ParticleFieldChannelParity();
         }
         catch (Exception exception) { GD.PushError(exception.ToString()); _failures++; }
         GD.Print($"ENVIRONMENT_ACCUMULATION checks={_checks} failures={_failures}");
@@ -367,6 +470,63 @@ public partial class EnvironmentAccumulationTest : Node
         DirAccess.RemoveAbsolute(path);
     }
 
+    private void BakedShelterTracks()
+    {
+        using var physics=new KiwiTimelinePhysics{signature="weather-physics-test"};
+        using var bake=new Settings{["signature"]=physics.signature,["from"]=0.0,["to"]=4.0,["rate"]=1.0};
+        using var frames=new Godot.Collections.Array();
+        var triangle=new[]{new Vector3(-2,5,-2),new Vector3(2,5,-2),new Vector3(-2,5,2)};
+        for(int index=0;index<5;index++)
+        {
+            Vector3 offset=Vector3.Right*index*2;
+            frames.Add(new Settings{["initialized"]=true,["active"]=true,["pose"]=new Transform3D(Basis.Identity,Vector3.Up*5+offset),
+                ["points"]=System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(triangle,p=>p+offset)),
+                ["velocities"]=Array.Empty<Vector3>(),["bones"]=new Settings()});
+        }
+        bake["frames"]=frames;
+        using var actor=new ActorData{id="baked-roof"};
+        using var clip=new ActorClip{actor_id=actor.id,start_time=0,duration=4};
+        var cache=new EnvironmentBakedShelterCache();
+        try
+        {
+            cache.Begin();var track=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(track!=null&&track.TrySample(1.5,out var at)&&Math.Abs(at.Pose.Origin.X-3)<.001f,
+                "Existing physics bake frames provide interpolated historical poses");
+            if(track==null)return;
+            int[] faces={0,1,2};
+            EnvironmentAnimatedOcclusion.BoxFrame[] At(double time)
+            {
+                if(!track.TrySample(time,out var sample))return Array.Empty<EnvironmentAnimatedOcclusion.BoxFrame>();
+                var frame=EnvironmentBakedShelterTrack.TriangleFrame(sample,faces,Transform3D.Identity,Vector3.Up);
+                return frame is { } shape?new[]{shape}:Array.Empty<EnvironmentAnimatedOcclusion.BoxFrame>();
+            }
+            Check(At(0)[0].Covers(new Vector3(-1,0,-1))&&!At(0)[0].Covers(new Vector3(1,0,1))&&
+                !At(4)[0].Covers(new Vector3(-1,0,-1))&&At(4)[0].Covers(new Vector3(7,0,-1)),
+                "Baked deforming cloth triangles preserve the changing actual opening and footprint");
+            using var climate=new EnvironmentClimate{weather=2,weather_intensity=1,ground_wetness_enabled=true,ground_wetting_rate=.5,ground_drying_rate=0};
+            using var overrides=new Settings();
+            var history=new EnvironmentAccumulationHistory();
+            var occlusion=new EnvironmentAnimatedOcclusion(track.Signature,track.Times,At,Array.Empty<Rid>());
+            history.Prepare(climate,4,overrides,animatedOcclusion:occlusion);
+            var early=history.Sample(climate,new Vector3(-1,0,-1),1);
+            var outside=history.Sample(climate,new Vector3(0,0,8),1);
+            Check(early.X>0&&early.X<outside.X,"Baked moving cloth reduces rainfall only during its historical coverage");
+            history.Prepare(climate,1,overrides,animatedOcclusion:occlusion);
+            history.Prepare(climate,4,overrides,animatedOcclusion:occlusion);
+            Check(history.Sample(climate,new Vector3(-1,0,-1),1).IsEqualApprox(early),"Baked deformation exposure reproduces on rewind");
+            cache.Begin();var reused=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(ReferenceEquals(track,reused),"Compact bake samples are reused instead of reading the original cache each weather update");
+            actor.EmitChanged();cache.Begin();var rebuilt=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(rebuilt!=null&&!ReferenceEquals(track,rebuilt)&&rebuilt.Signature==track.Signature,
+                "Authored bake changes invalidate and rebuild compact historical geometry");
+            bake["signature"]="stale";cache.Begin();var stale=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(stale==null,"Stale physics bakes never substitute historical weather occlusion");
+            bake["signature"]=physics.signature;clip.duration=6;cache.Begin();var partial=cache.Get(actor,clip,physics,bake,3);cache.End();
+            Check(partial==null,"Incomplete bake intervals retain the current-geometry fallback");
+        }
+        finally{cache.Clear();physics.dispose();}
+    }
+
     private void HistoricalShapeCoverage()
     {
         using var climate = new EnvironmentClimate {weather=2,weather_intensity=1,ground_wetness_enabled=true,
@@ -588,6 +748,72 @@ public partial class EnvironmentAccumulationTest : Node
         Check(history.CachedPositionCount == 4096, "Large surface workloads enforce the cache size budget");
         GD.Print($"WEATHER_PROFILE positions=8192 cached={history.CachedPositionCount} elapsed_ms={milliseconds:F2} managed_allocated_bytes={allocated} peak_working_set_bytes={process.PeakWorkingSet64}");
         history.Reset();
+    }
+
+    private void DustAndHailImpacts()
+    {
+        using var climate=new EnvironmentClimate{weather=6,weather_intensity=.8,wind_speed=12};
+        using var state=climate.evaluate(Vector3.Zero,0);
+        var field=new EnvironmentPrecipitationField();
+        using var regions=new Godot.Collections.Array();
+        using var clear=new Settings{["id"]="clear",["shape"]="Box",["center"]=Vector3.Right*5,["size"]=Vector3.One*4,
+            ["overrides"]=new Settings{["weather"]="Clear"}};
+        regions.Add(clear);climate.regions.Add(clear);
+        field.Prepare(regions,new Aabb(-Vector3.One*24,Vector3.One*48),state["precipitation_base"].AsVector4(),climate,0,state["precipitation_global_dust"].AsSingle());
+        Check(Math.Abs(field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)-.8f)<.001f&&
+            field.Amount(Vector3.Right*5,EnvironmentPrecipitationKind.Dust)==0,
+            "Shared dust field honors local clear-weather overrides");
+        using var storm=new Settings{["id"]="storm",["shape"]="Sphere",["size"]=Vector3.One*6,
+            ["center"]=Vector3.Left*5,["overrides"]=new Settings{["weather"]="Dust",["weather_intensity"]=.9}};
+        regions.Add(storm);climate.regions.Add(storm);
+        field.Prepare(regions,new Aabb(-Vector3.One*24,Vector3.One*48),Vector4.Zero,climate,0,0);
+        Check(field.Maximum(EnvironmentPrecipitationKind.Dust)>.89f&&field.Amount(Vector3.Left*5,EnvironmentPrecipitationKind.Dust)>.89f&&
+            field.Amount(Vector3.Zero,EnvironmentPrecipitationKind.Dust)==0,
+            "Local sandstorm renders even when the camera itself is in clear weather");
+        var batch=new EnvironmentWeatherBatch(EnvironmentPrecipitationKind.Dust);
+        var impacts=new EnvironmentRainSplashes(true);
+        AddChild(batch.Node);AddChild(impacts.Node);
+        try
+        {
+            var profile=EnvironmentPrecipitationProfile.From(climate);
+            void Draw(double t)=>batch.Update(t,Vector3.Zero,Vector3.Right*12,Vector3.Right*(float)(12*t),1,23,Transform3D.Identity,
+                Array.Empty<EnvironmentPrecipitationShelters.Shelter>(),0,null,null,null,null,null,0,null,profile);
+            Draw(1);var original=batch.Node.Multimesh!.Buffer;
+            long historySignature=climate.surface_signature();
+            long renderSignature=climate.signature();
+            climate.dust_particle_color=new Color(.2f,.4f,.8f,.7f);
+            climate.precipitation_unshaded=true;
+            batch.SetAppearance(EnvironmentPrecipitationAppearance.From(climate,EnvironmentPrecipitationKind.Dust));
+            Draw(1);
+            var painted=(StandardMaterial3D)batch.Node.Multimesh.Mesh!.SurfaceGetMaterial(0)!;
+            Check(painted.AlbedoColor.IsEqualApprox(climate.dust_particle_color)&&
+                painted.ShadingMode==BaseMaterial3D.ShadingModeEnum.Unshaded&&
+                climate.surface_signature()==historySignature&&climate.signature()!=renderSignature&&
+                System.Linq.Enumerable.SequenceEqual(original,batch.Node.Multimesh.Buffer),
+                "Stylized precipitation changes presentation without rebuilding physical weather or particle transforms");
+            using(var copy=climate.copy_climate())
+                Check(copy.dust_particle_color==climate.dust_particle_color&&copy.precipitation_unshaded,
+                    "Custom precipitation palette survives climate duplication");
+            Draw(2);var shifted=batch.Node.Multimesh.Buffer;
+            Draw(1);var replay=batch.Node.Multimesh.Buffer;
+            Check(batch.VisibleCount==520&&System.Linq.Enumerable.SequenceEqual(original,replay)&&
+                !System.Linq.Enumerable.SequenceEqual(original,shifted),"Dust uses a bounded, seed-stable, scene-time-driven instance batch");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.12f,.5f,.8f);impacts.Add(Vector3.Zero,float.PositiveInfinity,.5f,1);
+            impacts.Finish();
+            var bounce=impacts.Node.Multimesh!.GetInstanceTransform(0);
+            Check(impacts.Node.Multimesh.VisibleInstanceCount==1&&bounce.Origin.Y>.12f&&bounce.Origin.Y<.3f,
+                "Hail impacts create a bounded rising pellet and reject non-contact impacts");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.12f,.5f,.8f);impacts.Finish();
+            Check(impacts.Node.Multimesh.GetInstanceTransform(0).IsEqualApprox(bounce),"Hail impact geometry reproduces exactly after a seek");
+            Check(impacts.Node.Multimesh.GetInstanceColor(0).A>.4f&&impacts.Node.Multimesh.GetInstanceColor(0).A<.6f,
+                "Bulk-uploaded hail impact preserves per-instance opacity");
+            impacts.Hide();impacts.Finish();
+            Check(impacts.Node.Visible&&impacts.Node.Multimesh.GetInstanceTransform(0).IsEqualApprox(bounce),
+                "Cached impact batch restores visibility without another geometry upload");
+            impacts.Begin(Vector3.Zero);impacts.Add(Vector3.Zero,.4f,.5f,1);impacts.Finish();
+            Check(!impacts.Node.Visible,"Expired hail bounces disappear");
+        }
+        finally {batch.Node.Free();impacts.Node.Free();}
     }
 
     private void FieldDiagnostics()

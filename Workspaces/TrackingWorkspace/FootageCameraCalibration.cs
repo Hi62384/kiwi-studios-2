@@ -23,7 +23,8 @@ internal static class FootageCameraCalibration
         double.IsFinite(lens.P1) && double.IsFinite(lens.P2) &&
         (lens.Model == ProjectionModel.Rectilinear || lens.Model == ProjectionModel.Fisheye && lens.P1 == 0 && lens.P2 == 0);
 
-    // Camera-Z depths require a rigid right-handed camera frame.
+    // Camera-Z depths are expressed in world units only for a rigid, right-handed
+    // camera frame. A scaled, reflected or sheared basis silently changes depth.
     internal static bool ValidCamera(Transform3D camera)
     {
         if (!camera.IsFinite()) return false;

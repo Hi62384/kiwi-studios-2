@@ -65,7 +65,7 @@ jobs:
         run: |
           xvfb-run -a python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 240 --report cgi_core \
-            compositing_core_test motion_tracking_test compositing_workspace_test application_handoff_smoke_test
+            compositing_core_test motion_tracking_test scene_reconstruction_test compositing_workspace_test application_handoff_smoke_test
       - name: Prepare recorded indoor RGB-D and outdoor footage
         id: fixtures
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.import.outcome == 'success' }}

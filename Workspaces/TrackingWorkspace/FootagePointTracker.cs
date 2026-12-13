@@ -8,6 +8,9 @@ internal sealed record FootageLumaFrame(int Width, int Height, byte[] Pixels)
 {
     private static readonly ConditionalWeakTable<FootageLumaFrame, FootageLumaFrame> HalfResolution = new();
 
+    public bool IsValid => Width > 0 && Height > 0 && Pixels != null &&
+        (long)Width * Height == Pixels.LongLength;
+
     public byte Read(int x, int y) => Pixels[y * Width + x];
 
     public FootageLumaFrame Downsample() => HalfResolution.GetValue(this, static frame => frame.MakeHalfResolution());
@@ -35,7 +38,9 @@ internal static class FootagePointTracker
         int patchRadius, int searchRadius, double minimumQuality, CancellationToken cancellation = default,
         bool adaptScale = false, bool adaptRotation = false)
     {
-        if (!position.IsFinite() || !prediction.IsFinite() || before.Width != next.Width || before.Height != next.Height)
+        if (!before.IsValid || !next.IsValid || !position.IsFinite() || !prediction.IsFinite() ||
+            !double.IsFinite(minimumQuality) || minimumQuality <= 0 || minimumQuality > 1 ||
+            before.Width != next.Width || before.Height != next.Height)
             return new Match(position, 0, double.PositiveInfinity, false);
 
         int minimumDimension = Math.Min(before.Width, before.Height);
@@ -219,7 +224,7 @@ internal static class FootagePointTracker
     public static Vector2[] Detect(FootageLumaFrame frame, int limit, Rect2I? region = null,
         CancellationToken cancellation = default, Func<Vector2, bool>? accept = null)
     {
-        if (frame.Width < 11 || frame.Height < 11 || limit <= 0) return Array.Empty<Vector2>();
+        if (!frame.IsValid || frame.Width < 11 || frame.Height < 11 || limit <= 0) return Array.Empty<Vector2>();
         var search = (region ?? new Rect2I(0, 0, frame.Width, frame.Height))
             .Intersection(new Rect2I(5, 5, frame.Width - 10, frame.Height - 10));
         if (search.Size.X <= 0 || search.Size.Y <= 0) return Array.Empty<Vector2>();

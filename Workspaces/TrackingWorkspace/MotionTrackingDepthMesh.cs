@@ -166,7 +166,16 @@ public partial class MotionTrackingWorkspace
             }
             string title = pointCloud ? "Depth Points" : "Depth Surface";
             if (approximate) title = "Approximate " + title;
-            await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview);
+            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
+            {
+                new Godot.Collections.Dictionary
+                {
+                    ["map"] = file, ["footage"] = asset?.FootagePath ?? project.footage,
+                    ["time"] = time, ["pose"] = camera, ["depth_units"] = approximate ? 3 : asset?.DepthUnits ?? 0
+                }
+            };
+            await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
+                expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources);
         }
         catch (OperationCanceledException) { if (IsInsideTree() && project == document) _status.Text = "Depth mesh creation stopped."; }
         catch (Exception error) { if (IsInsideTree() && project == document) _status.Text = error.Message; }
@@ -230,7 +239,7 @@ public partial class MotionTrackingWorkspace
             // save dialog; a second job must not race a pending mesh save.
             if (geometry == null)
                 _status.Text = "No surface fits those limits. Choose a wider view or increase the edge and depth limits.";
-            else await SaveReconstructedMesh(project, geometry, "Tracked Surface", textured, time, cancellation: operation.Token);
+            else await SaveReconstructedMesh(project, geometry, "Tracked Surface", textured, time, cancellation: operation.Token, expectedSource: signature);
         }
         catch (OperationCanceledException)
         {
@@ -656,14 +665,22 @@ public partial class MotionTrackingWorkspace
     private async Task SaveReconstructedMesh(MotionTrackingDocument project, FootageDepthMesher.Geometry geometry,
         string title, bool textured, double time, Color[]? vertexColors = null, CancellationToken cancellation = default,
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
-        string? proxyRole = null, string? proxySource = null)
+        string? proxyRole = null, string? proxySource = null, long? expectedSource = null,
+        int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null)
     {
+        bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
+            !cancellation.IsCancellationRequested &&
+            (!expectedSource.HasValue || expectedSource.Value == ReconstructionSource(project));
         Image? projection = null;
         try
         {
             if (atlas != null)
                 projection = Image.CreateFromData(atlas.Size, atlas.Size, false, Image.Format.Rgba8, atlas.Pixels);
             else if (textured) projection = await ReadProjectionFrame(project.footage, time, cancellation);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception error)
         {
@@ -672,13 +689,13 @@ public partial class MotionTrackingWorkspace
             return;
         }
         using var picture = projection;
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+        if (!Current()) return;
         if (refineProjection && picture != null && CameraAt(project, time, 1.1 / FrameRate()) is { } calibration)
         {
             var lens = Lens(project);
             var dimensions = picture.GetSize();
             geometry = await Task.Run(() => FootageDepthMesher.RefineProjection(geometry, lens, calibration, dimensions, cancellation), cancellation);
-            if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+            if (!Current()) return;
         }
         Color[]? colors = vertexColors;
         if (geometry.PointCloud && picture != null)
@@ -743,16 +760,28 @@ public partial class MotionTrackingWorkspace
             mesh.SurfaceSetMaterial(0, material);
         }
         if (preview && !await PreviewReconstructedMesh(mesh, geometry.PointCloud, cancellation)) return;
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested) return;
+        if (!Current()) return;
         var formats = picture != null || colors != null ? new[] { "res", "tres" } : new[] { "tres", "res" };
         var request = ActorProjectResourceSaveDialog.pick(this, "Save reconstructed mesh", title, formats[0], false, formats, mesh);
         var answer = await GodotRequest.Resolve(this, request);
-        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document || cancellation.IsCancellationRequested ||
+        if (!Current() ||
             answer.VariantType != Variant.Type.Dictionary) return;
         using var result = answer.AsGodotDictionary();
         string path = result.GetValueOrDefault("path", "").AsString();
         if (result.GetValueOrDefault("cancelled", true).AsBool() || path.Length == 0) return;
+        string assetId = project.ReconstructionAssetId(path);
+        long signature = expectedSource ?? ReconstructionSource(project);
+        int units = depthUnits > 0 ? depthUnits : project.metric_scale_known ? 1 : 2;
+        mesh.SetMeta("reconstruction_asset_id", assetId);
+        mesh.SetMeta("reconstruction_document_id", project.reconstruction_id);
+        mesh.SetMeta("reconstruction_footage", project.footage);
+        mesh.SetMeta("reconstruction_time", time);
+        mesh.SetMeta("reconstruction_depth_units", units);
+        if (sources != null) mesh.SetMeta("reconstruction_sources", sources);
         var saveError = ResourceSaver.Save(mesh, path);
+        if (saveError == Error.Ok)
+            RecordSavedReconstruction(project, assetId, path, title, proxyRole != null ? "manual_proxy" : geometry.PointCloud ? "point_cloud" : "mesh",
+                time, signature, units, sources);
         int triangles = (geometry.Indices.Length > 0 ? geometry.Indices.Length : geometry.Vertices.Length) / 3;
         string count = geometry.PointCloud ? $"{geometry.Vertices.Length:N0} points" : $"{triangles:N0} triangles";
         _status.Text = saveError == Error.Ok ? $"Saved {count} · {path.GetFile()}" : "Could not save mesh · " + saveError;

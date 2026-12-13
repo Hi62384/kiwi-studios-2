@@ -97,7 +97,7 @@ public partial class PowderSourceOperations
         return true;
     }
     internal void Spawn(GrainBuffer buffer,Settings values,Transform3D pose,Vector3 velocity,double birth,
-        Transform3D? priorPose = null, double elapsed = 0)
+        Transform3D? priorPose = null, double elapsed = 0, Func<Vector3,long,bool>? acceptBirth = null)
     {
         if (values["powder_source_mode"].AsInt32() == 0 || validate(values).Length > 0 ||
             !pose.IsFinite() || !velocity.IsFinite() || !double.IsFinite(birth)) return;
@@ -107,7 +107,19 @@ public partial class PowderSourceOperations
             var inherited = (pose * offset - before * offset) / (float)elapsed;
             if (inherited.IsFinite()) velocity += inherited;
         }
-        if (Append(buffer,pose*offset,velocity+pose.Basis.Orthonormalized()*(values["powder_emit_velocity"].AsVector3()+direction*values["powder_emit_speed"].AsSingle()),values,pose,birth,1)) buffer.Emitted++;
+        Vector3 position=pose*offset;
+        if (acceptBirth!=null)
+        {
+            if(buffer.Next<0||buffer.Next>int.MaxValue)
+            {
+                buffer.State["powder_error"]="The grain identifier limit was reached. Recalculate the simulation from the start.";
+                return;
+            }
+            // A rejected candidate must advance its seed, otherwise every
+            // later attempt would choose the same covered point.
+            if(!acceptBirth(position,buffer.Next)){buffer.Next++;return;}
+        }
+        if (Append(buffer,position,velocity+pose.Basis.Orthonormalized()*(values["powder_emit_velocity"].AsVector3()+direction*values["powder_emit_speed"].AsSingle()),values,pose,birth,1)) buffer.Emitted++;
     }
     public void append(Settings state,Vector3 point,Vector3 velocity,Settings values,Transform3D pose,double birth,int source){var buffer=new GrainBuffer(state);Append(buffer,point,velocity,values,pose,birth,source);buffer.Commit();}
     public void spawn(Settings state,Settings values,Transform3D pose,Vector3 velocity,double birth){var buffer=new GrainBuffer(state);Spawn(buffer,values,pose,velocity,birth);buffer.Commit();}

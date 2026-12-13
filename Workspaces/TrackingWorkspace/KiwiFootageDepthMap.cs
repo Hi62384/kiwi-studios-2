@@ -26,6 +26,12 @@ public partial class KiwiFootageDepthMap : Resource
     [Export] public Vector2 Tangential { get; set; }
     [Export(PropertyHint.Enum, "Rectilinear,Fisheye")] public int ProjectionModel { get; set; }
     [Export] public Vector2 ApproximateRange { get; set; }
+    // A learned depth map remains an estimate even after landmark scaling.
+    [Export] public int CalibrationAnchorCount { get; set; }
+    [Export] public Vector2 CalibrationInverseFit { get; set; }
+    [Export] public Vector2 CalibrationInverseSupport { get; set; }
+    [Export] public double CalibrationRelativeRms { get; set; }
+    [Export] public bool CalibrationMetricAnchors { get; set; }
 
     internal FootageCameraCalibration.Intrinsics Lens =>
         new(VerticalFov, LensAspect, Principal, Radial.X, Radial.Y, Tangential.X, Tangential.Y,
@@ -36,10 +42,8 @@ public partial class KiwiFootageDepthMap : Resource
         (HasConfidence ? image.GetFormat() == Image.Format.Rgbf : image.GetFormat() is Image.Format.Rf or Image.Format.Rgbf) &&
         SourceMethod is Method.Multiview or Method.Stereo or Method.Monocular &&
         double.IsFinite(SourceTime) && SourceTime >= 0 &&
-        VerticalFov is > 0 and < 180 && double.IsFinite(LensAspect) && LensAspect > 0 &&
-        Principal.IsFinite() && Radial.IsFinite() && Tangential.IsFinite() &&
-        (ProjectionModel == 0 || ProjectionModel == 1 && Tangential == Vector2.Zero) &&
-        (!HasAlignedCamera || CameraPose.IsFinite() && Math.Abs(CameraPose.Basis.Determinant()) > .00001f);
+        FootageCameraCalibration.Valid(Lens) &&
+        (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose));
 
     internal static bool IsResourcePath(string path) =>
         path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) ||

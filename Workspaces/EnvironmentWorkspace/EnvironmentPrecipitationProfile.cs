@@ -2,7 +2,8 @@ using Godot;
 using System;
 
 internal readonly record struct EnvironmentPrecipitationProfile(float RainSize,float RainSpeed,float RainWind,float SnowSize,float SnowSpeed,
-    float SnowWind,float SnowFlutter,float HailSize,float HailSpeed,float HailWind,float Density,int PathSamples,bool Water)
+    float SnowWind,float SnowFlutter,float HailSize,float HailSpeed,float HailWind,float Density,int PathSamples,bool Water,
+    float DustDensity=.65f,float DustSize=1,float DustWind=1)
 {
     internal static EnvironmentPrecipitationProfile From(EnvironmentClimate? c)
     {
@@ -12,12 +13,13 @@ internal readonly record struct EnvironmentPrecipitationProfile(float RainSize,f
             Range(c.snow_flake_size,1,.1f,4),Range(c.snow_fall_speed,1,.1f,4),Range(c.snow_wind_influence,.9f,0,2),
             Range(c.snow_flutter,1,0,4),Range(c.hail_pellet_size,1,.1f,4),Range(c.hail_fall_speed,1,.1f,4),
             Range(c.hail_wind_influence,.22f,0,2),Range(c.precipitation_density,1,.1f,1),
-            Math.Clamp(c.precipitation_path_samples,1,4),c.precipitation_water_impacts);
+            Math.Clamp(c.precipitation_path_samples,1,4),c.precipitation_water_impacts,
+            Range(c.dust_particle_density,.65f,0,1),Range(c.dust_particle_size,1,.1f,4),Range(c.dust_wind_influence,1,0,2));
     }
 
-    internal float Size(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainSize:kind==EnvironmentPrecipitationKind.Snow?SnowSize:HailSize;
-    internal float Speed(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainSpeed:kind==EnvironmentPrecipitationKind.Snow?SnowSpeed:HailSpeed;
-    internal float Wind(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainWind:kind==EnvironmentPrecipitationKind.Snow?SnowWind:HailWind;
+    internal float Size(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainSize:kind==EnvironmentPrecipitationKind.Snow?SnowSize:kind==EnvironmentPrecipitationKind.Dust?DustSize:HailSize;
+    internal float Speed(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainSpeed:kind==EnvironmentPrecipitationKind.Snow?SnowSpeed:kind==EnvironmentPrecipitationKind.Dust?1:HailSpeed;
+    internal float Wind(EnvironmentPrecipitationKind kind)=>kind==EnvironmentPrecipitationKind.Rain?RainWind:kind==EnvironmentPrecipitationKind.Snow?SnowWind:kind==EnvironmentPrecipitationKind.Dust?DustWind:HailWind;
 }
 
 internal static class EnvironmentPrecipitationTransport

@@ -98,8 +98,7 @@ public partial class MotionTrackingWorkspace
             edit.Pressed += () =>
             {
                 if (!GodotObject.IsInstanceValid(tabs) || !editModel(tabs)) return;
-                result.TrySetResult(false);
-                dialog.QueueFree();
+                Close(false);
             };
         }
         reset.Pressed += () => { target = center; distance = extent * 1.35f; UpdateCamera(); };
@@ -125,9 +124,18 @@ public partial class MotionTrackingWorkspace
             view.AcceptEvent();
             UpdateCamera();
         };
-        dialog.Confirmed += () => { result.TrySetResult(true); dialog.QueueFree(); };
-        dialog.Canceled += dialog.QueueFree;
-        dialog.CloseRequested += dialog.QueueFree;
+        // Complete exactly once. Stop rendering before closing a preview
+        // and defer its deletion until after the current signal dispatch.
+        void Close(bool accepted)
+        {
+            viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+            dialog.Hide();
+            result.TrySetResult(accepted);
+            if (!dialog.IsQueuedForDeletion()) dialog.QueueFree();
+        }
+        dialog.Confirmed += () => Close(true);
+        dialog.Canceled += () => Close(false);
+        dialog.CloseRequested += () => Close(false);
         dialog.TreeExiting += () => result.TrySetResult(false);
         AddChild(dialog);
         dialog.PopupCentered();
@@ -135,8 +143,8 @@ public partial class MotionTrackingWorkspace
         UpdateCamera();
         using var cancel = cancellation.Register(() => result.TrySetResult(false));
         bool accepted = await result.Task;
-        if (GodotObject.IsInstanceValid(dialog) && !dialog.IsQueuedForDeletion()) dialog.QueueFree();
-        return accepted;
+        if (GodotObject.IsInstanceValid(dialog) && !dialog.IsQueuedForDeletion()) Close(false);
+        return accepted && !cancellation.IsCancellationRequested;
 
         void UpdateCamera()
         {

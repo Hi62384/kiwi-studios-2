@@ -79,16 +79,19 @@ public partial class CompositorProjectWorkflowTest : Node
         workspace.open_document(document, new Settings());
         workspace.selected_id = video.id;
         workspace._refresh_inspector();
-        var menu = workspace.inspector.GetChildren().OfType<MenuButton>()
-            .FirstOrDefault(button => button.Text.StartsWith("Restore footage", StringComparison.Ordinal) && !button.IsQueuedForDeletion());
-        var popup = menu?.GetPopup();
-        int flickerId = -1;
-        if (popup != null)
+        // The footage inspector now presents restoration operations in a menu.
+        var menu = workspace.inspector.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>()
+            .FirstOrDefault(button => button.Text.StartsWith("Restore footage") && !button.IsQueuedForDeletion());
+        int item = -1;
+        if (menu != null)
+        {
+            var popup = menu.GetPopup();
             for (int i = 0; i < popup.ItemCount; i++)
-                if (popup.GetItemText(i) == "Exposure flicker") { flickerId = popup.GetItemId(i); break; }
-        if (flickerId >= 0) popup!.EmitSignal(PopupMenu.SignalName.IdPressed, (long)flickerId);
+                if (popup.GetItemText(i) == "Exposure flicker") { item = popup.GetItemId(i); break; }
+            if (item >= 0) popup.EmitSignal(PopupMenu.SignalName.IdPressed, (long)item);
+        }
         var graph = workspace._graph_by_id(video.processing_graph_id) as CompositeGraph;
-        Check(flickerId >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
+        Check(menu != null && item >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
             "The footage inspector inserts and connects Deflicker in one edit");
         workspace.undo();
         Check(workspace.document.Get("graphs").AsGodotArray().Count == 0, "Undo removes the Deflicker operation and its new graph");
