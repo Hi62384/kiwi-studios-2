@@ -34,6 +34,7 @@ public partial class CompositorProjectWorkflowTest : Node
             if (Core)
             {
                 VerifyCore();
+                await VerifyMediaCapabilities();
                 await VerifyTrainedFootageModels();
             }
             else
@@ -73,6 +74,32 @@ public partial class CompositorProjectWorkflowTest : Node
         }
         GD.Print($"COMPOSITOR_WORKFLOW core={Core} checks={_checks} failures={_failures}");
         GetTree().Quit(_failures);
+    }
+
+    private async Task VerifyMediaCapabilities()
+    {
+        using var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(30));
+        string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
+        var report = await CompositeMediaCapabilities.Probe(ffmpeg, ffprobe, cancel.Token);
+        if (ffmpeg.Length > 0 && ffprobe.Length > 0)
+            Check(report.Ffmpeg && report.Ffprobe && report.SourceDecoder,
+                "Media capability probe executes both installed tools instead of trusting configured paths");
+        if (System.Environment.GetEnvironmentVariable("KIWI_ONNX_RUNTIME") is { Length: > 0 })
+            Check(report.OnnxRuntime, "The capability probe validates the local ONNX C API without loading weights");
+        string missing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kiwi-no-tool-" + Guid.NewGuid().ToString("N"));
+        var unavailable = await CompositeMediaCapabilities.Probe(missing, missing, cancel.Token, missing);
+        Check(!unavailable.Ffmpeg && !unavailable.Ffprobe && !unavailable.SourceDecoder && !unavailable.OnnxRuntime &&
+            unavailable.Filters.Length == 0 && unavailable.Describe().Contains("Manual masks", StringComparison.Ordinal),
+            "Missing tools and runtime are reported explicitly while manual image and mask operations remain available");
+        var filters = CompositeMediaCapabilities.FilterNames(" ... deshake V->V\n T.. vidstabdetect V->V\n ... not_vidstabtransform V->V\n ... vidstabtransform V->V");
+        Check(filters.SequenceEqual(new[] { "deshake", "vidstabdetect", "vidstabtransform" }),
+            "Capability probing matches exact optional stabilization filter names");
+        using var stopped = new System.Threading.CancellationTokenSource();
+        stopped.Cancel();
+        bool canceled = false;
+        try { await CompositeMediaCapabilities.Probe(ffmpeg, ffprobe, stopped.Token); }
+        catch (OperationCanceledException) { canceled = true; }
+        Check(canceled, "A canceled media capability probe does not start additional subprocesses");
     }
 
     private void VerifyDeflickerInspector(CompositingWorkspace workspace)

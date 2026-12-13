@@ -47,6 +47,32 @@ internal sealed class LocalOnnxSession : IDisposable
     internal TensorDescription[] Inputs { get; private set; } = Array.Empty<TensorDescription>();
     internal TensorDescription Input => Inputs[0];
 
+    private static string RuntimeLibrary()
+    {
+        string? runtime = System.Environment.GetEnvironmentVariable("KIWI_ONNX_RUNTIME");
+        return !string.IsNullOrWhiteSpace(runtime) ? runtime :
+            OperatingSystem.IsWindows() ? "onnxruntime.dll" : OperatingSystem.IsMacOS() ? "libonnxruntime.dylib" : "libonnxruntime.so";
+    }
+
+    // Probe only the ABI. Do not create an environment, load weights or
+    // allocate inference tensors just to populate a capability report.
+    internal static bool RuntimeAvailable(string? library = null)
+    {
+        nint handle = 0;
+        try
+        {
+            if (!NativeLibrary.TryLoad(library ?? RuntimeLibrary(), typeof(LocalOnnxSession).Assembly,
+                DllImportSearchPath.SafeDirectories, out handle)) return false;
+            if (!NativeLibrary.TryGetExport(handle, "OrtGetApiBase", out nint entry)) return false;
+            nint apiBase = Marshal.GetDelegateForFunctionPointer<GetBase>(entry)();
+            return apiBase != 0 && Marshal.GetDelegateForFunctionPointer<GetApi>(Marshal.ReadIntPtr(apiBase))(14) != 0;
+        }
+        catch (Exception error) when (error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
+            or ArgumentException or InvalidOperationException)
+        { return false; }
+        finally { if (handle != 0) NativeLibrary.Free(handle); }
+    }
+
     internal LocalOnnxSession(string path, params string[] outputNames)
         : this(path, 1, 0, outputNames) { }
 
@@ -59,9 +85,7 @@ internal sealed class LocalOnnxSession : IDisposable
     {
         if (expectedInputs is < 1 or > 2 || outputIndex < 0 || outputIndex >= 64)
             throw new ArgumentException("Unsupported local ONNX input/output contract.");
-        string? runtime = System.Environment.GetEnvironmentVariable("KIWI_ONNX_RUNTIME");
-        if (string.IsNullOrWhiteSpace(runtime))
-            runtime = OperatingSystem.IsWindows() ? "onnxruntime.dll" : OperatingSystem.IsMacOS() ? "libonnxruntime.dylib" : "libonnxruntime.so";
+        string runtime = RuntimeLibrary();
         if (!NativeLibrary.TryLoad(runtime, typeof(LocalOnnxSession).Assembly, DllImportSearchPath.SafeDirectories, out _library))
             throw new InvalidOperationException("Local ONNX Runtime is unavailable. Set KIWI_ONNX_RUNTIME to the installed runtime library.");
         try

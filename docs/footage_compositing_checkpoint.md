@@ -62,3 +62,6 @@ Frame Repair, Temporal Denoise, Temporal Smooth and guide-aligned Temporal Matte
 
 ### Learned motion job lifetime
 Editor document changes, graph edits, workspace closure and render cancellation now explicitly detach and cancel obsolete inference jobs; ordinary render polling retains the bounded result cache. Detached jobs cannot publish a stale result, cancellation disposes its source after worker completion, and a fresh request can start after cancellation. The trained fixture checks cancellation, result invalidation and restarting the same evaluator. No application export.
+
+### Local capability diagnostics
+A Media Capabilities panel probes the configured FFmpeg/FFprobe executables and optional stabilization filter names with bounded, cancellable subprocess output. It tests the local ONNX C ABI without loading weights, distinguishes compiled-in C# processing from optional installed tools, and explains how to configure missing dependencies. Filter discovery is informational; the internal stabilizer does not silently substitute an unintegrated FFmpeg filter. Core regression checks actual installed tools, absent paths, exact filter names, and cancellation. No application export.

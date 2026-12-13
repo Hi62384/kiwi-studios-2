@@ -27,6 +27,12 @@ public partial class CompositeWorkspaceToolbar : RefCounted
         Button(header, "Compare", "_toggle_comparison", "Capture an A reference and compare it with the live B preview");
         AddOutputMenu(workspace, header);
         Button(tools, "Missing Sources", "_show_missing_sources", "Find and relink missing composition files");
+        if (workspace is CompositingWorkspace)
+        {
+            var capabilities = new Button { Text = "Media Capabilities", TooltipText = "Check installed video and optional local vision backends without loading any model." };
+            tools.AddChild(capabilities);
+            capabilities.Pressed += () => CompositeMediaCapabilities.Show(workspace);
+        }
         var time = Widget<SpinBox>(workspace, "time_spin"); time.MinValue = 0; time.MaxValue = document.Get("duration").AsDouble(); time.Step = 1 / document.Get("frame_rate").AsDouble(); time.Suffix = " s"; time.CustomMinimumSize = new Vector2(105, 0); header.AddChild(time); time.ValueChanged += value => workspace.Call("_time_changed", value);
         var resolution = Widget<Label>(workspace, "resolution_label"); resolution.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; resolution.HorizontalAlignment = HorizontalAlignment.Right; header.AddChild(resolution);
         var layers = new Godot.Collections.Array<Control>(); var graphs = new Godot.Collections.Array<Control>(); var nodes = new Godot.Collections.Array<Button>();
