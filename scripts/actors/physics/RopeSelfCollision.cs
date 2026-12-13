@@ -5,58 +5,34 @@ internal static class RopeSelfCollision
 {
     internal static void Project(Vector3[] points, Vector3[] previous, bool[] pinned, float radius, float linkLength)
     {
+        if (points.Length < 4 || previous.Length != points.Length || pinned.Length != points.Length ||
+            !float.IsFinite(radius) || !float.IsFinite(linkLength) || linkLength <= 0) return;
         float diameter = Math.Clamp(radius, .002f, 10f) * 2;
-        float diameterSquared = diameter * diameter;
         int skip = (int)Math.Clamp(Math.Ceiling(diameter / Math.Max(.0001f, linkLength)), 1, points.Length);
+        var extent = Vector3.One * diameter;
+        // Native timeline ropes have at most 96 points. Reuse the cloth
+        // segment solver and test swept AABBs, not just the final sample.
+        // No allocations or substep-sized temporary arrays are required.
         for (int a = 0; a < points.Length - 1; a++)
         {
             int b = a + 1;
+            if (!previous[a].IsFinite() || !previous[b].IsFinite()) continue;
             for (int c = b + skip; c < points.Length - 1; c++)
             {
                 int d = c + 1;
-                if (pinned[a] && pinned[b] && pinned[c] && pinned[d])
+                if (pinned[a] && pinned[b] && pinned[c] && pinned[d] ||
+                    !points[a].IsFinite() || !points[b].IsFinite() ||
+                    !points[c].IsFinite() || !points[d].IsFinite() ||
+                    !previous[c].IsFinite() || !previous[d].IsFinite())
                     continue;
-                var start = points[a];
-                var end = points[b];
-                var otherStart = points[c];
-                var otherEnd = points[d];
-                var extent = Vector3.One * diameter;
-                var low = start.Min(end) - extent;
-                var high = start.Max(end) + extent;
-                var otherLow = otherStart.Min(otherEnd);
-                var otherHigh = otherStart.Max(otherEnd);
+                var low = points[a].Min(points[b]).Min(previous[a]).Min(previous[b]) - extent;
+                var high = points[a].Max(points[b]).Max(previous[a]).Max(previous[b]) + extent;
+                var otherLow = points[c].Min(points[d]).Min(previous[c]).Min(previous[d]);
+                var otherHigh = points[c].Max(points[d]).Max(previous[c]).Max(previous[d]);
                 if (otherHigh.X < low.X || otherHigh.Y < low.Y || otherHigh.Z < low.Z ||
                     otherLow.X > high.X || otherLow.Y > high.Y || otherLow.Z > high.Z)
                     continue;
-
-                var firstEdge = end - start;
-                var secondEdge = otherEnd - otherStart;
-                ClosestParameters(start - otherStart, firstEdge, secondEdge, out float t, out float u);
-                Vector3 delta = start.Lerp(end, t) - otherStart.Lerp(otherEnd, u);
-                float distanceSquared = delta.LengthSquared();
-                if (distanceSquared >= diameterSquared)
-                    continue;
-                float distance = Mathf.Sqrt(distanceSquared);
-                Vector3 normal = distance > .000001f ? delta / distance
-                    : (previous[a].Lerp(previous[b], t) - previous[c].Lerp(previous[d], u)).Normalized();
-                if (normal.IsZeroApprox())
-                    normal = firstEdge.Cross(secondEdge).Normalized();
-                if (normal.IsZeroApprox())
-                    normal = firstEdge.Cross(Math.Abs(firstEdge.Normalized().Dot(Vector3.Up)) < .9f
-                        ? Vector3.Up : Vector3.Right).Normalized();
-                if (normal.IsZeroApprox())
-                    normal = Vector3.Right;
-
-                float wa = pinned[a] ? 0 : 1 - t, wb = pinned[b] ? 0 : t;
-                float wc = pinned[c] ? 0 : 1 - u, wd = pinned[d] ? 0 : u;
-                float denominator = wa * wa + wb * wb + wc * wc + wd * wd;
-                if (denominator <= 0)
-                    continue;
-                var correction = normal * ((diameter - distance) / denominator);
-                points[a] += correction * wa;
-                points[b] += correction * wb;
-                points[c] -= correction * wc;
-                points[d] -= correction * wd;
+                ClothEdgeCollision.SolvePair(a, b, c, d, points, previous, pinned, diameter);
             }
         }
     }
