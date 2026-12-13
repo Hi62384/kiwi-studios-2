@@ -925,6 +925,88 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyEventTupleArithmetic()
+    {
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["a"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = .4, ["c"] = .1 },
+            ["b"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 1.0 },
+            ["cross"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMathKind, ["operation"] = 4 },
+            ["scale"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMathKind, ["operation"] = 6 },
+            ["length"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMeasureKind },
+            ["cold"] = new Settings { ["kind"] = ParticleCueGraph.EventColorKind, ["a"] = 0.0, ["b"] = 0.0, ["c"] = 1.0, ["d"] = .5 },
+            ["hot"] = new Settings { ["kind"] = ParticleCueGraph.EventColorKind, ["a"] = 2.0, ["b"] = 1.0, ["c"] = 0.0, ["d"] = 1.0 },
+            ["mix"] = new Settings { ["kind"] = ParticleCueGraph.EventColorMathKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"a",0), new("a",0,"cross",0), new("b",0,"cross",1),
+            new("cross",0,"scale",0), new("energy",0,"scale",2), new("scale",0,"length",0),
+            new("length",0,"emit",10), new("scale",0,"emit",11),
+            new("cold",0,"mix",0), new("hot",0,"mix",1), new("energy",0,"mix",2), new("mix",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && !ParticleCueGraph.CanConnect(nodes, accepted, new("mix",0,"length",1)) &&
+            ParticleCueGraph.OutputType(ParticleCueGraph.EventVectorMathKind, 1) == 0 &&
+            ParticleCueGraph.OutputType(ParticleCueGraph.EventRandomNumberKind, 1) == 0,
+            "Per-event tuple arithmetic exposes only matching typed ports");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = new[] { new ParticleCueGraph.SceneCue(1,Vector3.Zero,.25), new ParticleCueGraph.SceneCue(2,Vector3.Zero,.75) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x=>x.Time>=q.Earliest && x.Time<=q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i+1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = new[] { Sample(live,0), Sample(live,1) };
+        bool correct = true;
+        for (int i=0;i<samples.Length;i++)
+        {
+            float f = (float)events[i].Energy;
+            var expected = new Vector3(-.1f*f,0,f*f);
+            correct &= samples[i] is { } s && s.Offset.IsEqualApprox(expected) &&
+                Math.Abs(s.Amount-expected.Length())<.0001f && Math.Abs(s.Tint.R-2*f)<.0001f &&
+                Math.Abs(s.Tint.G-f)<.0001f && Math.Abs(s.Tint.B-(1-f))<.0001f &&
+                Math.Abs(s.Tint.A-(.5f+.5f*f))<.0001f;
+        }
+        Check(correct, "Cross product, event-driven scale, length, and HDR RGBA mix use each impact's data");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && samples[0].HasValue && samples[1].HasValue &&
+            samples[1]==Sample(replay,1) && samples[0]==Sample(replay,0), "Typed tuple arithmetic survives baked reverse seeking");
+        using var mix = nodes["mix"].AsGodotDictionary();
+        mix["operation"] = 1;
+        var changed = Sample(ParticleCueGraph.Compile(graph),0);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && changed.HasValue && changed.Value.Tint.R==0 &&
+            changed.Value.Tint.G==0 && changed.Value.Tint.B==0 && Math.Abs(changed.Value.Tint.A-.5f)<.0001f,
+            "Editing a color operation invalidates the bake");
+        ParticleCueGraph.EventTupleProgram Tuple(float x,float y,float z) =>
+            ParticleCueGraph.EventTupleProgram.Create(new[] { ParticleCueGraph.EventNumberProgram.Constant(x),
+                ParticleCueGraph.EventNumberProgram.Constant(y), ParticleCueGraph.EventNumberProgram.Constant(z) })!;
+        var right = Tuple(1,0,0);
+        var up = Tuple(0,1,0);
+        var zero = Tuple(0,0,0);
+        var angle = ParticleCueGraph.EventTupleProgram.MeasureVector(right,up,5);
+        var invalidAngle = ParticleCueGraph.EventTupleProgram.MeasureVector(right,zero,5);
+        var normal = ParticleCueGraph.EventTupleProgram.VectorMath(zero,null,null,5);
+        var reflection = ParticleCueGraph.EventTupleProgram.VectorMath(Tuple(1,-2,3),up,null,10);
+        Check(angle != null && Math.Abs(angle.Evaluate(0,0,null)-90)<.0001 &&
+            invalidAngle != null && double.IsNaN(invalidAngle.Evaluate(0,0,null)) &&
+            normal != null && normal.VectorAt(0,0,null)==null &&
+            reflection?.VectorAt(0,0,null) is { } reflected && reflected.IsEqualApprox(new Vector3(1,2,3)),
+            "Vector measurement and reflection handle perpendicular, zero-length and signed inputs safely");
+    }
+
     private void VerifyDynamicRandomRanges()
     {
         using var nodes = new Settings
@@ -1171,6 +1253,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyLinkedRandomStreams();
             VerifyEventTuples();
             VerifyDynamicRandomRanges();
+            VerifyEventTupleArithmetic();
             VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();

@@ -220,6 +220,13 @@ internal sealed partial class ParticleCueGraph
                     }
                 }
             }
+            if (kind is EventVectorMathKind or EventVectorMeasureKind or EventColorMathKind)
+            {
+                int operation = node.GetValueOrDefault("operation", 0).AsInt32();
+                input.Write(operation);
+                if (kind != EventVectorMeasureKind)
+                    input.Write(node.GetValueOrDefault("factor", kind == EventColorMathKind || operation == 7 ? .5 : 1.0).AsDouble());
+            }
             if (kind is EventRandomNumberKind or EventRandomVectorKind or EventRandomColorKind)
             {
                 input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());

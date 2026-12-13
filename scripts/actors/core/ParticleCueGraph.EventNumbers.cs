@@ -122,6 +122,57 @@ internal sealed partial class ParticleCueGraph
             return registers[Count - 1];
         }
 
+        // Small compile-time assembler for typed calculations. Import each
+        // upstream program once per scalar result and preserve relative curve
+        // table offsets. No allocations or Godot calls are added at evaluation.
+        internal sealed class Expression
+        {
+            private readonly List<double> _instructions = new();
+            private readonly Dictionary<EventNumberProgram, int> _imports = new();
+            private int Append(int op, double a = 0, double b = 0, double literal = 0)
+            {
+                if (_instructions.Count / Stride >= MaximumInstructions) return -1;
+                int register = _instructions.Count / Stride;
+                _instructions.Add(op); _instructions.Add(a); _instructions.Add(b); _instructions.Add(literal);
+                return register;
+            }
+            internal int Import(EventNumberProgram? program)
+            {
+                if (program == null) return -1;
+                if (_imports.TryGetValue(program, out int register)) return register;
+                int start = _instructions.Count / Stride;
+                if (start + program.Count > MaximumInstructions) return -1;
+                for (int i = 0; i < program._code.Length; i += Stride)
+                {
+                    int op = (int)program._code[i];
+                    double a = program._code[i + 1], b = program._code[i + 2];
+                    Append(op, HasRegisterOperands(op) ? a + start : a,
+                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3]);
+                }
+                return _imports[program] = start + program.Count - 1;
+            }
+            internal int Literal(double value) => double.IsFinite(value) ? Append(0, literal: value) : -1;
+            internal int Op(int op, int a, int b) => a < 0 || b < 0 ? -1 : Append(32 + op, a, b);
+            internal int Unary(int op, int a) => Op(op, a, a);
+            internal int Unit(int value) => Op(4, Op(5, value, Literal(0)), Literal(1));
+            internal int Dot(Func<int, int> a, Func<int, int> b) =>
+                Op(0, Op(0, Op(2, a(0), b(0)), Op(2, a(1), b(1))), Op(2, a(2), b(2)));
+            internal int Cross(Func<int, int> a, Func<int, int> b, int axis)
+            {
+                int next = (axis + 1) % 3, last = (axis + 2) % 3;
+                return Op(1, Op(2, a(next), b(last)), Op(2, a(last), b(next)));
+            }
+            internal int Length(Func<int, int> a) => Unary(9, Dot(a, a));
+            internal int Mix(int a, int b, int factor) => Op(0, a, Op(2, Op(1, b, a), Unit(factor)));
+            internal EventNumberProgram? Finish(int output)
+            {
+                if (output < 0) return null;
+                if (output != _instructions.Count / Stride - 1)
+                    output = Op(0, output, Literal(0));
+                return output >= 0 ? Read(_instructions.ToArray()) : null;
+            }
+        }
+
         // Stable, independent streams for components of the same authored
         // tuple. Channel zero deliberately retains the node's ordinary seed.
         internal static ulong ChannelSalt(int channel) => channel switch
@@ -400,6 +451,112 @@ internal sealed partial class ParticleCueGraph
             }
             return Create(parts);
         }
+        // All operations compile into the same scalar instructions as ordinary
+        // event math. Zero-length normalization / projection is deliberately
+        // missing, not an arbitrary unit direction. Tuple and scalar instruction
+        // budgets are enforced before a compiled result is returned.
+        internal static EventTupleProgram? VectorMath(EventTupleProgram? first, EventTupleProgram? second,
+            EventNumberProgram? factor, int operation)
+        {
+            if (first?.Count != 3 || (operation is not (5 or 6 or 13 or 14 or 15 or 16 or 17 or 18) && second?.Count != 3))
+                return null;
+            var parts = new EventNumberProgram[3];
+            for (int axis = 0; axis < 3; axis++)
+            {
+                var e = new EventNumberProgram.Expression();
+                int A(int i) => e.Import(first.Component(i));
+                int B(int i) => e.Import(second?.Component(i));
+                int a = A(axis);
+                int Projection()
+                {
+                    int numerator = e.Dot(A, B), denominator = e.Dot(B, B);
+                    return e.Op(2, B(axis), e.Op(3, numerator, denominator));
+                }
+                int result = operation switch
+                {
+                    0 => e.Op(0, a, B(axis)),
+                    1 => e.Op(1, a, B(axis)),
+                    2 => e.Op(2, a, B(axis)),
+                    3 => e.Op(3, a, B(axis)),
+                    4 => e.Cross(A, B, axis),
+                    5 => e.Op(3, a, e.Length(A)),
+                    6 => e.Op(2, a, e.Import(factor)),
+                    7 => e.Mix(a, B(axis), e.Import(factor)),
+                    8 => e.Op(4, a, B(axis)),
+                    9 => e.Op(5, a, B(axis)),
+                    10 => e.Op(1, a, e.Op(2, e.Literal(2), Projection())),
+                    11 => Projection(),
+                    12 => e.Op(1, a, Projection()),
+                    13 => e.Op(1, e.Literal(0), a),
+                    14 => e.Unary(7, a),
+                    15 => e.Unary(13, a),
+                    16 => e.Unary(14, a),
+                    17 => e.Unary(15, a),
+                    18 => e.Unary(20, a),
+                    _ => -1
+                };
+                if (e.Finish(result) is not { } part) return null;
+                parts[axis] = part;
+            }
+            return Create(parts);
+        }
+
+        internal static EventNumberProgram? MeasureVector(EventTupleProgram? first, EventTupleProgram? second, int operation)
+        {
+            if (first?.Count != 3 || (operation is not (0 or 3) && second?.Count != 3)) return null;
+            var e = new EventNumberProgram.Expression();
+            int A(int i) => e.Import(first.Component(i));
+            int B(int i) => e.Import(second?.Component(i));
+            var difference = new[] { -1, -1, -1 };
+            var cross = new[] { -1, -1, -1 };
+            int D(int i) => difference[i] >= 0 ? difference[i] : difference[i] = e.Op(1, A(i), B(i));
+            int C(int i) => cross[i] >= 0 ? cross[i] : cross[i] = e.Cross(A, B, i);
+            int result = operation switch
+            {
+                0 => e.Length(A),
+                1 => e.Length(D),
+                2 => e.Dot(A, B),
+                3 => e.Dot(A, A),
+                4 => e.Dot(D, D),
+                // atan2(length(cross), dot) is stable near both 0 and 180 degrees.
+                // Normalize the arguments by the product of lengths to make
+                // a zero input missing rather than give it a fabricated angle.
+                5 => Angle(),
+                _ => -1
+            };
+            int Angle()
+            {
+                int scale = e.Op(2, e.Length(A), e.Length(B));
+                int sine = e.Op(3, e.Length(C), scale);
+                int cosine = e.Op(3, e.Dot(A, B), scale);
+                return e.Unary(26, e.Op(17, sine, cosine));
+            }
+            return e.Finish(result);
+        }
+
+        internal static EventTupleProgram? ColorMath(EventTupleProgram? first, EventTupleProgram? second,
+            EventNumberProgram? factor, int operation)
+        {
+            if (first?.Count != 4 || second?.Count != 4) return null;
+            var parts = new EventNumberProgram[4];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var e = new EventNumberProgram.Expression();
+                int a = e.Import(first.Component(i)), b = e.Import(second.Component(i));
+                int result = operation switch
+                {
+                    0 => e.Mix(a, b, e.Import(factor)),
+                    1 => e.Op(2, a, b),
+                    2 => e.Op(0, a, b),
+                    3 => e.Op(1, a, b),
+                    _ => -1
+                };
+                if (e.Finish(result) is not { } part) return null;
+                parts[i] = part;
+            }
+            return Create(parts);
+        }
+
         internal EventNumberProgram? Component(int index) => index >= 0 && index < _parts.Length ? _parts[index] : null;
         internal Godot.Collections.Array ToData()
         {

@@ -1320,6 +1320,25 @@ internal sealed partial class ParticleCueGraphEditor
             foreach (char channel in color ? "RGBA" : "XYZ") Row(channel.ToString(), 0, 13);
             return;
         }
+        if (kind is ParticleCueGraph.EventVectorMathKind or ParticleCueGraph.EventVectorMeasureKind or ParticleCueGraph.EventColorMathKind)
+        {
+            bool color = kind == ParticleCueGraph.EventColorMathKind;
+            bool measure = kind == ParticleCueGraph.EventVectorMeasureKind;
+            int type = color ? 15 : 14;
+            string[] operations = color ? ParticleCueGraph.EventColorOperations :
+                measure ? ParticleCueGraph.VectorMeasurements : ParticleCueGraph.EventVectorOperations;
+            var picker = new OptionButton();
+            Row("Per-event calculation", 0, measure ? 13 : type).AddChild(picker);
+            foreach (string label in operations) picker.AddItem(label);
+            int operation = Math.Clamp(data.GetValueOrDefault("operation", 0).AsInt32(), 0, operations.Length - 1);
+            picker.Select(operation);
+            picker.ItemSelected += index => Set(id, "operation", (int)index);
+            Row("A · required", type);
+            Row("B · binary operations", type).TooltipText = "Not required for unary operations or vector scale.";
+            if (!measure)
+                Number(Row("Factor · scale or mix", 13), "factor", color || operation == 7 ? .5 : 1, -100000, 100000, .001);
+            return;
+        }
         if (kind is ParticleCueGraph.EventRandomNumberKind or ParticleCueGraph.EventRandomVectorKind or ParticleCueGraph.EventRandomColorKind)
         {
             bool scalar = kind == ParticleCueGraph.EventRandomNumberKind;

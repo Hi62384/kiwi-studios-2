@@ -40,6 +40,7 @@ internal sealed partial class ParticleCueGraph
         EmitterRerouteKind = 111, TransformEventVectorKind = 112, GraphResourceReferenceKind = 113, ResourceRerouteKind = 114,
         EventCurveKind = 115, EventRemapKind = 116, EventRandomNumberKind = 117,
         EventRandomVectorKind = 118, EventRandomColorKind = 119,
+        EventVectorMathKind = 120, EventVectorMeasureKind = 121, EventColorMathKind = 122,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -54,7 +55,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -67,6 +68,11 @@ internal sealed partial class ParticleCueGraph
         "Floor components of A", "Ceiling components of A", "Round components of A", "Sign of A" };
     internal static readonly string[] VectorMeasurements = { "Length of A", "Distance A to B", "Dot product",
         "Length squared of A", "Distance squared A to B", "Angle A to B (degrees)" };
+    internal static readonly string[] EventVectorOperations = { "Add", "Subtract", "Multiply components", "Divide components",
+        "Cross product", "Normalize A", "Scale A", "Mix A and B", "Minimum components", "Maximum components",
+        "Reflect A across B", "Project A onto B", "Slide A along B", "Negate A", "Absolute A",
+        "Floor components", "Ceiling components", "Round components", "Sign of A" };
+    internal static readonly string[] EventColorOperations = { "Mix colors", "Multiply RGBA", "Add RGBA", "Subtract RGBA" };
     internal readonly record struct SpeedRange(double Minimum, double Maximum)
     {
         internal bool Valid => double.IsFinite(Minimum) && double.IsFinite(Maximum) && Minimum >= 0 &&
@@ -439,7 +445,9 @@ internal sealed partial class ParticleCueGraph
         (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
         (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) or (EventRandomNumberKind, 0 or 1) => 13,
         (EventRandomVectorKind, 0 or 1) => 14,
-        (EventRandomColorKind, 0 or 1) => 15,
+        (EventRandomColorKind or EventColorMathKind, 0 or 1) => 15,
+        (EventVectorMathKind or EventVectorMeasureKind, 0 or 1) => 14,
+        (EventVectorMathKind or EventColorMathKind, 2) => 13,
         (ActorRerouteKind, 0) or (6, 0) => 16,
         (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -510,7 +518,10 @@ internal sealed partial class ParticleCueGraph
         (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
         (EventCurveKind or EventRemapKind or EventRandomNumberKind, 0) => 13,
         (EventRandomVectorKind, 0) => 14,
-        (EventRandomColorKind, 0) => 15,
+        (EventRandomColorKind or EventColorMathKind, 0) => 15,
+        (EventVectorMathKind, 0) => 14,
+        (EventVectorMeasureKind, 0) => 13,
+        (>= EventCurveKind and <= EventColorMathKind, _) => 0,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -738,6 +749,10 @@ internal sealed partial class ParticleCueGraph
                 case LinkedGraphKind:
                     _ = Evaluate(source.From);
                     return linkedEventNumbers.GetValueOrDefault(source.From) ?? EventNumberProgram.Missing;
+                case EventVectorMeasureKind:
+                    return EventTupleProgram.MeasureVector(ConnectedEventTuple(source.From, 0), ConnectedEventTuple(source.From, 1),
+                        Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0, VectorMeasurements.Length - 1))
+                        ?? EventNumberProgram.Missing;
                 case SplitEventVectorKind:
                 case SplitEventColorKind:
                     return ConnectedEventTuple(source.From, 0)?.Component(source.Output) ?? EventNumberProgram.Missing;
@@ -747,7 +762,8 @@ internal sealed partial class ParticleCueGraph
         EventNumberProgram? ConnectedEventNumber(string id, int port)
         {
             if (eventPrograms.TryGetValue((id, port), out var known)) return known;
-            if (!TryDataInput(id, port, out var root)) return null;
+            if (!TryDataInput(id, port, out var root))
+                return inputs.ContainsKey((id, port)) ? EventNumberProgram.Missing : null;
             var program = EventNumberProgram.Compile(nodes, root,
                 (sourceId, sourcePort) => TryDataInput(sourceId, sourcePort, out var wire) ? wire : null,
                 ExternalNumber, eventSeedScope) ?? EventNumberProgram.Missing;
@@ -777,6 +793,20 @@ internal sealed partial class ParticleCueGraph
                         node.GetValueOrDefault("is_direction", false).AsBool());
                 // An invalid connection or singular inverse stays missing rather
                 // than silently becoming a zero vector.
+            }
+            else if (kind is EventVectorMathKind or EventColorMathKind)
+            {
+                bool color = kind == EventColorMathKind;
+                int operation = Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0,
+                    (color ? EventColorOperations : EventVectorOperations).Length - 1);
+                var first = ConnectedEventTuple(root.From, 0);
+                var second = ConnectedEventTuple(root.From, 1);
+                double fallback = Finite(node.GetValueOrDefault("factor", color || operation == 7 ? .5 : 1.0).AsDouble(),
+                    color || operation == 7 ? .5 : 1.0);
+                var factor = ConnectedEventNumber(root.From, 2) ?? EventNumberProgram.Constant(fallback);
+                value = color ? EventTupleProgram.ColorMath(first, second, factor, operation) :
+                    EventTupleProgram.VectorMath(first, second, factor, operation);
+                value ??= EventTupleProgram.Create(Enumerable.Repeat(EventNumberProgram.Missing, color ? 4 : 3).ToArray());
             }
             else if (kind is EventRandomVectorKind or EventRandomColorKind)
             {
