@@ -1390,7 +1390,10 @@ public partial class CompositorProjectWorkflowTest : Node
             await VerifyRotoTrackingDialog();
             await VerifyTemporalCleanPlate();
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_MATTE_MODEL") is { Length: > 0 } matteModel)
+            {
                 await VerifySubjectSuggestion(matteModel);
+                await VerifyLearnedMatteSequence(matteModel);
+            }
             if (Godot.FileAccess.FileExists(video))
             {
                 workspace._video_selected(video);

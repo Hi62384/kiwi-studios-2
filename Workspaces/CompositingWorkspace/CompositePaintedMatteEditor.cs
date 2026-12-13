@@ -189,6 +189,9 @@ public partial class CompositingWorkspace
                         return;
                     }
                     var size = active.Get("canvas_size").AsVector2I();
+                    using (var options = layer.Get("settings").AsGodotDictionary())
+                        if (CompositePaintedMatte.SourceBound(options))
+                            size = options.GetValueOrDefault(CompositePaintedMatte.RasterSize, size).AsVector2I();
                     if (size.X <= 0 || size.Y <= 0 || (long)size.X * size.Y > 16_777_216)
                     {
                         message.Text = "The canvas exceeds the new matte image size limit. Link an existing image instead.";

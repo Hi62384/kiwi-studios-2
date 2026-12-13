@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Linq;
 using Items = Godot.Collections.Array;
+using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositingEvaluator
 {

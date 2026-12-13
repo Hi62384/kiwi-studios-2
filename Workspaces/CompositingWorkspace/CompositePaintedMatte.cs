@@ -18,6 +18,7 @@ internal static class CompositePaintedMatte
     internal const string SourceIdentity = "painted_matte_source_footage";
     internal const string SourceStart = "painted_matte_source_start";
     internal const string SourceEnd = "painted_matte_source_end";
+    internal const string RasterSize = "painted_matte_raster_size";
 
     internal static bool SourceBound(Settings settings) =>
         settings.GetValueOrDefault(SourceIdentity, "").AsString().Length > 0;

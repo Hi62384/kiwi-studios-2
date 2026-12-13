@@ -10,7 +10,7 @@ using Settings = Godot.Collections.Dictionary;
 // working raster and one inference are retained, not the complete video.
 internal static class CompositeLearnedMatteSequence
 {
-    internal sealed record Batch(string Folder, double Start, double End, List<CompositePaintedMatte.Frame> Frames);
+    internal sealed record Batch(string Folder, double Start, double End, Vector2I Size, List<CompositePaintedMatte.Frame> Frames);
 
     internal static double[] Plan(CompositeFootageDecoder.Index index, double start, double end)
     {
@@ -52,7 +52,7 @@ internal static class CompositeLearnedMatteSequence
         }
         var times = Plan(index, start, end);
         string folder = Path.Combine(destination, "SubjectMatte-" + Guid.NewGuid().ToString("N"));
-        var batch = new Batch(folder, start, end, new List<CompositePaintedMatte.Frame>(times.Length));
+        var batch = new Batch(folder, start, end, size, new List<CompositePaintedMatte.Frame>(times.Length));
         bool complete = false;
         try
         {
@@ -119,6 +119,7 @@ internal static class CompositeLearnedMatteSequence
         settings[CompositePaintedMatte.SourceIdentity] = ProjectAssetReference.Encode(source, projectRoot);
         settings[CompositePaintedMatte.SourceStart] = batch.Start;
         settings[CompositePaintedMatte.SourceEnd] = batch.End;
+        settings[CompositePaintedMatte.RasterSize] = batch.Size;
         foreach (var frame in batch.Frames)
             settings[frame.Key] = ProjectAssetReference.Encode(frame.Path, projectRoot);
     }
