@@ -32,6 +32,7 @@ public partial class SceneReconstructionTest : Node
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
+            CheckLearnedPredictionSampling();
             CheckLearnedMultiview();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
@@ -403,6 +404,34 @@ public partial class SceneReconstructionTest : Node
         }
     }
 
+    private void CheckLearnedPredictionSampling()
+    {
+        var size = new Vector2I(2, 2);
+        var source = new[] { .4f, .45f, .5f, .48f };
+        Check(FootageMonocularDepth.TrySamplePrediction(source, size, Vector2.One * .5f, out float smooth) &&
+            Math.Abs(smooth - .4575f) < .0001f, "Smooth learned prediction uses a consistent subpixel sample");
+        var edge = new[] { .1f, .9f, .1f, .9f };
+        Check(FootageMonocularDepth.TrySamplePrediction(edge, size, Vector2.One * .5f, out float atEdge) && atEdge == .9f,
+            "Learned depth sampling preserves foreground/background discontinuities");
+        var invalid = new[] { 0f, .5f, 1f, float.NaN };
+        var resized = FootageMonocularDepth.Normalize(invalid, size, new Vector2I(4, 4), default);
+        Check(float.IsNaN(resized[15]) && float.IsFinite(resized[0]) && float.IsFinite(resized[2]),
+            "Resizing learned output does not fill invalid regions or contaminate valid neighbors");
+        var observations = new[]
+        {
+            new FootageLearnedReconstruction.Observation(0, 4, new Vector2(.25f, .25f)),
+            new FootageLearnedReconstruction.Observation(0, 2, new Vector2(.24f, .24f)),
+            new FootageLearnedReconstruction.Observation(1, 3, new Vector2(.25f, .25f)),
+            new FootageLearnedReconstruction.Observation(3, 3, new Vector2(.75f, .75f))
+        };
+        var anchors = FootageLearnedReconstruction.CalibrationAnchors(invalid, size, observations);
+        Check(anchors.Length == 1 && anchors[0].Depth == 4, "Only independent valid raster samples can contribute learned scale anchors");
+        bool rejected = false;
+        try { FootageMonocularDepth.Normalize(source, size, new Vector2I(4096, 4096), default); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "Oversized learned depth targets fail before allocating the output buffer");
+    }
+
     private void CheckMonocularCalibration()
     {
         var anchors = Enumerable.Range(0, 12).Select(i =>
@@ -503,6 +532,70 @@ public partial class SceneReconstructionTest : Node
         using var trackLimit = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         await Task.Run(() => CheckTrackedCapturedCameras(name, reference, views[2], views[3], size, lens,
             focal, baseline, disparity, known.Length, trackLimit.Token), trackLimit.Token);
+        string? learnedModel = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MODEL");
+        if (!string.IsNullOrWhiteSpace(learnedModel))
+        {
+            using var modelLimit = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+            await Task.Run(() => CheckCapturedLearnedModel(name, learnedModel, reference, views[2], size, lens,
+                focal * baseline, disparity, modelLimit.Token), modelLimit.Token);
+        }
+    }
+
+    private void CheckCapturedLearnedModel(string name, string modelPath, FootageDepthSweep.View reference,
+        FootageDepthSweep.View peer, Vector2I size, FootageCameraCalibration.Intrinsics lens, float focalBaseline,
+        float[] truth, CancellationToken token)
+    {
+        using var session = new LocalOnnxSession(modelPath);
+        var estimate = FootageMonocularDepth.Estimate(reference.Rgba!, size, session, token);
+        var second = FootageMonocularDepth.Estimate(peer.Rgba!, size, session, token);
+        Check(estimate.Length == truth.Length && second.Length == truth.Length &&
+            estimate.Count(float.IsFinite) > truth.Length * .98 && second.Count(float.IsFinite) > truth.Length * .98 &&
+            !estimate.SequenceEqual(second),
+            $"{name}: real Depth Anything model produces two distinct finite predictions using one local session");
+        // Independent relative-depth ordering, without knowing the model scale.
+        var test = new List<int>();
+        var anchors = new List<FootageLearnedReconstruction.Observation>();
+        for (int y = 12; y < size.Y - 12; y += 12)
+        for (int x = 12; x < size.X - 12; x += 12)
+        {
+            int slot = y * size.X + x;
+            float d = truth[slot];
+            if (d <= 0 || !float.IsFinite(estimate[slot])) continue;
+            bool smooth = true;
+            for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+                if (Math.Abs(truth[(y + dy) * size.X + x + dx] - d) > Math.Max(.75f, d * .07f)) smooth = false;
+            if (smooth && ((x / 12 + y / 12) % 3 == 0) && anchors.Count < 128)
+                anchors.Add(new FootageLearnedReconstruction.Observation(slot, focalBaseline / d,
+                    new Vector2((x + .5f) / size.X, (y + .5f) / size.Y)));
+            else if ((x / 12 + y / 12) % 3 != 0) test.Add(slot);
+        }
+        int comparisons = 0, agreement = 0;
+        for (int i = 0; i < test.Count; i++)
+        for (int j = i + 1; j < test.Count; j++)
+        {
+            int a = test[i], b = test[j];
+            if (Math.Abs(truth[a] - truth[b]) < Math.Max(1.5f, .12f * Math.Max(truth[a], truth[b]))) continue;
+            comparisons++;
+            if ((truth[a] - truth[b]) * (estimate[a] - estimate[b]) > 0) agreement++;
+        }
+        double ordering = agreement / (double)Math.Max(1, comparisons);
+        Check(comparisons > 100 && ordering > .65,
+            $"{name}: real learned inverse-depth ordering agrees with independent disparity for {ordering:P1} of {comparisons} separated pairs");
+        var calibrated = FootageLearnedReconstruction.Calibrate(estimate, reference.Rgba!, size, lens, reference.Camera,
+            anchors.ToArray(), null, token);
+        if (calibrated == null)
+        {
+            // Rejection is not a successful metric reconstruction.
+            GD.Print($"{name}: real model scale calibration rejected ({anchors.Count} candidate anchors)");
+            return;
+        }
+        var result = calibrated.View.Result;
+        var errors = test.Where(slot => result.Confidence[slot] > 0 && result.Depth[slot] > 0)
+            .Select(slot => Math.Abs(result.Depth[slot] * truth[slot] / focalBaseline - 1)).Order().ToArray();
+        float median = errors.Length == 0 ? float.PositiveInfinity : errors[errors.Length / 2];
+        Check(errors.Length >= test.Count * .15 && median < .30f && result.Confidence.Max() <= 128,
+            $"{name}: learned scale fits {calibrated.Fit.Anchors} sparse anchors, held-out relative error {median:P1}, {errors.Length}/{test.Count} supported");
     }
 
     private void CheckTrackedCapturedCameras(string name, FootageDepthSweep.View first,

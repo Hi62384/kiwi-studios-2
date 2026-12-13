@@ -17,9 +17,7 @@ internal static class FootageLearnedReconstruction
             inverse.LongLength != count || rgba.LongLength != count * 4 ||
             (mask != null && mask.LongLength != count) || !FootageCameraCalibration.Valid(lens) ||
             !FootageCameraCalibration.ValidCamera(camera)) return null;
-        var anchors = observations.Where(a => a.Slot >= 0 && a.Slot < inverse.Length &&
-                (mask == null || mask[a.Slot] > 127))
-            .Select(a => new FootageMonocularDepthCalibration.Anchor(inverse[a.Slot], a.Depth, a.Pixel)).ToArray();
+        var anchors = CalibrationAnchors(inverse, size, observations, mask);
         var fit = FootageMonocularDepthCalibration.Estimate(anchors, cancellation);
         if (!fit.HasValue) return null;
         var depth = new float[inverse.Length];
@@ -41,6 +39,29 @@ internal static class FootageLearnedReconstruction
         return new CalibratedView(new FootageDepthConsistency.DepthView(
             new FootageDepthSweep.View(camera, Array.Empty<byte>(), rgba, mask),
             new FootageDepthSweep.Result(depth, confidence, valid), 0, size, lens, mask), fit.Value);
+    }
+
+    internal static FootageMonocularDepthCalibration.Anchor[] CalibrationAnchors(float[] inverse, Vector2I size,
+        Observation[] observations, byte[]? mask = null)
+    {
+        if (size.X <= 0 || size.Y <= 0 || (long)size.X * size.Y != inverse.LongLength ||
+            (mask != null && mask.Length != inverse.Length)) return [];
+        var used = new System.Collections.Generic.HashSet<int>();
+        var anchors = new System.Collections.Generic.List<FootageMonocularDepthCalibration.Anchor>(128);
+        foreach (var observation in observations)
+        {
+            if (observation.Slot < 0 || observation.Slot >= inverse.Length ||
+                !float.IsFinite(observation.Depth) || observation.Depth <= .0001f ||
+                !observation.Pixel.IsFinite() || observation.Pixel.X < 0 || observation.Pixel.X >= 1 ||
+                observation.Pixel.Y < 0 || observation.Pixel.Y >= 1 ||
+                FootageDepthConsistency.PixelIndex(observation.Pixel, size) != observation.Slot ||
+                (mask != null && mask[observation.Slot] <= 127) ||
+                !FootageMonocularDepth.TrySamplePrediction(inverse, size, observation.Pixel, out float value) ||
+                !used.Add(observation.Slot)) continue;
+            anchors.Add(new FootageMonocularDepthCalibration.Anchor(value, observation.Depth, observation.Pixel));
+            if (anchors.Count == 128) break;
+        }
+        return anchors.ToArray();
     }
 
     internal static FootageDepthFusion.Cloud? Fuse(CalibratedView[] views, Vector2I size,
