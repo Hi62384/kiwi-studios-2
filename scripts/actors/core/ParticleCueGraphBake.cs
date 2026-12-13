@@ -220,6 +220,34 @@ internal sealed partial class ParticleCueGraph
                     }
                 }
             }
+            if (kind is EventRandomNumberKind or EventRandomVectorKind or EventRandomColorKind)
+            {
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+                input.Write(node.GetValueOrDefault("levels", 0).AsInt32());
+                if (kind == EventRandomNumberKind)
+                {
+                    input.Write(node.GetValueOrDefault("random_min", 0.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("random_max", 1.0).AsDouble());
+                }
+                else
+                {
+                    bool color = kind == EventRandomColorKind;
+                    input.Write(node.GetValueOrDefault("independent_channels", !color).AsBool());
+                    if (color)
+                    {
+                        var first = node.GetValueOrDefault("color_a", Colors.Black).AsColor();
+                        var last = node.GetValueOrDefault("color_b", Colors.White).AsColor();
+                        foreach (var value in new[] { first, last })
+                        { input.Write(value.R); input.Write(value.G); input.Write(value.B); input.Write(value.A); }
+                    }
+                    else
+                        foreach (char axis in "xyz")
+                        {
+                            input.Write(node.GetValueOrDefault("first_" + axis, 0.0).AsDouble());
+                            input.Write(node.GetValueOrDefault("last_" + axis, 1.0).AsDouble());
+                        }
+                }
+            }
             if (kind == RandomAmountKind)
             {
                 input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());

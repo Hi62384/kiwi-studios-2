@@ -1320,6 +1320,49 @@ internal sealed partial class ParticleCueGraphEditor
             foreach (char channel in color ? "RGBA" : "XYZ") Row(channel.ToString(), 0, 13);
             return;
         }
+        if (kind is ParticleCueGraph.EventRandomNumberKind or ParticleCueGraph.EventRandomVectorKind or ParticleCueGraph.EventRandomColorKind)
+        {
+            bool scalar = kind == ParticleCueGraph.EventRandomNumberKind;
+            bool color = kind == ParticleCueGraph.EventRandomColorKind;
+            int type = scalar ? 13 : color ? 15 : 14;
+            Row("Random value per event", 0, type).TooltipText =
+                "Stable per-occurrence random value. Connect dynamic endpoints or edit the defaults below.";
+            if (scalar)
+            {
+                Number(Row("First endpoint", type), "random_min", 0, -100000, 100000, .001);
+                Number(Row("Last endpoint", type), "random_max", 1, -100000, 100000, .001);
+            }
+            else
+            {
+                Row("First endpoint", type);
+                Row("Last endpoint", type);
+                if (color)
+                {
+                    foreach (var (field, label, fallback) in new[] { ("color_a", "First color", Colors.Black),
+                        ("color_b", "Last color", Colors.White) })
+                    {
+                        var picker = new ColorPickerButton { Color = data.GetValueOrDefault(field, fallback).AsColor(),
+                            CustomMinimumSize = new Vector2(90, 0) };
+                        Row(label).AddChild(picker);
+                        picker.PopupClosed += () => Set(id, field, picker.Color);
+                    }
+                }
+                else
+                {
+                    foreach (char axis in "xyz")
+                        Number(Row("First " + char.ToUpperInvariant(axis)), "first_" + axis, 0, -100000, 100000, .001);
+                    foreach (char axis in "xyz")
+                        Number(Row("Last " + char.ToUpperInvariant(axis)), "last_" + axis, 1, -100000, 100000, .001);
+                }
+                var independent = new CheckButton { ButtonPressed = data.GetValueOrDefault("independent_channels", !color).AsBool(),
+                    TooltipText = "Use independent random samples for each component instead of one shared interpolation factor." };
+                Row("Independent components").AddChild(independent);
+                independent.Toggled += value => Set(id, "independent_channels", value);
+            }
+            Number(Row("Levels (0–1 = continuous)"), "levels", 0, 0, 256, 1);
+            Number(Row("Seed"), "seed", 1, -2147483648, 2147483647, 1);
+            return;
+        }
         if (kind == ParticleCueGraph.EventValueKind)
         {
             var picker = new OptionButton();

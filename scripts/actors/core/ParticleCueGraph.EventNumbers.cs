@@ -122,6 +122,56 @@ internal sealed partial class ParticleCueGraph
             return registers[Count - 1];
         }
 
+        // Stable, independent streams for components of the same authored
+        // tuple. Channel zero deliberately retains the node's ordinary seed.
+        internal static ulong ChannelSalt(int channel) => channel switch
+        {
+            1 => 0xAEF17502108EF2D9UL, 2 => 0x9E3779B97F4A7C15UL,
+            3 => 0xE1B387A45720C92DUL, _ => 0
+        };
+
+        // Compile with existing metric and arithmetic opcodes so baked and
+        // live schedules use the identical evaluator and validation budget.
+        internal static EventNumberProgram? RandomBetween(EventNumberProgram first, EventNumberProgram last,
+            ulong seed, int levels)
+        {
+            var code = new List<double>();
+            int Append(int op, double a = 0, double b = 0, double literal = 0)
+            {
+                if (code.Count / Stride >= MaximumInstructions) return -1;
+                int register = code.Count / Stride;
+                code.Add(op); code.Add(a); code.Add(b); code.Add(literal);
+                return register;
+            }
+            int Import(EventNumberProgram program)
+            {
+                int start = code.Count / Stride;
+                if (start + program.Count > MaximumInstructions) return -1;
+                for (int i = 0; i < program._code.Length; i += Stride)
+                {
+                    int op = (int)program._code[i];
+                    double a = program._code[i + 1], b = program._code[i + 2];
+                    Append(op, HasRegisterOperands(op) ? a + start : a,
+                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3]);
+                }
+                return start + program.Count - 1;
+            }
+            int Op(int op, int a, int b) => a < 0 || b < 0 ? -1 : Append(32 + op, a, b);
+            int firstRegister = Import(first), lastRegister = Import(last);
+            int fraction = Append(5, (uint)seed, (uint)(seed >> 32));
+            levels = Math.Clamp(levels, 0, 256);
+            if (levels >= 2)
+            {
+                int count = Append(0, literal: levels);
+                int lastLevel = Append(0, literal: levels - 1);
+                int scaled = Op(2, fraction, count);
+                int rounded = Op(13, scaled, scaled);
+                fraction = Op(3, Op(4, rounded, lastLevel), lastLevel);
+            }
+            int result = Op(0, firstRegister, Op(2, Op(1, lastRegister, firstRegister), fraction));
+            return result >= 0 ? Read(code.ToArray()) : null;
+        }
+
         // Append affine arithmetic to existing scalar bytecode, preserving
         // metric/random identity and the existing instruction budget.
         internal static EventNumberProgram? Affine(EventTupleProgram source, Vector3 coefficients, double translation)
@@ -224,6 +274,24 @@ internal sealed partial class ParticleCueGraph
                     result = metric >= OriginalMetrics ? Append(PayloadRead, literal: metric - OriginalMetrics) :
                         metric == 5 ? Append(metric, (uint)seed, (uint)(seed >> 32)) :
                         Append(metric, literal: Finite(node.GetValueOrDefault("event_value", 1.0).AsDouble(), 1));
+                }
+                else if (kind == EventRandomNumberKind)
+                {
+                    int first = input(id, 0) is { } firstWire ? Visit(firstWire) :
+                        Literal(Finite(node.GetValueOrDefault("random_min", 0.0).AsDouble(), 0));
+                    int last = input(id, 1) is { } lastWire ? Visit(lastWire) :
+                        Literal(Finite(node.GetValueOrDefault("random_max", 1.0).AsDouble(), 1));
+                    ulong seed = SeedFor(scope.Length == 0 ? id : scope + "/" + id,
+                        node.GetValueOrDefault("seed", 1L).AsInt64());
+                    int fraction = Append(5, (uint)seed, (uint)(seed >> 32));
+                    int levels = Math.Clamp(node.GetValueOrDefault("levels", 0).AsInt32(), 0, 256);
+                    if (levels >= 2)
+                    {
+                        int count = Literal(levels), top = Literal(levels - 1);
+                        int scaled = Op(2, fraction, count);
+                        fraction = Op(3, Op(4, Op(13, scaled, scaled), top), top);
+                    }
+                    result = Op(0, first, Op(2, Op(1, last, first), fraction));
                 }
                 else if (kind == EventMathKind)
                 {

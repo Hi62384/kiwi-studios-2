@@ -925,6 +925,81 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyDynamicRandomRanges()
+    {
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["number"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomNumberKind, ["random_max"] = .8, ["levels"] = 2, ["seed"] = 73 },
+            ["first"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 2.0, ["c"] = 4.0 },
+            ["last"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["a"] = 1.0, ["b"] = 3.0, ["c"] = 5.0 },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomVectorKind, ["independent_channels"] = false, ["seed"] = 21 },
+            ["color"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomColorKind,
+                ["color_a"] = new Color(0,0,0,.5f), ["color_b"] = new Color(1,1,1,1), ["levels"] = 4, ["seed"] = 9 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"number",0), new("number",0,"emit",10),
+            new("energy",0,"first",0), new("first",0,"vector",0), new("last",0,"vector",1),
+            new("vector",0,"emit",11), new("color",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && !ParticleCueGraph.CanConnect(nodes,accepted,new("color",0,"vector",0)),
+            "Dynamic random range ports accept matching per-event data and reject incompatible types");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = Enumerable.Range(0, 24).Select(i => new ParticleCueGraph.SceneCue(i + 1, Vector3.Zero, .2 + i * .01)).ToArray();
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x => x.Time >= q.Earliest && x.Time <= q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i + 1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0,events.Length).Select(i=>Sample(live,i)).ToArray();
+        bool ranges = true, low = false, high = false;
+        for (int i=0;i<samples.Length;i++)
+        {
+            if (samples[i] is not { } s) { ranges=false; continue; }
+            float first = (float)events[i].Energy;
+            bool a = Math.Abs(s.Amount-first)<.0001f, b = Math.Abs(s.Amount-.8f)<.0001f;
+            low |= a; high |= b; ranges &= a || b;
+            float fraction = s.Offset.Y-2;
+            ranges &= fraction>=0 && fraction<=1 && Math.Abs(s.Offset.Z-4-fraction)<.0001f &&
+                Math.Abs(s.Offset.X-(first+(1-first)*fraction))<.0001f;
+            float channel = s.Tint.R*3;
+            ranges &= Math.Abs(channel-MathF.Round(channel))<.0001f && s.Tint.R==s.Tint.G && s.Tint.G==s.Tint.B &&
+                Math.Abs(s.Tint.A-(.5f+.5f*s.Tint.R))<.0001f;
+        }
+        Check(ranges && low && high, "Random number and tuple endpoints follow event payloads, quantization and shared factors");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0,events.Length).Reverse()
+            .All(i=>samples[i].HasValue && samples[i]==Sample(replay,i)), "Dynamic ranges replay exactly after baked reverse seeks");
+        using var vector = nodes["vector"].AsGodotDictionary();
+        vector["independent_channels"] = true;
+        var independent = ParticleCueGraph.Compile(graph);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0,events.Length).Any(i=>
+            Sample(independent,i) is { } s && Math.Abs(s.Offset.Y-2-(s.Offset.Z-4))>.001f),
+            "Independent vector components use distinct streams and invalidate the old bake");
+        using var color = nodes["color"].AsGodotDictionary();
+        color["seed"] = 101;
+        var reseeded = ParticleCueGraph.Compile(graph);
+        Check(Enumerable.Range(0,events.Length).Any(i=>Sample(independent,i)?.Tint != Sample(reseeded,i)?.Tint),
+            "Changing a color seed changes its own per-event stream");
+        var absent = ParticleCueGraph.EventNumberProgram.RandomBetween(ParticleCueGraph.EventNumberProgram.Missing,
+            ParticleCueGraph.EventNumberProgram.Constant(1), 10, 4);
+        Check(absent != null && double.IsNaN(absent.Evaluate(1,0,null)),
+            "Random ranges preserve missing endpoint data instead of inventing a value");
+    }
+
     private void VerifyGraphResources()
     {
         const string path = "user://vfx_resource_reference.res";
@@ -1095,6 +1170,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
             VerifyEventTuples();
+            VerifyDynamicRandomRanges();
             VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();

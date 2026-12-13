@@ -38,7 +38,8 @@ internal sealed partial class ParticleCueGraph
         OnceKind = 104, CooldownKind = 105, CounterKind = 106, RateLimitKind = 107,
         ActorReferenceKind = 108, EmitterReferenceKind = 109, ActorRerouteKind = 110,
         EmitterRerouteKind = 111, TransformEventVectorKind = 112, GraphResourceReferenceKind = 113, ResourceRerouteKind = 114,
-        EventCurveKind = 115, EventRemapKind = 116,
+        EventCurveKind = 115, EventRemapKind = 116, EventRandomNumberKind = 117,
+        EventRandomVectorKind = 118, EventRandomColorKind = 119,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -53,7 +54,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -436,7 +437,9 @@ internal sealed partial class ParticleCueGraph
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
         (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
-        (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) => 13,
+        (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) or (EventRandomNumberKind, 0 or 1) => 13,
+        (EventRandomVectorKind, 0 or 1) => 14,
+        (EventRandomColorKind, 0 or 1) => 15,
         (ActorRerouteKind, 0) or (6, 0) => 16,
         (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -505,7 +508,9 @@ internal sealed partial class ParticleCueGraph
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
         (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
-        (EventCurveKind or EventRemapKind, 0) => 13,
+        (EventCurveKind or EventRemapKind or EventRandomNumberKind, 0) => 13,
+        (EventRandomVectorKind, 0) => 14,
+        (EventRandomColorKind, 0) => 15,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -772,6 +777,43 @@ internal sealed partial class ParticleCueGraph
                         node.GetValueOrDefault("is_direction", false).AsBool());
                 // An invalid connection or singular inverse stays missing rather
                 // than silently becoming a zero vector.
+            }
+            else if (kind is EventRandomVectorKind or EventRandomColorKind)
+            {
+                bool color = kind == EventRandomColorKind;
+                int dimensions = color ? 4 : 3;
+                var first = ConnectedEventTuple(root.From, 0);
+                var last = ConnectedEventTuple(root.From, 1);
+                // A wired but unresolved tuple must not turn into an authored
+                // fallback. That would silently randomize unrelated effects.
+                if ((!inputs.ContainsKey((root.From, 0)) || first?.Count == dimensions) &&
+                    (!inputs.ContainsKey((root.From, 1)) || last?.Count == dimensions))
+                {
+                    var parts = new EventNumberProgram[dimensions];
+                    var firstColor = node.GetValueOrDefault("color_a", Colors.Black).AsColor();
+                    var lastColor = node.GetValueOrDefault("color_b", Colors.White).AsColor();
+                    ulong seed = SeedFor(eventSeedScope.Length == 0 ? root.From : eventSeedScope + "/" + root.From,
+                        node.GetValueOrDefault("seed", 1L).AsInt64());
+                    bool independent = node.GetValueOrDefault("independent_channels", !color).AsBool();
+                    int levels = Math.Clamp(node.GetValueOrDefault("levels", 0).AsInt32(), 0, 256);
+                    bool complete = true;
+                    for (int channel = 0; channel < dimensions; channel++)
+                    {
+                        char axis = "xyz"[Math.Min(channel, 2)];
+                        double a = color ? firstColor[channel] : node.GetValueOrDefault("first_" + axis, 0.0).AsDouble();
+                        double b = color ? lastColor[channel] : node.GetValueOrDefault("last_" + axis, 1.0).AsDouble();
+                        ulong stream = independent ? seed ^ EventNumberProgram.ChannelSalt(channel) : seed;
+                        var part = EventNumberProgram.RandomBetween(
+                            first?.Component(channel) ?? EventNumberProgram.Constant(a),
+                            last?.Component(channel) ?? EventNumberProgram.Constant(b), stream, levels);
+                        if (part == null) { complete = false; break; }
+                        parts[channel] = part;
+                    }
+                    if (complete) value = EventTupleProgram.Create(parts);
+                }
+                // An invalid connected range evaluates as missing for all
+                // consumers, including a downstream split or transform.
+                value ??= EventTupleProgram.Create(Enumerable.Repeat(EventNumberProgram.Missing, dimensions).ToArray());
             }
             else if (kind == EventVectorInputKind && eventVectorInlet != null) value = eventVectorInlet;
             else if (kind == EventColorInputKind && eventColorInlet != null) value = eventColorInlet;
