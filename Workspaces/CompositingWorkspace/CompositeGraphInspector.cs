@@ -382,6 +382,44 @@ public partial class CompositeGraphInspector : RefCounted
                     Note(bakedLayout == "RGBA" ? "Baked color sequence" : "Baked pass · " + bakedLayout + " · raw image channels");
                 if (workspace is CompositingWorkspace bakeWorkspace)
                     bakeWorkspace.AddSourceLaunchControl(parent, Value("bake_origin", "").AsString(), CompositeEditableSource.Composition);
+                if (Value(CompositeBakeDependencies.Property, default(Variant)).VariantType == Variant.Type.Array)
+                {
+                    var verify = new Button { Text = "Verify baked input contents", Name = "VerifyBakeContent" };
+                    var auditStatus = new Label { Text = "On-demand SHA-256 check; playback uses lightweight file stamps.",
+                        AutowrapMode = TextServer.AutowrapMode.WordSmart };
+                    parent.AddChild(verify);
+                    parent.AddChild(auditStatus);
+                    System.Threading.CancellationTokenSource? auditJob = null;
+                    verify.TreeExiting += () => auditJob?.Cancel();
+                    verify.Pressed += async () =>
+                    {
+                        if (auditJob != null) { auditJob.Cancel(); return; }
+                        if (!GodotObject.IsInstanceValid(node) || workspace.Get("document").As<Resource>() != document) return;
+                        using var sequenceOptions = node.Get("settings").AsGodotDictionary();
+                        using var rows = sequenceOptions.GetValueOrDefault(CompositeBakeDependencies.Property, new Godot.Collections.Array()).AsGodotArray();
+                        var stamps = CompositeBakeDependencies.ReadSettings(rows).ToArray();
+                        string projectRoot = ProjectAssetReference.Root();
+                        using var job = new System.Threading.CancellationTokenSource();
+                        auditJob = job;
+                        verify.Text = "Cancel content verification";
+                        auditStatus.Text = "Checking recorded file fingerprints…";
+                        bool Current() => GodotObject.IsInstanceValid(verify) && !verify.IsQueuedForDeletion() &&
+                            GodotObject.IsInstanceValid(auditStatus) && workspace.Get("document").As<Resource>() == document;
+                        try
+                        {
+                            var audit = await System.Threading.Tasks.Task.Run(() =>
+                                CompositeBakeDependencies.VerifyContent(stamps, projectRoot, job.Token), job.Token);
+                            if (Current()) auditStatus.Text = projectRoot == ProjectAssetReference.Root() ? audit.Summary : "Project changed; run the content audit again.";
+                        }
+                        catch (OperationCanceledException) { if (Current()) auditStatus.Text = "Content verification canceled."; }
+                        catch (Exception error) { if (Current()) auditStatus.Text = "Content verification failed: " + error.Message; }
+                        finally
+                        {
+                            auditJob = null;
+                            if (Current()) verify.Text = "Verify baked input contents";
+                        }
+                    };
+                }
                 var missing = _controls.check(parent, "Use transparency for missing frames", Value("transparent_missing", false).AsBool());
                 missing.Toggled += value => Set("transparent_missing", value);
                 break;

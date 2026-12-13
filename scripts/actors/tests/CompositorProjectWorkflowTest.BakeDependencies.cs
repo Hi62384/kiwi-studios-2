@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositorProjectWorkflowTest
@@ -44,6 +45,40 @@ public partial class CompositorProjectWorkflowTest
             var original = CompositeBakeDependencies.Inspect(CompositeBakeDependencies.ReadSettings(rows), root);
             Check(original.Notice.Length == 0, "Unchanged long-sequence dependencies have no false stale warning");
             string last = Path.Combine(directory, $"matte-{count - 1:D4}.png");
+            var sample = new[] { captured[0], captured[^1] };
+            var fingerprinted = CompositeBakeDependencies.HashContents(sample, root, CancellationToken.None);
+            Check(fingerprinted.All(x => x.Sha256.Length == 64) &&
+                CompositeBakeDependencies.VerifyContent(fingerprinted, root, CancellationToken.None).Matched == 2,
+                "Portable dependencies receive full SHA-256 fingerprints and pass a content audit");
+            string hashedJson = JsonSerializer.Serialize(new
+            {
+                dependencies = fingerprinted.Select(x => new { path = x.Path, modified = x.Modified, bytes = x.Bytes, sha256 = x.Sha256 })
+            });
+            using var hashedManifest = JsonDocument.Parse(hashedJson);
+            using var hashSettings = new Settings();
+            CompositeBakeDependencies.Attach(hashSettings, CompositeBakeDependencies.ReadManifest(hashedManifest.RootElement));
+            using var hashedRows = hashSettings[CompositeBakeDependencies.Property].AsGodotArray();
+            Check(CompositeBakeDependencies.ReadSettings(hashedRows).SequenceEqual(fingerprinted),
+                "Content fingerprints survive metadata and imported settings round-trips");
+            var bounded = CompositeBakeDependencies.HashContents(sample, root, CancellationToken.None, budget: 1);
+            var boundedAudit = CompositeBakeDependencies.VerifyContent(bounded, root, CancellationToken.None, budget: 1);
+            Check(boundedAudit.Matched == 1 && boundedAudit.Unchecked == 1 && !boundedAudit.Mismatch,
+                "Content hashing reports unverified inputs when the streaming read budget is exhausted");
+            var oldWrite = File.GetLastWriteTimeUtc(last);
+            byte oldByte = File.ReadAllBytes(last)[0];
+            File.WriteAllBytes(last, new byte[] { (byte)(oldByte ^ 0xff) });
+            File.SetLastWriteTimeUtc(last, oldWrite);
+            var hiddenChange = CompositeBakeDependencies.VerifyContent(fingerprinted, root, CancellationToken.None);
+            Check(hiddenChange.Changed == 1 && hiddenChange.Matched == 1 && hiddenChange.Mismatch,
+                "A same-size same-timestamp edit is detected by the content audit");
+            File.WriteAllBytes(last, new byte[] { oldByte });
+            File.SetLastWriteTimeUtc(last, oldWrite);
+            using var stopped = new CancellationTokenSource();
+            stopped.Cancel();
+            bool canceled = false;
+            try { CompositeBakeDependencies.VerifyContent(fingerprinted, root, stopped.Token); }
+            catch (OperationCanceledException) { canceled = true; }
+            Check(canceled, "The deep content audit honors cancellation");
             File.AppendAllText(last, "changed");
             var modified = CompositeBakeDependencies.Inspect(restored, root);
             Check(modified.Version != original.Version && modified.Notice.Contains("changed") &&
