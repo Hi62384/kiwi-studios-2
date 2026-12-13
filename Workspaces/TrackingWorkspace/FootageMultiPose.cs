@@ -105,7 +105,11 @@ internal static class FootageMultiPose
             bool strong = upperKnown && lowerKnown && upper < .14 && bottom < .14 &&
                 ratio < .65 && proportion is { } shape && shape < .24;
             if (strong) return .12 + .18*Math.Min(1,distance/scale) + .5*color + .18*ratio + .18*proportion!.Value;
-            if (distance > scale * .4 || color > .25) return double.PositiveInfinity;
+            // Do not let an attractive but stale position prediction override
+            // a contradictory observed clothing region. Averaging the two
+            // regions can conceal a strong mismatch in one of them.
+            if ((upperKnown && upper > .25) || (lowerKnown && bottom > .25) ||
+                distance > scale * .4 || color > .25) return double.PositiveInfinity;
         }
         if (distance > Math.Min(.32, scale * (.55 + Math.Min(age, 1) * .5))) return double.PositiveInfinity;
         return distance / scale + .38 * ratio + .48 * color + .12 * (1 - candidate.Quality) + .12*(proportion??0);
