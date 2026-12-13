@@ -41,7 +41,10 @@ internal static class CompositeDepthSequence
     internal static KiwiFootageDepthMap? Load(string path)
     {
         if (!KiwiFootageDepthMap.IsResourcePath(path) || !ResourceLoader.Exists(path)) return null;
-        var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.IgnoreDeep);
+        // The asset itself is read afresh, including its embedded raster, but
+        // external dependencies (especially the managed C# script) stay shared.
+        // IgnoreDeep can recreate script resources during consecutive frame loads.
+        var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
         if (resource is KiwiFootageDepthMap { IsUsable: true, HasAlignedCamera: true, DepthUnits: 1 } asset &&
             asset.SourceMethod != KiwiFootageDepthMap.Method.Monocular && asset.FootagePath.Length > 0 &&
             FootageCameraCalibration.Valid(asset.Lens) && FootageCameraCalibration.ValidCamera(asset.CameraPose))

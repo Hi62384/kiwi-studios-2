@@ -218,11 +218,18 @@ public partial class CgiRealFootageTest : Node
             // mechanics independently of the measured first RGB-D frame.
             using var secondImage = (Image)measuredImage.Duplicate();
             secondImage.SetPixelv(nearPoint, new Color(nearZ*.5f,0,0));
-            using var secondAsset = (KiwiFootageDepthMap)depthAsset.Duplicate();
-            secondAsset.Samples=secondImage;
-            secondAsset.SourceTime=.4;
-            if(ResourceSaver.Save(secondAsset,secondDepthPath)!=Error.Ok)
-                throw new IOException("Could not save the temporal depth fixture.");
+            // Construct an independent scripted resource rather than duplicating
+            // a live, already saved object with an embedded Image reference.
+            using (var secondAsset = new KiwiFootageDepthMap
+            {
+                Samples = secondImage, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
+                FootagePath = plateLayer.source_path, SourceTime = .4, ValidFraction = .8,
+                DepthUnits = 1, HasAlignedCamera = true, CameraPose = Transform3D.Identity,
+                VerticalFov = depthAsset.VerticalFov, LensAspect = depthAsset.LensAspect,
+                Principal = depthAsset.Principal
+            })
+                if (ResourceSaver.Save(secondAsset, secondDepthPath) != Error.Ok)
+                    throw new IOException("Could not save the temporal depth fixture.");
             using var sequence = CompositeDepthSequence.Build(new[]{secondDepthPath,depthPath},out string sequenceError);
             Check(sequence!=null, "Build a sorted, lightweight measured-depth manifest: "+sequenceError);
             if(sequence==null)throw new InvalidOperationException(sequenceError);
