@@ -33,7 +33,7 @@ public partial class ImageWorkspaceOperations
     }
     public void complete_adjustment_selection(Control owner,Settings request,Texture2D? mask)
     {
-        bool enabled=request["enabled"].AsBool();if(enabled&&mask==null){owner.Call("_refresh_context");return;}var document=request["document"].As<Resource>();var layer=request["layer"].As<Resource>();if(Document(owner)!=document||_documents.layer_for_id(document,layer.Get("id").AsString())!=layer)return;Action(owner,()=>{var properties=layer.Get("properties").AsGodotDictionary();properties["values_selection_only"]=enabled;if(enabled){properties["values_selection"]=mask!;properties["values_selection_local"]=true;properties.Remove("values_selection_frame");properties.Remove("values_selection_dimensions");}});
+        bool enabled=request["enabled"].AsBool();if(enabled&&mask==null){owner.Call("_refresh_context");return;}var document=request["document"].As<Resource>();var layer=request["layer"].As<Resource>();if(Document(owner)!=document||_documents.layer_for_id(document,layer.Get("id").AsString())!=layer)return;Action(owner,()=>{var properties=layer.Get("properties").AsGodotDictionary();properties["values_selection_only"]=enabled;if(enabled){properties["values_selection"]=mask!;properties["values_selection_local"]=true;properties.Remove("values_selection_frame");properties.Remove("values_selection_dimensions");properties.Remove("values_selection_document_size");}});
     }
     public void sync_linked_styles(Control owner)
     {
