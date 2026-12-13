@@ -86,6 +86,14 @@ public partial class MotionTrackingTest : Node
             !FootageObjectAppearance.Ambiguous(source, copies, bounds, left, center - Vector2.Right * 24, center - Vector2.Right * 24, 36, .8),
             "Two equally likely copies flag uncertainty while a clear motion prediction disambiguates the return");
 
+        var distant = Frame(27, 7, 8, 1.2, Math.PI / 6);
+        var wide = FootageObjectAppearance.RecoverWide(source, distant, bounds, .86, default,
+            out bool wideAmbiguous, allowScale:true, allowRotation:true);
+        Check(wide is { } recoveredWide && !wideAmbiguous &&
+            FootagePlanarSolver.Map(recoveredWide.Matrix, Feature).DistanceTo(Feature + new Vector2(27,7)) < 3,
+            "Wide recovery finds a displaced scaled and rotated reference with bounded full-frame search");
+        var wideCopies = FootageObjectAppearance.RecoverWide(source,copies,bounds,.86,default,out bool duplicateWide);
+        Check(wideCopies == null && duplicateWide, "Wide recovery rejects two equally convincing returns");
         var blank = new FootageLumaFrame(Width, Height, new byte[Width * Height]);
         var input = new FootageTrackingDecode.TimedFrame[]
         {

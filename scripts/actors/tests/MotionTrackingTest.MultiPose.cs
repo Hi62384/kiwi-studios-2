@@ -19,6 +19,17 @@ public partial class MotionTrackingTest
         var ambiguous=FootageMultiPose.Associate(new[]{At(0,Person(.4f,red),Person(.6f,red)),At(.1,Person(.5f,red))},6,default);
         Check(ambiguous.Count==2&&ambiguous.All(s=>s.Joints[0][1].Lost&&s.Joints[0][1].Uncertain),
             "Ambiguous overlapping people are lost rather than silently switched or duplicated");
+        var dark=new Vector3(.08f,.08f,.08f);var light=new Vector3(.85f,.85f,.85f);
+        FootageMultiPose.Detection Clothes(float x,Vector3 lower)=>Person(x,red) with { LowerColor=lower };
+        var distant=FootageMultiPose.Associate(new[]{At(0,Clothes(.2f,dark),Clothes(.8f,light)),At(.1),
+            At(2.5,Clothes(.78f,dark),Clothes(.22f,light))},6,default);
+        Check(distant.Count==2&&!distant[0].Joints[0][2].Lost&&!distant[1].Joints[0][2].Lost&&
+            Math.Abs(distant[0].Joints[0][2].Point.X-.78f)<.001f,
+            "Independent clothing regions permit conservative distant reacquisition after a long absence");
+        var duplicates=FootageMultiPose.Associate(new[]{At(0,Clothes(.2f,dark),Clothes(.8f,dark)),At(.1),
+            At(2.5,Clothes(.5f,dark))},6,default);
+        Check(duplicates.Count==2&&duplicates.All(s=>s.Joints[0][2].Lost&&s.Joints[0][2].Uncertain),
+            "Long-range appearance recovery refuses an ambiguous duplicate identity");
         using var project=new MotionTrackingDocument();
         MotionTrackingWorkspace.StorePeople(project,ambiguous,"test",Array.Empty<double>());
         Check(project.tracks.Count==34&&project.tracks.Select(t=>t["body_group"].AsString()).Distinct().Count()==2&&

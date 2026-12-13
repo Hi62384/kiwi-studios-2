@@ -7,10 +7,13 @@ using System.Threading;
 using Sample = MotionTrackingWorkspace.Sample;
 
 // Local MoveNet MultiPose output: six rows of 17 y/x/score joints, box and person score.
-// Association uses only transient spatial and clothing-color evidence, never facial identity.
+// Association uses transient motion, clothing-region appearance and body proportions, never facial identity.
 internal static class FootageMultiPose
 {
-    internal sealed record Detection(Rect2 Box, Sample[] Joints, float Quality, Vector3 Color);
+    internal sealed record Detection(Rect2 Box, Sample[] Joints, float Quality, Vector3 Color, Vector3? LowerColor = null);
+    // Keep a slowly changing appearance reference, not a sequence of images.
+    // Unknown evidence is distinct from a mismatch; long-range recovery must
+    // have both independent clothing regions and a compatible body shape.
     internal sealed record Frame(double Time, Detection[] People);
     internal sealed class Subject
     {
@@ -18,14 +21,26 @@ internal static class FootageMultiPose
         internal Detection Last;
         internal double LastTime;
         internal Vector2 Velocity;
+        internal Vector3 Appearance;
+        internal Vector3? LowerAppearance;
         internal readonly List<Sample>[] Joints = Enumerable.Range(0, 17).Select(_ => new List<Sample>()).ToArray();
-        internal Subject(Detection first, double time) { Last = first; LastTime = time; }
+        internal Subject(Detection first, double time)
+        { Last = first; LastTime = time; Appearance = first.Color; LowerAppearance = first.LowerColor; }
         internal void Append(double time, Detection? hit, bool uncertain)
         {
             if (hit != null)
             {
                 double dt = time - LastTime;
                 if (dt > .0001) Velocity = Velocity.Lerp(((hit.Box.GetCenter() - Last.Box.GetCenter()) / (float)dt).LimitLength(2), .6f);
+                // Do not contaminate the stable appearance model after a
+                // prolonged gap or from a low-confidence detection.
+                if (hit.Quality >= .65f && dt >= 0 && dt <= .5)
+                {
+                    if (ValidColor(hit.Color))
+                        Appearance = ValidColor(Appearance) ? Appearance.Lerp(hit.Color, .12f) : hit.Color;
+                    if (hit.LowerColor is { } lower && ValidColor(lower))
+                        LowerAppearance = LowerAppearance is { } before && ValidColor(before) ? before.Lerp(lower, .12f) : lower;
+                }
                 Last = hit; LastTime = time;
             }
             for (int i = 0; i < 17; i++)
@@ -39,6 +54,32 @@ internal static class FootageMultiPose
         }
     }
     private static double Area(Rect2 r) => r.Size.X * r.Size.Y;
+    private static bool ValidColor(Vector3 c) => c.IsFinite() && c.X >= 0 && c.Y >= 0 && c.Z >= 0;
+    private static double ColorDistance(Vector3 a, Vector3 b)
+    {
+        // Chromaticity is less sensitive to moderate exposure variation;
+        // retain some luminance evidence so black/white clothes differ.
+        float sa = a.X+a.Y+a.Z, sb=b.X+b.Y+b.Z;
+        var ca = a / Math.Max(.12f,sa); var cb = b / Math.Max(.12f,sb);
+        return .65 * ca.DistanceTo(cb) + .35 * a.DistanceTo(b);
+    }
+    private static readonly (int A,int B)[] ProportionBones =
+        [(5,6),(11,12),(5,11),(6,12),(5,7),(6,8),(7,9),(8,10),(11,13),(12,14),(13,15),(14,16)];
+    private static double? ProportionDistance(Detection a, Detection b)
+    {
+        // Ratios to each person's box height are rough, view-dependent
+        // evidence, not a biometric identity or an exact skeletal model.
+        double sum=0; int n=0;
+        foreach(var (i,j) in ProportionBones)
+        {
+            if(a.Joints[i].Lost||a.Joints[j].Lost||b.Joints[i].Lost||b.Joints[j].Lost)continue;
+            double x=a.Joints[i].Point.DistanceTo(a.Joints[j].Point)/Math.Max(.05f,a.Box.Size.Y);
+            double y=b.Joints[i].Point.DistanceTo(b.Joints[j].Point)/Math.Max(.05f,b.Box.Size.Y);
+            if(!double.IsFinite(x)||!double.IsFinite(y))continue;
+            sum+=Math.Min(1,Math.Abs(x-y)/Math.Max(.06,Math.Max(x,y)));n++;
+        }
+        return n>=5?sum/n:null;
+    }
     private static double Cost(Subject subject, Detection candidate, double time)
     {
         double age = Math.Max(0, time - subject.LastTime);
@@ -46,11 +87,28 @@ internal static class FootageMultiPose
         var predicted = last.GetCenter() + (subject.Velocity * (float)Math.Min(age, .45)).LimitLength(.16f);
         double distance = predicted.DistanceTo(candidate.Box.GetCenter());
         double scale = Math.Max(.055, last.Size.Length());
-        double color = subject.Last.Color.X < 0 || candidate.Color.X < 0 ? .18 : subject.Last.Color.DistanceTo(candidate.Color);
+        bool upperKnown = ValidColor(subject.Appearance) && ValidColor(candidate.Color);
+        bool lowerKnown = subject.LowerAppearance is { } lower && ValidColor(lower) &&
+            candidate.LowerColor is { } other && ValidColor(other);
+        double upper = upperKnown ? ColorDistance(subject.Appearance, candidate.Color) : .18;
+        double bottom = lowerKnown ? ColorDistance(subject.LowerAppearance!.Value,candidate.LowerColor!.Value) : .18;
+        double color = lowerKnown ? .5*(upper+bottom) : upper;
         double ratio = Math.Abs(Math.Log(Math.Max(.0001, Area(candidate.Box)) / Math.Max(.0001, Area(last))));
-        if (distance > Math.Min(.32, scale * (.55 + Math.Min(age, 1) * .5)) || ratio > 1.25 || color > .65) return double.PositiveInfinity;
-        if (age > 1.5 && (distance > scale * .4 || color > .25)) return double.PositiveInfinity;
-        return distance / scale + .38 * ratio + .48 * color + .12 * (1 - candidate.Quality);
+        double? proportion = ProportionDistance(subject.Last,candidate);
+        if (ratio > 1.25 || color > .65 || lowerKnown && bottom > .55 || upperKnown && upper > .65) return double.PositiveInfinity;
+        if (age > 1.5)
+        {
+            // After a long absence, extrapolated position is no longer a
+            // trustworthy hard gate. Permit a distant return only with
+            // independent strong evidence; global assignment still rejects
+            // nearly equal alternatives below.
+            bool strong = upperKnown && lowerKnown && upper < .14 && bottom < .14 &&
+                ratio < .65 && proportion is { } shape && shape < .24;
+            if (strong) return .12 + .18*Math.Min(1,distance/scale) + .5*color + .18*ratio + .18*proportion!.Value;
+            if (distance > scale * .4 || color > .25) return double.PositiveInfinity;
+        }
+        if (distance > Math.Min(.32, scale * (.55 + Math.Min(age, 1) * .5))) return double.PositiveInfinity;
+        return distance / scale + .38 * ratio + .48 * color + .12 * (1 - candidate.Quality) + .12*(proportion??0);
     }
     private static (double Cost, int[] Picks) Assign(double[,] costs, int blockA = -1, int blockB = -1)
     {
@@ -156,15 +214,35 @@ internal static class FootageMultiPose
                         joints[k]=new Sample(frame.Seconds,lost?box.GetCenter():uv,lost?0:q,false,lost);
                     }
                     if(joints.Count(j=>!j.Lost)<4)continue;
-                    // Sample a small torso patch for clothing color; no face crop or embedding is retained.
-                    var color=Vector3.Zero; int count=0;
-                    for(int y=0;y<4;y++)for(int x=0;x<4;x++)
+                    // Independent torso and lower-body patches reduce
+                    // ambiguity between similar shirts. Prefer the observed
+                    // shoulders/hips when available, not a face crop.
+                    Vector3 Patch(Vector2 lo,Vector2 hi)
                     {
-                        var uv=box.Position+box.Size*new Vector2(.32f+.12f*x,.34f+.09f*y);
-                        int p=(Math.Clamp((int)(uv.Y*height),0,height-1)*width+Math.Clamp((int)(uv.X*width),0,width-1))*3;
-                        color+=new Vector3(frame.Pixels[p],frame.Pixels[p+1],frame.Pixels[p+2])/255;count++;
+                        var color=Vector3.Zero; int count=0;
+                        for(int y=0;y<4;y++)for(int x=0;x<4;x++)
+                        {
+                            var uv=lo+(hi-lo)*new Vector2((x+.5f)/4,(y+.5f)/4);
+                            if(uv.X<0||uv.X>=1||uv.Y<0||uv.Y>=1)continue;
+                            int p=((int)(uv.Y*height)*width+(int)(uv.X*width))*3;
+                            color+=new Vector3(frame.Pixels[p],frame.Pixels[p+1],frame.Pixels[p+2])/255;count++;
+                        }
+                        return count>=8?color/count:new Vector3(-1,-1,-1);
                     }
-                    detections.Add(new Detection(box,joints,score,color/count));
+                    var upperLo=box.Position+box.Size*new Vector2(.32f,.34f);
+                    var upperHi=box.Position+box.Size*new Vector2(.68f,.61f);
+                    if(!joints[5].Lost&&!joints[6].Lost&&!joints[11].Lost&&!joints[12].Lost)
+                    {
+                        var shoulders=(joints[5].Point+joints[6].Point)*.5f;
+                        var hips=(joints[11].Point+joints[12].Point)*.5f;
+                        var c=shoulders.Lerp(hips,.55f);
+                        var extent=new Vector2(Math.Max(.02f,Math.Abs(joints[5].Point.X-joints[6].Point.X)*.32f),
+                            Math.Max(.015f,Math.Abs(hips.Y-shoulders.Y)*.22f));
+                        upperLo=c-extent;upperHi=c+extent;
+                    }
+                    var color=Patch(upperLo,upperHi);
+                    var lowerColor=Patch(box.Position+box.Size*new Vector2(.32f,.64f),box.Position+box.Size*new Vector2(.68f,.86f));
+                    detections.Add(new Detection(box,joints,score,color,ValidColor(lowerColor)?lowerColor:null));
                 }
                 yield return new Frame(frame.Seconds,detections.ToArray());
             }

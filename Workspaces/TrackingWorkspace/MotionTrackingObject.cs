@@ -524,6 +524,13 @@ public partial class MotionTrackingWorkspace
                     var recovered = FootageObjectAppearance.Recover(reference.Image, frames[i].Image,
                         appearanceBounds, prediction, reach, Math.Max(.86, matchThreshold), token, out uncertain,
                         lastProjection, model >= Model.Scale, model >= Model.Similarity);
+                    // Wider search only after local recovery has failed for
+                    // a sustained interval, at the existing sparse retry cadence.
+                    // Never override a detected local ambiguity with another match.
+                    if (recovered == null && !uncertain && gap >= 8 && gap % 8 == 0)
+                        recovered = FootageObjectAppearance.RecoverWide(reference.Image, frames[i].Image,
+                            appearanceBounds, Math.Max(.9, matchThreshold), token, out uncertain,
+                            lastProjection, model >= Model.Scale, model >= Model.Similarity);
                     if (recovered is { } match && FootagePlanarSolver.ProjectRegion(appearanceBounds, match.Matrix).Length == 4)
                     {
                         fit = new FootagePlanarSolver.Result(match.Matrix, 0, 0);
