@@ -561,6 +561,7 @@ public partial class ModelGeometryTest : Node
             TestHierarchyAlignmentBounds();
             TestSurfacePlacementSupport();
             TestRigidGestureConversion();
+            TestNearestRetopologySurface();
             TestRetopologyBoundaryChain();
             TestRetopologyExistingVertexSplit();
             TestImportedSurfaceProtection();
@@ -1965,6 +1966,55 @@ public partial class ModelGeometryTest : Node
         Check(!ModelViewportTransforms.MovesWithSelection(hierarchy,importedPart,roots)&&
             !ModelViewportTransforms.MovingSnapExclusions(hierarchy,roots).Contains(importedPart.id),
             "A mesh without an active skin remains a snap target when its former rig moves");
+    }
+
+    private void TestNearestRetopologySurface()
+    {
+        using var reference = new KiwiModelMesh
+        {
+            vertices = new[] { new Vector3(0,0,0), new Vector3(0,2,0), new Vector3(0,0,2) }
+        };
+        reference.add_face(new[] { 0, 1, 2 });
+        var pose = new Transform3D(Basis.FromScale(new Vector3(2,3,4)), new Vector3(10000,-2000,4000));
+        var tree = ModelNearestSurface.Create(reference,pose,pose.Origin,out _);
+        Check(tree != null && tree.Find(new Vector3(.2f,1,1),Vector3.Up,.5f,0,out var hit) &&
+            hit.Position.DistanceTo(new Vector3(0,1,1))<.0001f,
+            "Nearest retopology projection finds a surface missed by an orthogonal normal ray in world units");
+        Check(tree != null && !tree.Find(new Vector3(.2f,1,1),Vector3.Up,.5f,.7f,out _),
+            "Nearest retopology honors the surface normal-angle filter");
+        Check(tree != null && !tree.Find(new Vector3(.2f,1,1),Vector3.Right,.1f,0,out _),
+            "Nearest retopology honors the world-space search distance");
+        Check(tree != null && tree.Find(new Vector3(.2f,-.3f,1),Vector3.Right,1,0,out var edge) &&
+            edge.Position.DistanceTo(new Vector3(0,0,1))<.0001f,
+            "Nearest retopology projects to boundary edges, not an infinite face plane");
+        Check(tree != null && tree.Find(new Vector3(.2f,-.3f,-.4f),Vector3.Right,1,0,out var corner) &&
+            corner.Position.Length()<.0001f,
+            "Nearest retopology can project to a reference corner");
+
+        using var fitted = new KiwiModelMesh
+        {
+            vertices = new[] { new Vector3(.2f,1,1), new Vector3(.2f,2,1), new Vector3(.2f,1,2) }
+        };
+        fitted.add_face(new[] { 0, 1, 2 });
+        using var owner = new KiwiModelComponent { id="nearest-fit", mesh=fitted,
+            transform=new Transform3D(Basis.Identity,pose.Origin) };
+        using var donor = new KiwiModelComponent { id="nearest-reference",mesh=reference,transform=pose };
+        var lookup = new Dictionary<string,Resource> { [owner.id]=owner,[donor.id]=donor };
+        owner.parameters[ModelRetopologyFit.Direction]=3;
+        owner.parameters[ModelRetopologyFit.Distance]=.5f;
+        owner.parameters[ModelRetopologyFit.Offset]=0f;
+        owner.parameters[ModelRetopologyFit.Strength]=.5f;
+        using var half = fitted.copy_mesh();
+        string error = ModelRetopologyFit.Apply(owner,lookup,half,donor,reference);
+        Check(error.Length==0 && half.vertices.All(v=>Math.Abs(v.X-.1f)<.0001f) &&
+            fitted.vertices.All(v=>Math.Abs(v.X-.2f)<.0001f),
+            "Live nearest-surface fitting blends without modifying the authored source mesh");
+        owner.parameters[ModelRetopologyFit.Strength]=1f;
+        using var full = fitted.copy_mesh();
+        error = ModelRetopologyFit.Apply(owner,lookup,full,donor,reference);
+        Check(error.Length==0 && full.vertices.All(v=>Math.Abs(v.X)<.0001f) &&
+            full.faces[0].SequenceEqual(fitted.faces[0]) && full.uv[0].SequenceEqual(fitted.uv[0]),
+            "Live nearest-surface fitting preserves topology and UV coordinates");
     }
 
     private void TestRetopologyExistingVertexSplit()

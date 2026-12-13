@@ -23,9 +23,9 @@ public partial class ModelWorkspaceOperations
         dialog.AddChild(column);
         var enable = new CheckButton { Text = "Fit to saved reference", ButtonPressed = ModelRetopologyFit.Active(component) };
         column.AddChild(enable);
-        var direction=new OptionButton {TooltipText="Choose which side of each vertex normal to search."};
-        foreach(string label in new[]{"Closest on either side","Along vertex normals","Opposite vertex normals"})direction.AddItem(label);
-        direction.Select(Mathf.Clamp(component.parameters.GetValueOrDefault(ModelRetopologyFit.Direction,0).AsInt32(),0,2));
+        var direction=new OptionButton {TooltipText="Search along vertex normals or use the nearest reference surface in any direction."};
+        foreach(string label in new[]{"Closest on either side","Along vertex normals","Opposite vertex normals","Closest surface (any direction)"})direction.AddItem(label);
+        direction.Select(Mathf.Clamp(component.parameters.GetValueOrDefault(ModelRetopologyFit.Direction,0).AsInt32(),0,3));
         column.AddChild(direction);
         var angle=new SpinBox {Prefix="Maximum angle ° ",MinValue=0,MaxValue=90,Step=1,
             Value=component.parameters.GetValueOrDefault(ModelRetopologyFit.Angle,90f).AsDouble(),

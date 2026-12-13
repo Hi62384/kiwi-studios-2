@@ -1,7 +1,7 @@
 name: Model workspace regression
 on:
   push:
-    branches: [dev/model-workspace-reliability]
+    branches: [dev/model-workspace-reliability, dev/overhaul-modeling-20261212]
   workflow_dispatch:
 permissions:
   contents: read
