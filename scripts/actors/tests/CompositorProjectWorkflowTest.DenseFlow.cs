@@ -49,6 +49,22 @@ public partial class CompositorProjectWorkflowTest
         Check(!hidden.IsFinite(), "Dense local correspondence rejects an occluded textured region");
         Check(CompositeDenseFlow.Estimate(before, new FootageLumaFrame(width, height, new byte[data.Length]), null, 12, false) == null,
             "A missing image does not produce an invented flow map");
+        var reverse = CompositeDenseFlow.Estimate(after, before, null, 12, false);
+        var middle = field != null && reverse != null ? CompositeDenseFlow.Between(field, reverse, .5f) : null;
+        var middleLeft = (new Vector2(25, 34) + Vector2.One * .5f) / size;
+        Vector2 aLeft = default, bLeft = default;
+        bool leftMapped = middle != null && middle.TryMap(middleLeft, out aLeft, out bLeft);
+        Check(leftMapped && ((aLeft - middleLeft) * size).DistanceTo(new Vector2(-3, 0)) < 1.6f &&
+            ((bLeft - middleLeft) * size).DistanceTo(new Vector2(3, 0)) < 1.6f,
+            "Bidirectional interpolation maps both anchors into a shared intermediate coordinate system");
+        var middleRight = (new Vector2(86, 18) + Vector2.One * .5f) / size;
+        Vector2 aRight = default, bRight = default;
+        bool rightMapped = middle != null && middle.TryMap(middleRight, out aRight, out bRight);
+        Check(rightMapped && ((aRight - middleRight) * size).DistanceTo(new Vector2(0, 2.5f)) < 1.6f &&
+            ((bRight - middleRight) * size).DistanceTo(new Vector2(0, -2.5f)) < 1.6f,
+            "Intermediate interpolation keeps distinct object motion rather than using one global warp");
+        Check(middle != null && !middle.TryMap((new Vector2(72, 37) + Vector2.One * .5f) / size, out _, out _),
+            "A missing textured region remains uncertain in the intermediate field");
 
         // Verify the actual temporal denoise consumer, not just the map.
         using var document = new CompositingDocument { canvas_size = new Vector2I(width, height), duration = 1, frame_rate = 4 };
@@ -89,5 +105,40 @@ public partial class CompositorProjectWorkflowTest
         Check(rendered != null && Math.Abs(rendered.GetPixel(72, 39).R - noisy.GetPixel(72, 39).R) < .001f,
             "Occluded regions retain the current sample instead of averaging missing content");
         if (ownedResult != null) rendered?.Dispose();
+
+        using var intact = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            float v = data[y * width + x] / 255f;
+            intact.SetPixel(x, y, new Color(v, v, v, 1));
+        }
+        using var anchorA = new CompositeBuffer { image = intact };
+        using var anchorB = new CompositeBuffer { image = neighbor };
+        using var repairSettings = new Settings
+        {
+            ["mode"] = 3, ["repair_start"] = .5d, ["repair_end"] = .5d,
+            ["dense_repair_motion"] = true, ["motion_search"] = 12, ["cut_threshold"] = .25f
+        };
+        CompositeBuffer Sample(double t) => t < .5 ? anchorA : anchorB;
+        using var repaired = evaluator.RepairFrame(document, graph, .5, repairSettings, Sample, () => null, false);
+        using var confidenceImage = evaluator.RepairFrame(document, graph, .5, repairSettings, Sample, () => null, true);
+        var repairedImage = repaired?.image;
+        var confidenceRaster = confidenceImage?.image;
+        float alignedError = 0, crossfadeError = 0;
+        int count = 0;
+        for (int y = 16; y < 50; y++)
+        for (int x = 17; x < 36; x++)
+        {
+            float wanted = data[y * width + x - 3] / 255f;
+            alignedError += Math.Abs((repairedImage?.GetPixel(x, y).R ?? 1) - wanted);
+            crossfadeError += Math.Abs((intact.GetPixel(x, y).R + neighbor.GetPixel(x, y).R) * .5f - wanted);
+            count++;
+        }
+        Check(repairedImage != null && alignedError < crossfadeError * .85f && repairedImage.GetPixel(25, 34).A > .99f,
+            $"Dense frame repair reduces moving-region interpolation error ({alignedError / count:F4} vs {crossfadeError / count:F4})");
+        Check(confidenceRaster != null && confidenceRaster.GetPixel(72, 37).R > .9f &&
+            repairedImage != null && Math.Abs(repairedImage.GetPixel(72, 37).R - neighbor.GetPixel(72, 37).R) < .001f,
+            "Dense frame repair marks disocclusion and uses a recorded anchor instead of blending unrelated pixels");
     }
 }

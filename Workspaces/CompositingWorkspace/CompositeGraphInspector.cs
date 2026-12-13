@@ -825,7 +825,11 @@ public partial class CompositeGraphInspector : RefCounted
                 if (repairMode.Selected == 3)
                 {
                     Number("Motion search radius", "motion_search", 24, 4, 48, 1, true);
-                    Number("Local motion refinement", "local_motion", 0, 0, 1, .01);
+                    var denseRepair = _controls.check(parent, "Dense local motion (bidirectional)", Value("dense_repair_motion", false).AsBool());
+                    denseRepair.Toggled += enabled => Set("dense_repair_motion", enabled);
+                    if (denseRepair.ButtonPressed)
+                        Note("Independent motion regions are checked in both directions. Uncertain areas use the nearest original anchor and appear bright in the uncertainty output.");
+                    else Number("Local motion refinement", "local_motion", 0, 0, 1, .01);
                 }
                 if (repairMode.Selected == 5) Note("Connect the image to use in the replacement input.");
                 break;
