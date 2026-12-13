@@ -866,7 +866,12 @@ public partial class CompositeGraphInspector : RefCounted
                     var denseRepair = _controls.check(parent, "Dense local motion (bidirectional)", Value("dense_repair_motion", false).AsBool());
                     denseRepair.Toggled += enabled => Set("dense_repair_motion", enabled);
                     if (denseRepair.ButtonPressed)
+                    {
                         Note("Independent motion regions are checked in both directions. Uncertain areas use the nearest original anchor and appear bright in the uncertainty output.");
+                        var nativeDetail = _controls.check(parent, "Native-resolution subpixel detail", Value("native_flow_detail", false).AsBool());
+                        nativeDetail.TooltipText = "Detailed rendering refines reliable local correspondences at native output resolution. Slower than the proxy; skipped in Draft or above the bounded 8-megapixel raster.";
+                        nativeDetail.Toggled += enabled => Set("native_flow_detail", enabled);
+                    }
                     else Number("Local motion refinement", "local_motion", 0, 0, 1, .01);
                 }
                 if (repairMode.Selected == 5) Note("Connect the image to use in the replacement input.");

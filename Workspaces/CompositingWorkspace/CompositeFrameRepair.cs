@@ -116,7 +116,8 @@ public partial class CompositingEvaluator
                 if (pair == null || forward == null || !RepairFramesAgree(a, b, null, cut, forward.Map))
                     return uncertainty ? Confidence(document, left, time, true)
                         : Fail("Dense frame repair has insufficient consistent same-shot motion. Choose closer anchors or a single intact frame.");
-                return DenseRepairFrames(document, left, a, b, pair, mix, weight, time, uncertainty, occlusion);
+                return DenseRepairFrames(document, left, a, b, pair, mix, weight, time, uncertainty, occlusion,
+                    !draft && Value(settings, "native_flow_detail", false).AsBool());
             }
             if (!RepairFramesAgree(a, b, motion, cut))
                 return uncertainty ? Confidence(document, left, time, true)

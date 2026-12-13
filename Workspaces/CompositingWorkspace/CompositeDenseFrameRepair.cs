@@ -5,17 +5,20 @@ using System.Runtime.InteropServices;
 public partial class CompositingEvaluator
 {
     private static CompositeBuffer DenseRepairFrames(Resource document, CompositeBuffer source, Image before, Image after,
-        CompositeDenseFlow.Intermediate pair, float fraction, float weight, double time, bool uncertainty, float occlusion)
+        CompositeDenseFlow.Intermediate pair, float fraction, float weight, double time, bool uncertainty, float occlusion,
+        bool nativeDetail)
     {
         var size = before.GetSize();
         var left = MemoryMarshal.Cast<byte, Vector4>(TemporalPixels(before));
         var right = MemoryMarshal.Cast<byte, Vector4>(TemporalPixels(after));
         int count = checked(size.X * size.Y);
-        // Only two anchor rasters and one result are held. The correspondence
-        // field is a bounded proxy grid, not another full-size image.
+        var detailA = nativeDetail ? CompositeNativeFlowRefinement.Luminance(left, size) : null;
+        var detailB = detailA != null ? CompositeNativeFlowRefinement.Luminance(right, size) : null;
+        // In addition to the anchors and output, the optional detailed pass
+        // retains at most two byte-luminance planes, never full float flow maps.
         byte[] output = uncertainty ? new byte[count] : new byte[checked(count * 16)];
         var colors = uncertainty ? Span<Vector4>.Empty : MemoryMarshal.Cast<byte, Vector4>(output);
-        int fallback = 0, disagreements = 0;
+        int fallback = 0, disagreements = 0, refined = 0;
         float near = fraction >= .5f ? 1 : 0;
         float threshold = occlusion > 0 ? occlusion : .14f;
         for (int y = 0; y < size.Y; y++)
@@ -32,6 +35,8 @@ public partial class CompositingEvaluator
                 else colors[i] = Straight(Associated(near > 0 ? right[i] : left[i]));
                 continue;
             }
+            if (detailA != null && detailB != null &&
+                CompositeNativeFlowRefinement.Refine(detailA, detailB, fraction, ref from, ref to)) refined++;
             var a = SampleAssociated(left, size, from);
             var b = SampleAssociated(right, size, to);
             var first = Straight(a); var second = Straight(b);
@@ -54,6 +59,10 @@ public partial class CompositingEvaluator
         result.color_space = "linear_srgb";
         result.alpha_association = "straight";
         result.InputInterpretation = $"Frame repair · bidirectional dense local motion · nearest-anchor fallback {fallback / (double)count:P1}";
+        if (nativeDetail)
+            result.InputInterpretation += detailA != null && detailB != null
+                ? $" · native-resolution refinement {refined / (double)count:P1}"
+                : " · native detail unavailable at this raster size";
         if (disagreements > 0) result.InputInterpretation += $" · conflicting anchors {disagreements / (double)count:P1}";
         return result;
     }

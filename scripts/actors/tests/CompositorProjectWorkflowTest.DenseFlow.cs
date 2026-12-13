@@ -6,6 +6,7 @@ public partial class CompositorProjectWorkflowTest
 {
     private void VerifyDenseTemporalFlow()
     {
+        VerifyNativeFlowDetail();
         const int width = 100, height = 72;
         var size = new Vector2(width, height);
         var rng = new Random(731);
@@ -140,5 +141,48 @@ public partial class CompositorProjectWorkflowTest
         Check(confidenceRaster != null && confidenceRaster.GetPixel(72, 37).R > .9f &&
             repairedImage != null && Math.Abs(repairedImage.GetPixel(72, 37).R - neighbor.GetPixel(72, 37).R) < .001f,
             "Dense frame repair marks disocclusion and uses a recorded anchor instead of blending unrelated pixels");
+        repairSettings["native_flow_detail"] = true;
+        using var detailed = evaluator.RepairFrame(document, graph, .5, repairSettings, Sample, () => null, false);
+        using var detailedConfidence = evaluator.RepairFrame(document, graph, .5, repairSettings, Sample, () => null, true);
+        Check(detailed?.image != null && detailed.image.GetPixel(25, 34).A > .99f &&
+            detailed.InputInterpretation.Contains("native-resolution refinement") &&
+            detailedConfidence?.image?.GetPixel(72, 37).R > .9f &&
+            Math.Abs(detailed.image.GetPixel(72, 37).R - neighbor.GetPixel(72, 37).R) < .001f,
+            "Native-resolution refinement is used by the actual repair consumer without overriding unknown-region fallback");
+    }
+
+    private void VerifyNativeFlowDetail()
+    {
+        const int width = 96, height = 72;
+        var size = new Vector2(width, height);
+        var wanted = new Vector2(2.2f, -1.3f);
+        var coarse = new Vector2(1f, -.5f);
+        var first = new byte[width * height];
+        var second = new byte[first.Length];
+        static byte Signal(float x, float y) => (byte)Mathf.RoundToInt(255 * (.50f + .16f * MathF.Sin(.48f * x + .19f * y) +
+            .16f * MathF.Cos(.17f * x - .58f * y) + .08f * MathF.Sin(.8f * x + .73f * y)));
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            first[y * width + x] = Signal(x, y);
+            second[y * width + x] = Signal(x - wanted.X, y - wanted.Y);
+        }
+        var a = new FootageLumaFrame(width, height, first);
+        var b = new FootageLumaFrame(width, height, second);
+        var center = new Vector2(43.5f, 32.5f) / size;
+        var from = center - coarse * .5f / size;
+        var to = center + coarse * .5f / size;
+        bool accepted = CompositeNativeFlowRefinement.Refine(a, b, .5f, ref from, ref to);
+        Check(accepted && ((to - from) * size).DistanceTo(wanted) < .35f &&
+            ((from + to) * .5f).DistanceTo(center) < .00001f,
+            "Native-resolution optical-flow refinement recovers subpixel motion without shifting the intermediate sampling center");
+        var flat = new FootageLumaFrame(width, height, new byte[first.Length]);
+        var oldFrom = from; var oldTo = to;
+        Check(!CompositeNativeFlowRefinement.Refine(flat, flat, .5f, ref from, ref to) &&
+            from == oldFrom && to == oldTo,
+            "Textureless patches cannot invent a native-resolution motion refinement");
+        from = new Vector2(.001f, .001f); to = from;
+        Check(!CompositeNativeFlowRefinement.Refine(a, b, .5f, ref from, ref to),
+            "Subpixel refinement rejects unsupported boundary neighborhoods");
     }
 }
