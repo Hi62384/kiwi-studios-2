@@ -85,7 +85,7 @@ internal sealed partial class ParticleCueGraph
     internal readonly record struct SceneEventInfo(string Id, string Actor, string Fragment, string Kind, long? Seed);
     internal readonly record struct SceneCue(double Time, Vector3 Point, double Energy = 0,
         Vector3? Normal = null, Vector3? Velocity = null, double? Speed = null, Vector3? ImpactVelocity = null,
-        SceneEventInfo? Info = null)
+        SceneEventInfo? Info = null, SceneEventPayload? Payload = null)
     {
         internal double? ImpactSpeed => Speed ?? (double?)((ImpactVelocity ?? Velocity)?.Length());
     }

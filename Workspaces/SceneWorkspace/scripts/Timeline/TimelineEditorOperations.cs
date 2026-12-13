@@ -380,6 +380,7 @@ public partial class TimelineEditorOperations:RefCounted
                         query.LatestOnly && latest.HasValue && (local < latest.Value.Time ||
                             local == latest.Value.Time && string.CompareOrdinal(eventId, latest.Value.Info?.Id) <= 0)) continue;
                     if (CueAt(at, eventId) is not { } sampledCue) continue;
+                    sampledCue = sampledCue with { Payload = ParticleCueGraph.SceneEventPayload.From(key.value) };
                     if (query.LatestOnly)
                     {
                         latest = sampledCue;
@@ -408,7 +409,7 @@ public partial class TimelineEditorOperations:RefCounted
                 double time = source.start_time + (key.time - source.source_offset) / source.playback_speed;
                 if (source.contains_time(time) && CueAt(time, source.id + ":" + key.id) is { } pulse)
                 {
-                    cues.Add(pulse);
+                    cues.Add(pulse with { Payload = ParticleCueGraph.SceneEventPayload.From(key.value) });
                     if (query.LatestOnly) break;
                 }
             }

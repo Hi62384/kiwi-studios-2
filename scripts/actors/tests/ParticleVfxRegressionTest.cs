@@ -647,6 +647,51 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
     }
 
+    private void VerifyEventPayloads()
+    {
+        var scalar = ParticleCueGraph.SceneEventPayload.From(.37);
+        var tint = ParticleCueGraph.SceneEventPayload.From(new Color(.2f,.4f,.6f,.8f));
+        Check(scalar is { } value && Math.Abs(value.Read(0)-.37)<1e-9 && double.IsNaN(value.Read(1)) &&
+            value.Read(4)==1 && tint is { } color && Math.Abs(color.Read(3)-.8)<1e-6 && color.Read(4)==5,
+            "Typed event payloads retain numeric and RGBA values without inventing absent components");
+        Check(ParticleCueGraph.SceneEventPayload.From(new Vector3(float.NaN,1,1))==null &&
+            ParticleCueGraph.SceneEventPayload.From("unsupported")==null, "Malformed and unsupported event values are rejected");
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "any_keyframe" },
+            ["payload"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 16 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = 2 }
+        };
+        using var edges = new Godot.Collections.Array
+        {
+            new ParticleCueGraph.Edge("event",0,"emit",0).ToData(),
+            new ParticleCueGraph.Edge("payload",0,"emit",10).ToData()
+        };
+        using var graph = new Settings { ["nodes"] = nodes, ["edges"] = edges };
+        var events = new ParticleCueGraph.SceneCue[]
+        {
+            new(1,Vector3.Zero,1,Payload:scalar),
+            new(2,Vector3.One,1,Payload:ParticleCueGraph.SceneEventPayload.From(.75)),
+            new(2.5,Vector3.One,1)
+        };
+        System.Collections.Generic.IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
+            Array.FindAll(events,e=>e.Time>=query.Earliest&&e.Time<=query.Latest);
+        bool Evaluate(ParticleCueGraph plan,double time,double start,float amount)=>
+            plan.TryWindow("effect",time,0,Query,out var at,out _,out _,out var value) &&
+            Math.Abs(at-start)<1e-8 && Math.Abs(value-amount)<1e-6;
+        Check(Evaluate(ParticleCueGraph.Compile(graph),1.1,1,.37f) &&
+            Evaluate(ParticleCueGraph.Compile(graph),2.6,2,.75f),
+            "Per-event payload numbers control live emission and a missing value cannot override a valid event");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty]=baked;
+        var replay=ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Evaluate(replay,2.6,2,.75f) &&
+            Evaluate(replay,1.1,1,.37f), "Payload bytecode survives schedule baking and reverse seeks");
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,5})==null &&
+            ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,1.5})==null,
+            "Payload bytecode validates component operands before evaluation");
+    }
+
     private void VerifyEventCurves()
     {
         var curve = new Curve();
@@ -1046,6 +1091,7 @@ public partial class ParticleVfxRegressionTest : Node
         try
         {
             VerifyEventNumbers();
+            VerifyEventPayloads();
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
             VerifyEventTuples();

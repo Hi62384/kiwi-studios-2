@@ -175,7 +175,8 @@ public partial class TimelineEditorOperations
             var info = new ParticleCueGraph.SceneEventInfo(actor.id + ":" + key.id + ":" + query.Source.Kind,
                 actor.id, "", query.Source.Kind, null);
             var cue = new ParticleCueGraph.SceneCue(clip.local_time(at), receiver, strength,
-                Velocity: velocity?.Normalized(), Speed: wind ? strength : null, ImpactVelocity: velocity, Info: info);
+                Velocity: velocity?.Normalized(), Speed: wind ? strength : null, ImpactVelocity: velocity, Info: info,
+                Payload: ParticleCueGraph.SceneEventPayload.From(current[property]));
             if (query.LatestOnly && result.Count > 0) { if (cue.Time > result[0].Time) result[0] = cue; }
             else result.Add(cue);
             if (query.LatestOnly || result.Count >= ParticleCueGraph.MaximumLinkedNodes) break;
