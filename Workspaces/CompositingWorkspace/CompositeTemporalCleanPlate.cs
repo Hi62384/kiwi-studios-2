@@ -81,6 +81,15 @@ public partial class CompositingEvaluator
                 return Fail(unavailable.Length > 0 ? unavailable : "Choose a range with three different, usable reference frames.");
             }
             var crops = new List<byte[]>(frames.Count);
+            // The current matte identifies a known obstruction in the target
+            // presentation frame. That frame is not a clean observation at
+            // those pixels. Do not infer source identity from composition time,
+            // and do not apply the target mask to a manually relocated donor.
+            bool sameTarget = double.IsFinite(original.FootageTime) &&
+                original.FootagePath.Length > 0 &&
+                CompositeFootageRelink.SameSource(original.FootagePath, path) &&
+                !Value(settings, "transform_reference_patch", false).AsBool();
+            int currentReference = -1;
             double speed = Number(video, "playback_speed");
             if (referenceMask != null && (!double.IsFinite(speed) || speed <= 0))
                 return Fail("The reference video speed must be positive.");
@@ -106,6 +115,8 @@ public partial class CompositingEvaluator
                     for (int pixel = 0; pixel < candidate.Length; pixel++)
                         if (removed[pixel] > .08f) candidate[pixel].W = 0;
                 }
+                if (sameTarget && Math.Abs(sourceTime - original.FootageTime) <= .0000005)
+                    currentReference = crops.Count;
                 crops.Add(pixels);
             }
             int minimum = referenceMask == null ? 3 : 2;
@@ -113,7 +124,12 @@ public partial class CompositingEvaluator
                 return Fail("The repair range has too few unoccluded reference frames.");
             float tolerance = Value(settings, "reference_agreement", .15f).AsSingle();
             tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
-            var selected = SelectTemporalColors(crops, crop.Size, minimum, tolerance);
+            // Use the authored obstruction rather than its feathered/protected
+            // output, which can include clear background around the edge.
+            using var obstructionRegion = currentReference >= 0 && tolerance > 0
+                ? (resized ?? matte).GetRegion(crop) : null;
+            var knownOcclusion = obstructionRegion == null ? null : ReadTemporalCoverage(obstructionRegion);
+            var selected = SelectTemporalColors(crops, crop.Size, minimum, tolerance, currentReference, knownOcclusion);
             using var patch = Image.CreateFromData(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf, selected);
             using var localMatte = coverage.GetRegion(crop);
             if (view == RepairOutput.MissingCoverage)
@@ -147,7 +163,8 @@ public partial class CompositingEvaluator
         }
     }
 
-    internal static byte[] SelectTemporalColors(IReadOnlyList<byte[]> frames, Vector2I size, int minimum = 3, float tolerance = .15f)
+    internal static byte[] SelectTemporalColors(IReadOnlyList<byte[]> frames, Vector2I size, int minimum = 3, float tolerance = .15f,
+        int currentReference = -1, float[]? currentOcclusion = null)
     {
         var result = new byte[checked(size.X * size.Y * sizeof(float) * 4)];
         if (frames.Count > 7) throw new ArgumentOutOfRangeException(nameof(frames));
@@ -156,16 +173,25 @@ public partial class CompositingEvaluator
         minimum = Math.Clamp(minimum, 1, 7);
         tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
         var output = MemoryMarshal.Cast<byte, Vector4>(result);
+        if (currentOcclusion != null && (currentOcclusion.Length != output.Length ||
+            currentReference < 0 || currentReference >= frames.Count))
+            throw new ArgumentException("The current-frame obstruction must match a reference raster.", nameof(currentOcclusion));
         Span<Vector4> samples = stackalloc Vector4[7];
         for (int i = 0; i < output.Length; i++)
         {
+            bool excludeCurrent = tolerance > 0 && currentOcclusion != null && currentOcclusion[i] > .08f;
             int valid = 0;
             for (int frame = 0; frame < frames.Count; frame++)
             {
+                if (excludeCurrent && frame == currentReference) continue;
                 var value = MemoryMarshal.Cast<byte, Vector4>(frames[frame])[i];
                 if (value.W > .001f && value.IsFinite()) samples[valid++] = value;
             }
-            if (valid < minimum) continue;
+            // After rejecting a known obstruction, two distinct agreeing
+            // observations are sufficient. Without that evidence retain the
+            // existing minimum; one surviving reference is never consensus.
+            int needed = excludeCurrent ? Math.Min(minimum, 2) : minimum;
+            if (valid < needed) continue;
             int best = -1, bestSupport = 0;
             float smallest = float.PositiveInfinity;
             for (int candidate = 0; candidate < valid; candidate++)

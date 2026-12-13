@@ -128,6 +128,24 @@ public partial class CompositorProjectWorkflowTest
         var noConsensus = Read(CompositingEvaluator.SelectTemporalColors(
             new[] { Reference(background), mask, Reference(foreground) }, size, 2, .1f));
         Check(noConsensus.W == 0, "Two conflicting unoccluded observations remain unresolved rather than fabricating a patch");
+        var four = new[] { Reference(background), Reference(foreground), Reference(alternate), Reference(other) };
+        Check(Read(CompositingEvaluator.SelectTemporalColors(four, size, 3, .1f)).W == 0,
+            "Unidentified conflicting references do not gain a majority");
+        var excluded = Read(CompositingEvaluator.SelectTemporalColors(four, size, 3, .1f, 1, new[] { 1f }));
+        Check(excluded == background || excluded == alternate,
+            "An authored target obstruction is excluded from its own presentation frame");
+        Check(Read(CompositingEvaluator.SelectTemporalColors(four, size, 3, .1f, 1, new[] { 0f })).W == 0,
+            "Current-frame rejection does not discard observations outside the repair matte");
+        var three = new[] { Reference(background), Reference(foreground), Reference(alternate) };
+        var twoClean = Read(CompositingEvaluator.SelectTemporalColors(three, size, 3, .1f, 1, new[] { 1f }));
+        Check(twoClean == background || twoClean == alternate,
+            "Two independent agreeing donors suffice when the third is the known obstruction");
+        Check(Read(CompositingEvaluator.SelectTemporalColors(new[] { Reference(background), Reference(foreground), mask },
+            size, 3, .1f, 1, new[] { 1f })).W == 0,
+            "Rejecting a target obstruction never permits single-observation repair");
+        Check(Read(CompositingEvaluator.SelectTemporalColors(four, size, 3, 0f, 1, new[] { 1f })) ==
+            Read(CompositingEvaluator.SelectTemporalColors(four, size, 3, 0f)),
+            "Zero reference agreement retains legacy medoid behavior");
         var legacy = Read(CompositingEvaluator.SelectTemporalColors(
             new[] { Reference(background), Reference(foreground), Reference(other) }, size, 3, 0f));
         Check(legacy.W == 1, "Disabling reference agreement preserves manual medoid selection");
