@@ -74,7 +74,10 @@ public partial class ClipboardSnapshotOperations
         {
             if (!script.ResourcePath.StartsWith("res://", StringComparison.Ordinal)) return FailedValue(owner, "External executable scripts are not supported."); return script;
         }
-        if (resource is ImageTexture or CompressedTexture2D or ViewportTexture)
+        // Portable textures must also be copied through their pixel data. Generic
+        // Resource.Duplicate/property assignment can apply size_override before
+        // compressed data initializes the rendering-server texture.
+        if (resource is ImageTexture or CompressedTexture2D or PortableCompressedTexture2D or ViewportTexture)
         {
             long id = unchecked((long)resource.GetInstanceId()); if (resources.TryGetValue(id, out var cached)) return cached;
             using var image = ((Texture2D)resource).GetImage();

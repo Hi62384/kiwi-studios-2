@@ -59,6 +59,11 @@ jobs:
             --godot "$GODOT" --renderer gl_compatibility --timeout 150 --report clipboard_editable_ci \
             super_clipboard_test super_clipboard_restart_test super_clipboard_resources_test super_clipboard_ui_test \
             super_clipboard_scale_test image_studio_test live_material_cache_test application_handoff_smoke_test
+      - name: Report regression diagnostics
+        if: always()
+        shell: bash
+        run: |
+          grep -hE '(^FAIL|^ERROR:|^SCRIPT ERROR:|checks=.*failures=)' .godot/verification/clipboard_editable_ci*.log | head -n 120 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

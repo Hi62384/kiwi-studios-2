@@ -212,6 +212,7 @@ public partial class ClipboardWorkspaceTest : Node
         child.isolated = true;
         using var pixels = Image.CreateEmpty(8, 8, false, Image.Format.Rgba8);
         pixels.Fill(Colors.White);
+        pixels.SetPixel(3, 4, new Color(0.25f, 0.5f, 0.75f, 0.5f));
         child.mask = ImageTexture.CreateFromImage(pixels);
         child.properties["values_selection"] = child.mask;
         child.properties["values_selection_local"] = false;
@@ -251,6 +252,10 @@ public partial class ClipboardWorkspaceTest : Node
         Check(importedMaterial.id != live.id && importedChild.live_paint.Count == 1 &&
             importedChild.live_paint[0].template_id == importedMaterial.id,
             "Live material references remap to independent copied templates");
+        using var copiedMask = importedChild.mask?.GetImage();
+        Check(copiedMask != null && copiedMask.GetSize() == pixels.GetSize() &&
+            copiedMask.GetPixel(3, 4).IsEqualApprox(pixels.GetPixel(3, 4)),
+            "Portable clipboard textures preserve mask pixel values through materialization");
         string importedId = importedChild.id;
         workspace.undo();
         await Settle();
