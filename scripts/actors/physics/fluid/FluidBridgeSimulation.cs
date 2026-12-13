@@ -213,12 +213,11 @@ public partial class FluidBridgeOperations
                     KiwiFluidSolver.EmitMoving(state,sourceValues,currentPose,priorPose,sourceConfig["velocity"].AsVector3(),end,duration,sourceConfig["inherit_velocity"].AsBool());
                 else if(channel==1)
                 {
-                    double strength=controller.WeatherEmission(currentPose.Origin.Lerp(priorPose.Origin,.5f),
-                        sceneEnd-duration/(2*clipSpeed),channel,id);
-                    if(strength<=0)return;
-                    using var modulated=sourceValues.Duplicate(false);
-                    modulated["fluid_emit_rate"]=sourceValues["fluid_emit_rate"].AsDouble()*strength;
-                    KiwiFluidSolver.EmitMoving(state,modulated,currentPose,priorPose,sourceConfig["velocity"].AsVector3(),end,duration,sourceConfig["inherit_velocity"].AsBool());
+                    double midpoint=sceneEnd-duration/(2*clipSpeed);
+                    var filter=new WeatherBirthFilter(point=>controller.WeatherEmission(point,midpoint,channel,id));
+                    KiwiFluidSolver.EmitMoving(state,sourceValues,currentPose,priorPose,sourceConfig["velocity"].AsVector3(),end,duration,
+                        sourceConfig["inherit_velocity"].AsBool(),filter.Accept);
+                    if(filter.Exhausted)controller._warn("Weather source sampling budget reached; excess unsampled births are suppressed.");
                 }
             }
         }

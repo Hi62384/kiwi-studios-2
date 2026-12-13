@@ -33,16 +33,7 @@ public partial class FluidBridgeOperations
         dt = (sampledEnd - first) * clipSpeed;
         time = sampledEnd;
         int weatherChannel=Get(settings,"fluid_weather_emission",0).AsInt32();
-        using var weatherSettings=weatherChannel!=0?settings.Duplicate(false):null;
-        if(weatherSettings!=null)
-        {
-            if(weatherChannel!=1)return;
-            double midpoint=time-dt/(2*clipSpeed);
-            double strength=controller.WeatherEmission(controller.animated_world(source,midpoint,true).Origin,midpoint,weatherChannel,source);
-            if(strength<=0)return;
-            weatherSettings["fluid_emit_rate"]=settings["fluid_emit_rate"].AsDouble()*strength;
-            settings=weatherSettings;
-        }
+        if(weatherChannel is not (0 or 1))return;
         Aabb? region = null;
         if (shape == 3 && Get(settings, "fluid_emission_region", false).AsBool())
         {
@@ -190,8 +181,12 @@ public partial class FluidBridgeOperations
             }
         }
         if (Math.Abs(current.Basis.Determinant()) < .000001) return;
+        double midpoint=time-dt/(2*clipSpeed);
+        var filter=weatherChannel==0?null:new WeatherBirthFilter(point=>controller.WeatherEmission(point,midpoint,weatherChannel,source));
+        Func<Vector3,long,bool>? accept=filter==null?null:filter.Accept;
         KiwiFluidSolver.EmitMesh(state, settings, current, previous,
-            config["velocity"].AsVector3(), samples, at, dt, config["inherit_velocity"].AsBool());
+            config["velocity"].AsVector3(), samples, at, dt, config["inherit_velocity"].AsBool(),accept);
+        if(filter?.Exhausted==true)controller._warn("Weather source sampling budget reached; excess unsampled births are suppressed.");
     }
 
     private static void ClearEmissionWatches(KiwiFluidBridge owner, string source)

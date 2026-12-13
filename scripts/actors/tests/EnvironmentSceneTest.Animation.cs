@@ -95,6 +95,19 @@ public partial class EnvironmentSceneTest
 
     private async Task VerifyWeatherEmitters(ActorTimelineEditor editor,ActorData environment)
     {
+        var spatial=new WeatherBirthFilter(point=>point.X<0?0:1);
+        bool spatialBirths=true;
+        for(int i=0;i<32;i++)spatialBirths&=spatial.Accept(new Vector3(i+.5f,0,0),i)&&
+            !spatial.Accept(new Vector3(-i-.5f,0,0),i);
+        Check(spatialBirths&&spatial.Queries==64&&!spatial.Accept(Vector3.Up,100)&&spatial.Exhausted&&
+            spatial.Accept(new Vector3(.5f,0,0),101),
+            "Weather emission checks actual exposed birth positions and fails closed beyond its fixed sample budget");
+        var fraction=new WeatherBirthFilter(_=>.35);
+        int accepted=Enumerable.Range(0,1000).Count(i=>fraction.Accept(Vector3.Zero,i));
+        var replay=new WeatherBirthFilter(_=>.35);
+        Check(accepted>=348&&accepted<=352&&fraction.Queries==1&&
+            Enumerable.Range(0,1000).All(i=>fraction.Accept(Vector3.Zero,i)==replay.Accept(Vector3.Zero,i)),
+            "Fractional weather flux uses stable candidate identities without repeated stationary queries");
         var physics=editor.physics;
         var environmentClip=editor.model.clip_for_actor_id(environment.id)!;
         var duration=environmentClip.duration;
