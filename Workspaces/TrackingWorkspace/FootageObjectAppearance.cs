@@ -230,6 +230,91 @@ internal static class FootageObjectAppearance
         return ambiguous ? null : (matrix, bestScore);
     }
 
+    // A sparse full-frame reacquisition pass is only used after a long
+    // loss. It retains at most twelve coarse poses and uses the same
+    // full-region correlation and ambiguity test as local recovery.
+    internal static (double[] Matrix,double Score)? RecoverWide(FootageLumaFrame reference,
+        FootageLumaFrame current,Rect2 bounds,double minimum,CancellationToken token,
+        out bool ambiguous,double[]? prior=null,bool allowScale=false,bool allowRotation=false)
+    {
+        ambiguous=false;
+        var original=prior is {Length:9}?(double[])prior.Clone():new[]{1d,0d,0d,0d,1d,0d,0d,0d,1d};
+        var center=FootagePlanarSolver.Map(original,bounds.GetCenter());
+        if(!center.IsFinite()||bounds.Size.X<4||bounds.Size.Y<4)return null;
+        var corners=FootagePlanarSolver.ProjectRegion(bounds,original);
+        if(corners.Length!=4)return null;
+        float shortSide=Math.Min(corners[0].DistanceTo(corners[1]),corners[0].DistanceTo(corners[3]));
+        if(!float.IsFinite(shortSide)||shortSide<4)return null;
+        // A 32x32 maximum grid per shape prevents quadratic work on 4K.
+        float step=Math.Max(2,Math.Max(Math.Max(current.Width,current.Height)/32f,shortSide*.18f));
+        float distinct=Math.Max(6,shortSide*.6f);
+        double[] scales=allowScale?new[]{.65,.85,1d,1.2,1.5}:new[]{1d};
+        double[] angles=allowRotation?new[]{-60d,-30d,0d,30d,60d}:new[]{0d};
+        var candidates=new List<(Vector2 Center,double Scale,double Angle,double Score)>(12);
+        var trial=new double[9];
+        void Matrix(Vector2 target,double scale,double degrees,double[] output)
+        {
+            double rad=degrees*Math.PI/180,c=scale*Math.Cos(rad),s=scale*Math.Sin(rad);
+            for(int k=0;k<3;k++)
+            {
+                double x=original[k]-center.X*original[k+6],y=original[k+3]-center.Y*original[k+6];
+                output[k]=c*x-s*y+target.X*original[k+6];
+                output[k+3]=s*x+c*y+target.Y*original[k+6];
+                output[k+6]=original[k+6];
+            }
+        }
+        void Keep(Vector2 p,double scale,double angle,double score)
+        {
+            if(score<minimum-.18)return;
+            int nearest=candidates.FindIndex(v=>v.Center.DistanceTo(p)<distinct);
+            if(nearest>=0){if(candidates[nearest].Score>=score)return;candidates.RemoveAt(nearest);}
+            candidates.Add((p,scale,angle,score));
+            candidates.Sort((a,b)=>b.Score.CompareTo(a.Score));
+            if(candidates.Count>12)candidates.RemoveAt(candidates.Count-1);
+        }
+        foreach(double scale in scales)
+        foreach(double angle in angles)
+        for(float y=step*.5f;y<current.Height;y+=step)
+        {
+            token.ThrowIfCancellationRequested();
+            for(float x=step*.5f;x<current.Width;x+=step)
+            {
+                var p=new Vector2(x,y);Matrix(p,scale,angle,trial);
+                Keep(p,scale,angle,Score(reference,current,bounds,trial,minimum-.18));
+            }
+        }
+        var refined=new List<(Vector2 Center,double Score,double[] Matrix)>(12);
+        foreach(var entry in candidates)
+        {
+            double best=-1;Vector2 location=entry.Center;double bestScale=entry.Scale,bestAngle=entry.Angle;
+            void Evaluate(Vector2 p,double scale,double angle)
+            {
+                token.ThrowIfCancellationRequested();
+                Matrix(p,scale,angle,trial);double score=Score(reference,current,bounds,trial,minimum-.12);
+                if(score>best){best=score;location=p;bestScale=scale;bestAngle=angle;}
+            }
+            // Refine spatial position first, then refine scale/angle around
+            // the best shape, finally recover pixel-level alignment.
+            for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++)
+                Evaluate(entry.Center+new Vector2(x,y)*step*.4f,entry.Scale,entry.Angle);
+            var anchor=location;double sc=bestScale,ang=bestAngle;
+            foreach(double ds in allowScale?new[]{-.08,0,.08}:new[]{0d})
+            foreach(double da in allowRotation?new[]{-10d,0d,10d}:new[]{0d})
+                Evaluate(anchor,sc+ds,ang+da);
+            anchor=location;sc=bestScale;ang=bestAngle;
+            for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++)
+                Evaluate(anchor+new Vector2(x,y),sc,ang);
+            if(best<minimum)continue;
+            var solved=new double[9];Matrix(location,bestScale,bestAngle,solved);
+            if(FootagePlanarSolver.ProjectRegion(bounds,solved).Length==4)refined.Add((location,best,solved));
+        }
+        if(refined.Count==0)return null;
+        refined.Sort((a,b)=>b.Score.CompareTo(a.Score));
+        var winner=refined[0];
+        ambiguous=refined.Exists(v=>v.Center.DistanceTo(winner.Center)>=distinct&&v.Score>=winner.Score-.055);
+        return ambiguous?null:(winner.Matrix,winner.Score);
+    }
+
     internal static bool Ambiguous(FootageLumaFrame reference, FootageLumaFrame current, Rect2 bounds,
         double[] warped, Vector2 center, Vector2 prediction, int reach, double minimum,
         CancellationToken token = default)

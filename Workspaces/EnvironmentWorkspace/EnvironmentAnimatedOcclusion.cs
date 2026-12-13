@@ -156,6 +156,9 @@ internal sealed class EnvironmentAnimatedOcclusion
         return planes.Count>=4?planes.ToArray():Array.Empty<HullPlane>();
     }
 
+    private readonly record struct BakedSource(EnvironmentBakedShelterTrack Track,ActorClip Clip,Transform3D Relative,
+        Vector3 Half,ShapeKind Kind,HullPlane[]? Planes,Vector3[]? Faces,int[]? ClothIndices);
+
     private readonly record struct Source(string ActorId, ActorClip Clip, Transform3D Relative, Vector3 Half,
         ShapeKind Kind, HullPlane[]? Planes, Vector3[]? Faces);
 
@@ -212,7 +215,8 @@ internal sealed class EnvironmentAnimatedOcclusion
         return false;
     }
 
-    internal static EnvironmentAnimatedOcclusion? Capture(KiwiEnvironmentRuntime environment, IEnumerable<PhysicsBody3D> bodies)
+    internal static EnvironmentAnimatedOcclusion? Capture(KiwiEnvironmentRuntime environment, IEnumerable<PhysicsBody3D> bodies,
+        EnvironmentBakedShelterCache bakedCache)
     {
         if (environment.GetParent() is not EnvironmentActorRuntime { actor: { } environmentActor } owner) return null;
         var viewport = environment.GetViewport();
@@ -220,6 +224,7 @@ internal sealed class EnvironmentAnimatedOcclusion
             .FirstOrDefault(candidate => candidate.runtime_holder?.GetViewport() == viewport && candidate.physics._model != null);
         if (editor == null || editor.runtime_holder is not { } holder || !Valid(owner.GlobalTransform)) return null;
         var sources = new List<Source>(MaximumBoxes);
+        var bakedSources=new List<BakedSource>(MaximumBoxes);
         var exclusions = new List<Rid>(MaximumBoxes);
         int triangleCount=0;
         var relativeEnvironment = owner.GlobalTransform.AffineInverse() * environment.GlobalTransform;
@@ -272,7 +277,100 @@ internal sealed class EnvironmentAnimatedOcclusion
             }
             if (sources.Count >= MaximumBoxes) break;
         }
-        if (sources.Count == 0) return null;
+        // Physics runs in a separate collision world. Project already baked
+        // motion into weather history without stepping that world or mutating it.
+        bakedCache.Begin();
+        var physicsEngine=editor.physics;
+        int movingTriangles=0,clothActors=0;
+        var capturedBakedIds=new HashSet<string>(StringComparer.Ordinal);
+        if(!physicsEngine.pending&&!physicsEngine.dirty&&!string.IsNullOrEmpty(physicsEngine.signature))
+        foreach(var data in editor.model.actors.OrderBy(a=>a.id,StringComparer.Ordinal))
+        {
+            if(sources.Count+bakedSources.Count>=MaximumBoxes)break;
+            if(data.id==environmentActor.id||physicsEngine.is_baking(data.id)||
+                !physicsEngine.prototypes.TryGetValue(data.id,out var prototypeValue)||
+                editor.model.clip_for_actor_id(data.id) is not { } clip||
+                !double.IsFinite(clip.start_time)||!double.IsFinite(clip.duration)||clip.duration<=0||
+                data.animation_tracks.Any(track=>track.path.Length>0&&track.path[0]=="physics")||
+                data.animation_previews.Count>0||
+                data.get_value("destruction_enabled",false).AsBool()||data.get_value("structure_enabled",false).AsBool())continue;
+            using var config=KiwiPhysicsSettings.authored(data);
+            if(!config["enabled"].AsBool()||!config["collision"].AsBool()||
+                (unchecked((uint)config["layer"].AsInt32())&EnvironmentPrecipitationSurfaces.CollisionMask)==0||
+                config["mode"].AsInt32()!=4)continue;
+            int type=config["type"].AsInt32();
+            if(type is not (0 or 4))continue;
+            using var bake=config["bake"].AsGodotDictionary();
+            int[]? indices=null;
+            int pointCount=0;
+            if(type==4)
+            {
+                if(clothActors>=4)continue;
+                using var prototype=prototypeValue.AsGodotDictionary();
+                using var graph=prototype["graph"].AsGodotDictionary();
+                if(!graph.TryGetValue("contact_faces",out var rawIndices)||!graph.TryGetValue("rest",out var rest))continue;
+                indices=rawIndices.AsInt32Array();pointCount=rest.AsVector3Array().Length;
+                if(pointCount is <3 or >256||indices.Length<3||indices.Length%3!=0||
+                    indices.Length/3>Math.Min(256-movingTriangles,128)||
+                    indices.Any(index=>index<0||index>=pointCount))continue;
+            }
+            var track=bakedCache.Get(data,clip,physicsEngine,bake,pointCount);
+            if(track==null)continue;
+            var candidates=new List<BakedSource>();
+            int candidateTriangles=0;
+            if(indices!=null)
+                candidates.Add(new BakedSource(track,clip,Transform3D.Identity,Vector3.Zero,ShapeKind.Triangles,null,null,indices));
+            else
+            {
+                if(!physicsEngine.world.bodies.TryGetValue(data.id,out var collider))continue;
+                using var body=collider.AsGodotDictionary();
+                bool AddShape(Godot.Collections.Dictionary entry)
+                {
+                    if(sources.Count+bakedSources.Count+candidates.Count>=MaximumBoxes||
+                        !TryShape(entry.GetValueOrDefault("shape").As<Shape3D>(),MaximumTotalTriangles-triangleCount-candidateTriangles,
+                        out var half,out var kind,out var planes,out var faces))return false;
+                    var relative=entry.GetValueOrDefault("offset",Transform3D.Identity).AsTransform3D();
+                    if(!Valid(relative))return false;
+                    candidateTriangles+=(faces?.Length??0)/3;
+                    candidates.Add(new BakedSource(track,clip,relative,half,kind,planes,faces,null));
+                    return true;
+                }
+                bool supported=true;
+                if(body.TryGetValue("compound",out var compound))
+                {
+                    using var parts=compound.AsGodotArray();
+                    foreach(var item in parts)
+                    {using var part=item.AsGodotDictionary();if(!AddShape(part)){supported=false;break;}}
+                }
+                else supported=AddShape(body);
+                if(!supported)continue;
+            }
+            if(candidates.Count==0)continue;
+            bakedSources.AddRange(candidates);
+            capturedBakedIds.Add(data.id);
+            triangleCount+=candidateTriangles;movingTriangles+=(indices?.Length??0)/3;
+            if(indices!=null)clothActors++;
+            hash.Add(data.id);hash.Add(track.Signature);
+            foreach(var candidate in candidates)
+            {
+                hash.Add(candidate.Relative);hash.Add(candidate.Half);hash.Add(candidate.Kind);
+                if(candidate.Planes!=null)foreach(var plane in candidate.Planes)hash.Add(plane);
+                if(candidate.Faces!=null)foreach(var point in candidate.Faces)hash.Add(point);
+                if(candidate.ClothIndices!=null)foreach(int index in candidate.ClothIndices)hash.Add(index);
+            }
+        }
+        bakedCache.End();
+        // Only replace current-time scene collision for actors whose entire
+        // supported physical shape and active clip were successfully sampled.
+        if(capturedBakedIds.Count>0)
+            foreach(var body in bodies)
+            {
+                if(!GodotObject.IsInstanceValid(body)||!body.IsInsideTree()||
+                    FindActor(body)?.actor is not { } actor||!capturedBakedIds.Contains(actor.id))continue;
+                var rid=body.GetRid();if(!exclusions.Contains(rid))exclusions.Add(rid);
+                hash.Add(body.GetInstanceId());
+            }
+        if (sources.Count == 0 && bakedSources.Count==0) return null;
 
         // Include every transform/remote-driver track that can change the
         // captured actors' authored poses (including parents). No live
@@ -283,6 +381,12 @@ internal sealed class EnvironmentAnimatedOcclusion
             if (!double.IsFinite(at) || at < 0) return;
             events.Add(at);
             if (events.Count > 160) events.Remove(events.Min);
+        }
+        foreach(var source in bakedSources)
+        {
+            var times=source.Track.Times;
+            for(int i=0;i<times.Length;i+=Math.Max(1,(times.Length-1)/8))Event(times[i]);
+            Event(times[^1]);
         }
         foreach (var data in editor.model.actors)
         {
@@ -315,7 +419,7 @@ internal sealed class EnvironmentAnimatedOcclusion
         {
             var environmentPose = holder.GlobalTransform * editor.physics.animated_world(environmentActor.id, time, false) * relativeEnvironment;
             if (!Valid(environmentPose)) return Array.Empty<BoxFrame>();
-            var boxes = new List<BoxFrame>(sources.Count);
+            var boxes = new List<BoxFrame>(sources.Count+bakedSources.Count);
             var poses = new Dictionary<string, Transform3D>(StringComparer.Ordinal);
             foreach (var source in sources)
             {
@@ -330,6 +434,31 @@ internal sealed class EnvironmentAnimatedOcclusion
                 var inverse = pose.AffineInverse();
                 boxes.Add(new BoxFrame(inverse * environmentPose, inverse.Basis * Vector3.Up, source.Half)
                     {Kind=source.Kind,Planes=source.Planes,Faces=source.Faces});
+            }
+            var sceneToWorld=holder.GlobalTransform;
+            if(Valid(sceneToWorld))
+            {
+                var worldToScene=sceneToWorld.AffineInverse();
+                foreach(var source in bakedSources)
+                {
+                    if(!source.Clip.contains_time(time)||!source.Track.TrySample(time,out var sample))continue;
+                    if(source.ClothIndices!=null)
+                    {
+                        var deformed=EnvironmentBakedShelterTrack.TriangleFrame(sample,source.ClothIndices,
+                            worldToScene*environmentPose,worldToScene.Basis*Vector3.Up);
+                        if(deformed is { } frame)boxes.Add(frame);
+                    }
+                    else
+                    {
+                        // Match the physics collision world's absolute scale and orthonormal basis.
+                        var bodyPose=new Transform3D(sample.Pose.Basis.Orthonormalized()*Basis.FromScale(sample.Pose.Basis.Scale.Abs()),sample.Pose.Origin);
+                        var pose=sceneToWorld*bodyPose*source.Relative;
+                        if(!Valid(pose))continue;
+                        var inverse=pose.AffineInverse();
+                        boxes.Add(new BoxFrame(inverse*environmentPose,inverse.Basis*Vector3.Up,source.Half)
+                            {Kind=source.Kind,Planes=source.Planes,Faces=source.Faces});
+                    }
+                }
             }
             return boxes.ToArray();
         }

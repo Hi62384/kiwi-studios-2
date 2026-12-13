@@ -45,12 +45,13 @@ public partial class MotionTrackingWorkspace
 
     internal static string ExportPoints(MotionTrackingDocument project)
     {
-        var data = new StringBuilder().AppendLine("track,time,x,y,confidence,manual,lost");
+        var data = new StringBuilder().AppendLine("track,time,x,y,confidence,manual,lost,identity_uncertain,estimated,fb_analysis_px");
         foreach (var track in project.tracks)
             foreach (var sample in ReadSamples(track))
-                data.AppendFormat(CultureInfo.InvariantCulture, "{0},{1:R},{2:R},{3:R},{4:R},{5},{6}{7}",
+                data.AppendFormat(CultureInfo.InvariantCulture, "{0},{1:R},{2:R},{3:R},{4:R},{5},{6},{7},{8},{9:R}{10}",
                     track["id"].AsString(), sample.Time, sample.Point.X, sample.Point.Y, sample.Quality,
-                    sample.Manual ? 1 : 0, sample.Lost ? 1 : 0, System.Environment.NewLine);
+                    sample.Manual ? 1 : 0, sample.Lost ? 1 : 0, sample.Uncertain ? 1 : 0,
+                    sample.Estimated ? 1 : 0, sample.ForwardBackwardError, System.Environment.NewLine);
         return data.ToString();
     }
 
@@ -90,14 +91,23 @@ public partial class MotionTrackingWorkspace
             footage = project.footage,
             image_space = "normalized_top_left",
             time_unit = "seconds",
+            feature_region = project.feature_region.HasArea() ? Rect(project.feature_region) : null,
+            camera_exclusion_regions = project.camera_exclusion_regions.Select(Rect),
             point_tracks = project.tracks.Select(track => new
             {
                 id = track["id"].AsString(), title = track.GetValueOrDefault("title", "Point").AsString(),
                 use_for_camera = IsStaticTrack(track),
+                body_group = track.GetValueOrDefault("body_group", "").AsString(),
+                body_joint = track.GetValueOrDefault("body_joint", -1).AsInt32(),
+                face_group = track.GetValueOrDefault("face_group", "").AsString(),
+                face_joint = track.GetValueOrDefault("face_joint", -1).AsInt32(),
+                body_session = track.GetValueOrDefault("body_session", "").AsString(),
                 derived_from_track = track.GetValueOrDefault("derived_from_track", "").AsString(),
                 score_basis = track.GetValueOrDefault("smoothing_strength", 0d).AsDouble() > 0 ? "original_observation" : "current_observation",
                 samples = ReadSamples(track).Select(sample => new { time = sample.Time, point = Point(sample.Point),
-                    confidence = sample.Quality, manual = sample.Manual, lost = sample.Lost })
+                    confidence = sample.Quality, manual = sample.Manual, lost = sample.Lost, identity_uncertain = sample.Uncertain,
+                    estimated = sample.Estimated, fb_analysis_px = float.IsFinite(sample.ForwardBackwardError) && sample.ForwardBackwardError >= 0
+                        ? (float?)sample.ForwardBackwardError : null })
             }),
             face_geometry = FaceGeometry(project),
             face_head_orientation = project.tracks.Where(track => track.ContainsKey("head_pose")).Select(track => new
@@ -124,8 +134,9 @@ public partial class MotionTrackingWorkspace
                     maximum_corner_movement = project.planar_smoothing_settings.GetValueOrDefault("limit", .05).AsDouble()
                 } : null,
                 samples = project.planar_samples.Select(row => new { time = row["time"].AsDouble(),
-                    matrix = row["matrix"].AsFloat64Array(), inliers = row.GetValueOrDefault("inliers", 0).AsInt32(),
-                    rms = row.GetValueOrDefault("rms", 0.0).AsDouble(),
+                    valid = Valid(row), matrix = Valid(row) ? row["matrix"].AsFloat64Array() : null,
+                    inliers = row.GetValueOrDefault("inliers", 0).AsInt32(),
+                    rms = Valid(row) ? row.GetValueOrDefault("rms", 0.0).AsDouble() : (double?)null,
                     smoothed = row.GetValueOrDefault("smoothed", false).AsBool(),
                     rms_basis = row.GetValueOrDefault("smoothed", false).AsBool() ? "original_solve" : "current_solve" })
             },

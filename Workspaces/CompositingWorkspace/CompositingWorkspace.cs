@@ -987,10 +987,12 @@ public partial class CompositingWorkspace : Control
     {
         if (_graph_by_id(Text(document, "active_graph_id")) is not CompositeGraph graph) return;
         var before = Snapshot();
-        using var result = _graphs.Arrange(graph);
+        var result = _graphs.Arrange(graph);
+        bool changed = result["changed"].AsBool();
+        // ApplyGraph owns and disposes the result, and owns the snapshot
+        // on both paths. Never read a native dictionary after disposal.
         ApplyGraph(result, before);
-        if (result["changed"].AsBool()) Callable.From(() => _graphView.Frame(graph_edit, false)).CallDeferred();
-        else before.Dispose();
+        if (changed) Callable.From(() => _graphView.Frame(graph_edit, false)).CallDeferred();
     }
     public void _frame_graph_selection() => _graphView.Frame(graph_edit, true);
     public void _add_graph_node(string kind) { var before = Snapshot(); var graph = _graph_by_id(Text(document, "active_graph_id")) ?? _graphs.create_graph(document, ""); ApplyGraph(_graphs.add_node(graph, kind, selected_id), before, true); }

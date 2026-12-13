@@ -164,6 +164,15 @@ public partial class KiwiFluidDefinition : RefCounted
         },
         new GArray
         {
+            "fluid_weather_emission",
+            "Weather-driven emission",
+            0,
+            "Source",
+            new Settings { ["choices"] = new GArray { "Independent", "Rain" }, ["visible_when"] = new Settings { ["property"] = "fluid_source_mode", ["values"] = new GArray { 1, 2 } },
+                ["tooltip"] = "Multiplies the authored emission rate by the local scene weather and shelter coverage. Independent preserves the original source." }
+        },
+        new GArray
+        {
             "fluid_emit_start",
             "Emission start (s)",
             0.0,

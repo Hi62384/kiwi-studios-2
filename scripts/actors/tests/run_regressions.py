@@ -73,6 +73,7 @@ def main() -> int:
     parser.add_argument("--renderer", default="gl_compatibility",
                         choices=("gl_compatibility", "forward_plus", "mobile", "headless"))
     parser.add_argument("--timeout", type=float, default=150)
+    parser.add_argument("--verbose-engine", action="store_true", help="Record Godot object and resource diagnostics for shutdown leaks")
     parser.add_argument("--report", default="regressions")
     parser.add_argument("tests", nargs="*")
     args = parser.parse_args()
@@ -122,6 +123,7 @@ def main() -> int:
     results = []
     for case in cases:
         command = [args.godot, "--path", str(root), "--audio-driver", "Dummy"]
+        if args.verbose_engine: command.append("--verbose")
         if args.renderer == "headless":
             command.append("--headless")
         else:

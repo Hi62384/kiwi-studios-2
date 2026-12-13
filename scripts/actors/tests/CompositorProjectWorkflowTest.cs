@@ -79,11 +79,14 @@ public partial class CompositorProjectWorkflowTest : Node
         workspace.open_document(document, new Settings());
         workspace.selected_id = video.id;
         workspace._refresh_inspector();
-        var add = workspace.inspector.GetChildren().OfType<Button>()
-            .FirstOrDefault(button => button.Text == "Add Deflicker" && !button.IsQueuedForDeletion());
-        add?.EmitSignal(Button.SignalName.Pressed);
+        var add = workspace.inspector.GetChildren().OfType<MenuButton>()
+            .FirstOrDefault(button => button.Text.StartsWith("Restore footage") && !button.IsQueuedForDeletion());
+        var menu = add?.GetPopup();
+        int operation = menu == null ? -1 : Enumerable.Range(0, menu.ItemCount)
+            .FirstOrDefault(index => menu.GetItemText(index) == "Exposure flicker", -1);
+        if (operation >= 0) menu!.EmitSignal(PopupMenu.SignalName.IdPressed, (long)menu.GetItemId(operation));
         var graph = workspace._graph_by_id(video.processing_graph_id) as CompositeGraph;
-        Check(add != null && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
+        Check(operation >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
             "The footage inspector inserts and connects Deflicker in one edit");
         workspace.undo();
         Check(workspace.document.Get("graphs").AsGodotArray().Count == 0, "Undo removes the Deflicker operation and its new graph");
@@ -120,7 +123,7 @@ public partial class CompositorProjectWorkflowTest : Node
         var interpolation = (OptionButton)dialog.FindChild("RotoInterpolation", true, false);
         interpolation.Select(1);
         interpolation.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
-        dialog.GetChildren().OfType<Timer>().Single().EmitSignal(Timer.SignalName.Timeout);
+        dialog.GetNode<Timer>("RotoPreviewRetry").EmitSignal(Timer.SignalName.Timeout);
         using var editedMatte = canvas.Preview!.GetImage();
         Check(initialMatte.GetPixel(28, 50).R < .01f && editedMatte.GetPixel(28, 50).R > .6f,
             "The Roto editor previews draft alpha changes before applying them");
@@ -145,7 +148,8 @@ public partial class CompositorProjectWorkflowTest : Node
     private async Task VerifyColorScopes(CompositingWorkspace workspace)
     {
         var mode = workspace.FindChild("CompositeScopeMode", true, false) as OptionButton;
-        Check(mode is { ItemCount: 4 } && mode.GetItemText(2) == "RGB Parade" && mode.GetItemText(3) == "Rec.709 Vectorscope",
+        Check(mode is { ItemCount: >= 4 } && Enumerable.Range(0, mode.ItemCount).Any(i => mode.GetItemText(i) == "RGB Parade") &&
+            Enumerable.Range(0, mode.ItemCount).Any(i => mode.GetItemText(i) == "Rec.709 Vectorscope"),
             "The Compositing scopes menu exposes a parade and a vectorscope");
         var view = new SubViewport { Disable3D = true, Size = new Vector2I(420, 190), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
         AddChild(view);
@@ -340,7 +344,9 @@ public partial class CompositorProjectWorkflowTest : Node
             Check(screen.Texture == frameA, "Reference A remains the original frozen preview");
             var clear = toolbar.GetChildren().OfType<Button>().Single(child => child.Name == "ClearPreviewA");
             clear.EmitSignal(BaseButton.SignalName.Pressed);
-            Check(screen.Texture == frameB && modes.Disabled, "Clearing the reference returns to the live preview");
+            Check(screen.Texture == frameB && modes.Selected == 0 && screen.Material == null &&
+                Enumerable.Range(1, 3).All(modes.IsItemDisabled) && !modes.IsItemDisabled(4),
+                "Clearing the reference returns to the live preview without disabling original-footage comparison");
             comparison.Restore(state);
             comparison.Update(frameB, true);
             var restored = await Pixels();
@@ -355,8 +361,8 @@ public partial class CompositorProjectWorkflowTest : Node
             using var board = view.GetTexture().GetImage();
             Check(Math.Abs(board.GetPixel(25, 25).G - board.GetPixel(35, 25).G) > .03,
                 "Transparent pixels show the native checkerboard behind the image");
-            var toggle = toolbar.GetChildren().OfType<Button>().Single(child => child.Name == "ToggleCompositeChecker");
-            toggle.ButtonPressed = false;
+            var toggle = toolbar.GetChildren().OfType<MenuButton>().Single(child => child.Name == "ToggleCompositeChecker");
+            toggle.GetPopup().EmitSignal(PopupMenu.SignalName.IdPressed, (long)CompositePreviewNavigation.Backdrop.None);
             await Frame();
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             using var clearBoard = view.GetTexture().GetImage();
@@ -442,8 +448,10 @@ public partial class CompositorProjectWorkflowTest : Node
             new Rect2I(1, 1, 4, 2), new Vector2(.25f, .75f), KiwiSpriteSheet.Playback.PingPong, true, true);
         try
         {
-            var spriteAction = workspace.FindChildren("*", "Button", true, false).OfType<Button>().Single(button => button.Text == "Sprite Sheet…");
-            spriteAction.EmitSignal(BaseButton.SignalName.Pressed);
+            var outputMenu = workspace.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>().Single(button => button.Text == "Output");
+            var popup = outputMenu.GetPopup();
+            int spriteAction = Enumerable.Range(0,popup.ItemCount).Single(index=>popup.GetItemText(index)=="Sprite Sheet…");
+            popup.EmitSignal(PopupMenu.SignalName.IdPressed,(long)popup.GetItemId(spriteAction));
             var dialog = workspace.GetChildren().OfType<ConfirmationDialog>().Single(window => window.Title == "Bake Sprite Sheet");
             Check(dialog.Visible && dialog.GetChildren().OfType<TabContainer>().Any(tabs => tabs.GetTabCount() == 2),
                 "The sprite sheet toolbar action opens the frame and playback controls");
@@ -1373,14 +1381,23 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace._video_selected(video);
                 string videoLayer = workspace.selected_id;
-                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Add Clean Plate Repair");
+                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Object removal…");
                 repair?.EmitSignal(Button.SignalName.Pressed);
+                await Frame();
+                var removal = workspace.GetChildren().OfType<ConfirmationDialog>().FirstOrDefault(dialog => dialog.Title == "Object removal" && !dialog.IsQueuedForDeletion());
+                if (removal != null)
+                {
+                    removal.FindChildren("*", "OptionButton", true, false).OfType<OptionButton>().Single().Select(2);
+                    removal.Hide();
+                    removal.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+                    await Frame();
+                }
                 var videoGraph = Current().graphs.OfType<CompositeGraph>().FirstOrDefault(graph =>
                     graph.id == ((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id);
                 Check(videoGraph?.compile_errors().Length == 0 && videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
                     "The video inspector assembles a connected repair graph and editable matte");
-                workspace.undo();
-                Check(((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id.Length == 0,
+                if (videoGraph != null) workspace.undo();
+                Check(Current().layer(videoLayer) is CompositeLayer restoredVideo && restoredVideo.processing_graph_id.Length == 0,
                     "Adding a clean plate restores the prior footage graph on undo");
             }
             using var unrelated = new Resource();

@@ -86,6 +86,14 @@ public partial class MotionTrackingTest : Node
             !FootageObjectAppearance.Ambiguous(source, copies, bounds, left, center - Vector2.Right * 24, center - Vector2.Right * 24, 36, .8),
             "Two equally likely copies flag uncertainty while a clear motion prediction disambiguates the return");
 
+        var distant = Frame(27, 7, 8, 1.2, Math.PI / 6);
+        var wide = FootageObjectAppearance.RecoverWide(source, distant, bounds, .86, default,
+            out bool wideAmbiguous, allowScale:true, allowRotation:true);
+        Check(wide is { } recoveredWide && !wideAmbiguous &&
+            FootagePlanarSolver.Map(recoveredWide.Matrix, Feature).DistanceTo(Feature + new Vector2(27,7)) < 3,
+            "Wide recovery finds a displaced scaled and rotated reference with bounded full-frame search");
+        var wideCopies = FootageObjectAppearance.RecoverWide(source,copies,bounds,.86,default,out bool duplicateWide);
+        Check(wideCopies == null && duplicateWide, "Wide recovery rejects two equally convincing returns");
         var blank = new FootageLumaFrame(Width, Height, new byte[Width * Height]);
         var input = new FootageTrackingDecode.TimedFrame[]
         {
@@ -137,7 +145,7 @@ public partial class MotionTrackingTest : Node
         var calibrationPoints = points.Concat(Enumerable.Range(1, 21).Select(index =>
             points[0] + new Vector3(index % 6 * .13f, -(index / 6) * .14f, 0))).ToArray();
         var exposure = FootageTextureAtlas.Bake(new FootageDepthFusion.Cloud(
-            geometry with { Vertices = calibrationPoints }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
+            geometry with { Vertices = calibrationPoints, Normals = Enumerable.Repeat(Vector3.Back, calibrationPoints.Length).ToArray(), UV = new Vector2[calibrationPoints.Length] }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
             new[] { View(Vector3.Zero, 4, -1, 120), View(Vector3.Right * .15f, 4, -1, 150) }, size, calibration, .07f, default);
         Check(Math.Abs(exposure.Pixels[texel] - 120) <= 1 && exposure.Pixels[texel] == exposure.Pixels[texel + 1] &&
             exposure.Pixels[texel] == exposure.Pixels[texel + 2],
@@ -154,6 +162,10 @@ public partial class MotionTrackingTest : Node
         {
             CheckShadowLight();
             CheckObjectRecovery();
+            CheckLongPointRecovery();
+            CheckPointEdits();
+            CheckMultiPose();
+            await CheckRealTrackingFootage();
             var before = Frame(0, 0);
             var after = Frame(7, -4, 29);
             var match = FootagePointTracker.Track(before, after, Feature, Feature, 12, 24, .7);
@@ -416,10 +428,21 @@ public partial class MotionTrackingTest : Node
             workspace = new MotionTrackingWorkspace();
             AddChild(workspace);
             Check(workspace.SetFootage(footage), "Motion Tracking opens ordinary project footage");
+            workspace.document.cursor = .38;
+            await workspace.StepFrameAsync(1);
+            bool steppedForward = Math.Abs(workspace.document.cursor - .417) < .002;
+            await workspace.StepFrameAsync(-1);
+            Check(steppedForward && Math.Abs(workspace.document.cursor - .333) < .002 &&
+                workspace.document.tracks.Count == 0 &&
+                Math.Abs(MotionTrackingWorkspace.StepPresentation(footageIndex, .38, -1) - .333) < .002,
+                "Frame stepping follows actual VFR presentation timestamps before any point is tracked");
+            workspace.document.cursor = 0;
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_BODY_MODEL") is { Length: > 0 } poseModel)
                 await VerifyBodyLandmarks(workspace, poseModel);
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_FACE_MODEL") is { Length: > 0 } faceModel)
                 await VerifyFaceLandmarks(footage, folder, faceModel);
+            if (System.Environment.GetEnvironmentVariable("KIWI_TEST_MULTI_MODEL") is { Length: > 0 } multiModel)
+                await VerifyMultiPoseModel(workspace, multiModel);
             workspace.ClickPoint(Feature / new Vector2(Width, Height));
             await workspace.TrackAsync(1);
             var samples = MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]);
@@ -435,6 +458,19 @@ public partial class MotionTrackingTest : Node
             Check(workspace.document.tracks.Count >= 3 && workspace.document.tracks[0]["id"].AsString() == authoredTrack &&
                 workspace.document.tracks.Skip(1).All(track => MotionTrackingWorkspace.ReadSamples(track).Count(sample => !sample.Lost) > 1),
                 $"Auto-track creates multiple independent tracks over decoded frames and preserves the original ({workspace.document.tracks.Count} tracks)");
+            var lockedPoint = workspace.document.tracks[1];
+            lockedPoint["locked"] = true;
+            var lockedBefore = MotionTrackingWorkspace.ReadSamples(lockedPoint).ToArray();
+            workspace.document.cursor = .417;
+            await workspace.TrackAllAsync(0);
+            Check(workspace.document.tracks.Count >= 3 &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[1]).SequenceEqual(lockedBefore) &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]).Count == 9 &&
+                MotionTrackingWorkspace.ReadSamples(workspace.document.tracks[0]).First().Manual,
+                "Shared-window bidirectional batch tracking preserves locked tracks and original manual keys");
+            workspace.FindChildren("*", "Button", true, false).OfType<Button>()
+                .Single(button => button.Text == "Undo").EmitSignal(Button.SignalName.Pressed);
+            Check(workspace.document.tracks.Count >= 3, "Batch tracking is a separate undo operation");
             workspace.FindChildren("*", "Button", true, false).OfType<Button>()
                 .Single(button => button.Text == "Undo").EmitSignal(Button.SignalName.Pressed);
             Check(workspace.document.tracks.Count == 1 && workspace.document.tracks[0]["id"].AsString() == authoredTrack,
@@ -618,8 +654,8 @@ public partial class MotionTrackingTest : Node
                 });
             }
             await workspace.SolveCameraAsync(cornerIds, physicalSize, 50, false, lens.Principal,
-                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2));
-            Check(workspace.document.camera_samples.Count == 5 &&
+                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2), measuredScale: true);
+            Check(workspace.document.metric_scale_known && workspace.document.camera_samples.Count == 5 &&
                 MotionTrackingWorkspace.CameraAt(workspace.document, .5, .01) is { } endCamera &&
                 endCamera.Origin.DistanceTo(cameraPosition + Vector3.Right * .3f) < .002f,
                 "Metric camera motion with an off-center distorted lens stays attached to the source timestamps");
@@ -1202,6 +1238,18 @@ public partial class MotionTrackingTest : Node
             string proxyFile = folder.PathJoin("reference_plane.tres");
             written.Add(proxyFile);
             proxyDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+            ulong previewDeadline = Time.GetTicksMsec() + 50_000;
+            ConfirmationDialog? proxyPreview = null;
+            while (Time.GetTicksMsec() < previewDeadline)
+            {
+                proxyPreview = workspace.GetChildren().OfType<ConfirmationDialog>()
+                    .FirstOrDefault(window => window.Visible && !window.IsQueuedForDeletion() && window.Title == "Reconstruction Preview");
+                if (proxyPreview != null) break;
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            Check(proxyPreview != null, "The fitted proxy opens its editable reconstruction preview");
+            if (proxyPreview == null) throw new InvalidOperationException("The proxy preview did not open.");
+            proxyPreview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
             (await MeshPicker())._resolve(proxyFile);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var proxyMesh = ResourceLoader.Load<ArrayMesh>(proxyFile, cacheMode: ResourceLoader.CacheMode.Ignore);
@@ -1215,7 +1263,14 @@ public partial class MotionTrackingTest : Node
         finally
         {
             if (GodotObject.IsInstanceValid(workspace)) workspace!.QueueFree();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            // Let dialog continuations and native deferred deletions finish
+            // before the renderer and its subviewports are shut down.
+            for (int cleanup = 0; cleanup < 4; cleanup++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
             foreach (string path in written) DirAccess.RemoveAbsolute(path);
             DirAccess.RemoveAbsolute(folder);
             GD.Print($"MOTION_TRACKING checks={_checks} failures={_failures}");

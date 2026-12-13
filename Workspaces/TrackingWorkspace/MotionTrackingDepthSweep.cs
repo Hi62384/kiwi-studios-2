@@ -187,11 +187,11 @@ public partial class MotionTrackingWorkspace
 
         using var operation = new CancellationTokenSource();
         _work = operation;
-        Refresh();
-        _status.Text = "Decoding views and estimating depth…";
         bool surfaceMesh = output is SweepOutput.ColorSurface or SweepOutput.TexturedSurface;
         try
         {
+            Refresh();
+            _status.Text = "Decoding views and estimating depth…";
             string file = ProjectSettings.GlobalizePath(project.footage);
             string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
             var lens = Lens(project);

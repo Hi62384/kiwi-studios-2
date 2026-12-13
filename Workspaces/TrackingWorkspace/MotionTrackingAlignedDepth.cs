@@ -242,11 +242,11 @@ public partial class MotionTrackingWorkspace
         _work = operation;
         _playing = false;
         _play.Text = "Play";
-        Refresh();
-        _status.Text = "Checking overlapping depth and fusing calibrated views…";
-        string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
         try
         {
+            Refresh();
+            _status.Text = "Checking overlapping depth and fusing calibrated views…";
+            string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             var (result, atlas) = await Task.Run(async () =>
             {
                 var views = new List<FootageDepthConsistency.DepthView>();
@@ -266,7 +266,11 @@ public partial class MotionTrackingWorkspace
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
                 false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            if (!operation.IsCancellationRequested && _work == operation && IsInsideTree())
+                _status.Text = "A source frame could not be decoded before the timeout.";
+        }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
         finally { if (_work == operation && IsInsideTree()) { _work = null; Refresh(); } }
     }

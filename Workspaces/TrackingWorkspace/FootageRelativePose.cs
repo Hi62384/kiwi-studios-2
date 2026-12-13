@@ -47,9 +47,11 @@ internal static class FootageRelativePose
     internal static Result? Solve(FootageCameraCalibration.Intrinsics lens, IEnumerable<Pair> source,
         double baseline, double tolerance, CancellationToken cancellation = default)
     {
-        if (!double.IsFinite(baseline) || baseline <= 0 || !double.IsFinite(tolerance) || tolerance <= 0) return null;
+        if (!FootageCameraCalibration.Valid(lens) || !double.IsFinite(baseline) || baseline <= 0 ||
+            !double.IsFinite(tolerance) || tolerance <= 0) return null;
         static Vector3 Homogeneous(Vector3 ray) => new(ray.X / -ray.Z, ray.Y / -ray.Z, 1);
-        var pairs = source.Take(128).Select(pair => new Calibrated(pair,
+        var pairs = source.Where(pair => pair.First.IsFinite() && pair.Second.IsFinite() && !string.IsNullOrEmpty(pair.Id))
+            .DistinctBy(pair => pair.Id).Take(128).Select(pair => new Calibrated(pair,
             Homogeneous(FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, pair.First)),
             Homogeneous(FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, pair.Second))))
             .Where(pair => pair.First.IsFinite() && pair.Second.IsFinite()).ToArray();
