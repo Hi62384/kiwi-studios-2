@@ -69,7 +69,7 @@ public partial class TimelinePhysicsOperations
         // isolated physics world once per source slice (never per particle).
         if(channel!=4&&sample.Climate.precipitation_geometry_occlusion&&owner.world.space.IsValid)
         {
-            using var excluded=new Godot.Collections.Array<Rid>();
+            var excluded=new Godot.Collections.Array<Rid>();
             if(owner.world.bodies.TryGetValue(sourceId,out var raw))
             {
                 using var body=raw.AsGodotDictionary();
