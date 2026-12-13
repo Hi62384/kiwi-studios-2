@@ -72,7 +72,7 @@ public partial class CompositingEvaluator
         var pose = MotionTrackingWorkspace.CameraAt(solve, at, 1.1 / Math.Max(1, fps));
         if (pose == null || !FootageCameraCalibration.ValidCamera(pose.Value))
         {
-            Fail($"No valid rigid solved camera at footage time {at:F3} s. Solve that interval before rendering CGI.");
+            Fail($"No solved camera with a valid rigid transform at footage time {at:F3} s. Solve that interval before rendering CGI.");
             return false;
         }
         camera = new CompositeSceneRenderHost.CalibratedCamera(pose.Value, MotionTrackingWorkspace.Lens(solve));

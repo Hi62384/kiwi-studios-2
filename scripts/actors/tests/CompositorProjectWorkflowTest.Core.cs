@@ -397,6 +397,15 @@ public partial class CompositorProjectWorkflowTest
             !CompositeCgiShot.SameLens(lens, lens with { Principal = new Vector2(.52f, .5f) }) &&
             !CompositeCgiShot.SameLens(lens, lens with { K1 = .02 }),
             "Aligned depth permits serialization rounding but rejects changed focal length, principal point and distortion");
+        var measuredPreset = CompositeGraphPresets.Library.Single(p => p.Kind == CompositeGraphPresets.Kind.CalibratedMeasuredShotMatte);
+        using var measuredGraph = CompositeGraphPresets.Build(measuredPreset, new[] { scene.id, plate.id, matte.id });
+        var measuredNodes = measuredGraph.nodes.OfType<CompositeGraphNode>().ToArray();
+        Check(measuredGraph.compile_errors().Length == 0 &&
+            measuredNodes.Count(n => n.kind == "Depth Map") == 1 &&
+            measuredNodes.Count(n => n.kind == CompositeDepthNodes.Merge) == 1 &&
+            measuredNodes.Count(n => n.kind == "Lens Correction") == 5 &&
+            measuredNodes.Any(n => n.kind == "Occlusion Proxy Depth"),
+            "Measured CGI preset rectifies real depth and combines it with native proxy depth in a typed graph");
         using var gap = evaluator.evaluate_graph(document, graph, .5, false);
         Check(gap?.image?.GetPixel(4, 3).A == 0, "A shot outside the original plate interval never decodes an unrelated frame");
         var sceneDepth = nodes.Single(n => n.kind == "Scene Depth");

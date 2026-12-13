@@ -55,7 +55,9 @@ public partial class CompositingEvaluator
         if (!FootageCameraCalibration.Valid(lens))
             return Fail("Lens Correction needs a valid field of view and distortion coefficients.");
         bool add = Value(settings, "add_distortion", false).AsBool();
-        bool apply = lens.HasDistortion && input.LensMapping != (lens, add);
+        bool alreadyMapped = input.LensMapping is { } mapping && mapping.Distorted == add &&
+            CompositeCgiShot.SameLens(mapping.Lens, lens);
+        bool apply = lens.HasDistortion && !alreadyMapped;
         if (!apply && extent == image.GetSize())
         {
             if (reference == null) return input;

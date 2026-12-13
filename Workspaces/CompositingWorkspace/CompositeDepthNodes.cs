@@ -207,5 +207,6 @@ public partial class CompositingEvaluator
         Mathf.IsEqualApprox(first.pixel_aspect_ratio, second.pixel_aspect_ratio) && !ConflictingLens(first, second);
 
     private static bool ConflictingLens(CompositeBuffer first, CompositeBuffer second) =>
-        first.LensMapping is { } a && second.LensMapping is { } b && a != b;
+        first.LensMapping is { } a && second.LensMapping is { } b &&
+        (a.Distorted != b.Distorted || !CompositeCgiShot.SameLens(a.Lens, b.Lens));
 }

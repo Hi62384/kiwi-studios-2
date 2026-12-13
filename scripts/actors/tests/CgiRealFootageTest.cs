@@ -313,14 +313,10 @@ public partial class CgiRealFootageTest : Node
             matteLayer.settings[CompositeSubjectMatte.CanvasMatte] = true;
             matteLayer.settings[CompositeRotoTiming.Property] = plateLayer.id;
             var preset = System.Linq.Enumerable.Single(CompositeGraphPresets.Library,
-                entry => entry.Kind == CompositeGraphPresets.Kind.CalibratedShotMatte);
-            using var shot = CompositeGraphPresets.Build(preset, new[] { cgiLayer.id, plateLayer.id, matteLayer.id });
-            // Replace the unknown proxy pass with the recorded metric depth.
-            // This deliberately uses a measured still only at its own frame.
-            var proxy = System.Linq.Enumerable.Single(System.Linq.Enumerable.OfType<CompositeGraphNode>(shot.nodes),
-                n => n.kind == "Occlusion Proxy Depth");
-            proxy.kind = "Depth Map";
-            proxy.settings = new Settings { ["path"] = depthPath, ["layer_id"] = plateLayer.id };
+                entry => entry.Kind == CompositeGraphPresets.Kind.CalibratedMeasuredShotMatte);
+            using var shot = CompositeGraphPresets.Build(preset, new[] { cgiLayer.id, plateLayer.id, matteLayer.id }, sequence);
+            // Exercise the actual artist-facing graph preset, including typed
+            // rectification and proxy/measurement merging. No manual rewiring.
             var shotOutput = (CompositeGraphNode)shot.node(shot.output_node)!;
             Check(shot.compile_errors().Length == 0, "The full calibrated shot accepts a measured real-world depth asset");
             using (var original = await Render(evaluator, document, graph, plate, 0))
