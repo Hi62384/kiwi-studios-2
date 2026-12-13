@@ -11,6 +11,11 @@ internal sealed partial class ParticleCueGraph
     internal sealed class EventNumberProgram
     {
         private const int Stride = 4;
+        // Reserved non-metric opcodes. Three samples per data row; the
+        // evaluation instruction references the input and first data row.
+        private const int CurveData = 16, CurveLookup = 17;
+        private const int CurveSamples = 65;
+        private static bool HasRegisterOperands(int op) => op >= 32 || op == CurveLookup;
         internal const int MaximumInstructions = MaximumNodes * 3;
         internal const int MaximumConditionInstructions = MaximumNodes * 4;
         private readonly double[] _code;
@@ -25,8 +30,22 @@ internal sealed partial class ParticleCueGraph
             {
                 double op = code[index], a = code[index + 1], b = code[index + 2], value = code[index + 3];
                 if (!double.IsFinite(op) || !double.IsFinite(a) || !double.IsFinite(b) || !double.IsFinite(value) ||
-                    op != Math.Truncate(op) || a != Math.Truncate(a) || b != Math.Truncate(b)) return null;
-                if (op >= 32 && op < 32 + EventMathOperations.Length)
+                    op != Math.Truncate(op)) return null;
+                if (op == CurveData)
+                {
+                    if (a is < 0 or > 1 || b is < 0 or > 1 || value is < 0 or > 1) return null;
+                    continue;
+                }
+                if (a != Math.Truncate(a) || b != Math.Truncate(b)) return null;
+                if (op == CurveLookup)
+                {
+                    int count = index / Stride, rows = (CurveSamples + 2) / 3;
+                    if (value != CurveSamples || a < 0 || a >= count || b < 0 || b + rows > count ||
+                        code[(int)a * Stride] == CurveData) return null;
+                    for (int k = 0; k < rows; k++)
+                        if (code[((int)b + k) * Stride] != CurveData) return null;
+                }
+                else if (op >= 32 && op < 32 + EventMathOperations.Length)
                 {
                     int count = index / Stride;
                     if (a < 0 || a >= count || b < 0 || b >= count) return null;
@@ -37,7 +56,7 @@ internal sealed partial class ParticleCueGraph
                 }
                 else if (op < 0 || op >= EventMetrics.Length || a != 0 || b != 0) return null;
             }
-            return new EventNumberProgram((double[])code.Clone());
+            return code[^Stride] == CurveData ? null : new EventNumberProgram((double[])code.Clone());
         }
 
         internal static readonly EventNumberProgram Missing = new([0, 0, 0, 0, 35, 0, 0, 0]);
@@ -52,7 +71,23 @@ internal sealed partial class ParticleCueGraph
             {
                 int at = index * Stride, op = (int)_code[at];
                 double value;
-                if (op >= 32)
+                if (op == CurveData) value = double.NaN;
+                else if (op == CurveLookup)
+                {
+                    double input = registers[(int)_code[at + 1]];
+                    if (!double.IsFinite(input)) value = double.NaN;
+                    else
+                    {
+                        double x = Math.Clamp(input, 0, 1) * (CurveSamples - 1);
+                        int left = Math.Min((int)x, CurveSamples - 2);
+                        int first = (int)_code[at + 2];
+                        double a = _code[(first + left / 3) * Stride + 1 + left % 3];
+                        int right = left + 1;
+                        double b = _code[(first + right / 3) * Stride + 1 + right % 3];
+                        value = a + (b - a) * (x - left);
+                    }
+                }
+                else if (op >= 32)
                     value = EventMath(op - 32, registers[(int)_code[at + 1]], registers[(int)_code[at + 2]]);
                 else value = op switch
                 {
@@ -103,7 +138,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)part._code[i];
                     double a = part._code[i + 1], b = part._code[i + 2];
-                    Append(op, op >= 32 ? a + start : a, op >= 32 ? b + start : b, part._code[i + 3]);
+                    Append(op, HasRegisterOperands(op) ? a + start : a, HasRegisterOperands(op) ? b + start : b, part._code[i + 3]);
                 }
                 int term = start + part.Count - 1;
                 int multiplier = Append(0, literal: coefficients[axis]);
@@ -133,7 +168,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
-                    Append(op, op >= 32 ? a + first : a, op >= 32 ? b + first : b, program._code[i + 3]);
+                    Append(op, HasRegisterOperands(op) ? a + first : a, HasRegisterOperands(op) ? b + first : b, program._code[i + 3]);
                 }
                 return first + program.Count - 1;
             }
@@ -144,37 +179,24 @@ internal sealed partial class ParticleCueGraph
                 int zero = Literal(0), one = Literal(1);
                 return Op(4, Op(5, value, zero), one);
             }
-            // Convert an authored response curve to bounded scalar bytecode.
-            // No Godot resources are accessed during event evaluation. Using
-            // hinge terms means the result is continuous across each interval.
+            // A compact sampled curve uses 23 instructions, instead of a
+            // chain of arithmetic hinges. Four times the previous resolution
+            // leaves room for multiple response curves in one event program.
             int CurveProgram(int inputRegister, Settings node)
             {
-                int x = Clamp01(inputRegister);
-                if (x < 0) return -1;
-                if (ReadCurve(node) is not { } curve) return x;
-                const int segments = 16;
-                double Sample(int i) => Math.Clamp((double)curve.Sample((float)i / segments), 0, 1);
-                double first = Sample(0), previous = Sample(1);
-                if (!double.IsFinite(first) || !double.IsFinite(previous)) return -1;
-                double slope = (previous - first) * segments;
-                int result = Op(0, Literal(first), Op(2, x, Literal(slope)));
-                int zero = Literal(0);
-                for (int i = 1; i < segments && result >= 0; i++)
+                if (inputRegister < 0) return -1;
+                if (ReadCurve(node) is not { } curve) return Clamp01(inputRegister);
+                int rows = (CurveSamples + 2) / 3;
+                if (code.Count / Stride + rows + 1 > MaximumInstructions) return -1;
+                int first = code.Count / Stride;
+                double Sample(int i) => Math.Clamp((double)curve.Sample((float)Math.Min(i, CurveSamples - 1) / (CurveSamples - 1)), 0, 1);
+                for (int i = 0; i < CurveSamples; i += 3)
                 {
-                    double next = Sample(i + 1);
-                    if (!double.IsFinite(next)) return -1;
-                    double nextSlope = (next - previous) * segments;
-                    double delta = nextSlope - slope;
-                    if (delta != 0)
-                    {
-                        int hinge = Op(5, Op(1, x, Literal((double)i / segments)), zero);
-                        result = Op(0, result, Op(2, hinge, Literal(delta)));
-                    }
-                    previous = next;
-                    slope = nextSlope;
+                    double a = Sample(i), b = Sample(i + 1), c = Sample(i + 2);
+                    if (!double.IsFinite(a) || !double.IsFinite(b) || !double.IsFinite(c)) return -1;
+                    if (Append(CurveData, a, b, c) < 0) return -1;
                 }
-                // Clamp tiny arithmetic errors at the endpoints.
-                return Clamp01(result);
+                return Append(CurveLookup, inputRegister, first, CurveSamples);
             }
             int Visit(Edge source)
             {

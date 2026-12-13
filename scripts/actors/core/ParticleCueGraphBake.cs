@@ -11,7 +11,7 @@ using GArray = Godot.Collections.Array;
 internal sealed partial class ParticleCueGraph
 {
     internal const string BakeProperty = "event_bake";
-    private const int BakeVersion = 3;
+    private const int BakeVersion = 4;
 
     private static void WriteCurve(BinaryWriter output, Curve? curve)
     {

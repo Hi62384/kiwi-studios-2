@@ -654,7 +654,8 @@ public partial class ParticleVfxRegressionTest : Node
             new(1, Vector3.Zero, 1, Speed: 4),
             new(2, Vector3.Zero, 1, Speed: 8),
             new(3, Vector3.Zero, 1, Speed: 20),
-            new(4, Vector3.Zero, 1)
+            new(4, Vector3.Zero, 1),
+            new(5, Vector3.Zero, 1, Speed: 4.125f)
         };
         System.Collections.Generic.IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
             System.Array.FindAll(events, e => e.Time >= q.Earliest && e.Time <= q.Latest);
@@ -663,7 +664,8 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(amount - expected) < .00001f;
         var live = ParticleCueGraph.Compile(graph);
         Check(Sample(live, 1.1, curve.Sample(.25f)) && Sample(live, 2.1, curve.Sample(.75f)) &&
-            Sample(live, 3.1, 1), "Per-event remap and nonlinear curve sample each individual impact");
+            Sample(live, 3.1, 1) && Sample(live, 5.1, curve.Sample(.265625f)),
+            "Per-event remap and nonlinear curve sample each individual impact at sub-interval positions");
         // TryWindow reports whether an emitter is connected, not whether a
         // cue survived. A rejected connected cue must suppress emission;
         // returning false would let callers fall back to authored emission.
@@ -690,6 +692,25 @@ public partial class ParticleVfxRegressionTest : Node
         graph[ParticleCueGraph.BakeProperty] = invalidBake;
         Check(ParticleCueGraph.HasCurrentBake(graph) && Suppressed(ParticleCueGraph.Compile(graph), 1.1),
             "A baked degenerate remap stays suppressed after seeking");
+        map["c"] = 10.0;
+        nodes["curve2"] = new Settings { ["kind"] = ParticleCueGraph.EventCurveKind, ["curve"] = curve };
+        nodes["curve3"] = new Settings { ["kind"] = ParticleCueGraph.EventCurveKind, ["curve"] = curve };
+        edges.RemoveAt(edges.Count - 1);
+        edges.Add(new ParticleCueGraph.Edge("curve", 0, "curve2", 0).ToData());
+        edges.Add(new ParticleCueGraph.Edge("curve2", 0, "curve3", 0).ToData());
+        edges.Add(new ParticleCueGraph.Edge("curve3", 0, "emit", 10).ToData());
+        var chained = ParticleCueGraph.Compile(graph);
+        float expected = curve.Sample(curve.Sample(curve.Sample(.25f)));
+        Check(chained.TryWindow("sparks", 1.1, 0, Query, out _, out _, out _, out float chainedAmount) &&
+            Math.Abs(chainedAmount - expected) < .003f,
+            "Three independently authored response curves fit the bounded event program");
+        using var chainedBake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = chainedBake;
+        Check(ParticleCueGraph.HasCurrentBake(graph) &&
+            ParticleCueGraph.Compile(graph).TryWindow("sparks", 1.1, 0, Query, out _, out _, out _, out float chainedReplay) &&
+            chainedReplay == chainedAmount, "Compact curve tables replay deterministically after baking");
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[] { 0, 0, 0, .5, 17, 0, 0, 65 }) == null,
+            "A malformed curve table cannot read unvalidated bytecode");
     }
 
     private void VerifyLinkedRandomStreams()
