@@ -6,7 +6,7 @@ public partial class CompositingEvaluator
 {
     private static CompositeBuffer DenseRepairFrames(Resource document, CompositeBuffer source, Image before, Image after,
         CompositeDenseFlow.Intermediate pair, float fraction, float weight, double time, bool uncertainty, float occlusion,
-        bool nativeDetail)
+        bool nativeDetail, bool learned = false)
     {
         var size = before.GetSize();
         var left = MemoryMarshal.Cast<byte, Vector4>(TemporalPixels(before));
@@ -58,7 +58,7 @@ public partial class CompositingEvaluator
         result.image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, output);
         result.color_space = "linear_srgb";
         result.alpha_association = "straight";
-        result.InputInterpretation = $"Frame repair · bidirectional dense local motion · nearest-anchor fallback {fallback / (double)count:P1}";
+        result.InputInterpretation = $"Frame repair · {(learned ? "learned bidirectional optical flow" : "bidirectional dense local motion")} · nearest-anchor fallback {fallback / (double)count:P1}";
         if (nativeDetail)
             result.InputInterpretation += detailA != null && detailB != null
                 ? $" · native-resolution refinement {refined / (double)count:P1}"

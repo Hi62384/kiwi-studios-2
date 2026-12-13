@@ -95,9 +95,14 @@ public partial class CompositingEvaluator
             int search = Math.Clamp(Value(settings, "motion_search", 24).AsInt32(), 4, 48);
             if (mode == FrameRepairMode.AlignAndBlend)
             {
-                beforeProxy = CompositeTemporalAlignment.Proxy(a);
-                afterProxy = CompositeTemporalAlignment.Proxy(b);
-                motion = CompositeTemporalAlignment.Match(beforeProxy, FootagePointTracker.Detect(beforeProxy, 20), afterProxy, search);
+                bool useModel = Value(settings, "dense_repair_motion", false).AsBool() &&
+                    Value(settings, LearnedFlowPath, "").AsString().Length > 0 && !DraftTemporal(document);
+                if (!useModel)
+                {
+                    beforeProxy = CompositeTemporalAlignment.Proxy(a);
+                    afterProxy = CompositeTemporalAlignment.Proxy(b);
+                    motion = CompositeTemporalAlignment.Match(beforeProxy, FootagePointTracker.Detect(beforeProxy, 20), afterProxy, search);
+                }
             }
             float cut = Value(settings, "cut_threshold", .17f).AsSingle();
             cut = float.IsFinite(cut) ? Math.Clamp(cut, .03f, .35f) : .17f;
@@ -105,19 +110,41 @@ public partial class CompositingEvaluator
             occlusion = float.IsFinite(occlusion) ? Math.Clamp(occlusion, 0, 1) : 0;
             float blend = Coverage(Value(settings, "blend_strength", 1f).AsSingle());
             float weight = Mathf.Lerp(mix >= .5f ? 1 : 0, mix, blend);
-            if (mode == FrameRepairMode.AlignAndBlend && Value(settings, "dense_repair_motion", false).AsBool() &&
-                beforeProxy != null && afterProxy != null)
+            if (mode == FrameRepairMode.AlignAndBlend && Value(settings, "dense_repair_motion", false).AsBool())
             {
                 bool draft = DraftTemporal(document);
-                var forward = CompositeDenseFlow.Estimate(beforeProxy, afterProxy, motion, search, draft);
-                var backward = CompositeDenseFlow.Estimate(afterProxy, beforeProxy,
-                    motion == null ? null : FootagePlanarSolver.Inverse(motion), search, draft);
+                bool learned = !draft && Value(settings, LearnedFlowPath, "").AsString().Length > 0;
+                CompositeDenseFlow.Field? forward, backward;
+                if (learned)
+                {
+                    var solved = RequestLearnedFlow(a, b, settings);
+                    if (solved == null)
+                        return uncertainty && !CompositeSceneRenderHost.Pending(last_error)
+                            ? FailedLearnedConfidence() : null;
+                    forward = solved.Forward; backward = solved.Backward;
+                }
+                else
+                {
+                    if (beforeProxy == null || afterProxy == null) return Fail("Missing motion analysis rasters.");
+                    forward = CompositeDenseFlow.Estimate(beforeProxy, afterProxy, motion, search, draft);
+                    backward = CompositeDenseFlow.Estimate(afterProxy, beforeProxy,
+                        motion == null ? null : FootagePlanarSolver.Inverse(motion), search, draft);
+                }
                 var pair = forward != null && backward != null ? CompositeDenseFlow.Between(forward, backward, mix) : null;
                 if (pair == null || forward == null || !RepairFramesAgree(a, b, null, cut, forward.Map))
                     return uncertainty ? Confidence(document, left, time, true)
                         : Fail("Dense frame repair has insufficient consistent same-shot motion. Choose closer anchors or a single intact frame.");
                 return DenseRepairFrames(document, left, a, b, pair, mix, weight, time, uncertainty, occlusion,
-                    !draft && Value(settings, "native_flow_detail", false).AsBool());
+                    !draft && Value(settings, "native_flow_detail", false).AsBool(), learned);
+
+                CompositeBuffer FailedLearnedConfidence()
+                {
+                    var warning = last_error;
+                    last_error = "";
+                    var result = Confidence(document, left, time, true);
+                    result.InputInterpretation = warning;
+                    return result;
+                }
             }
             if (!RepairFramesAgree(a, b, motion, cut))
                 return uncertainty ? Confidence(document, left, time, true)

@@ -128,6 +128,16 @@ public partial class CompositingEvaluator
                     if (model.Length > 0 && visited.Add(LinkedPath(model))) signature.Add(TrackingFileStamp(model));
                     continue;
                 }
+                if (kind == "Frame Repair")
+                {
+                    // Model settings may be animated. Avoid outer-cache reuse
+                    // when an external flow model is present.
+                    string model = CompositeSourceAssets.Resolve(Value(options, LearnedFlowPath, "").AsString(), ProjectAssetReference.Root());
+                    if (model.Length > 0 && visited.Add(LinkedPath(model))) signature.Add(TrackingFileStamp(model));
+                    if (model.Length > 0 || node is CompositeGraphNode flowNode && flowNode.parameter_tracks.ContainsKey(LearnedFlowPath))
+                        imageSequences = true;
+                    continue;
+                }
                 if (kind is not ("Depth Map" or "Image Source")) continue;
                 string path = Value(options, "path", "").AsString();
                 if (path.Length == 0 || visited.Count >= 512 || !visited.Add(LinkedPath(path))) continue;

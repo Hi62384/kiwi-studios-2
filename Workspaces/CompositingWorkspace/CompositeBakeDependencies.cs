@@ -101,6 +101,19 @@ internal static class CompositeBakeDependencies
                 Read(node.settings, "path", "tracking_path", CompositeLinkedGroup.Path);
                 if (node.kind == "Patch Repair" && node.settings.GetValueOrDefault("mode", 0).AsInt32() == 2)
                     Read(node.settings, CompositingEvaluator.LocalInpaintPath);
+                if (node.kind == "Frame Repair")
+                {
+                    Read(node.settings, CompositingEvaluator.LearnedFlowPath);
+                    if (node.parameter_tracks.TryGetValue(CompositingEvaluator.LearnedFlowPath, out var flowTrack))
+                    {
+                        using var keys = flowTrack.AsGodotArray();
+                        foreach (var key in keys)
+                        {
+                            using var row = key.AsGodotDictionary();
+                            Add(row.GetValueOrDefault("value", "").AsString());
+                        }
+                    }
+                }
                 var embedded = node.settings.GetValueOrDefault(CompositeLinkedGroup.Embedded, default(Variant));
                 if (embedded.VariantType == Variant.Type.Object && embedded.AsGodotObject() is CompositeGraph group)
                     Visit(group);

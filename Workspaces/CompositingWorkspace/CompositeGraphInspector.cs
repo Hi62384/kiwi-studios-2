@@ -871,6 +871,38 @@ public partial class CompositeGraphInspector : RefCounted
                         var nativeDetail = _controls.check(parent, "Native-resolution subpixel detail", Value("native_flow_detail", false).AsBool());
                         nativeDetail.TooltipText = "Detailed rendering refines reliable local correspondences at native output resolution. Slower than the proxy; skipped in Draft or above the bounded 8-megapixel raster.";
                         nativeDetail.Toggled += enabled => Set("native_flow_detail", enabled);
+                        string flowModel = Value(CompositingEvaluator.LearnedFlowPath, "").AsString();
+                        var chooseFlow = new Button
+                        {
+                            Text = flowModel.Length == 0 ? "Choose optional local optical-flow model…" : flowModel.GetFile(),
+                            TooltipText = "Two float32 RGB inputs; selected output is full-size XY displacement. The OpenCV Zoo RAFT model uses byte range and output 1."
+                        };
+                        parent.AddChild(chooseFlow);
+                        chooseFlow.Pressed += () =>
+                        {
+                            var picker = new FileDialog { Title = "Choose trusted local RAFT-compatible ONNX model",
+                                Access = FileDialog.AccessEnum.Filesystem, FileMode = FileDialog.FileModeEnum.OpenFile };
+                            workspace.AddChild(picker);
+                            picker.AddFilter("*.onnx", "Optical-flow models");
+                            picker.FileSelected += file =>
+                            {
+                                if (workspace.Get("document").As<Resource>() == document && GodotObject.IsInstanceValid(node))
+                                    Set(CompositingEvaluator.LearnedFlowPath, ProjectSettings.LocalizePath(file));
+                                picker.QueueFree();
+                            };
+                            picker.Canceled += picker.QueueFree;
+                            picker.CloseRequested += picker.QueueFree;
+                            picker.PopupCentered(new Vector2I(640, 420));
+                        };
+                        if (flowModel.Length > 0)
+                        {
+                            Choice("Flow model RGB range", "learned_flow_range", ["0–255", "0–1", "−1–1"], 0);
+                            Number("Flow output index", "learned_flow_output", 1, 0, 63, 1, true);
+                            var removeFlow = new Button { Text = "Use classical motion only" };
+                            parent.AddChild(removeFlow);
+                            removeFlow.Pressed += () => Set(CompositingEvaluator.LearnedFlowPath, "");
+                        }
+                        Note("Optional local model: bidirectional consistency and color checks still reject unknown pixels. Draft uses the classical solver.");
                     }
                     else Number("Local motion refinement", "local_motion", 0, 0, 1, .01);
                 }
