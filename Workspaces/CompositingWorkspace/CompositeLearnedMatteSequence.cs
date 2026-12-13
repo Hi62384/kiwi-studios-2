@@ -14,6 +14,8 @@ internal static class CompositeLearnedMatteSequence
     {
         internal (ulong Modified, long Length) SourceStamp { get; init; }
         internal CompositeFootageDecoder.Fields Fields { get; init; }
+        internal string TrackId { get; init; } = "";
+        internal int MissingTrackFrames { get; set; }
     }
 
     internal const long MaximumOutputBytes = 2L * 1024 * 1024 * 1024;
@@ -42,7 +44,8 @@ internal static class CompositeLearnedMatteSequence
     internal static async Task<Batch> Generate(string source, string model, string destination,
         string ffmpeg, string ffprobe, Vector2I size, double start, double end,
         CompositeInputColor.Profile profile, CompositeFootageDecoder.Fields fields,
-        float shift, float feather, IProgress<string>? progress, CancellationToken cancel)
+        float shift, float feather, IProgress<string>? progress, CancellationToken cancel,
+        CompositeSubjectTrackGuide? guide = null)
     {
         cancel.ThrowIfCancellationRequested();
         if (size.X < 1 || size.Y < 1 || Math.Max(size.X, size.Y) > 1024)
@@ -62,7 +65,7 @@ internal static class CompositeLearnedMatteSequence
         var times = Plan(index, start, end);
         string folder = Path.Combine(destination, "SubjectMatte-" + Guid.NewGuid().ToString("N"));
         var batch = new Batch(folder, start, end, size, new List<CompositePaintedMatte.Frame>(times.Length))
-        { SourceStamp = sourceStamp, Fields = fields };
+        { SourceStamp = sourceStamp, Fields = fields, TrackId = guide?.Id ?? "" };
         long outputBytes = 0;
         bool complete = false;
         try
@@ -75,18 +78,15 @@ internal static class CompositeLearnedMatteSequence
                 cancel.ThrowIfCancellationRequested();
                 double at = times[i];
                 progress?.Report($"Analyzing {i + 1}/{times.Length} · {at:F3} s");
-                byte[] rgba;
-                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                var region = guide == null ? new Rect2I(Vector2I.Zero, size) : guide.RegionAt(at, size);
+                using var image = region.HasArea()
+                    ? await InferFrame(at, region).ConfigureAwait(false)
+                    : Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
+                if (!region.HasArea())
                 {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                    rgba = await CompositeFootageDecoder.Decode(ffmpeg, source, at, size.X, size.Y,
-                        timeout.Token, color, fields).ConfigureAwait(false);
+                    batch.MissingTrackFrames++;
+                    progress?.Report($"Frame {i + 1}/{times.Length}: subject lost or uncertain; writing an empty matte.");
                 }
-                if (color.LinearDecode) rgba = MotionTrackingWorkspace.LinearProjectionBytes(rgba, size.X, size.Y, cancel);
-                var result = CompositeSubjectMatte.Predict(session, rgba, size.X, size.Y, cancel);
-                // Preserve fractional scores, including fully transparent frames.
-                // Independent frame inference is not a persistent subject-ID solve.
-                using var image = CompositeSubjectMatte.SoftMatte(result, size, new Rect2I(Vector2I.Zero, size), shift, feather);
                 cancel.ThrowIfCancellationRequested();
                 string path = Path.Combine(folder, $"matte-{i:D4}.png");
                 batch.Frames.Add(new(CompositePaintedMatte.At(at), at, path));
@@ -95,11 +95,28 @@ internal static class CompositeLearnedMatteSequence
                 if (outputBytes > MaximumOutputBytes)
                     throw new IOException("This matte sequence exceeds the 2 GiB output limit. Use a shorter range or smaller analysis raster.");
             }
+            if (batch.MissingTrackFrames == times.Length)
+                throw new InvalidOperationException("The selected subject has no reliable observations in the requested range.");
             cancel.ThrowIfCancellationRequested();
             if (CompositingEvaluator.TrackingFileStamp(source) != sourceStamp)
                 throw new IOException("The source footage changed during matte analysis.");
             complete = true;
             return batch;
+
+            async Task<Image> InferFrame(double at, Rect2I region)
+            {
+                byte[] rgba;
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    rgba = await CompositeFootageDecoder.Decode(ffmpeg, source, at, size.X, size.Y,
+                        timeout.Token, color, fields).ConfigureAwait(false);
+                }
+                if (color.LinearDecode) rgba = MotionTrackingWorkspace.LinearProjectionBytes(rgba, size.X, size.Y, cancel);
+                var crop = CompositeSubjectTrackGuide.Crop(rgba, size, region);
+                var result = CompositeSubjectMatte.Predict(session, crop, region.Size.X, region.Size.Y, cancel);
+                return CompositeSubjectMatte.SoftMatte(result, size, region, shift, feather);
+            }
         }
         finally { if (!complete) Discard(batch); }
     }
@@ -145,6 +162,11 @@ internal static class CompositeLearnedMatteSequence
         settings[CompositePaintedMatte.SourceStart] = batch.Start;
         settings[CompositePaintedMatte.SourceEnd] = batch.End;
         settings[CompositePaintedMatte.RasterSize] = batch.Size;
+        if (batch.TrackId.Length > 0)
+        {
+            settings[CompositeSubjectTrackGuide.TrackIdProperty] = batch.TrackId;
+            settings[CompositeSubjectTrackGuide.MissingProperty] = batch.MissingTrackFrames;
+        }
         foreach (var frame in batch.Frames)
             settings[frame.Key] = ProjectAssetReference.Encode(frame.Path, projectRoot);
     }
@@ -224,6 +246,39 @@ public partial class CompositingWorkspace
         var start = NumberField("Composition start (s)", "LearnedMatteStart", lower, upper, initial, .001);
         var end = NumberField("Composition end (s)", "LearnedMatteEnd", lower, upper, Math.Min(upper, initial + 2), .001);
         var side = NumberField("Analysis longest side (px)", "LearnedMatteSide", 128, 1024, 640, 16);
+        var subject = new OptionButton { Name = "LearnedMatteSubject" };
+        subject.AddItem("All foreground (independent frames)");
+        subject.SetItemMetadata(0, "");
+        if (evaluator.ResolveTracking(options) is { } linked &&
+            CompositeFootageRelink.SameSource(linked.footage, source))
+        {
+            foreach (var item in linked.object_tracks)
+            {
+                if (!item.region.HasArea() || item.samples.Count == 0) continue;
+                subject.AddItem("Track: " + item.title);
+                subject.SetItemMetadata(subject.ItemCount - 1, item.id);
+            }
+            if (linked.object_tracks.Count == 0 && linked.object_region.HasArea() && linked.object_samples.Count > 0)
+            {
+                subject.AddItem("Track: Legacy object");
+                subject.SetItemMetadata(subject.ItemCount - 1, CompositeSubjectTrackGuide.LegacyId);
+            }
+        }
+        form.AddChild(subject);
+        subject.Select(0);
+        subject.TooltipText = "Choose a linked object track to restrict inference to the tracked subject. Lost or uncertain observations remain transparent.";
+        var padding = NumberField("Tracked subject margin", "LearnedMatteTrackMargin", 0, .5, .15, .01);
+        padding.Editable = false;
+        double guideFps = media.GetValueOrDefault("fps", 24d).AsDouble();
+        CompositeSubjectTrackGuide CaptureGuide(Settings sourceOptions, string trackId, float margin)
+        {
+            var track = evaluator.ResolveTracking(sourceOptions) ??
+                throw new InvalidOperationException("The linked subject tracking document is missing.");
+            double[] cuts = CompositeFootageRelink.CutsMatch(video, sourceOptions)
+                ? sourceOptions.GetValueOrDefault("shot_cuts", Array.Empty<double>()).AsFloat64Array() : Array.Empty<double>();
+            return CompositeSubjectTrackGuide.Capture(track, trackId, source,
+                double.IsFinite(guideFps) && guideFps > 0 ? guideFps : 24, margin, cuts);
+        }
         var shift = NumberField("Edge expansion / contraction (px)", "LearnedMatteShift", -32, 32, 0, 1);
         var feather = NumberField("Edge feather (px)", "LearnedMatteFeather", 0, 32, 0, 1);
         var attach = new CheckButton { Text = "Use as video layer mask (transparent outside generated range)",
@@ -246,6 +301,8 @@ public partial class CompositingWorkspace
             stop.Disabled = !busy;
             model.Disabled = output.Disabled = busy;
             foreach (var field in new[] { start, end, side, shift, feather }) field.Editable = !busy;
+            subject.Disabled = busy || subject.ItemCount < 2;
+            padding.Editable = !busy && subject.Selected > 0;
             attach.Disabled = busy || graphMode || Text(video, "mask_id").Length > 0;
         }
         void Pick(bool chooseModel)
@@ -287,9 +344,12 @@ public partial class CompositingWorkspace
             bool published = false;
             try
             {
+                string trackId = subject.GetSelectedMetadata().AsString();
+                float margin = (float)padding.Value;
+                var guide = trackId.Length == 0 ? null : CaptureGuide(currentOptions, trackId, margin);
                 var progress = new Progress<string>(message => { if (Current() && operation == job) status.Text = message; });
                 batch = await Task.Run(() => CompositeLearnedMatteSequence.Generate(path, chosenModel, chosenFolder,
-                    decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token), job.Token);
+                    decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token, guide), job.Token);
                 job.Token.ThrowIfCancellationRequested();
                 if (!Current()) throw new InvalidOperationException("The source layer is no longer editable.");
                 using var afterOptions = video.Get("settings").AsGodotDictionary();
@@ -300,6 +360,8 @@ public partial class CompositingWorkspace
                     CompositingEvaluator.TrackingFileStamp(path) != stamp || !SameProcessing() ||
                     ProjectAssetReference.Root() != root)
                     throw new InvalidOperationException("The footage, project or clip changed during analysis.");
+                if (guide != null && !guide.Matches(CaptureGuide(afterOptions, trackId, margin)))
+                    throw new InvalidOperationException("The selected object track changed during matte analysis.");
                 // One history checkpoint; never replace a pre-existing authored mask.
                 string matte = CommitLearnedMatte(video, batch, source, root, useMask);
                 published = true;
@@ -320,6 +382,7 @@ public partial class CompositingWorkspace
         void Close() { operation?.Cancel(); dialog.QueueFree(); }
         model.Pressed += () => Pick(true);
         output.Pressed += () => Pick(false);
+        subject.ItemSelected += _ => Refresh();
         start.ValueChanged += _ => Refresh();
         end.ValueChanged += _ => Refresh();
         generate.Pressed += Generate;

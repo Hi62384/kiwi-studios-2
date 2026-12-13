@@ -59,6 +59,34 @@ public partial class CompositorProjectWorkflowTest
         bool outside = CompositePaintedMatte.TrySourceClock(document, settings, .31, out _, out bool outsideActive);
         Check(atFrame && active && Math.Abs(sample - .13) < 1e-8 && outside && !outsideActive,
             "A learned matte follows source trim and speed and becomes transparent outside the analyzed interval");
+        using var tracking = new MotionTrackingDocument { footage = video.source_path };
+        var selected = new MotionObjectTrack { title = "Selected subject", region = new Rect2(.1f, .2f, .2f, .5f) };
+        tracking.object_tracks.Add(selected);
+        tracking.object_tracks.Add(new MotionObjectTrack { title = "Distractor", region = new Rect2(.65f, .2f, .2f, .5f) });
+        tracking.selected_object_id = tracking.object_tracks[1].id;
+        double[] Identity(float offset) => new[] { 1d, 0, (double)offset, 0, 1, 0, 0, 0, 1 };
+        selected.samples.Add(new Settings { ["time"] = 0d, ["valid"] = true, ["matrix"] = Identity(0) });
+        selected.samples.Add(new Settings { ["time"] = .1d, ["valid"] = true, ["identity_uncertain"] = true, ["matrix"] = Identity(.5f) });
+        selected.samples.Add(new Settings { ["time"] = .2d, ["valid"] = false });
+        selected.samples.Add(new Settings { ["time"] = .3d, ["valid"] = true, ["matrix"] = Identity(.5f) });
+        var guide = CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, 0, new[] { .35d });
+        var guideSize = new Vector2I(100, 100);
+        Check(guide.RegionAt(0, guideSize).HasPoint(new Vector2I(20, 40)) &&
+            !guide.RegionAt(0, guideSize).HasPoint(new Vector2I(75, 40)),
+            "Explicit subject selection does not switch to the tracking workspace's current object");
+        Check(!guide.RegionAt(.1, guideSize).HasArea() && !guide.RegionAt(.2, guideSize).HasArea(),
+            "Uncertain identity and lost observations never generate foreground");
+        Check(guide.RegionAt(.3, guideSize).HasPoint(new Vector2I(70, 40)) &&
+            !guide.RegionAt(.36, guideSize).HasArea() && !guide.RegionAt(.6, guideSize).HasArea(),
+            "Reliable reacquisition resumes the selected region but never holds it across a cut or stale interval");
+        var pixels = new byte[400];
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = (byte)i;
+        var crop = CompositeSubjectTrackGuide.Crop(pixels, new Vector2I(10, 10), new Rect2I(2, 3, 4, 2));
+        Check(crop.Length == 32 && crop[0] == pixels[128] && crop[16] == pixels[168],
+            "Track-guided inference crops exact source pixels without changing row stride");
+        Check(guide.Matches(CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, 0, new[] { .35d })) &&
+            !guide.Matches(CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, .2f, new[] { .35d })),
+            "A track snapshot detects changed analysis inputs");
         video.source_path = "user://other-clip.mkv";
         Check(!CompositePaintedMatte.TrySourceClock(document, settings, .24, out _, out _),
             "A generated matte refuses to follow a different footage source");
@@ -256,6 +284,31 @@ public partial class CompositorProjectWorkflowTest
             catch (OperationCanceledException) { interrupted = true; }
             Check(interrupted && Directory.GetDirectories(folder).Length == previousFolders,
                 "Stopping a partially generated sequence deletes only its incomplete output");
+
+            using var trackDoc = new MotionTrackingDocument { footage = footage };
+            var objectTrack = new MotionObjectTrack { title = "One moving subject", region = new Rect2(4f / width, 9f / height, 18f / width, 22f / height) };
+            trackDoc.object_tracks.Add(objectTrack);
+            objectTrack.samples.Add(new Settings { ["time"] = 0d, ["valid"] = true,
+                ["matrix"] = new[] { 1d, 0, 0, 0, 1, 0, 0, 0, 1 } });
+            objectTrack.samples.Add(new Settings { ["time"] = .1d, ["valid"] = false });
+            objectTrack.samples.Add(new Settings { ["time"] = .2d, ["valid"] = true,
+                ["matrix"] = new[] { 1d, 0, 34d / width, 0, 1, 0, 0, 0, 1 } });
+            var selectedGuide = CompositeSubjectTrackGuide.Capture(trackDoc, objectTrack.id, footage, 10, .1f, Array.Empty<double>());
+            var guided = await Task.Run(() => CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe,
+                size, 0, .3, CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original,
+                0, 0, null, CancellationToken.None, selectedGuide));
+            try
+            {
+                using var firstGuided = Image.LoadFromFile(guided.Frames[0].Path);
+                using var lostGuided = Image.LoadFromFile(guided.Frames[1].Path);
+                using var lastGuided = Image.LoadFromFile(guided.Frames[2].Path);
+                Check(guided.TrackId == objectTrack.id && guided.MissingTrackFrames == 1 &&
+                    firstGuided.GetPixel(12, 20).A > .6f && firstGuided.GetPixel(46, 20).A < .01f &&
+                    lostGuided.GetPixel(46, 20).A < .01f &&
+                    lastGuided.GetPixel(46, 20).A > .6f && lastGuided.GetPixel(12, 20).A < .01f,
+                    "Native track-guided matte follows the selected subject, writes a transparent lost frame and resumes on reacquisition");
+            }
+            finally { CompositeLearnedMatteSequence.Discard(guided); }
 
             if (System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE") is { Length: > 0 } real)
             {
