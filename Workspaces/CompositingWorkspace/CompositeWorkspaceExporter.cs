@@ -242,6 +242,8 @@ public partial class CompositeWorkspaceExporter : Node
                 if (process.ExitCode != 0 || !File.Exists(encodedFile)) throw new IOException("FFmpeg: " + errors);
                 File.Move(encodedFile, absolute, true); encodedFile = null;
             }
+            if (metadata.Length > 0 && !dependencies.SequenceEqual(CompositeBakeDependencies.Capture(document, SceneRenderer)))
+                throw new InvalidOperationException("A tracked bake input changed while rendering. Re-render from stable sources.");
             if (sequence)
             {
                 publishedFrames = new List<string>();

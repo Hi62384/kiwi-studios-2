@@ -20,6 +20,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyTemporalReferenceAgreement();
         VerifyRotoMotion();
         VerifyLearnedMattePlanning();
+        VerifyLongMatteBakeDependencies();
         VerifyLut();
         VerifyPatchRepair();
         VerifyLensCorrection();

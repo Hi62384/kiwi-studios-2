@@ -72,7 +72,7 @@ internal static class CompositeNamedExrSequence
         try
         {
             using var reader = new StreamReader(ProjectSettings.GlobalizePath(manifest));
-            string? headerLine = ReadLine(reader, 65536);
+            string? headerLine = ReadLine(reader, CompositeBakeDependencies.MaxManifestBytes);
             string? frameLine = ReadLine(reader, 262144);
             if (headerLine == null || frameLine == null) return false;
             using var header = JsonDocument.Parse(headerLine);
