@@ -18,13 +18,14 @@ public partial class CompositingEvaluator
         color_space = "data", depth_convention = "view_z", depth_units = "meters", camera_reference = camera
     };
 
-    private CompositeBuffer? DepthMap(Resource document, Settings settings, double time)
+    private CompositeBuffer? DepthMap(Resource document, Settings settings, double time, KiwiFootageDepthMap? loadedAsset = null)
     {
+        if (CompositeDepthSequence.Enabled(settings)) return DepthSequence(document, settings, time);
         string path = ResolveDepthPath(Value(settings, "path", "").AsString());
         var property = Value(settings, "texture");
         var texture = property.VariantType == Variant.Type.Object ? property.AsGodotObject() as Texture2D : null;
         string namedLayer = Value(settings, CompositeNamedExrSequence.Layer, "").AsString();
-        var asset = texture == null ? KiwiFootageDepthMap.LoadAsset(path) : null;
+        var asset = texture == null ? loadedAsset ?? KiwiFootageDepthMap.LoadAsset(path) : null;
         if (texture == null && asset == null && KiwiFootageDepthMap.IsResourcePath(path))
             return Fail("Choose a valid Kiwi depth resource.");
         bool outsideMeasuredFrame = false;

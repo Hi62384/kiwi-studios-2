@@ -62,6 +62,9 @@ public partial class CompositingEvaluator
                 "Deblock" or "Spatial Denoise" or "Sharpen";
             if (!source && !local && kind is not ("Solid Color" or "Depth Map" or "Output")) return null;
             using var settings = NodeSettings(node, time);
+            // The selected linked depth resource can change independently.
+            // Do not cache an entire sequence or stale downstream branches.
+            if (kind == "Depth Map" && CompositeDepthSequence.Enabled(settings)) return null;
             using var key = new Array
             {
                 "compositor node", Text(_document, "document_id"), Text(_graph, "id"), id, kind, settings,

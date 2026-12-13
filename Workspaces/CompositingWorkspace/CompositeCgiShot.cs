@@ -8,7 +8,7 @@ internal static class CompositeCgiShot
     internal const string Scene = "cgi_shot_scene_id";
 
     internal static bool RequiresFullFrame(Settings settings) =>
-        settings.ContainsKey(Plate) || settings.GetValueOrDefault("fit_mask", false).AsBool();
+        settings.ContainsKey(Plate) || CompositeDepthSequence.Enabled(settings) || settings.GetValueOrDefault("fit_mask", false).AsBool();
 }
 
 public partial class CompositingEvaluator

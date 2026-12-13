@@ -97,6 +97,7 @@ public partial class CompositingEvaluator
                 // Frame paths driven through typed references may resolve at subframes or inside a linked group.
                 imageSequences |= kind is CompositeImageSequence.Kind or CompositeValueNodes.ResourceValue;
                 using var options = Options(node);
+                imageSequences |= kind == "Depth Map" && CompositeDepthSequence.Enabled(options);
                 if (kind == CompositeLinkedGroup.Kind)
                 {
                     string groupPath = Value(options, CompositeLinkedGroup.Path, "").AsString();

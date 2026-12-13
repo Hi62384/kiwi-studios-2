@@ -82,6 +82,7 @@ public partial class CgiRealFootageTest : Node
         CompositeSceneRenderHost? host = null;
         string scenePath = "user://cgi_real_fixture_" + ActorData.new_id() + ".tres";
         string depthPath = scenePath.Replace(".tres", "_depth.res");
+        string secondDepthPath = scenePath.Replace(".tres", "_depth2.res");
         try
         {
             string fixture = OS.GetEnvironment("KIWI_CGI_FIXTURE_DIR");
@@ -213,6 +214,36 @@ public partial class CgiRealFootageTest : Node
                 Check(staleDepth.image!.GetPixelv(nearPoint).R == 0,
                     "Aligned depth never claims the first-frame geometry at a later recorded camera frame");
 
+            // A synthetic second observation tests time-varying occlusion
+            // mechanics independently of the measured first RGB-D frame.
+            using var secondImage = (Image)measuredImage.Duplicate();
+            secondImage.SetPixelv(nearPoint, new Color(nearZ*.5f,0,0));
+            using var secondAsset = (KiwiFootageDepthMap)depthAsset.Duplicate();
+            secondAsset.Samples=secondImage;
+            secondAsset.SourceTime=.4;
+            if(ResourceSaver.Save(secondAsset,secondDepthPath)!=Error.Ok)
+                throw new IOException("Could not save the temporal depth fixture.");
+            using var sequence = CompositeDepthSequence.Build(new[]{secondDepthPath,depthPath},out string sequenceError);
+            Check(sequence!=null, "Build a sorted, lightweight measured-depth manifest: "+sequenceError);
+            if(sequence==null)throw new InvalidOperationException(sequenceError);
+            var sequenceNode=NodeFor(graph,"Depth Map",new Settings
+                { [CompositeDepthSequence.Property]=sequence, ["layer_id"]=plateLayer.id });
+            using(var first=await Render(evaluator,document,graph,sequenceNode,0))
+            using(var gap=await Render(evaluator,document,graph,sequenceNode,.21))
+            using(var next=await Render(evaluator,document,graph,sequenceNode,.41))
+                Check(Math.Abs(first.image!.GetPixelv(nearPoint).R-values[nearPoint.Y*size.X+nearPoint.X])<.001 &&
+                    gap.image!.GetPixelv(nearPoint).R==0 &&
+                    Math.Abs(next.image!.GetPixelv(nearPoint).R-nearZ*.5f)<.001,
+                    "Depth sequence selects changing source measurements and never holds depth across an unmeasured frame");
+            plateLayer.playback_speed=2;
+            using(var retimed=await Render(evaluator,document,graph,sequenceNode,.21))
+                Check(Math.Abs(retimed.image!.GetPixelv(nearPoint).R-nearZ*.5f)<.001,
+                    "Depth sequence follows footage retiming rather than composition frame numbers");
+            plateLayer.playback_speed=1;
+            using(var rewind=await Render(evaluator,document,graph,sequenceNode,0))
+                Check(Math.Abs(rewind.image!.GetPixelv(nearPoint).R-values[nearPoint.Y*size.X+nearPoint.X])<.001,
+                    "Depth sequence rewinds without stale cached foreground geometry");
+
             // Exercise the production preset with actual footage and native scene.
             var calibration = new MotionTrackingDocument
             {
@@ -311,6 +342,7 @@ public partial class CgiRealFootageTest : Node
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(scenePath));
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(depthPath));
+            Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(secondDepthPath));
             GD.Print($"CGI_REAL checks={_checks} failures={_failures}");
             GetTree().Quit(_failures == 0 ? 0 : 1);
         }
