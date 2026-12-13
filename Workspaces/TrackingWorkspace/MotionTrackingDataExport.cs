@@ -79,6 +79,7 @@ public partial class MotionTrackingWorkspace
                 bounds = Valid(row) ? Rect(row.GetValueOrDefault("bounds", new Rect2()).AsRect2()) : null,
                 scale = Valid(row) ? Point(row.GetValueOrDefault("scale", Vector2.One).AsVector2()) : null,
                 rotation_radians = Valid(row) ? row.GetValueOrDefault("rotation", 0.0).AsDouble() : (double?)null,
+                method = row.GetValueOrDefault("method", "").AsString(),
                 confidence = row.GetValueOrDefault("confidence", 0.0).AsDouble(), manual = row.GetValueOrDefault("manual", false).AsBool(),
                 identity_uncertain = row.GetValueOrDefault("identity_uncertain", false).AsBool(),
                 smoothed = row.GetValueOrDefault("smoothed", false).AsBool(),

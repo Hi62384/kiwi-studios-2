@@ -11,6 +11,7 @@ internal static class TrackingLocalModels
     {
         "body" => "movenet_singlepose.onnx",
         "people" => "movenet_multipose.onnx",
+        "object" => "object_tracking_vittrack_2023sep.onnx",
         "face" => "facial_landmarks_35.onnx",
         "head" => "head_pose.onnx",
         "depth" => "depth_anything.onnx",

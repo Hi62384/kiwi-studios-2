@@ -55,6 +55,22 @@ jobs:
           curl -fL --retry 2 https://raw.githubusercontent.com/opencv/opencv/71d3237a093b60a27601c20e9ee6c3e52154e8b1/samples/data/vtest.avi -o "$sample"
           test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
           echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+      - name: Obtain pinned annotated footage and optional pretrained tracking model
+        shell: bash
+        run: |
+          root="https://raw.githubusercontent.com/opencv/opencv_extra/0d127cd3ecd104c4d16a7e4729e75e0d2b520dcc/testdata/cv/tracking/faceocc2"
+          sample="$RUNNER_TEMP/faceocc2.webm"
+          annotations="$RUNNER_TEMP/faceocc2-gt.txt"
+          model="$RUNNER_TEMP/object_tracking_vittrack_2023sep.onnx"
+          curl -fL --retry 2 "$root/data/faceocc2.webm" -o "$sample"
+          curl -fL --retry 2 "$root/gt.txt" -o "$annotations"
+          test "$(git hash-object "$sample")" = a4fab139ca5a5ae04ef785bf77dc7ab8cf11f9f6
+          test "$(git hash-object "$annotations")" = d626f5c9517778b760d8180b2233997b3064e306
+          curl -fL --retry 2 "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx" -o "$model"
+          echo "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d  $model" | sha256sum -c -
+          echo "KIWI_TEST_VITTRACK_MODEL=$model" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_VITTRACK_FOOTAGE=$sample" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_VITTRACK_GROUND_TRUTH=$annotations" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

@@ -223,6 +223,7 @@ public partial class MotionTrackingTest : Node
             CheckPointEdits();
             CheckMultiPose();
             await CheckRealTrackingFootage();
+            await CheckLearnedObject();
             var before = Frame(0, 0);
             var after = Frame(7, -4, 29);
             var match = FootagePointTracker.Track(before, after, Feature, Feature, 12, 24, .7);
