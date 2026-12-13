@@ -8,6 +8,11 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositorProjectWorkflowTest
 {
+    private sealed class InlineMatteProgress(Action<string> report) : IProgress<string>
+    {
+        public void Report(string value) => report(value);
+    }
+
     private void VerifyLearnedMattePlanning()
     {
         var index = new CompositeFootageDecoder.Index(new[] { 0d, .04, .09, .17, .22 });
@@ -76,7 +81,8 @@ public partial class CompositorProjectWorkflowTest
             workspace.open_source(doc, new Settings());
             workspace.selected_id = video.id;
             workspace._refresh_inspector();
-            var actual = (CompositeLayer)((CompositingDocument)workspace.document).layer(video.id)!;
+            string videoId = video.id;
+            var actual = (CompositeLayer)((CompositingDocument)workspace.document).layer(videoId)!;
             var launch = workspace.inspector.GetChildren().OfType<Button>()
                 .Single(button => button.Name == "GenerateLearnedMatte");
             launch.EmitSignal(Button.SignalName.Pressed);
@@ -141,12 +147,12 @@ public partial class CompositorProjectWorkflowTest
 
             workspace.undo();
             var before = (CompositingDocument)workspace.document;
-            Check(before.layer(matteId) == null && ((CompositeLayer)before.layer(actual.id)!).mask_id.Length == 0,
+            Check(before.layer(matteId) == null && ((CompositeLayer)before.layer(videoId)!).mask_id.Length == 0,
                 "One undo removes the generated mask layer and its attachment");
             workspace.redo();
             var after = (CompositingDocument)workspace.document;
             Check(after.layer(matteId) is CompositeLayer returned && CompositePaintedMatte.Frames(returned.settings).Count == 3 &&
-                ((CompositeLayer)after.layer(actual.id)!).mask_id == matteId,
+                ((CompositeLayer)after.layer(videoId)!).mask_id == matteId,
                 "Redo restores the same editable generated files and attachment");
 
             using var cancel = new CancellationTokenSource();
@@ -161,6 +167,20 @@ public partial class CompositorProjectWorkflowTest
             catch (OperationCanceledException) { canceled = true; }
             Check(canceled && Directory.GetDirectories(folder).Length == previousFolders,
                 "Cancellation does not publish or leave an unused generated matte directory");
+            using var midCancel = new CancellationTokenSource();
+            bool interrupted = false;
+            try
+            {
+                var progress = new InlineMatteProgress(message =>
+                {
+                    if (message.StartsWith("Analyzing 2/", StringComparison.Ordinal)) midCancel.Cancel();
+                });
+                await Task.Run(() => CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe, size, 0, .3,
+                    CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original, 0, 0, progress, midCancel.Token));
+            }
+            catch (OperationCanceledException) { interrupted = true; }
+            Check(interrupted && Directory.GetDirectories(folder).Length == previousFolders,
+                "Stopping a partially generated sequence deletes only its incomplete output");
 
             if (System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE") is { Length: > 0 } real)
             {

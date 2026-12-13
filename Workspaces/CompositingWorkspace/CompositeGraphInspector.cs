@@ -702,15 +702,16 @@ public partial class CompositeGraphInspector : RefCounted
                 var invertTemporalDenoiseMask=_controls.check(parent,"Protect masked area",Value("invert_mask",false).AsBool());
                 invertTemporalDenoiseMask.Toggled+=enabled=>Set("invert_mask",enabled);
                 var compensate = new OptionButton();
-                foreach (string alignment in new[] { "No motion compensation", "Linked planar tracking", "Automatic camera motion" })
+                foreach (string alignment in new[] { "No motion compensation", "Linked planar tracking", "Automatic camera motion", "Dense local motion" })
                     compensate.AddItem(alignment);
-                compensate.Select(Math.Clamp(Value("align_mode", Value("align", false).AsBool() ? 1 : 0).AsInt32(), 0, 2));
+                compensate.Select(Math.Clamp(Value("align_mode", Value("align", false).AsBool() ? 1 : 0).AsInt32(), 0, 3));
                 parent.AddChild(compensate);
                 compensate.ItemSelected += mode => Set("align_mode", (int)mode);
-                if (compensate.Selected == 2)
+                if (compensate.Selected >= 2)
                 {
                     Number("Motion search", "align_search", 20, 4, 48, 1, true);
-                    Number("Local motion correction", "local_motion", 0, 0, 1, .05);
+                    if (compensate.Selected == 2) Number("Local motion correction", "local_motion", 0, 0, 1, .05);
+                    else Note("Bidirectional local correspondences reject uncertain or occluded areas; slower than camera alignment.");
                 }
                 break;
             case "Frame Blend":
@@ -730,7 +731,12 @@ public partial class CompositeGraphInspector : RefCounted
                 Number("Motion rejection softness", "motion_softness", 0, 0, 1, .01);
                 var smoothAlign = _controls.check(parent, "Automatic motion alignment", Value("auto_align", false).AsBool());
                 smoothAlign.Toggled += enabled => Set("auto_align", enabled);
-                if (smoothAlign.ButtonPressed) Number("Motion search", "align_search", 20, 4, 48, 1, true);
+                if (smoothAlign.ButtonPressed)
+                {
+                    Number("Motion search", "align_search", 20, 4, 48, 1, true);
+                    var denseSmooth = _controls.check(parent, "Dense local motion", Value("dense_motion", false).AsBool());
+                    denseSmooth.Toggled += enabled => Set("dense_motion", enabled);
+                }
                 break;
             case "Echo Trails":
                 LayerField("Use graph source for shot cuts", CompositeLayer.Kind.Video);
@@ -1023,7 +1029,9 @@ public partial class CompositeGraphInspector : RefCounted
                 holdMatteCore.Toggled += enabled => Set("hold_core", enabled);
                 var hardMatteEdges = _controls.check(parent, "Stabilize hard edges", Value("stabilize_hard_edges", false).AsBool());
                 hardMatteEdges.Toggled += enabled => Set("stabilize_hard_edges", enabled);
-                Note("Connect the original footage to Guide for planar alignment. A key's Mask output retains source framing.");
+                var denseMatte = _controls.check(parent, "Dense local guide motion", Value("dense_motion", false).AsBool());
+                denseMatte.Toggled += enabled => Set("dense_motion", enabled);
+                Note("Connect original footage to Guide. Dense local motion follows separate moving regions and rejects uncertain correspondences. A key's Mask output retains source framing.");
                 break;
             case "Roto Matte":
                 Choice("Matte source", CompositingEvaluator.RotoMatteSource, ["Mask layer", "Tracked plane", "Tracked object"], 0);

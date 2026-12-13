@@ -29,6 +29,7 @@ public partial class CompositingEvaluator
         float motionSoftness = smooth ? FiniteSetting(settings, "motion_softness", 0, 1) : 0;
         int directionMode = Math.Clamp(Value(settings, "temporal_direction", 0).AsInt32(), 0, 2);
         bool autoAlign = smooth && Value(settings, "auto_align", false).AsBool();
+        bool denseAlign = autoAlign && Value(settings, "dense_motion", false).AsBool();
         int alignSearch = Math.Clamp(Value(settings, "align_search", 20).AsInt32(), 4, 48);
         int offset = Math.Clamp(Value(settings, "offset", -1).AsInt32(), -24, 24);
         int spacing = Math.Clamp(Value(settings, "spacing", 2).AsInt32(), 1, 24);
@@ -99,24 +100,31 @@ public partial class CompositingEvaluator
 
                 using var normalizedNeighbor = StraightLinearCopy(buffer, neighbor);
                 var neighborSource = normalizedNeighbor ?? neighbor;
-                double[]? alignment = guide == null ? null : CompositeTemporalAlignment.Match(guide, features,
-                    CompositeTemporalAlignment.Proxy(neighborSource), Math.Min(48, alignSearch * index));
+                var neighborGuide = guide == null ? null : CompositeTemporalAlignment.Proxy(neighborSource);
+                int search = Math.Min(48, alignSearch * index);
+                double[]? alignment = guide == null || neighborGuide == null ? null :
+                    CompositeTemporalAlignment.Match(guide, features, neighborGuide, search);
+                var flow = denseAlign && guide != null && neighborGuide != null
+                    ? CompositeDenseFlow.Estimate(guide, neighborGuide, alignment, search, DraftTemporal(document)) : null;
                 // Smooth stationary, low-texture footage even when there are
                 // too few features for a motion fit, provided frames agree.
-                if (autoAlign && alignment == null && !RepairFramesAgree(sourceImage, neighborSource, null,
+                if (autoAlign && flow == null && alignment == null && !RepairFramesAgree(sourceImage, neighborSource, null,
                     cutThreshold > 0 ? cutThreshold * .4f : .04f)) break;
-                using var aligned = alignment == null ? null : _pixels.Transform(neighborSource, size,
-                    (Vector2)size / 2, 0, Vector2.One, Vector2.One / 2, false, alignment);
+                if (flow != null) alignment = null;
+                using var aligned = flow != null
+                    ? _pixels.Transform(neighborSource, size, (Vector2)size / 2, 0, Vector2.One, Vector2.One / 2, false, null, flow.Map)
+                    : alignment == null ? null : _pixels.Transform(neighborSource, size,
+                        (Vector2)size / 2, 0, Vector2.One, Vector2.One / 2, false, alignment);
                 var candidate = MemoryMarshal.Cast<byte, float>(TemporalPixels(aligned ?? neighborSource));
                 if (cutProbes != null)
                 {
                     double sum = 0; int compared = 0;
                     for (int pixel = 0, probe = 0; pixel < pixelCount; pixel += probeStep, probe++)
                     {
-                        if (alignment != null)
+                        if (alignment != null || flow != null)
                         {
                             var uv = new Vector2((pixel % size.X + .5f) / size.X, (pixel / size.X + .5f) / size.Y);
-                            var mapped = FootagePlanarSolver.Map(alignment, uv);
+                            var mapped = flow != null ? flow.Map(uv) : FootagePlanarSolver.Map(alignment!, uv);
                             if (!mapped.IsFinite() || mapped.X < 0 || mapped.Y < 0 || mapped.X > 1 || mapped.Y > 1) continue;
                         }
                         var prior = cutProbes[probe]; var color = TemporalColor(candidate, pixel * 4, false);
@@ -146,10 +154,10 @@ public partial class CompositingEvaluator
                     for (int i = 0; i < output.Length; i += 4)
                     {
                         int pixel = i / 4;
-                        if (alignment != null)
+                        if (alignment != null || flow != null)
                         {
                             var uv = new Vector2((pixel % size.X + .5f) / size.X, (pixel / size.X + .5f) / size.Y);
-                            var mapped = FootagePlanarSolver.Map(alignment, uv);
+                            var mapped = flow != null ? flow.Map(uv) : FootagePlanarSolver.Map(alignment!, uv);
                             if (!mapped.IsFinite() || mapped.X < 0 || mapped.Y < 0 || mapped.X > 1 || mapped.Y > 1) continue;
                         }
                         var color = TemporalColor(candidate, i, false);

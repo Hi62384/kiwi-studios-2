@@ -1,0 +1,92 @@
+using Godot;
+using System;
+using Settings = Godot.Collections.Dictionary;
+
+public partial class CompositorProjectWorkflowTest
+{
+    private void VerifyDenseTemporalFlow()
+    {
+        const int width = 100, height = 72;
+        var size = new Vector2(width, height);
+        var rng = new Random(731);
+        var data = new byte[width * height];
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) data[y * width + x] = (byte)rng.Next(35, 220);
+        // Add spatial coherence so both the coarse and fine levels contain
+        // texture rather than only independently random sensor noise.
+        var texture = (byte[])data.Clone();
+        for (int y = 1; y < height - 1; y++)
+        for (int x = 1; x < width - 1; x++)
+        {
+            int i = y * width + x;
+            data[i] = (byte)((texture[i] * 4 + texture[i - 1] + texture[i + 1] + texture[i - width] + texture[i + width]) / 8);
+        }
+        var moved = new byte[data.Length];
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int sx = x < 50 ? x - 6 : x, sy = x < 50 ? y : y + 5;
+            if (sx >= 0 && sx < width && sy >= 0 && sy < height && (sx < 50) == (x < 50))
+                moved[y * width + x] = data[sy * width + sx];
+        }
+        // The object is absent in a textured area of the neighbor.
+        for (int y = 25; y < 47; y++)
+        for (int x = 61; x < 83; x++) moved[y * width + x] = 0;
+        var before = new FootageLumaFrame(width, height, data);
+        var after = new FootageLumaFrame(width, height, moved);
+        var field = CompositeDenseFlow.Estimate(before, after, null, 12, false);
+        Vector2 Delta(int x, int y)
+        {
+            var uv = (new Vector2(x, y) + Vector2.One * .5f) / size;
+            return field == null ? new Vector2(float.NaN, float.NaN) : (field.Map(uv) - uv) * size;
+        }
+        var left = Delta(22, 34);
+        var right = Delta(86, 18);
+        var hidden = Delta(72, 39);
+        Check(field != null && left.IsFinite() && right.IsFinite() &&
+            left.DistanceTo(new Vector2(6, 0)) < 1.6f && right.DistanceTo(new Vector2(0, -5)) < 1.6f,
+            $"Dense local compensation independently follows two moving image regions ({left}, {right})");
+        Check(!hidden.IsFinite(), "Dense local correspondence rejects an occluded textured region");
+        Check(CompositeDenseFlow.Estimate(before, new FootageLumaFrame(width, height, new byte[data.Length]), null, 12, false) == null,
+            "A missing image does not produce an invented flow map");
+
+        // Verify the actual temporal denoise consumer, not just the map.
+        using var document = new CompositingDocument { canvas_size = new Vector2I(width, height), duration = 1, frame_rate = 4 };
+        using var evaluator = new CompositingEvaluator();
+        using var graph = new CompositeGraph();
+        using var noisy = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+        using var neighbor = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int p = y * width + x;
+            float a = data[p] / 255f + .045f, b = moved[p] / 255f;
+            noisy.SetPixel(x, y, new Color(a, a, a, 1));
+            neighbor.SetPixel(x, y, new Color(b, b, b, 1));
+        }
+        using var reference = new CompositeBuffer { image = noisy };
+        using var prior = new CompositeBuffer { image = neighbor };
+        using var settings = new Settings
+        {
+            ["align_mode"] = 3, ["align_search"] = 12, ["radius"] = 1, ["temporal_direction"] = 1,
+            ["strength"] = 1f, ["motion"] = .25f, ["cut"] = .4f
+        };
+        using var result = evaluator.Denoise(document, graph, .5, settings, time => time < .49 ? prior : reference);
+        var rendered = result?.image;
+        float error = 0, sourceError = 0;
+        int samples = 0;
+        for (int y = 15; y < 50; y++)
+        for (int x = 15; x < 36; x++)
+        {
+            float clean = data[y * width + x] / 255f;
+            error += Math.Abs((rendered?.GetPixel(x, y).R ?? 1) - clean);
+            sourceError += Math.Abs(noisy.GetPixel(x, y).R - clean);
+            samples++;
+        }
+        Check(samples > 0 && error < sourceError * .85f && rendered!.GetPixel(22, 34).A > .99f,
+            $"Dense-motion denoise reduces aligned moving-region error without losing alpha ({error / samples:F4} vs {sourceError / samples:F4})");
+        Check(rendered != null && Math.Abs(rendered.GetPixel(72, 39).R - noisy.GetPixel(72, 39).R) < .001f,
+            "Occluded regions retain the current sample instead of averaging missing content");
+        if (result != reference) rendered?.Dispose();
+    }
+}

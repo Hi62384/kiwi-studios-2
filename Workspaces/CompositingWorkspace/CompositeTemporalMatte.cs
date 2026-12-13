@@ -22,6 +22,7 @@ public partial class CompositingEvaluator
         float cut = Setting("cut", .22f, .03f, .7f);
         float decay = Setting("temporal_decay", 1f, 0, 4);
         int search = Math.Clamp(Value(settings, "motion_search", 20).AsInt32(), 4, 48);
+        bool denseMotion = Value(settings, "dense_motion", false).AsBool();
         bool holdCore = Value(settings, "hold_core", true).AsBool();
         bool stabilizeHardEdges = Value(settings, "stabilize_hard_edges", false).AsBool();
         int direction = Math.Clamp(Value(settings, "temporal_direction", 0).AsInt32(), 0, 2);
@@ -52,6 +53,7 @@ public partial class CompositingEvaluator
                     if (!double.IsFinite(at) || at < start - 1e-7 || at > end + 1e-7) break;
                     at = Math.Clamp(at, start, end);
                     double[]? motion = null;
+                    CompositeDenseFlow.Field? flow = null;
                     if (sampleGuide != null && guideRaster != null && features != null)
                     {
                         var otherGuide = sampleGuide(at);
@@ -63,16 +65,20 @@ public partial class CompositingEvaluator
                         }
                         using var otherCopy = LinearRepairCopy(otherGuide, otherFrame);
                         var otherRaster = otherCopy ?? otherFrame;
-                        motion = CompositeTemporalAlignment.Match(features, points, CompositeTemporalAlignment.Proxy(otherRaster),
-                            Math.Min(48, search * index));
-                        // A static guide may have too little texture to track. Only fall back if the frames still agree.
-                        if (!RepairFramesAgree(guideRaster, otherRaster, motion, motion == null ? cut * .4f : cut)) break;
+                        var neighborGuide = CompositeTemporalAlignment.Proxy(otherRaster);
+                        int motionSearch = Math.Min(48, search * index);
+                        motion = CompositeTemporalAlignment.Match(features, points, neighborGuide, motionSearch);
+                        if (denseMotion) flow = CompositeDenseFlow.Estimate(features, neighborGuide, motion, motionSearch, DraftTemporal(document));
+                        // Dense motion has its own bidirectional and photometric gates;
+                        // otherwise retain the existing conservative planar/static check.
+                        if (flow != null) motion = null;
+                        else if (!RepairFramesAgree(guideRaster, otherRaster, motion, motion == null ? cut * .4f : cut)) break;
                     }
                     var otherMask = sampleMask(at);
                     if (otherMask?.image is not { } maskFrame) return null;
                     if (maskFrame.GetSize() != size) break;
                     var neighbor = ReadTemporalCoverage(maskFrame, otherMask.alpha_association == "premultiplied");
-                    if (!MatteOverlapAgrees(current, neighbor, size, motion, cut)) break;
+                    if (!MatteOverlapAgrees(current, neighbor, size, motion, cut, flow)) break;
                     float temporalWeight = strength / Mathf.Pow(index, decay);
                     for (int y = 0; y < size.Y; y++)
                     for (int x = 0; x < size.X; x++)
@@ -86,7 +92,7 @@ public partial class CompositingEvaluator
                              y > 0 && Math.Abs(current[atPixel - size.X] - alpha) >= .25f ||
                              y + 1 < size.Y && Math.Abs(current[atPixel + size.X] - alpha) >= .25f);
                         if (holdCore && solid && !boundary) continue;
-                        if (!FindNeighborCoverage(neighbor, size, x, y, motion, out float value)) continue;
+                        if (!FindNeighborCoverage(neighbor, size, x, y, motion, out float value, flow)) continue;
                         float difference = Math.Abs(value - alpha);
                         if (difference <= .00001f || !boundary && difference >= edgeTolerance) continue;
                         float weight = boundary
@@ -181,7 +187,8 @@ public partial class CompositingEvaluator
             Mathf.Lerp(coverage[y1*extent.X+x0],coverage[y1*extent.X+x1],tx),ty);
     }
 
-    private static bool MatteOverlapAgrees(float[] current, float[] neighbor, Vector2I size, double[]? motion, float limit)
+    private static bool MatteOverlapAgrees(float[] current, float[] neighbor, Vector2I size, double[]? motion, float limit,
+        CompositeDenseFlow.Field? flow = null)
     {
         double delta = 0, coverage = 0;
         int valid = 0, total = 0;
@@ -191,7 +198,7 @@ public partial class CompositingEvaluator
         for (int x = strideX / 2; x < size.X; x += strideX)
         {
             total++;
-            if (!FindNeighborCoverage(neighbor, size, x, y, motion, out float value)) continue;
+            if (!FindNeighborCoverage(neighbor, size, x, y, motion, out float value, flow)) continue;
             valid++;
             float alpha = current[y * size.X + x];
             delta += Math.Abs(value - alpha);
@@ -203,14 +210,16 @@ public partial class CompositingEvaluator
         return coverage < .001 || delta <= coverage * limit;
     }
 
-    private static bool FindNeighborCoverage(float[] pixels, Vector2I size, int x, int y, double[]? motion, out float value)
+    private static bool FindNeighborCoverage(float[] pixels, Vector2I size, int x, int y, double[]? motion, out float value,
+        CompositeDenseFlow.Field? flow = null)
     {
-        if (motion == null)
+        if (motion == null && flow == null)
         {
             value = pixels[y * size.X + x];
             return true;
         }
-        var p = FootagePlanarSolver.Map(motion, new Vector2((x + .5f) / size.X, (y + .5f) / size.Y));
+        var uv = new Vector2((x + .5f) / size.X, (y + .5f) / size.Y);
+        var p = flow != null ? flow.Map(uv) : FootagePlanarSolver.Map(motion!, uv);
         value = 0;
         if (!p.IsFinite() || p.X < 0 || p.X >= 1 || p.Y < 0 || p.Y >= 1) return false;
         float u = Math.Clamp(p.X * size.X - .5f, 0, size.X - 1);
