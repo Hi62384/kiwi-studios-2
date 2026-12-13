@@ -325,7 +325,8 @@ public partial class CompositeWorkspaceExporter : Node
             if (buffer?.image != null) return buffer;
             buffer?.Dispose();
             string error = evaluator.last_error;
-            if (!CompositeSceneRenderHost.Pending(error) || waiting.Elapsed.TotalSeconds >= 40)
+            double limit = error.StartsWith(CompositingEvaluator.WaitingForLearnedFlow, StringComparison.Ordinal) ? 120 : 40;
+            if (!CompositeSceneRenderHost.Pending(error) || waiting.Elapsed.TotalSeconds >= limit)
                 throw new InvalidOperationException($"Render stopped at frame {frame}: " +
                     (error.Length > 0 ? error : "The selected output produced no image."));
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

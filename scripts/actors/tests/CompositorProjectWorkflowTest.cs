@@ -31,7 +31,11 @@ public partial class CompositorProjectWorkflowTest : Node
         CompositingWorkspace? workspace = null;
         try
         {
-            if (Core) VerifyCore();
+            if (Core)
+            {
+                VerifyCore();
+                await VerifyTrainedFootageModels();
+            }
             else
             {
                 workspace = new CompositingWorkspace();

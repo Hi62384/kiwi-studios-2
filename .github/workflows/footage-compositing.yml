@@ -75,6 +75,23 @@ jobs:
           test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
           echo "KIWI_MATTE_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
           echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+      - name: Obtain pinned pretrained vision models and recorded indoor footage
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/kiwi-trained-vision"
+          mkdir -p "$root/redwood"
+          curl -fL --retry 2 --max-time 180 --max-filesize 67108864 https://media.githubusercontent.com/media/opencv/opencv_zoo/281d232cd99cd920853106d853c440edd35eb442/models/optical_flow_estimation_raft/optical_flow_estimation_raft_2023aug.onnx -o "$root/raft.onnx"
+          echo "3b479e0447894245b822bf0b7392155d31ccd22bb9b0ee55503066bf6f6f869a  $root/raft.onnx" | sha256sum -c -
+          curl -fL --retry 2 --max-time 120 --max-filesize 8388608 https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx -o "$root/u2netp.onnx"
+          echo "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8  $root/u2netp.onnx" | sha256sum -c -
+          curl -fL --retry 2 --max-time 180 --max-filesize 67108864 https://github.com/isl-org/open3d_downloads/releases/download/20220301-data/SampleRedwoodRGBDImages.zip -o "$root/redwood.zip"
+          echo "43971c5f690c9cfc52dda8c96a0140ee  $root/redwood.zip" | md5sum -c -
+          unzip -q "$root/redwood.zip" 'color/*' -d "$root/redwood"
+          ffmpeg -v error -nostdin -threads 1 -framerate 5 -i "$root/redwood/color/%05d.jpg" -frames:v 5 -c:v libx264 -threads 1 -pix_fmt yuv420p "$root/indoor.mp4"
+          echo "KIWI_TEST_TRAINED_FLOW=$root/raft.onnx" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_TRAINED_MATTE=$root/u2netp.onnx" >> "$GITHUB_ENV"
+          echo "KIWI_MATTE_INDOOR_FOOTAGE=$root/indoor.mp4" >> "$GITHUB_ENV"
       - name: Footage editor, matte sequences and compositor core (Compatibility)
         id: targeted
         run: |
@@ -112,7 +129,7 @@ jobs:
       - name: Print bounded regression diagnostics
         if: always()
         run: |
-          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|checks=.*failures=|Learned matte diagnostic' .godot/verification/footage_*.log | head -n 180 || true
+          grep -H -E '^FAIL |^ERROR:|^SCRIPT ERROR:|^SHADER ERROR:|checks=.*failures=|Learned matte diagnostic|TRAINED_FOOTAGE' .godot/verification/footage_*.log | head -n 180 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

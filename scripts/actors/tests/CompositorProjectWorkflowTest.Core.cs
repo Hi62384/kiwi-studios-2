@@ -30,6 +30,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyMaskedBlur();
         VerifyDenoise();
         VerifyDenseTemporalFlow();
+        VerifyLearnedFlowValidation();
         VerifyDeflicker();
         VerifyDeblock();
         VerifyDefocus();

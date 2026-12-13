@@ -53,7 +53,7 @@ public partial class CompositingEvaluator
             // render-thread resources nor an unbounded model cache are shared.
             _learnedFlow = new FlowWork(key, Task.Run(async () =>
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
                 try
                 {
                     await LearnedFlowSlot.WaitAsync(timeout.Token).ConfigureAwait(false);
