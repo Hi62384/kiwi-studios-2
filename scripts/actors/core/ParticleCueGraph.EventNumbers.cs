@@ -13,10 +13,10 @@ internal sealed partial class ParticleCueGraph
         private const int Stride = 4;
         // Reserved non-metric opcodes. Three samples per data row; the
         // evaluation instruction references the input and first data row.
-        private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18;
+        private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18, SelectValue = 19;
         private const int OriginalMetrics = 16;
         private const int CurveSamples = 65;
-        private static bool HasRegisterOperands(int op) => op >= 32 || op == CurveLookup;
+        private static bool HasRegisterOperands(int op) => op >= 32 || op is CurveLookup or SelectValue;
         internal const int MaximumInstructions = MaximumNodes * 3;
         internal const int MaximumConditionInstructions = MaximumNodes * 4;
         private readonly double[] _code;
@@ -45,6 +45,14 @@ internal sealed partial class ParticleCueGraph
                         code[(int)a * Stride] == CurveData) return null;
                     for (int k = 0; k < rows; k++)
                         if (code[((int)b + k) * Stride] != CurveData) return null;
+                }
+                else if (op == SelectValue)
+                {
+                    int count = index / Stride;
+                    if (value != Math.Truncate(value) || a < 0 || a >= count ||
+                        b < 0 || b >= count || value < 0 || value >= count ||
+                        code[(int)a * Stride] == CurveData || code[(int)b * Stride] == CurveData ||
+                        code[(int)value * Stride] == CurveData) return null;
                 }
                 else if (op == PayloadRead)
                 {
@@ -91,6 +99,12 @@ internal sealed partial class ParticleCueGraph
                         double b = _code[(first + right / 3) * Stride + 1 + right % 3];
                         value = a + (b - a) * (x - left);
                     }
+                }
+                else if (op == SelectValue)
+                {
+                    double condition = registers[(int)_code[at + 1]];
+                    value = double.IsFinite(condition) ?
+                        registers[(int)_code[at + (condition > 0 ? 2 : 3)]] : double.NaN;
                 }
                 else if (op == PayloadRead)
                     value = scene?.Payload?.Read((int)_code[at + 3]) ?? double.NaN;
@@ -147,12 +161,23 @@ internal sealed partial class ParticleCueGraph
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
                     Append(op, HasRegisterOperands(op) ? a + start : a,
-                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3]);
+                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 return _imports[program] = start + program.Count - 1;
             }
             internal int Literal(double value) => double.IsFinite(value) ? Append(0, literal: value) : -1;
             internal int Op(int op, int a, int b) => a < 0 || b < 0 ? -1 : Append(32 + op, a, b);
+            internal int Select(int condition, int yes, int no) =>
+                condition < 0 || yes < 0 || no < 0 ? -1 : Append(SelectValue, condition, yes, no);
+            internal int SampleTable(int input, Func<int, double> sample)
+            {
+                if (input < 0) return -1;
+                int first = _instructions.Count / Stride;
+                for (int i = 0; i < CurveSamples; i += 3)
+                    if (Append(CurveData, sample(i), sample(Math.Min(i + 1, CurveSamples - 1)),
+                        sample(Math.Min(i + 2, CurveSamples - 1))) < 0) return -1;
+                return Append(CurveLookup, input, first, CurveSamples);
+            }
             internal int Unary(int op, int a) => Op(op, a, a);
             internal int Unit(int value) => Op(4, Op(5, value, Literal(0)), Literal(1));
             internal int Dot(Func<int, int> a, Func<int, int> b) =>
@@ -171,6 +196,26 @@ internal sealed partial class ParticleCueGraph
                     output = Op(0, output, Literal(0));
                 return output >= 0 ? Read(_instructions.ToArray()) : null;
             }
+        }
+
+        internal static EventNumberProgram? Choose(EventNumberProgram condition, EventNumberProgram yes, EventNumberProgram no)
+        {
+            var expression = new Expression();
+            return expression.Finish(expression.Select(expression.Import(condition), expression.Import(yes), expression.Import(no)));
+        }
+
+        internal static EventNumberProgram? GradientChannel(EventNumberProgram input, Gradient? gradient, int channel)
+        {
+            var expression = new Expression();
+            double scale = channel == 3 ? 1 : 8;
+            double Sample(int i)
+            {
+                float position = (float)i / (CurveSamples - 1);
+                var color = gradient?.Sample(position) ?? new Color(position, position, position, 1);
+                return Math.Clamp(color[channel] / scale, 0, 1);
+            }
+            int sample = expression.SampleTable(expression.Import(input), Sample);
+            return expression.Finish(expression.Op(2, sample, expression.Literal(scale)));
         }
 
         // Stable, independent streams for components of the same authored
@@ -203,7 +248,7 @@ internal sealed partial class ParticleCueGraph
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
                     Append(op, HasRegisterOperands(op) ? a + start : a,
-                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3]);
+                        HasRegisterOperands(op) ? b + start : b, program._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 return start + program.Count - 1;
             }
@@ -246,7 +291,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)part._code[i];
                     double a = part._code[i + 1], b = part._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + start : a, HasRegisterOperands(op) ? b + start : b, part._code[i + 3]);
+                    Append(op, HasRegisterOperands(op) ? a + start : a, HasRegisterOperands(op) ? b + start : b, part._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 int term = start + part.Count - 1;
                 int multiplier = Append(0, literal: coefficients[axis]);
@@ -276,7 +321,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + first : a, HasRegisterOperands(op) ? b + first : b, program._code[i + 3]);
+                    Append(op, HasRegisterOperands(op) ? a + first : a, HasRegisterOperands(op) ? b + first : b, program._code[i + 3] + (op == SelectValue ? first : 0));
                 }
                 return first + program.Count - 1;
             }
@@ -437,6 +482,32 @@ internal sealed partial class ParticleCueGraph
                 if ((total += part.Count) > MaximumInstructions) return null;
             return new EventTupleProgram((EventNumberProgram[])parts.Clone());
         }
+        internal static EventTupleProgram? Select(EventNumberProgram condition, EventTupleProgram? yes,
+            EventTupleProgram? no, int dimensions)
+        {
+            var parts = new EventNumberProgram[dimensions];
+            for (int i = 0; i < dimensions; i++)
+            {
+                var part = EventNumberProgram.Choose(condition, yes?.Component(i) ?? EventNumberProgram.Missing,
+                    no?.Component(i) ?? EventNumberProgram.Missing);
+                if (part == null) return null;
+                parts[i] = part;
+            }
+            return Create(parts);
+        }
+
+        internal static EventTupleProgram? GradientAt(EventNumberProgram input, Gradient? gradient)
+        {
+            var parts = new EventNumberProgram[4];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var part = EventNumberProgram.GradientChannel(input, gradient, i);
+                if (part == null) return null;
+                parts[i] = part;
+            }
+            return Create(parts);
+        }
+
         internal static EventTupleProgram? Transform(EventTupleProgram vector, Transform3D transform, bool direction)
         {
             if (vector.Count != 3 || !transform.Basis.X.IsFinite() || !transform.Basis.Y.IsFinite() ||

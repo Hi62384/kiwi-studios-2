@@ -203,7 +203,7 @@ internal sealed partial class ParticleCueGraph
                     input.Write(node.GetValueOrDefault("clamp_range", true).AsBool());
                 }
             }
-            if (kind == GradientSampleKind)
+            if (kind is GradientSampleKind or EventGradientKind)
             {
                 input.Write(node.GetValueOrDefault("gradient_position", .5).AsDouble());
                 var gradient = ReadGradient(node);
@@ -218,6 +218,15 @@ internal sealed partial class ParticleCueGraph
                         var point = gradient.GetColor(index);
                         input.Write(point.R); input.Write(point.G); input.Write(point.B); input.Write(point.A);
                     }
+                }
+            }
+            if (kind is EventSelectNumberKind or EventSelectVectorKind or EventSelectColorKind)
+            {
+                input.Write(node.GetValueOrDefault("condition", 0.0).AsDouble());
+                if (kind == EventSelectNumberKind)
+                {
+                    input.Write(node.GetValueOrDefault("a", 1.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("b", 0.0).AsDouble());
                 }
             }
             if (kind is EventVectorMathKind or EventVectorMeasureKind or EventColorMathKind)

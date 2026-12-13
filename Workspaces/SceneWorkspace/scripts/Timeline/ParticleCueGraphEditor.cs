@@ -1320,6 +1320,29 @@ internal sealed partial class ParticleCueGraphEditor
             foreach (char channel in color ? "RGBA" : "XYZ") Row(channel.ToString(), 0, 13);
             return;
         }
+        if (kind is ParticleCueGraph.EventSelectNumberKind or ParticleCueGraph.EventSelectVectorKind or ParticleCueGraph.EventSelectColorKind)
+        {
+            int type = kind == ParticleCueGraph.EventSelectNumberKind ? 13 :
+                kind == ParticleCueGraph.EventSelectVectorKind ? 14 : 15;
+            Number(Row("Condition > 0", 13, type), "condition", 0, -100000, 100000, .001);
+            if (type == 13)
+            {
+                Number(Row("True value", type), "a", 1, -100000, 100000, .001);
+                Number(Row("False value", type), "b", 0, -100000, 100000, .001);
+            }
+            else
+            {
+                Row("True value", type);
+                Row("False value", type);
+            }
+            return;
+        }
+        if (kind is ParticleCueGraph.StaticToEventVectorKind or ParticleCueGraph.StaticToEventColorKind)
+        {
+            bool color = kind == ParticleCueGraph.StaticToEventColorKind;
+            Row(color ? "Static color → event color" : "Static vector → event vector", color ? 7 : 5, color ? 15 : 14);
+            return;
+        }
         if (kind is ParticleCueGraph.EventVectorMathKind or ParticleCueGraph.EventVectorMeasureKind or ParticleCueGraph.EventColorMathKind)
         {
             bool color = kind == ParticleCueGraph.EventColorMathKind;
@@ -1676,9 +1699,10 @@ internal sealed partial class ParticleCueGraphEditor
             Number(Row("Mix", 3), "mix", .5, 0, 1, .01);
             return;
         }
-        if (kind == ParticleCueGraph.GradientSampleKind)
+        if (kind is ParticleCueGraph.GradientSampleKind or ParticleCueGraph.EventGradientKind)
         {
-            Number(Row("Position", 3, 7), "gradient_position", .5, 0, 1, .01);
+            bool perEvent = kind == ParticleCueGraph.EventGradientKind;
+            Number(Row("Position", perEvent ? 13 : 3, perEvent ? 15 : 7), "gradient_position", .5, 0, 1, .01);
             using var fallback = new Gradient();
             var gradient = ParticleCueGraph.ReadGradient(data) ?? fallback;
             var preview = new GradientTexture1D { Gradient = (Gradient)gradient.Duplicate(), Width = 160 };

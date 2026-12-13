@@ -41,6 +41,8 @@ internal sealed partial class ParticleCueGraph
         EventCurveKind = 115, EventRemapKind = 116, EventRandomNumberKind = 117,
         EventRandomVectorKind = 118, EventRandomColorKind = 119,
         EventVectorMathKind = 120, EventVectorMeasureKind = 121, EventColorMathKind = 122,
+        EventSelectNumberKind = 123, EventSelectVectorKind = 124, EventSelectColorKind = 125,
+        StaticToEventVectorKind = 126, StaticToEventColorKind = 127, EventGradientKind = 128,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -55,7 +57,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -448,6 +450,11 @@ internal sealed partial class ParticleCueGraph
         (EventRandomColorKind or EventColorMathKind, 0 or 1) => 15,
         (EventVectorMathKind or EventVectorMeasureKind, 0 or 1) => 14,
         (EventVectorMathKind or EventColorMathKind, 2) => 13,
+        (EventSelectNumberKind, 0 or 1 or 2) or (EventSelectVectorKind or EventSelectColorKind or EventGradientKind, 0) => 13,
+        (EventSelectVectorKind, 1 or 2) => 14,
+        (EventSelectColorKind, 1 or 2) => 15,
+        (StaticToEventVectorKind, 0) => 5,
+        (StaticToEventColorKind, 0) => 7,
         (ActorRerouteKind, 0) or (6, 0) => 16,
         (EmitterRerouteKind, 0) or (3, 14) or (NativeSubEmitterKind, 0 or 1) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -521,7 +528,10 @@ internal sealed partial class ParticleCueGraph
         (EventRandomColorKind or EventColorMathKind, 0) => 15,
         (EventVectorMathKind, 0) => 14,
         (EventVectorMeasureKind, 0) => 13,
-        (>= EventCurveKind and <= EventColorMathKind, _) => 0,
+        (EventSelectNumberKind, 0) => 13,
+        (EventSelectVectorKind or StaticToEventVectorKind, 0) => 14,
+        (EventSelectColorKind or StaticToEventColorKind or EventGradientKind, 0) => 15,
+        (>= EventCurveKind and <= EventGradientKind, _) => 0,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -749,6 +759,12 @@ internal sealed partial class ParticleCueGraph
                 case LinkedGraphKind:
                     _ = Evaluate(source.From);
                     return linkedEventNumbers.GetValueOrDefault(source.From) ?? EventNumberProgram.Missing;
+                case EventSelectNumberKind:
+                    return EventNumberProgram.Choose(
+                        ConnectedEventNumber(source.From, 0) ?? EventNumberProgram.Constant(node.GetValueOrDefault("condition", 0.0).AsDouble()),
+                        ConnectedEventNumber(source.From, 1) ?? EventNumberProgram.Constant(node.GetValueOrDefault("a", 1.0).AsDouble()),
+                        ConnectedEventNumber(source.From, 2) ?? EventNumberProgram.Constant(node.GetValueOrDefault("b", 0.0).AsDouble()))
+                        ?? EventNumberProgram.Missing;
                 case EventVectorMeasureKind:
                     return EventTupleProgram.MeasureVector(ConnectedEventTuple(source.From, 0), ConnectedEventTuple(source.From, 1),
                         Math.Clamp(node.GetValueOrDefault("operation", 0).AsInt32(), 0, VectorMeasurements.Length - 1))
@@ -793,6 +809,32 @@ internal sealed partial class ParticleCueGraph
                         node.GetValueOrDefault("is_direction", false).AsBool());
                 // An invalid connection or singular inverse stays missing rather
                 // than silently becoming a zero vector.
+            }
+            else if (kind is EventSelectVectorKind or EventSelectColorKind)
+            {
+                int dimensions = kind == EventSelectColorKind ? 4 : 3;
+                var condition = ConnectedEventNumber(root.From, 0) ??
+                    EventNumberProgram.Constant(node.GetValueOrDefault("condition", 0.0).AsDouble());
+                value = EventTupleProgram.Select(condition, ConnectedEventTuple(root.From, 1),
+                    ConnectedEventTuple(root.From, 2), dimensions);
+                value ??= EventTupleProgram.Create(Enumerable.Repeat(EventNumberProgram.Missing, dimensions).ToArray());
+            }
+            else if (kind is StaticToEventVectorKind or StaticToEventColorKind)
+            {
+                bool color = kind == StaticToEventColorKind;
+                var parts = Enumerable.Repeat(EventNumberProgram.Missing, color ? 4 : 3).ToArray();
+                if (color && ConnectedColor(root.From, 0) is { } tint && ValidTint(tint))
+                    for (int i = 0; i < 4; i++) parts[i] = EventNumberProgram.Constant(tint[i]);
+                else if (!color && ConnectedVector(root.From, 0) is { } vector && vector.IsFinite())
+                    for (int i = 0; i < 3; i++) parts[i] = EventNumberProgram.Constant(vector[i]);
+                value = EventTupleProgram.Create(parts);
+            }
+            else if (kind == EventGradientKind)
+            {
+                var input = ConnectedEventNumber(root.From, 0) ??
+                    EventNumberProgram.Constant(node.GetValueOrDefault("gradient_position", .5).AsDouble());
+                value = EventTupleProgram.GradientAt(input, ReadGradient(node)) ??
+                    EventTupleProgram.Create(Enumerable.Repeat(EventNumberProgram.Missing, 4).ToArray());
             }
             else if (kind is EventVectorMathKind or EventColorMathKind)
             {

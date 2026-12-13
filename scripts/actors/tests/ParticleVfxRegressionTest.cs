@@ -1063,6 +1063,82 @@ public partial class ParticleVfxRegressionTest : Node
             "Vector measurement and reflection handle perpendicular, zero-length and signed inputs safely");
     }
 
+    private void VerifyEventSelection()
+    {
+        var yes = ParticleCueGraph.EventNumberProgram.Constant(1);
+        var no = ParticleCueGraph.EventNumberProgram.Constant(0);
+        var missing = ParticleCueGraph.EventNumberProgram.Missing;
+        var selected = ParticleCueGraph.EventNumberProgram.Choose(yes, ParticleCueGraph.EventNumberProgram.Constant(.75), missing);
+        var reverse = ParticleCueGraph.EventNumberProgram.Choose(no, missing, ParticleCueGraph.EventNumberProgram.Constant(.25));
+        var invalid = ParticleCueGraph.EventNumberProgram.Choose(missing, yes, no);
+        Check(selected?.Evaluate(0,0,null)==.75 && reverse?.Evaluate(0,0,null)==.25 &&
+            invalid != null && double.IsNaN(invalid.Evaluate(0,0,null)),
+            "Event selection ignores a missing unselected branch but preserves a missing condition");
+        var code = selected!.ToData();
+        code[^1] = 9999;
+        Check(ParticleCueGraph.EventNumberProgram.Read(code)==null, "Baked select rejects invalid third register");
+
+        using var gradient = new Gradient();
+        gradient.SetColor(0, new Color(0,0,0,.5f));
+        gradient.SetColor(1, new Color(2,1,0,1));
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["test"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 29, ["b"] = .5 },
+            ["amount"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectNumberKind, ["a"] = .75, ["b"] = .25 },
+            ["offset"] = new Settings { ["kind"] = ParticleCueGraph.CombineVectorKind, ["a"] = 2.0 },
+            ["convert"] = new Settings { ["kind"] = ParticleCueGraph.StaticToEventVectorKind },
+            ["origin"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectVectorKind },
+            ["gradient"] = new Settings { ["kind"] = ParticleCueGraph.EventGradientKind, ["gradient"] = gradient },
+            ["static"] = new Settings { ["kind"] = ParticleCueGraph.ColorKind, ["color"] = new Color(0,0,1,1) },
+            ["color"] = new Settings { ["kind"] = ParticleCueGraph.StaticToEventColorKind },
+            ["tint"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectColorKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"test",0), new("test",0,"amount",0),
+            new("offset",0,"convert",0), new("test",0,"vector",0), new("convert",0,"vector",1),
+            new("origin",0,"vector",2), new("amount",0,"gradient",0), new("static",0,"color",0),
+            new("test",0,"tint",0), new("gradient",0,"tint",1), new("color",0,"tint",2),
+            new("amount",0,"emit",10), new("vector",0,"emit",11), new("tint",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && ParticleCueGraph.OutputType(ParticleCueGraph.EventSelectColorKind,1)==0,
+            "Event selects, conversions and gradient ports connect with their declared types");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = new[] { new ParticleCueGraph.SceneCue(1,Vector3.Zero,.25), new ParticleCueGraph.SceneCue(2,Vector3.Zero,.75) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x=>x.Time>=q.Earliest && x.Time<=q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i+1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var low = Sample(live,0);
+        var high = Sample(live,1);
+        Check(low is { } l && high is { } h && Math.Abs(l.Amount-.25)<.0001 &&
+            l.Offset.IsEqualApprox(Vector3.Zero) && l.Tint.B>.99f && Math.Abs(h.Amount-.75)<.0001 &&
+            h.Offset.IsEqualApprox(new Vector3(2,0,0)) && Math.Abs(h.Tint.R-1.5)<.001 &&
+            Math.Abs(h.Tint.G-.75)<.001 && Math.Abs(h.Tint.A-.875)<.001,
+            "Distinct impacts choose numbers, converted vectors, static colors and HDR event gradients");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && low.HasValue && high.HasValue &&
+            high==Sample(replay,1) && low==Sample(replay,0), "Nested select registers and gradient tables survive baked reverse seeking");
+        gradient.SetColor(1, new Color(0,1,1,1));
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Sample(ParticleCueGraph.Compile(graph),1) is { } edited &&
+            edited.Tint.R<.001 && Math.Abs(edited.Tint.B-.75)<.001, "Editing an event gradient invalidates the bake");
+    }
+
     private void VerifyDynamicRandomRanges()
     {
         using var nodes = new Settings
@@ -1310,6 +1386,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyEventTuples();
             VerifyDynamicRandomRanges();
             VerifyEventTupleArithmetic();
+            VerifyEventSelection();
             VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();
