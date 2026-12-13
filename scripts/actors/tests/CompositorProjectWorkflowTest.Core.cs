@@ -21,6 +21,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyRotoMotion();
         VerifyLearnedMattePlanning();
         VerifyLongMatteBakeDependencies();
+        VerifyMatteGraphRouting();
         VerifyLut();
         VerifyPatchRepair();
         VerifyLensCorrection();

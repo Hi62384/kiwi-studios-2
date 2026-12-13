@@ -7,18 +7,18 @@ public partial class CompositingEvaluator
     internal const string RetimeNode = "Retime";
     internal const string FrameDelayNode = "Frame Delay";
 
-    private CompositeBuffer? FrameDelay(Resource document, Settings settings, double time, Func<double, CompositeBuffer?> sample)
+    private CompositeBuffer? FrameDelay(Resource document, Settings settings, double time, Func<double, CompositeBuffer?> sample, bool mask = false)
     {
         double fps = Number(document, "frame_rate");
         if (!double.IsFinite(fps) || fps <= 0) return Fail("Frame Delay needs a valid composition frame rate.");
         int frames = Math.Clamp(Value(settings, "frames", 1).AsInt32(), 1, 2400);
         double mapped = time - frames / fps;
         if (mapped < -1e-8 && Value(settings, "transparent_preroll", true).AsBool())
-            return Transparent(document, time);
+            return EmptyRetime(document, time, mask);
         return SampleRetime(time, Math.Max(0, mapped), sample);
     }
 
-    private CompositeBuffer? Retime(Resource document, Settings settings, double time, Func<double, CompositeBuffer?> sample)
+    private CompositeBuffer? Retime(Resource document, Settings settings, double time, Func<double, CompositeBuffer?> sample, bool mask = false)
     {
         int mode = Value(settings, "mode", 0).AsInt32();
         double anchor = Value(settings, "anchor", 0d).AsDouble();
@@ -53,11 +53,18 @@ public partial class CompositingEvaluator
         }
         else if (mapped < 0 || mapped > end)
         {
-            if (Value(settings, "transparent_outside", false).AsBool()) return Transparent(document, time);
+            if (Value(settings, "transparent_outside", false).AsBool()) return EmptyRetime(document, time, mask);
             mapped = Math.Clamp(mapped, 0, end);
         }
 
         return SampleRetime(time, mapped, sample);
+    }
+
+    private CompositeBuffer EmptyRetime(Resource document, double time, bool mask)
+    {
+        var result = Transparent(document, time);
+        if (mask) result.channel_layout = "mask_coverage";
+        return result;
     }
 
     private static CompositeBuffer? SampleRetime(double time, double mapped, Func<double, CompositeBuffer?> sample)

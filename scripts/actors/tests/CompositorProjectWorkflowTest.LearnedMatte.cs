@@ -234,7 +234,7 @@ public partial class CompositorProjectWorkflowTest
             graphDialog.QueueFree();
             var reusable = new CompositeLearnedMatteSequence.Batch(folder, .05, .25, size, frames)
             { SourceStamp = CompositingEvaluator.TrackingFileStamp(footage), Fields = CompositeFootageDecoder.Fields.Original };
-            string graphMaskId = workspace.CommitLearnedMatte(processed, reusable, footage, ProjectAssetReference.Root(), true);
+            string graphMaskId = workspace.CommitLearnedMatte(processed, reusable, footage, ProjectAssetReference.Root(), false);
             var rawNode = processing.nodes.OfType<CompositeGraphNode>().Single(n => n.kind == "Roto Matte");
             Check(processing.nodes.Count == oldNodes + 1 && processing.connections.Count == oldWires &&
                 processing.output_node == oldOutput && processed.mask_id == oldMask &&
@@ -257,6 +257,19 @@ public partial class CompositorProjectWorkflowTest
             Check(graphRedone.layer(graphMaskId) != null &&
                 graphRedone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id).nodes.Count == oldNodes + 1,
                 "Redo restores the graph source node and editable matte layer together");
+
+            var autoVideo = (CompositeLayer)graphRedone.layer(videoId)!;
+            autoVideo.mask_id = "";
+            var autoGraph = graphRedone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id);
+            int autoNodes = autoGraph.nodes.Count;
+            string autoMaskId = workspace.CommitLearnedMatte(autoVideo, reusable, footage, ProjectAssetReference.Root(), true);
+            Check(autoGraph.nodes.Count == autoNodes + 2 && autoGraph.nodes.OfType<CompositeGraphNode>().Count(n => n.kind == "Mask") == 1 &&
+                autoVideo.mask_id.Length == 0 && autoGraph.validate().Length == 0 &&
+                graphRedone.layer(autoMaskId) != null,
+                "Opted-in learned matte publication wires a final graph mask without creating a second canvas attachment");
+            workspace.undo();
+            Check(((CompositingDocument)workspace.document).layer(autoMaskId) == null,
+                "Automatic graph matte routing is removed together with its layer by undo");
 
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();

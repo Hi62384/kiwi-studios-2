@@ -351,13 +351,14 @@ public partial class CompositingEvaluator : RefCounted
         if (node == null) return Fail("Graph contains a missing node.");
         string kind = Text(node, "kind");
         bool warpedMask = outputPort == "mask" && CompositeWarpNodes.SupportsMask(kind);
+        bool retimedMask = outputPort == "mask" && kind is RetimeNode or FrameDelayNode;
         bool auxiliaryWarp = CompositeWarpNodes.Auxiliary(kind, outputPort);
         bool repairPlate = outputPort == "plate" && kind == "Clean Plate";
         bool repairMissing = outputPort == "missing" && kind == "Clean Plate";
         bool repairUncertainty = outputPort == "uncertainty" && kind == "Frame Repair";
         bool depthVisibility = outputPort == "mask" && kind == "Depth Compare";
         bool alphaOutput = outputPort == "mask" && (kind is "Mask" or "Chroma Key" or "Luma Key");
-        var memoKey = (id, kind == CompositeLinkedGroup.Kind || warpedMask || auxiliaryWarp || alphaOutput || repairPlate || repairMissing ||
+        var memoKey = (id, kind == CompositeLinkedGroup.Kind || warpedMask || retimedMask || auxiliaryWarp || alphaOutput || repairPlate || repairMissing ||
             repairUncertainty || depthVisibility ? outputPort : "");
         if (memo.TryGetValue(memoKey, out var cached)) return cached;
         if (alphaOutput)
@@ -378,7 +379,7 @@ public partial class CompositingEvaluator : RefCounted
             bool diagnostic = groupInput == null && id == _keyDiagnosticNode && _keyDiagnosticView != CompositePixelFilters.KeyView.Color;
             var dependency = plan.Cache && !diagnostic && groupInput == null ? plan.KeyAt(id, time) : null;
             long outputKey = dependency is { } stamp
-                ? warpedMask || auxiliaryWarp || repairPlate || repairMissing || repairUncertainty || depthVisibility
+                ? warpedMask || retimedMask || auxiliaryWarp || repairPlate || repairMissing || repairUncertainty || depthVisibility
                     ? Key(stamp.Key, outputPort) : stamp.Key : 0;
             if (!force && dependency is { Reuse: true } saved && ReadCache(outputKey) is { } source)
             {
@@ -763,9 +764,9 @@ public partial class CompositingEvaluator : RefCounted
                         result = Defocus(lensSubject, viewDepth, settings, PreviewRasterScale(document), DraftTemporal(document));
                     break;
                 case FrameDelayNode:
-                    result = FrameDelay(document, settings, time, mapped => InputAt("image", mapped)); break;
+                    result = FrameDelay(document, settings, time, mapped => InputAt(retimedMask ? "mask" : "image", mapped), retimedMask); break;
                 case RetimeNode:
-                    result = Retime(document, settings, time, mapped => InputAt("image", mapped)); break;
+                    result = Retime(document, settings, time, mapped => InputAt(retimedMask ? "mask" : "image", mapped), retimedMask); break;
                 case "Output":
                 case CompositeLinkedGroup.Output:
                     result = Input("image"); break;
