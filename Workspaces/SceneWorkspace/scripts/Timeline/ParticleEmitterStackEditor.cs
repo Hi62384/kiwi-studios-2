@@ -75,7 +75,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", () => LoadStackPreset());
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
-        Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
+        Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -140,7 +140,11 @@ internal sealed class ParticleEmitterStackEditor
             }
             Error error = ResourceSaver.Save(preset, destination);
             if (error == Error.Ok) ParticleAppearanceLinks.Invalidate(destination);
-            _presetStatus.Text = error == Error.Ok ? "Preset saved." : $"Preset could not be saved ({error}).";
+            var dependencies = ParticlePresetDependencies.Audit(preset, id => _model.actor_for_id(id) != null);
+            _presetStatus.Text = error == Error.Ok
+                ? $"Preset saved. {dependencies.References.Length} direct references; {dependencies.Warnings} missing, external or unbound." +
+                    (dependencies.Truncated ? " Dependency review exceeded its budget." : "")
+                : $"Preset could not be saved ({error}).";
             if (error == Error.Ok) LocalProjectFilesystem.update_root_folder();
         }), (uint)GodotObject.ConnectFlags.OneShot);
     }
@@ -158,8 +162,92 @@ internal sealed class ParticleEmitterStackEditor
             if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D) || link && (!preset.appearance_only || preset.tracks.Count > 0))
                 _presetStatus.Text = link ? "Choose a compatible static appearance preset (copy animated presets instead)." : $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
             else
-                _presetStatus.Text = preset.Apply(_model, _actor, _selected, link ? picker._godot_resource_path(path) : "") ? "Preset loaded." : "Select an emitter, check preset dependencies, or make room in the stack.";
+                ReviewPreset(preset, link ? picker._godot_resource_path(path) : "");
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+    }
+
+    private void ReviewPreset(ParticleEmitterPreset preset, string linkedPath)
+    {
+        string emitter = _selected;
+        bool Current() => ProjectFileThumbnailRequest.Current(_dialog) && _model.actor_for_id(_actor.id) == _actor;
+        bool ActorExists(string id) => _model.actor_for_id(id) != null;
+        var working = preset.EditableCopy();
+        var report = ParticlePresetDependencies.Audit(working, ActorExists);
+        void Apply()
+        {
+            if (!Current()) return;
+            _presetStatus.Text = working.Apply(_model, _actor, emitter, linkedPath) ? "Preset loaded." :
+                "Select an emitter, check preset dependencies, or make room in the stack.";
+        }
+        if (report.References.Length == 0)
+        {
+            using (working) Apply();
+            return;
+        }
+        var review = new ConfirmationDialog { Title = "Review preset dependencies", OkButtonText = "Apply preset",
+            DialogHideOnOk = false };
+        _dialog.AddChild(review);
+        var body = new VBoxContainer { CustomMinimumSize = new Vector2(650, 330) };
+        review.AddChild(body);
+        var hint = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        body.AddChild(hint);
+        var list = new ItemList { SizeFlagsVertical = Control.SizeFlags.ExpandFill, AllowReselect = true };
+        body.AddChild(list);
+        var details = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, CustomMinimumSize = new Vector2(0, 52) };
+        body.AddChild(details);
+        var relink = new Button { Text = "Relink selected reference…", Disabled = true };
+        body.AddChild(relink);
+        void RefreshReport()
+        {
+            report = ParticlePresetDependencies.Audit(working, ActorExists);
+            hint.Text = $"{report.References.Length} direct references · {report.Warnings} warnings. " +
+                (linkedPath.Length > 0 ? "Linked sources are read-only here; load a copy to relink." :
+                    "Relinking changes the copy, including matching keyframes, not the saved preset.") +
+                (report.Truncated ? " Audit limit reached; relink is disabled." : "") +
+                " Scene actor bindings can be corrected in the emitter or graph editor after applying.";
+            list.Clear();
+            foreach (var item in report.References)
+            {
+                int index = list.AddItem($"{item.Status} · {item.Location} · {item.Path.GetFile()}");
+                list.SetItemTooltip(index, item.Path);
+                if (item.Status is ParticlePresetDependencies.State.Missing or ParticlePresetDependencies.State.SceneUnbound)
+                    list.SetItemCustomFgColor(index, new Color("#e6a47c"));
+            }
+            details.Text = "Select a dependency to see the original reference.";
+            relink.Disabled = true;
+        }
+        list.ItemSelected += index =>
+        {
+            var item = report.References[(int)index];
+            details.Text = $"{item.Type} · {item.Status}\n{item.Path}";
+            relink.Disabled = linkedPath.Length > 0 || report.Truncated || !item.Relinkable;
+        };
+        relink.Pressed += () =>
+        {
+            var selected = list.GetSelectedItems();
+            if (selected.Length != 1 || linkedPath.Length > 0 || report.Truncated) return;
+            var item = report.References[selected[0]];
+            if (!item.Relinkable) return;
+            var property = ActorProperty.create("preset_dependency", item.Type.ToString(), "");
+            property.options["extensions"] = ParticlePresetDependencies.Extensions(item.Type);
+            property.options["native_resource_types"] = new[] { ParticlePresetDependencies.NativeType(item.Type) };
+            if (item.Type == ParticlePresetDependencies.Kind.Texture)
+                property.options["raw_extensions"] = new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga" };
+            var picker = ActorProjectFilePicker.open(review, property, "Relink preset dependency", false);
+            picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+            {
+                if (!GodotObject.IsInstanceValid(review) || review.IsQueuedForDeletion() || !Current() ||
+                    path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
+                int count = ParticlePresetDependencies.Relink(working, item, picker._godot_resource_path(path));
+                if (count == 0) details.Text = "Replacement is unavailable or incompatible; original reference preserved.";
+                else { RefreshReport(); details.Text = $"Relinked {count} reference(s) in this copy."; }
+            }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+        };
+        review.Confirmed += () => { Apply(); review.QueueFree(); };
+        review.Canceled += review.QueueFree;
+        review.TreeExiting += working.Dispose;
+        RefreshReport();
+        review.PopupCentered();
     }
 
     private void Change(Action<Settings> change, bool rebuild = false)

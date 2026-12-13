@@ -15,6 +15,16 @@ public partial class ParticleEmitterPreset : Resource
     [Export] public Settings stack { get; set; } = new();
     [Export] public Godot.Collections.Array<ActorAnimationTrack> tracks { get; set; } = new();
 
+    // Copy dictionaries and animation keys before repairing references. Do
+    // not mutate the shared preset asset or its embedded mesh/material data.
+    internal ParticleEmitterPreset EditableCopy() => new()
+    {
+        version = version, canvas_space = canvas_space, single_emitter = single_emitter,
+        appearance_only = appearance_only, base_appearance_path = base_appearance_path,
+        stack = stack.Duplicate(true),
+        tracks = new Godot.Collections.Array<ActorAnimationTrack>(tracks.Select(track => track.copy_track()))
+    };
+
     internal static bool IsEmitterTrack(ActorAnimationTrack track) =>
         track.path.Length >= 4 && track.path[0] == ParticleEmitterStack.Property && track.path[1] == "rows";
 

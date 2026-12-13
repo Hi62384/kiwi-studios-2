@@ -385,6 +385,52 @@ public partial class ParticleVfxRegressionTest : Node
         finally { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
     }
 
+    private void VerifyPresetDependencies()
+    {
+        string source = "user://vfx_dependency_" + Guid.NewGuid().ToString("N") + ".res";
+        string missing = "user://missing_vfx_" + Guid.NewGuid().ToString("N") + ".res";
+        using var material = new StandardMaterial3D { AlbedoColor = Colors.Orange };
+        Check(ResourceSaver.Save(material, source) == Error.Ok, "Dependency fixture saves a trail material");
+        try
+        {
+            using var row = ParticleEmitterStack.NewEmitter(false, "Sparks");
+            row["trail_material"] = missing;
+            row["trail_texture"] = missing; // same path, different expected resource
+            row["emission_actor"] = "missing-actor";
+            row["emission_mesh"] = new BoxMesh();
+            using var rows = new Settings { ["spark"] = row };
+            using var stack = new Settings { ["rows"] = rows, ["order"] = new[] { "spark" } };
+            using var key = new ActorKeyframe { time = 1, value = missing };
+            using var track = new ActorAnimationTrack
+            {
+                path = new[] { ParticleEmitterStack.Property, "rows", "spark", "trail_material" },
+                keys = new Godot.Collections.Array<ActorKeyframe> { key }
+            };
+            using var preset = new ParticleEmitterPreset { single_emitter = true, stack = stack,
+                tracks = new Godot.Collections.Array<ActorAnimationTrack> { track } };
+            var report = ParticlePresetDependencies.Audit(preset, _ => false);
+            Check(!report.Truncated && report.References.Length == 5 && report.Warnings == 4 &&
+                report.References.Any(item => item.Type == ParticlePresetDependencies.Kind.Mesh &&
+                    item.Status == ParticlePresetDependencies.State.Embedded) &&
+                report.References.Any(item => item.Status == ParticlePresetDependencies.State.SceneUnbound),
+                "Preset audit lists authored and animated missing assets, embedded mesh and unbound actor");
+            using var copy = preset.EditableCopy();
+            var target = report.References.First(item => item.Type == ParticlePresetDependencies.Kind.TrailMaterial);
+            Check(ParticlePresetDependencies.Relink(copy, target, missing) == 0 &&
+                ParticlePresetDependencies.Relink(copy, target, source) == 2,
+                "Preset relink validates replacement and updates matching keyframes");
+            using var copyRows = copy.stack["rows"].AsGodotDictionary();
+            using var changed = copyRows["spark"].AsGodotDictionary();
+            Check(changed["trail_material"].AsString() != missing && changed["trail_texture"].AsString() == missing &&
+                copy.tracks[0].keys[0].value.AsString() != missing && row["trail_material"].AsString() == missing &&
+                key.value.AsString() == missing, "Dependency relink preserves source preset and unrelated reference types");
+            var texture = report.References.First(item => item.Type == ParticlePresetDependencies.Kind.Texture);
+            Check(ParticlePresetDependencies.Relink(copy, texture, source) == 0 && changed["trail_texture"].AsString() == missing,
+                "Wrong-type replacement never destroys an authored reference");
+        }
+        finally { DirAccess.RemoveAbsolute(source); }
+    }
+
     private void VerifyAppearanceLinks()
     {
         const string sourcePath = "user://kiwi_vfx_style_source.tres", variantPath = "user://kiwi_vfx_style_variant.tres";
@@ -1394,6 +1440,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyLinkedSurface();
             await VerifySpriteBake();
             VerifyAppearanceLinks();
+            VerifyPresetDependencies();
             await VerifyCpuAppearance();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
