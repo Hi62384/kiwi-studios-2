@@ -21,7 +21,7 @@ public partial class CompositorProjectWorkflowTest
             graph.connections.Add(w); return w;
         }
         var source = Node("Layer Source", new Settings { ["layer_id"] = plate.id });
-        var retime = Node(CompositingEvaluator.RetimeNode, new Settings { ["mode"] = 0, ["offset"] = .25d });
+        var retime = Node(CompositingEvaluator.RetimeNode, new Settings { ["mode"] = 0, ["offset"] = .5d });
         var delay = Node(CompositingEvaluator.FrameDelayNode, new Settings { ["frames"] = 1 });
         var reframe = Node(CompositeWarpNodes.Reframe, new Settings { ["fit"] = 2 });
         var grade = Node("Color Grade");
@@ -43,8 +43,9 @@ public partial class CompositorProjectWorkflowTest
         var matteLayer = Add(document, CompositeLayer.Kind.Mask, "Animated matte");
         using var shape = CompositeRoto.NewShape("Coverage");
         var points = new[] { Vector2.Zero, Vector2.Right, Vector2.One, Vector2.Down };
-        CompositeRoto.SetPose(shape, CompositeRoto.At(shape, 0) with { Points = points, Opacity = .25f }, 0);
-        CompositeRoto.SetPose(shape, CompositeRoto.At(shape, 0) with { Points = points, Opacity = .75f }, .5);
+        CompositeRoto.SetPose(shape, CompositeRoto.At(shape, 0) with { Points = points, Opacity = .15f }, 0, insertKey: true);
+        CompositeRoto.SetPose(shape, CompositeRoto.At(shape, 0) with { Points = points, Opacity = .35f }, .5, insertKey: true);
+        CompositeRoto.SetPose(shape, CompositeRoto.At(shape, 0) with { Points = points, Opacity = .85f }, .75, insertKey: true);
         matteLayer.settings[CompositeRoto.Property] = new Godot.Collections.Array { shape };
         var raw = Node("Roto Matte", new Settings { ["layer_id"] = matteLayer.id, [CompositingEvaluator.RawRotoPort] = true });
         // A pre-existing matte output consumer must not be hijacked.
@@ -58,9 +59,12 @@ public partial class CompositorProjectWorkflowTest
             graph.connections.OfType<CompositeGraphConnection>().Count(w => w.to_port == "mask") == 4,
             "Auto-route preserves the original image chain and wires companion mask ports and the final alpha multiply");
         using var evaluator = new CompositingEvaluator();
+        using var atQuarter = evaluator.evaluate_graph(document, graph, .25, true);
         using var atHalf = evaluator.evaluate_graph(document, graph, .5, true);
         using var atStart = evaluator.evaluate_graph(document, graph, 0, true);
-        Check(atHalf?.image?.GetPixel(4, 4).A > .6f && atStart?.image?.GetPixel(4, 4).A < .01f,
+        Check(atQuarter?.image != null && atHalf?.image != null && atStart?.image != null &&
+            Math.Abs(atQuarter.image.GetPixel(4, 4).A - .35f) < .04f &&
+            Math.Abs(atHalf.image.GetPixel(4, 4).A - .85f) < .04f && atStart.image.GetPixel(4, 4).A < .01f,
             "A routed matte follows actual retiming and transparent frame-delay preroll in the composited output");
         var unsafeNode = Node("Over");
         Wire(apply, "image", unsafeNode, "foreground");
