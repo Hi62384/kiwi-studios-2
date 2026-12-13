@@ -71,7 +71,8 @@ public partial class CompositorProjectWorkflowTest
             ["align_mode"] = 3, ["align_search"] = 12, ["radius"] = 1, ["temporal_direction"] = 1,
             ["strength"] = 1f, ["motion"] = .25f, ["cut"] = .4f
         };
-        using var result = evaluator.Denoise(document, graph, .5, settings, time => time < .49 ? prior : reference);
+        var result = evaluator.Denoise(document, graph, .5, settings, time => time < .49 ? prior : reference);
+        using var ownedResult = result != reference && result != prior ? result : null;
         var rendered = result?.image;
         float error = 0, sourceError = 0;
         int samples = 0;
@@ -87,6 +88,6 @@ public partial class CompositorProjectWorkflowTest
             $"Dense-motion denoise reduces aligned moving-region error without losing alpha ({error / samples:F4} vs {sourceError / samples:F4})");
         Check(rendered != null && Math.Abs(rendered.GetPixel(72, 39).R - noisy.GetPixel(72, 39).R) < .001f,
             "Occluded regions retain the current sample instead of averaging missing content");
-        if (result != reference) rendered?.Dispose();
+        if (ownedResult != null) rendered?.Dispose();
     }
 }

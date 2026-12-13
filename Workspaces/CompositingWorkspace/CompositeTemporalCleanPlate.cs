@@ -111,7 +111,9 @@ public partial class CompositingEvaluator
             int minimum = referenceMask == null ? 3 : 2;
             if (crops.Count < minimum && view != RepairOutput.MissingCoverage)
                 return Fail("The repair range has too few unoccluded reference frames.");
-            var selected = SelectTemporalColors(crops, crop.Size, minimum);
+            float tolerance = Value(settings, "reference_agreement", .15f).AsSingle();
+            tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
+            var selected = SelectTemporalColors(crops, crop.Size, minimum, tolerance);
             using var patch = Image.CreateFromData(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf, selected);
             using var localMatte = coverage.GetRegion(crop);
             if (view == RepairOutput.MissingCoverage)
@@ -145,9 +147,14 @@ public partial class CompositingEvaluator
         }
     }
 
-    internal static byte[] SelectTemporalColors(IReadOnlyList<byte[]> frames, Vector2I size, int minimum = 3)
+    internal static byte[] SelectTemporalColors(IReadOnlyList<byte[]> frames, Vector2I size, int minimum = 3, float tolerance = .15f)
     {
         var result = new byte[checked(size.X * size.Y * sizeof(float) * 4)];
+        if (frames.Count > 7) throw new ArgumentOutOfRangeException(nameof(frames));
+        foreach (var frame in frames)
+            if (frame.Length != result.Length) throw new ArgumentException("Reference rasters must have matching extents.", nameof(frames));
+        minimum = Math.Clamp(minimum, 1, 7);
+        tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
         var output = MemoryMarshal.Cast<byte, Vector4>(result);
         Span<Vector4> samples = stackalloc Vector4[7];
         for (int i = 0; i < output.Length; i++)
@@ -159,23 +166,56 @@ public partial class CompositingEvaluator
                 if (value.W > .001f && value.IsFinite()) samples[valid++] = value;
             }
             if (valid < minimum) continue;
-            int best = 0;
+            int best = -1, bestSupport = 0;
             float smallest = float.PositiveInfinity;
             for (int candidate = 0; candidate < valid; candidate++)
             {
                 float distance = 0;
+                int support = 0;
                 for (int peer = 0; peer < valid; peer++)
                 {
-                    var difference = (samples[candidate] - samples[peer]).Abs();
-                    distance += difference.X + difference.Y + difference.Z + difference.W;
+                    var a = samples[candidate];
+                    var b = samples[peer];
+                    if (tolerance > 0)
+                    {
+                        // A clean pixel needs repeated, consistent observations;
+                        // a single moving foreground or conflicting surface is
+                        // not evidence of the hidden background. Relative HDR
+                        // distances preserve the meaning of the tolerance above 1.
+                        float difference = ReferenceDifference(a, b);
+                        if (difference > tolerance) continue;
+                        distance += difference;
+                    }
+                    else
+                    {
+                        var difference = (a - b).Abs();
+                        distance += difference.X + difference.Y + difference.Z + difference.W;
+                    }
+                    support++;
                 }
-                if (distance >= smallest) continue;
+                if (support < bestSupport || support == bestSupport && distance >= smallest) continue;
                 best = candidate;
+                bestSupport = support;
                 smallest = distance;
             }
-            output[i] = samples[best];
+            // Keep the chosen sample's actual color rather than synthesizing
+            // a false intermediate. Transparent holes feed the existing missing
+            // coverage output and preserve the original image in the composite.
+            int required = tolerance > 0 ? Math.Max(2, valid / 2 + 1) : valid;
+            if (best >= 0 && bestSupport >= required) output[i] = samples[best];
         }
         return result;
+    }
+
+    private static float ReferenceDifference(Vector4 a, Vector4 b)
+    {
+        static float Relative(float x, float y)
+        {
+            float scale = Math.Max(1, Math.Max(Math.Abs(x), Math.Abs(y)));
+            return Math.Abs(x / scale - y / scale);
+        }
+        return Math.Max(Math.Max(Relative(a.X, b.X), Relative(a.Y, b.Y)),
+            Math.Max(Relative(a.Z, b.Z), Math.Abs(a.W - b.W)));
     }
 
     private static Rect2I MatteBounds(Image matte)

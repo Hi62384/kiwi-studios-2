@@ -1060,6 +1060,7 @@ public partial class CompositeGraphInspector : RefCounted
                 if (samples.GetSelectedId() >= 3)
                 {
                     Number("Reference range end (s)", "reference_end", 1, 0, 86400, .001);
+                    Number("Reference agreement (0 = off)", "reference_agreement", .15, 0, 1, .01);
                     var reject = _controls.check(parent, "Reject covered reference pixels", Value("reject_reference_matte", false).AsBool());
                     reject.TooltipText = "Use the animated removal matte at each reference frame to exclude the moving object.";
                     reject.Toggled += value => Set("reject_reference_matte", value);
