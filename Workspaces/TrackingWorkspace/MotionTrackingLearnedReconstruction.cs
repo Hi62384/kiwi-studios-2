@@ -20,15 +20,16 @@ public partial class MotionTrackingWorkspace
             return;
         }
         var project = document;
+        string modelPath = TrackingLocalModels.Resolve("depth");
         var dialog = new ConfirmationDialog { Title = "Multi-view Learned Reconstruction", OkButtonText = "Reconstruct" };
         AddChild(dialog);
         var form = new VBoxContainer { CustomMinimumSize = new Vector2(440, 0) };
         dialog.AddChild(form);
         form.AddChild(new Label { Text = "Approximate depth · landmark scale fit and independent view agreement",
             AutowrapMode = TextServer.AutowrapMode.WordSmart });
-        var model = new Button { Text = _depthModel.Length == 0 ? "Choose local Depth Anything ONNX…" : _depthModel.GetFile() };
+        var model = new Button { Text = modelPath.Length == 0 ? "Choose local Depth Anything ONNX…" : modelPath.GetFile() };
         form.AddChild(model);
-        dialog.GetOkButton().Disabled = _depthModel.Length == 0;
+        dialog.GetOkButton().Disabled = modelPath.Length == 0;
         model.Pressed += () =>
         {
             var picker = new FileDialog { Title = "Choose relative Depth Anything ONNX model",
@@ -37,7 +38,7 @@ public partial class MotionTrackingWorkspace
             dialog.AddChild(picker);
             picker.Canceled += picker.QueueFree;
             picker.CloseRequested += picker.QueueFree;
-            picker.FileSelected += path => { _depthModel = path; model.Text = path.GetFile();
+            picker.FileSelected += path => { modelPath = path; model.Text = path.GetFile();
                 dialog.GetOkButton().Disabled = false; picker.QueueFree(); };
             picker.PopupCenteredRatio(.65f);
         };
@@ -59,9 +60,12 @@ public partial class MotionTrackingWorkspace
         dialog.CloseRequested += dialog.QueueFree;
         dialog.Confirmed += () =>
         {
-            if (document == project && _depthModel.Length != 0)
-                _ = AnalyzeLearnedReconstruction(project, _depthModel, project.cursor, span.Value,
+            if (document == project && modelPath.Length != 0)
+            {
+                TrackingLocalModels.Remember("depth", modelPath);
+                _ = AnalyzeLearnedReconstruction(project, modelPath, project.cursor, span.Value,
                     (int)count.Value, (int)side.Value, (float)spacing.Value, surface.ButtonPressed, mask.ButtonPressed);
+            }
             dialog.QueueFree();
         };
         dialog.PopupCentered();
