@@ -344,6 +344,16 @@ public partial class MotionTrackingTest : Node
                 { Second = FootageCameraCalibration.Project(lens, rotationOnly, point) });
             Check(FootageRelativePose.Solve(lens, rotational, 1, .002) == null,
                 "Rotating in place does not invent translation or metric depth");
+            var noisyPlane = Enumerable.Range(0, 24).Select(i =>
+            {
+                var point = new Vector3((i % 6 - 2.5f) * .45f, (i / 6 - 1.5f) * .45f, -4);
+                return new FootageRelativePose.Pair("plane-" + i,
+                    FootageCameraCalibration.Project(lens, Transform3D.Identity, point),
+                    FootageCameraCalibration.Project(lens, relativeCamera, point) +
+                        new Vector2((i % 3 - 1) * .0003f, (i % 5 - 2) * .00015f));
+            }).ToArray();
+            Check(FootageRelativePose.Solve(lens, noisyPlane, 1, .002) == null,
+                "A nearly planar scene with measurement noise does not produce unsupported 3D depth");
             var middleCamera = new Transform3D(Basis.FromEuler(new Vector3(-.055f, -.04f, .12f)), new Vector3(.27f, -.21f, .23f));
             var earlyCamera = new Transform3D(Basis.FromEuler(new Vector3(-.02f, -.035f, .04f)), new Vector3(.13f, -.08f, .12f));
             var wideLens = new FootageCameraCalibration.Intrinsics(75, 2.2, new Vector2(.42f, .54f), .43, .12);
@@ -661,11 +671,30 @@ public partial class MotionTrackingTest : Node
                     ["id"] = ActorData.new_id(), ["title"] = "Plane marker",
                     ["times"] = new[] { 0.0, .5 }, ["points"] = new[] { pair.Reference, pair.Observed }
                 });
+            var authoredRegion = new Rect2(.05f, .05f, .8f, .75f);
+            workspace.document.feature_region = authoredRegion;
+            for (int i = 0; i < 8; i++)
+            {
+                var background = new Vector2(.88f + .03f * (i % 3), .12f + .2f * (i / 3));
+                workspace.document.tracks.Add(new Godot.Collections.Dictionary
+                {
+                    ["id"] = ActorData.new_id(), ["title"] = "Unrelated background",
+                    ["times"] = new[] { 0.0, .5 }, ["points"] = new[] { background, background + new Vector2(-.12f, .07f) }
+                });
+            }
             await workspace.SolvePlaneAsync();
             var savedProjection = MotionTrackingWorkspace.ProjectionAt(workspace.document, .5, .01);
             Check(savedProjection != null && FootagePlanarSolver.Map(savedProjection, Vector2.One * .5f)
                 .DistanceTo(FootagePlanarSolver.Map(knownPlane, Vector2.One * .5f)) < .001,
-                "The workspace stores a perspective solve for the authored surface");
+                "The workspace stores a perspective solve for the authored surface, excluding unrelated background tracks");
+            var grid = savedProjection == null ? Array.Empty<Vector2>() :
+                MotionTrackingWorkspace.PlaneGrid(authoredRegion, savedProjection);
+            Check(workspace.document.planar_reference == authoredRegion && grid.Length == 12 &&
+                grid[0].DistanceTo(FootagePlanarSolver.Map(knownPlane,
+                    authoredRegion.Position + new Vector2(authoredRegion.Size.X / 4, 0))) < .001f,
+                "The authored surface boundary and perspective-correct interior grid use the solved homography");
+            while (workspace.document.tracks.Count > 6) workspace.document.tracks.RemoveAt(workspace.document.tracks.Count - 1);
+            workspace.document.feature_region = default;
             var compositor = new CompositePixelFilters();
             using var pixel = Image.CreateEmpty(32, 32, false, Image.Format.Rgbaf);
             pixel.SetPixel(10, 12, Colors.Red);

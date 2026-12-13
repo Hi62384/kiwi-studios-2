@@ -56,6 +56,10 @@ internal static class FootageRelativePose
             Homogeneous(FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, pair.Second))))
             .Where(pair => pair.First.IsFinite() && pair.Second.IsFinite()).ToArray();
         if (pairs.Length < 8) return null;
+        // An uncalibrated scene plane or pure camera rotation can explain
+        // the same correspondences with a homography. Do not invent depth.
+        cancellation.ThrowIfCancellationRequested();
+        if (HomographyDominated(pairs, lens, tolerance)) return null;
         int required = Math.Max(8, (int)Math.Ceiling(pairs.Length * .6));
         double angularTolerance = tolerance * Math.Tan(Mathf.DegToRad(lens.VerticalFov) / 2) * Math.Max(2, lens.Aspect * 2);
         double outlierCost = angularTolerance * angularTolerance;
@@ -90,6 +94,8 @@ internal static class FootageRelativePose
             bestError = total;
         }
         if (best.Length < required || Fit(best) is not { } essential) return null;
+        cancellation.ThrowIfCancellationRequested();
+        if (best.Length != pairs.Length && HomographyDominated(best, lens, tolerance)) return null;
 
         var covariance = essential.Transposed() * essential;
         var rows = new double[3, 3];
@@ -137,6 +143,27 @@ internal static class FootageRelativePose
                 result = new Result(camera, cloud.ToArray(), errorMean);
         }
         return result;
+    }
+
+    private static bool HomographyDominated(Calibrated[] sample, FootageCameraCalibration.Intrinsics lens, double tolerance)
+    {
+        if (sample.Length < 8) return false;
+        // Compare in ideal image coordinates, not distorted pixels.
+        float height = (float)(2 * Math.Tan(Mathf.DegToRad(lens.VerticalFov) / 2));
+        float width = height * (float)lens.Aspect;
+        Vector2 Normalize(Vector3 point) => new(point.X / width, point.Y / height);
+        int count = Math.Min(sample.Length, 64);
+        var points = Enumerable.Range(0, count).Select(i => sample[i * sample.Length / count])
+            .Select(pair => new FootagePlanarSolver.PointPair(Normalize(pair.First), Normalize(pair.Second))).ToArray();
+        double threshold = Math.Clamp(tolerance * .75, .00005, .1);
+        var fit = FootagePlanarSolver.Solve(points, threshold);
+        int minimum = Math.Max(8, (int)Math.Ceiling(count * .9));
+        if (fit is not { } plane || plane.Inliers < minimum ||
+            FootagePlanarSolver.Inverse(plane.Matrix) is not { } inverse) return false;
+        // Verify the refined solution in both directions.
+        return points.Count(pair =>
+            FootagePlanarSolver.Map(plane.Matrix, pair.Reference).DistanceTo(pair.Observed) <= threshold &&
+            FootagePlanarSolver.Map(inverse, pair.Observed).DistanceTo(pair.Reference) <= threshold) >= minimum;
     }
 
     private static Basis? Fit(Calibrated[] sample)

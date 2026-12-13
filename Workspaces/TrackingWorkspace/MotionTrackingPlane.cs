@@ -10,6 +10,35 @@ public partial class MotionTrackingWorkspace
 {
     private readonly record struct SolvedPlane(double Time, FootagePlanarSolver.Result? Projection);
 
+    private void DrawPlaneRegion()
+    {
+        if (_work != null || _video.Count == 0) return;
+        _featureDrawMode = 1;
+        _canvas.CancelRegion();
+        _canvas.DrawObjectRegion = true;
+        _playing = false;
+        _play.Text = "Play";
+        _status.Text = "Draw the surface region, then detect or track points and solve the plane.";
+    }
+
+    internal static Vector2[] PlaneGrid(Rect2 region, double[] matrix)
+    {
+        if (FootagePlanarSolver.ProjectRegion(region, matrix).Length != 4)
+            return Array.Empty<Vector2>();
+        var lines = new Vector2[12];
+        for (int i = 1; i < 4; i++)
+        {
+            float x = region.Position.X + region.Size.X * i / 4f;
+            float y = region.Position.Y + region.Size.Y * i / 4f;
+            int at = (i - 1) * 4;
+            lines[at] = FootagePlanarSolver.Map(matrix, new Vector2(x, region.Position.Y));
+            lines[at + 1] = FootagePlanarSolver.Map(matrix, new Vector2(x, region.End.Y));
+            lines[at + 2] = FootagePlanarSolver.Map(matrix, new Vector2(region.Position.X, y));
+            lines[at + 3] = FootagePlanarSolver.Map(matrix, new Vector2(region.End.X, y));
+        }
+        return lines.All(point => point.IsFinite()) ? lines : Array.Empty<Vector2>();
+    }
+
     internal async Task SolvePlaneAsync()
     {
         if (_work != null) return;
@@ -18,6 +47,8 @@ public partial class MotionTrackingWorkspace
         double[] cuts = (double[])project.shot_cuts.Clone();
         long signature = ReconstructionSource(project);
         double tolerance = .55 / FrameRate();
+        var region = project.feature_region;
+        bool restrict = region.HasArea() && region.Position.IsFinite() && region.Size.IsFinite();
         var positions = new List<(Sample Reference, Sample[] Track)>();
         foreach (var track in document.tracks.Where(track => !IsLandmarkTrack(track)))
         {
@@ -27,17 +58,19 @@ public partial class MotionTrackingWorkspace
             var samples = ReadSamples(track).Where(sample => double.IsFinite(sample.Time)).OrderBy(sample => sample.Time).ToArray();
             int reference = Nearest(samples, time, tolerance);
             if (reference >= 0 && samples[reference].Observed &&
+                (!restrict || region.HasPoint(samples[reference].Point)) &&
                 FootageShotCuts.SameShot(cuts, time, samples[reference].Time))
                 positions.Add((samples[reference], samples));
         }
         if (positions.Count < 4)
         {
-            _status.Text = "Place four separated points on the same surface at this frame.";
+            _status.Text = restrict ? "Track at least four separated points inside the surface region at this frame." :
+                "Place four separated points on the same surface at this frame.";
             return;
         }
         var low = positions.Select(point => point.Reference.Point).Aggregate((a, b) => a.Min(b));
         var high = positions.Select(point => point.Reference.Point).Aggregate((a, b) => a.Max(b));
-        var referenceBounds = new Rect2(low, high - low);
+        var referenceBounds = restrict ? region : new Rect2(low, high - low);
         using var operation = new CancellationTokenSource();
         _work = operation;
         _stop.Disabled = false;
@@ -70,7 +103,8 @@ public partial class MotionTrackingWorkspace
                 }
                 return result;
             }, operation.Token);
-            if (project != document || _work != operation || signature != ReconstructionSource(project)) return;
+            if (project != document || _work != operation || signature != ReconstructionSource(project) ||
+                project.feature_region != region) return;
             int accepted = solved.Count(frame => frame.Projection.HasValue);
             if (accepted == 0 && project.planar_samples.Count == 0)
             { _status.Text = "The points do not form a stable plane."; return; }

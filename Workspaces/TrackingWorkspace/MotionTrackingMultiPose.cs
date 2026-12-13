@@ -69,7 +69,7 @@ public partial class MotionTrackingWorkspace
         try
         {
             string ffmpeg=ActorVideo.executable("ffmpeg"),path=ProjectSettings.GlobalizePath(project.footage);
-            var source=await FootageTrackingDecode.ReadRgb(ffmpeg,path,w,h,from,to,operation.Token);
+            var source=await FootageTrackingDecode.ReadRgb(ffmpeg,path,w,h,from,to,operation.Token,lowResource:true);
             if(document!=project||_work!=operation)return;
             double seedTime = seeds.Select(s => s.LastTime).DefaultIfEmpty(double.NegativeInfinity).Max();
             source.RemoveAll(f=>!FootageShotCuts.SameShot(cuts,cursor,f.Seconds) || f.Seconds < seedTime - 1e-5);

@@ -151,6 +151,7 @@ public partial class MotionTrackingWorkspace : Control
         Setting(settings, "Feature radius", _radius);
         Setting(settings, "New feature limit", _featureLimit);
         Button(settings, "Feature regions…", OpenFeatureRegions);
+        Button(settings, "Draw plane region", DrawPlaneRegion);
         Setting(settings, "Search radius", _search);
         Setting(settings, "Minimum match", _threshold);
         settings.AddChild(_recover);
@@ -679,7 +680,7 @@ public partial class MotionTrackingWorkspace : Control
                 if (sample.Point.IsFinite() && (!track.GetValueOrDefault("hidden", false).AsBool() || selected))
                     markers.Add((sample.Point, selected, sample.Lost));
                 int joint = track.GetValueOrDefault(jointField, -1).AsInt32();
-                if (group.Length > 0 && joint >= 0 && joint < joints.Length && !sample.Lost && sample.Point.IsFinite() &&
+                if (group.Length > 0 && joint >= 0 && joint < joints.Length && sample.Observed &&
                     track.GetValueOrDefault(groupField, "").AsString() == group)
                     joints[joint] = sample.Point;
                 if (reproject && sample.Observed) observations[track["id"].AsString()] = sample.Point;
@@ -731,7 +732,9 @@ public partial class MotionTrackingWorkspace : Control
             }
         }
         else _canvas.Reconstructed = Array.Empty<MotionTrackCanvas.Reprojection>();
-        _canvas.Plane = PlaneAt(document, document.cursor, .75 / FrameRate());
+        var planeTransform = ProjectionAt(document, document.cursor, .75 / FrameRate());
+        _canvas.Plane = planeTransform == null ? Array.Empty<Vector2>() : FootagePlanarSolver.ProjectRegion(document.planar_reference, planeTransform);
+        _canvas.PlaneGrid = planeTransform == null ? Array.Empty<Vector2>() : PlaneGrid(document.planar_reference, planeTransform);
         RefreshGeometryOverlay();
         RefreshObjectOutline();
         _canvas.QueueRedraw();
