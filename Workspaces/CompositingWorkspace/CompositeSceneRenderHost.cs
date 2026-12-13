@@ -744,6 +744,31 @@ internal partial class CompositeSceneRenderHost : Node
                 continue;
             }
             var mode = geometry.CastShadow;
+            var (proxy, visible) = OcclusionRole(geometry);
+            if (proxy && !visible)
+            {
+                // Depth-only reconstructed surfaces represent the real scene.
+                // Keep them in the receiver visibility test, but never add
+                // their already-photographed shadows to the real plate.
+                // An identical black, unlit surface in both captures yields
+                // zero differential shadow coverage wherever it occludes.
+                _occluderMaterial ??= new StandardMaterial3D
+                {
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = Colors.Black, DisableFog = true,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled
+                };
+                var previous = geometry.MaterialOverride;
+                _restorePass.Add(() =>
+                {
+                    if (!IsInstanceValid(geometry)) return;
+                    geometry.MaterialOverride = previous;
+                    geometry.CastShadow = mode;
+                });
+                geometry.MaterialOverride = _occluderMaterial;
+                geometry.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+                continue;
+            }
             _restorePass.Add(() =>
             {
                 if (!IsInstanceValid(geometry)) return;
@@ -792,7 +817,8 @@ internal partial class CompositeSceneRenderHost : Node
             if (child is not GeometryInstance3D { Visible: true } geometry) continue;
             var (proxy, visible) = OcclusionRole(geometry);
             bool reflectionProxy = reflectionDepth && proxy && !visible;
-            bool shown = depthOnly ? proxy : visible || reflectionProxy;
+            bool shadowProxy = pass == Pass.Shadow && proxy && !visible;
+            bool shown = depthOnly ? proxy : visible || reflectionProxy || shadowProxy;
             if (!shown)
             {
                 _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.Visible = true; });

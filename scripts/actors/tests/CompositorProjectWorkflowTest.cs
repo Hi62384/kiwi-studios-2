@@ -658,15 +658,20 @@ public partial class CompositorProjectWorkflowTest : Node
         {
             editor_camera_transform = new Transform3D(new Basis(Vector3.Right, -Mathf.Pi / 2), Vector3.Up * 5)
         };
-        void Actor(string kind, Settings fields)
+        void Actor(string kind, Settings fields, double start = 0, double duration = 1)
         {
             var actor = new ActorData { id = ActorData.new_id(), type_id = kind, display_name = kind };
             foreach (var field in fields) actor.set_value(field.Key.AsStringName(), field.Value);
             scene.actors.Add(actor);
-            scene.clips.Add(ActorClip.create(actor, 0, 1));
+            scene.clips.Add(ActorClip.create(actor, start, duration));
         }
         Actor("shadow_catcher", new Settings { ["plane_size"] = new Vector2(16, 16) });
         Actor("basic_shape", new Settings { ["position"] = Vector3.Up, ["box_size"] = Vector3.One });
+        Actor("basic_shape", new Settings
+        {
+            ["position"] = Vector3.Up * 3, ["box_size"] = Vector3.One * .45f,
+            ["compositor_role"] = 2
+        }, .5, .5);
         Actor("directional_light", new Settings
         {
             ["rotation"] = new Vector3(-90, 0, 0), ["shadows"] = true, ["energy"] = 1.0,
@@ -682,14 +687,18 @@ public partial class CompositorProjectWorkflowTest : Node
             var graph = new CompositeGraph();
             var node = new CompositeGraphNode { kind = "Scene Shadows", settings = new Settings { ["layer_id"] = layer.id } };
             graph.nodes.Add(node);
-            CompositeBuffer? frame = null;
-            for (int i = 0; i < 180; i++)
+            async Task<CompositeBuffer?> RenderShadow(double time)
             {
-                frame = workspace.evaluator.evaluate_node_output(composition, graph, node.id, .25);
-                if (frame != null || !CompositeSceneRenderHost.Pending(workspace.evaluator.last_error)) break;
-                await Frame();
+                CompositeBuffer? result = null;
+                for (int i = 0; i < 180; i++)
+                {
+                    result = workspace.evaluator.evaluate_node_output(composition, graph, node.id, time);
+                    if (result != null || !CompositeSceneRenderHost.Pending(workspace.evaluator.last_error)) break;
+                    await Frame();
+                }
+                return result;
             }
-            using (frame)
+            using (var frame = await RenderShadow(.25))
             {
                 Color shadow = frame?.image?.GetPixel(56, 42) ?? default;
                 Color clear = frame?.image?.GetPixel(15, 15) ?? default;
@@ -700,6 +709,16 @@ public partial class CompositorProjectWorkflowTest : Node
                         max = Math.Max(max, image.GetPixel(x, y).A);
                 Check(frame?.image != null && shadow.A > .2f && shadow.R < .1f && clear.A < .05f,
                     $"The independent shadow pass contains the caster's shadow and a transparent lit area ({shadow.A:F2}/{clear.A:F2}, max {max:F2})");
+            }
+            using (var blocked = await RenderShadow(.75))
+            {
+                Check(blocked?.image != null && blocked.image.GetPixel(56, 42).A < .05f,
+                    "A depth-only real surface in front of the receiver suppresses differential CGI shadow coverage");
+            }
+            using (var rewind = await RenderShadow(.25))
+            {
+                Check(rewind?.image != null && rewind.image.GetPixel(56, 42).A > .2f,
+                    "Seeking before the foreground proxy restores the shadow without stale pass state");
             }
         }
         finally { DirAccess.RemoveAbsolute(path); }

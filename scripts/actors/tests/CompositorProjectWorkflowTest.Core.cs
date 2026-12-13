@@ -389,7 +389,8 @@ public partial class CompositorProjectWorkflowTest
         using var graph = CompositeGraphPresets.Build(preset, new[] { scene.id, plate.id, matte.id });
         var nodes = graph.nodes.OfType<CompositeGraphNode>().ToArray();
         Check(graph.compile_errors().Length == 0 && nodes.Count(n => n.kind == "Lens Correction") == 4 &&
-            nodes.Count(n => n.kind == "Motion Blur") == 4 && nodes.Any(n => n.kind == "Roto Matte"),
+            nodes.Count(n => n.kind == "Motion Blur") == 4 && nodes.Count(n => n.kind == "Depth Compare") == 2 &&
+            nodes.Any(n => n.kind == "Roto Matte"),
             "Calibrated shot routes beauty, shadows, reflections and light spill through the same plate lens and keeps the real foreground");
         var lens = new FootageCameraCalibration.Intrinsics(50, 4.0 / 3, new Vector2(.5f, .5f));
         Check(CompositeCgiShot.SameLens(lens, lens with { Aspect = (float)(4.0 / 3) }) &&
@@ -403,6 +404,7 @@ public partial class CompositorProjectWorkflowTest
         Check(measuredGraph.compile_errors().Length == 0 &&
             measuredNodes.Count(n => n.kind == "Depth Map") == 1 &&
             measuredNodes.Count(n => n.kind == CompositeDepthNodes.Merge) == 1 &&
+            measuredNodes.Count(n => n.kind == "Depth Compare") == 2 &&
             measuredNodes.Count(n => n.kind == "Lens Correction") == 5 &&
             measuredNodes.Any(n => n.kind == "Occlusion Proxy Depth"),
             "Measured CGI preset rectifies real depth and combines it with native proxy depth in a typed graph");

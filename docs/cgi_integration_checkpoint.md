@@ -36,3 +36,18 @@ The preceding commit 044e120 built and imported with 0 errors. Compositor core: 
 
 ### Temporal measured-depth occlusion
 The Depth Map inspector can build or replace a sequence of up to 4096 aligned metric depth assets. It stores only sorted source timestamps and linked paths, opens one image at a time, resolves the original plate presentation time with trim/retiming, and returns unknown for gaps, ambiguous presentation frames, or invalid changed resources. Dynamic branches bypass stale frame caches. Added real-plate tests using a measured first depth frame and a synthetic changed second witness. This does not claim automatic depth recovery for every frame or correct occlusion where no measurements exist. Runtime verification pending.
+
+
+## 2026-12-13 follow-up on the merged CGI implementation
+
+The previous CGI branch passed all steps of [run 49056819778](https://github.com/Hi62384/kiwi-studios-2/actions/runs/49056819778) at commit `5623c60b3ca660545c76e935fdf9230460f8027d`. It was merged before this follow-up. That result does not verify subsequent changes.
+
+- `d5b54a7`: checks measured-depth intrinsics against the current footage solve, includes the lens in dependency keys, rejects invalid rigid camera transforms, applies physical shutter sampling to emission, and adds a second independently recorded depth observation. The associated run 49179440353 has passed compilation and project import; regression results remain pending at the time of this note.
+- `6cc5038`: adds two calibrated measured-depth graph presets, with optional foreground holdout. The preset dialog selects a bounded file manifest and validates the original footage identity. Depth is rectified to the scene camera before merging with native proxy depth; gaps can use valid proxy measurements but never reuse a different recorded depth frame. Lens comparison tolerates serialization rounding.
+- Current follow-up: depth-only reconstruction proxies occlude the differential native shadow receiver without casting duplicate real-world shadows. The calibrated graphs also use the combined foreground depth to hold out visible emission before screen-space spill and shutter sampling. These are not indirect light reconstruction. Added native shadow/seek and recorded emission regressions.
+
+### Remaining acceptance evidence
+
+The CGI requirement family in `docs/queued_requirements.json` contains 445 entries at the audited base: 389 not audited, 27 implemented but unverified, 22 verified with limitations, 6 partial and 1 verified. These counts are ledger status, not counts of missing features. No bulk status promotion was performed. New runtime results, automated camera/object tracking on diverse moving real footage, measured receiver geometry and changing-light/material reference comparisons, arbitrary nonplanar reflections, complete 720p/1080p time/RSS profiling and artist-reviewed realism are not established by this checkpoint. Real RGB-D fixture uses independently recorded measurements at indexed source times, authored camera intrinsics, and an authored foreground matte; it is not a benchmark of automatically recovered camera trajectory. The outdoor fixture verifies decoding and retiming rather than a full tracked CGI insertion.
+
+Verification remains sequential, with a single C# build worker and two software Vulkan threads; measured-depth manifests store paths rather than retaining all images. No application export was performed.

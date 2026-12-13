@@ -330,6 +330,20 @@ public partial class CgiRealFootageTest : Node
                 Check(Difference(visible.image!.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) > .1f &&
                     Difference(visible.image.GetPixelv(farPoint), original.image.GetPixelv(farPoint)) < .005f,
                     "Editing foreground coverage reveals the visible CGI without exposing the measured occluded CGI");
+            // Verify the actual preset's screen-space emission holdout before
+            // applying a blur to the visible emission. The hidden material
+            // must not create a glow through the measured foreground.
+            var emission = System.Linq.Enumerable.Single(
+                System.Linq.Enumerable.OfType<CompositeGraphNode>(shot.nodes), n => n.kind == "Scene Emission");
+            var emissionConnection = System.Linq.Enumerable.Single(
+                System.Linq.Enumerable.OfType<CompositeGraphConnection>(shot.connections),
+                c => c.from_node == emission.id && c.to_port == "image");
+            var emissionHoldout = (CompositeGraphNode)shot.node(emissionConnection.to_node)!;
+            using (var emissive = await Render(evaluator, document, shot, emissionHoldout, 0))
+                Check(emissionHoldout.kind == "Depth Compare" &&
+                    emissive.image!.GetPixelv(nearPoint).A > .5f &&
+                    emissive.image.GetPixelv(farPoint).A < .02f,
+                    "Measured foreground occludes the emissive contribution before shutter sampling and screen-space spill");
             // The five recorded RGB frames are a fixture montage at 5 fps,
             // not a claim about the original capture cadence or a camera solve.
             using (var later = await Render(evaluator, document, graph, plate, .41))

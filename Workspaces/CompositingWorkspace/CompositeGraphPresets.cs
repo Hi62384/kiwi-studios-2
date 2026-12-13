@@ -233,9 +233,8 @@ internal static class CompositeGraphPresets
                     return lens;
                 }
                 var sceneDepth = Scene("Scene Depth");
-                var shotOcclusion = Apply(Scene(), "Depth Compare");
-                Wire(sceneDepth, shotOcclusion, "foreground_depth", "depth");
                 var proxyDepth = Scene("Occlusion Proxy Depth");
+                CompositeGraphNode occluder = proxyDepth;
                 if (UsesMeasuredDepth(preset.Kind))
                 {
                     // A measured raster is in the original camera's pixel
@@ -250,10 +249,16 @@ internal static class CompositeGraphPresets
                     var combined = Node(CompositeDepthNodes.Merge);
                     Wire(proxyDepth, combined, "depth", "depth");
                     Wire(rectify, combined, "foreground_depth", "depth");
-                    Wire(combined, shotOcclusion, "depth", "depth");
+                    occluder = combined;
                 }
-                else Wire(proxyDepth, shotOcclusion, "depth", "depth");
-                var focus = Apply(shotOcclusion, "Depth of Field", new Settings { ["radius"] = 0 });
+                CompositeGraphNode VisibleCgi(CompositeGraphNode image)
+                {
+                    var visible = Apply(image, "Depth Compare");
+                    Wire(sceneDepth, visible, "foreground_depth", "depth");
+                    Wire(occluder, visible, "depth", "depth");
+                    return visible;
+                }
+                var focus = Apply(VisibleCgi(Scene()), "Depth of Field", new Settings { ["radius"] = 0 });
                 Wire(sceneDepth, focus, "depth", "depth");
                 var beauty = Distort(Shutter(focus));
                 var shaded = Apply(shotSource, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
@@ -262,7 +267,9 @@ internal static class CompositeGraphPresets
                 Wire(Distort(Shutter(Scene("Scene Reflections"))), reflected, "reflection");
                 var lit = Apply(reflected, CompositeSurfaceNodes.Spill, new Settings
                     { ["fit_pass"] = true, ["strength"] = 0.0, ["radius"] = 12 });
-                Wire(Distort(Shutter(Scene("Scene Emission"))), lit, "emission");
+                // Screen-space spill is a glow from the visible emissive
+                // contribution, not a reconstruction of indirect real lighting.
+                Wire(Distort(Shutter(VisibleCgi(Scene("Scene Emission")))), lit, "emission");
                 result = Over(beauty, lit);
                 if (UsesForeground(preset.Kind))
                 {
