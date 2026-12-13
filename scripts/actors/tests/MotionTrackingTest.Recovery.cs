@@ -172,8 +172,15 @@ public partial class MotionTrackingTest
             if (middle > 0)
             {
                 var original = measured[middle];
-                var track = new Godot.Collections.Dictionary();
-                MotionTrackingWorkspace.Store(track, measured);
+                var track = new Godot.Collections.Dictionary
+                {
+                    ["times"] = measured.Select(sample => sample.Time).ToArray(),
+                    ["points"] = measured.Select(sample => sample.Point).ToArray(),
+                    ["quality"] = measured.Select(sample => sample.Quality).ToArray(),
+                    ["flags"] = measured.Select(sample => (sample.Manual ? 1 : 0) | (sample.Lost ? 2 : 0) |
+                        (sample.Uncertain ? 4 : 0) | (sample.Estimated ? 8 : 0)).ToArray(),
+                    ["fb_error"] = measured.Select(sample => sample.ForwardBackwardError).ToArray()
+                };
                 var correction = original with { Manual = true, Point = original.Point + new Vector2(1f / width, 0) };
                 MotionTrackingWorkspace.ApplyPointOverride(track, correction, .00001);
                 var edited = MotionTrackingWorkspace.ReadSamples(track);

@@ -212,7 +212,7 @@ public partial class MotionTrackingWorkspace
                 var coordinates = new Dictionary<int, Vector2>();
                 foreach (int joint in required)
                     if (points.TryGetValue(joint, out var series) && At(series, time) is { } point &&
-                        !point.Lost && point.Point.IsFinite())
+                        point.Observed)
                     {
                         var scaled = point.Point * new Vector2((float)aspect, 1);
                         if (scaled.IsFinite()) coordinates[joint] = scaled;

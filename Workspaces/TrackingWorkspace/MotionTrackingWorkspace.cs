@@ -675,7 +675,8 @@ public partial class MotionTrackingWorkspace : Control
             if (samples.Count == 0) continue;
             var sample = samples.MinBy(item => Math.Abs(item.Time - document.cursor));
             bool selected = track["id"].AsString() == document.selected_track;
-            if (Math.Abs(sample.Time - document.cursor) < tolerance)
+            if (Math.Abs(sample.Time - document.cursor) < tolerance &&
+                FootageShotCuts.SameShot(document.shot_cuts, sample.Time, document.cursor))
             {
                 if (sample.Point.IsFinite() && (!track.GetValueOrDefault("hidden", false).AsBool() || selected))
                     markers.Add((sample.Point, selected, sample.Lost));

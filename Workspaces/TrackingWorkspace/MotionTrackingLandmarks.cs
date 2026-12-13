@@ -204,7 +204,7 @@ public partial class MotionTrackingWorkspace
         _status.Text = $"Tracking {kind} landmarks locally…";
         try
         {
-            var source = await FootageTrackingDecode.ReadRgb(ffmpeg, path, width, height, from, to, operation.Token);
+            var source = await FootageTrackingDecode.ReadRgb(ffmpeg, path, width, height, from, to, operation.Token, lowResource: true);
             if (document != project || _work != operation) return;
             source.RemoveAll(frame => !FootageShotCuts.SameShot(shotCuts, cursor, frame.Seconds));
             if (source.Count == 0)
@@ -367,6 +367,7 @@ public partial class MotionTrackingWorkspace
         Vector2 leftEyePoint = left.GetValueOrDefault(), rightEyePoint = right.GetValueOrDefault();
         var dimensions = (Vector2)DecodeDimensions();
         var eyeLine = (rightEyePoint - leftEyePoint) * dimensions;
+        hasEyes &= eyeLine.IsFinite() && eyeLine.LengthSquared() > 1;
         float roll = Mathf.Wrap(Mathf.RadToDeg(eyeLine.Angle()), -90, 90);
         bool partialEyes = hasEyes && (!points[0].HasValue || !points[1].HasValue || !points[2].HasValue || !points[3].HasValue);
         _quality.Text = hasEyes ? $"Head roll {roll:F1}°" + (partialEyes ? " · Partial eye landmarks" : "") : "Face landmarks";
@@ -376,6 +377,7 @@ public partial class MotionTrackingWorkspace
             var samples = poseTrack["head_pose"].AsGodotArray<Settings>();
             var pose = samples.MinBy(row => Math.Abs(row["time"].AsDouble() - document.cursor));
             if (pose != null && Math.Abs(pose["time"].AsDouble() - document.cursor) <= tolerance &&
+                FootageShotCuts.SameShot(document.shot_cuts, pose["time"].AsDouble(), document.cursor) &&
                 pose["angles"].VariantType == Variant.Type.Vector3)
             {
                 var degrees = pose["angles"].AsVector3();
