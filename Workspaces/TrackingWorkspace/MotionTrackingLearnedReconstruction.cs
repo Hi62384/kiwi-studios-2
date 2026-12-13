@@ -99,9 +99,12 @@ public partial class MotionTrackingWorkspace
                 .Where(t => double.IsFinite(t) && Math.Abs(t - center) <= duration * .5 &&
                     FootageShotCuts.SameShot(project.shot_cuts, center, t))
                 .Select(t => index.At(t)).Distinct().OrderBy(t => t).ToArray();
-            var plans = new List<LearnedPlan>();
+            // Collect a bounded set of eligible cameras before picking the
+            // final views. Stopping as soon as maxViews is reached biases the
+            // reconstruction toward the beginning of a long shot.
+            var eligible = new List<LearnedPlan>();
             int samples = Math.Min(candidates.Length, maxViews * 3);
-            for (int i = 0; i < samples && plans.Count < maxViews; i++)
+            for (int i = 0; i < samples; i++)
             {
                 // Spread candidates across the shot before selecting reliable anchors.
                 int slot = samples <= 1 ? 0 : (int)Math.Round(i * (candidates.Length - 1.0) / (samples - 1));
@@ -109,11 +112,19 @@ public partial class MotionTrackingWorkspace
                 if (!FootageShotCuts.SameShot(project.shot_cuts, center, t)) continue;
                 var camera = CameraAt(project, t, tolerance);
                 if (!camera.HasValue || !FootageCameraCalibration.ValidCamera(camera.Value) ||
-                    plans.Any(p => p.Camera.Origin.DistanceTo(camera.Value.Origin) < 1e-6f)) continue;
+                    eligible.Any(p => p.Camera.Origin.DistanceTo(camera.Value.Origin) < 1e-6f)) continue;
                 var anchors = MonocularObservationGeometry(project, size, t, camera, tolerance);
                 if (anchors.Length < 6) continue;
-                byte[]? mask = excludeMoving ? RasterizeSweepExclusions(SweepExclusionPolygons(project, t, tolerance), size) : null;
-                plans.Add(new LearnedPlan(t, camera.Value, anchors, mask));
+                eligible.Add(new LearnedPlan(t, camera.Value, anchors, null));
+            }
+            int selectedCount = Math.Min(maxViews, eligible.Count);
+            var plans = new List<LearnedPlan>(selectedCount);
+            for (int i = 0; i < selectedCount; i++)
+            {
+                int slot = selectedCount <= 1 ? 0 : (int)Math.Round(i * (eligible.Count - 1.0) / (selectedCount - 1));
+                var plan = eligible[slot];
+                byte[]? mask = excludeMoving ? RasterizeSweepExclusions(SweepExclusionPolygons(project, plan.Time, tolerance), size) : null;
+                plans.Add(plan with { Mask = mask });
             }
             if (plans.Count < 2) throw new InvalidOperationException("Not enough distinct views with six visible static landmarks in this shot.");
             var progress = new Progress<string>(message => { if (IsInsideTree() && _work == operation) _status.Text = message; });
@@ -147,7 +158,7 @@ public partial class MotionTrackingWorkspace
             foreach (var (plan, fit) in result.Accepted)
                 sources.Add(new Settings { ["footage"] = project.footage, ["time"] = plan.Time, ["pose"] = plan.Camera,
                     ["depth_units"] = 3, ["method"] = "learned_multiview", ["model"] = model.GetFile(),
-                    ["anchors"] = plan.Anchors.Length, ["fit_rms"] = fit.RelativeRms });
+                    ["anchors"] = fit.Anchors, ["fit_rms"] = fit.RelativeRms });
             await SaveReconstructedMesh(project, result.Cloud.Geometry, "Approximate Learned Reconstruction", false,
                 center, result.Cloud.Colors, operation.Token, preview: true, expectedSource: signature, depthUnits: 3,
                 sources: sources);
