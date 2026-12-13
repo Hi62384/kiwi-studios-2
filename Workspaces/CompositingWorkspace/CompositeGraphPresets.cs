@@ -205,9 +205,10 @@ internal static class CompositeGraphPresets
             case Kind.CalibratedMeasuredShot:
             case Kind.CalibratedMeasuredShotMatte:
             {
-                // The shotSource is never warped or shutter-sampled. Compare depth
-                // before distorting the CGI, then restore the moving real
-                // foreground over every virtual contribution in plate space.
+                // The tagged plate source preserves original lens distortion
+                // and source timing, fitting only to the common canvas raster.
+                // Compare depth before distorting the CGI, then restore the
+                // moving real foreground over every virtual contribution.
                 var shotSource = Layer(1);
                 shotSource.settings[CompositeCgiShot.Plate] = layers[1];
                 CompositeGraphNode Scene(string kind = "Layer Source")

@@ -319,6 +319,21 @@ public partial class CgiRealFootageTest : Node
             // rectification and proxy/measurement merging. No manual rewiring.
             var shotOutput = (CompositeGraphNode)shot.node(shot.output_node)!;
             Check(shot.compile_errors().Length == 0, "The full calibrated shot accepts a measured real-world depth asset");
+            var shotPlateNode = System.Linq.Enumerable.Single(
+                System.Linq.Enumerable.OfType<CompositeGraphNode>(shot.nodes),
+                n => n.kind == "Layer Source" && n.settings.GetValueOrDefault("layer_id", "").AsString() == plateLayer.id);
+            var mergeDepth = System.Linq.Enumerable.Single(
+                System.Linq.Enumerable.OfType<CompositeGraphNode>(shot.nodes), n => n.kind == CompositeDepthNodes.Merge);
+            using (var original = await Render(evaluator, document, graph, plate, 0))
+            using (var canvasPlate = await Render(evaluator, document, shot, shotPlateNode, 0))
+                Check(original.coordinate_domain == "source" && canvasPlate.coordinate_domain == "canvas" &&
+                    canvasPlate.image!.GetSize() == size && Math.Abs(canvasPlate.FootageTime - original.FootageTime) < .001 &&
+                    Difference(canvasPlate.image.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) < .00001f,
+                    "Tagged CGI plate preserves exact native pixels and indexed time while aligning its coordinate domain");
+            using (var mergedDepth = await Render(evaluator, document, shot, mergeDepth, 0))
+                Check(mergedDepth.coordinate_domain == "canvas" && mergedDepth.image!.GetSize() == size &&
+                    Math.Abs(mergedDepth.image.GetPixelv(nearPoint).R - values[nearPoint.Y * size.X + nearPoint.X]) < .001,
+                    "Measured and native proxy depth merge in the same composition raster");
             using (var original = await Render(evaluator, document, graph, plate, 0))
             using (var held = await Render(evaluator, document, shot, shotOutput, 0))
                 Check(Difference(held.image!.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) < .005f &&
@@ -344,6 +359,45 @@ public partial class CgiRealFootageTest : Node
                     emissive.image!.GetPixelv(nearPoint).A > .5f &&
                     emissive.image.GetPixelv(farPoint).A < .02f,
                     "Measured foreground occludes the emissive contribution before shutter sampling and screen-space spill");
+            // Exercise larger output rasters sequentially without keeping
+            // multiple high-resolution composites alive. These are 4:3
+            // compositions at 720/1080 lines, not native HD source footage.
+            foreach (var outputSize in new[] { new Vector2I(960, 720), new Vector2I(1440, 1080) })
+            {
+                document.canvas_size = outputSize;
+                evaluator.clear_cache();
+                host.InvalidateSceneCaptures();
+                var scaledNear = new Vector2I((int)((nearPoint.X + .5) * outputSize.X / size.X),
+                    (int)((nearPoint.Y + .5) * outputSize.Y / size.Y));
+                var scaledFar = new Vector2I((int)((farPoint.X + .5) * outputSize.X / size.X),
+                    (int)((farPoint.Y + .5) * outputSize.Y / size.Y));
+                Color nearPlate, farPlate;
+                using (var fitted = await Render(evaluator, document, shot, shotPlateNode, 0))
+                {
+                    using var fittedImage = fitted.image!;
+                    Check(fittedImage.GetSize() == outputSize && fitted.coordinate_domain == "canvas" &&
+                        Math.Abs(fitted.FootageTime) < .001,
+                        $"Calibrated plate retains presentation time at {outputSize.X}x{outputSize.Y}");
+                    nearPlate = fittedImage.GetPixelv(scaledNear);
+                    farPlate = fittedImage.GetPixelv(scaledFar);
+                }
+                var watch = Stopwatch.StartNew();
+                using (var composite = await Render(evaluator, document, shot, shotOutput, 0))
+                {
+                    using var pixels = composite.image!;
+                    Check(pixels.GetSize() == outputSize &&
+                        Difference(pixels.GetPixelv(scaledNear), nearPlate) > .1f &&
+                        Difference(pixels.GetPixelv(scaledFar), farPlate) < .005f,
+                        $"Full calibrated shot preserves alignment and measured occlusion at {outputSize.X}x{outputSize.Y}");
+                }
+                using var process = Process.GetCurrentProcess();
+                GD.Print($"CGI_REAL output={outputSize.X}x{outputSize.Y} elapsed_ms={watch.ElapsedMilliseconds} scene_cache_bytes={host.CachedBytes} footage_cache_bytes={host.Footage.CachedBytes} peak_rss_bytes={process.PeakWorkingSet64}");
+                foreach (var timing in host.PassTimings)
+                    GD.Print($"CGI_REAL pass={timing.Key} ms={timing.Value.Milliseconds:F2}");
+                evaluator.clear_cache();
+                host.InvalidateSceneCaptures();
+            }
+            document.canvas_size = size;
             // The five recorded RGB frames are a fixture montage at 5 fps,
             // not a claim about the original capture cadence or a camera solve.
             using (var later = await Render(evaluator, document, graph, plate, .41))

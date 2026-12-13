@@ -35,6 +35,55 @@ public partial class CompositingEvaluator
             ? tracking : null;
     }
 
+    // A graph's ordinary Layer Source intentionally returns native video
+    // pixels in source coordinates. Calibrated shots instead require one
+    // common canvas raster for the plate, depth, beauty and all holdouts.
+    // Keep the original distorted plate (no lens correction or shutter
+    // resampling), and only rescale when the composition size differs.
+    private CompositeBuffer? AlignCgiPlate(Resource document, Resource layer, CompositeBuffer source)
+    {
+        bool transferred = false;
+        try
+        {
+            if (source.image is not { } image || image.IsEmpty() ||
+                CgiShotCalibration(layer) is not { } solve)
+                return Fail("Calibrated CGI shot needs a valid metric camera solve for its original footage.");
+            var extent = Canvas(document);
+            var native = image.GetSize();
+            double canvasPixelAspect = Number(document, "pixel_aspect_ratio");
+            double sourceAspect = native.X * (double)source.pixel_aspect_ratio / native.Y;
+            double targetAspect = extent.X * canvasPixelAspect / extent.Y;
+            double lensAspect = MotionTrackingWorkspace.Lens(solve).Aspect;
+            if (!double.IsFinite(sourceAspect) || !double.IsFinite(targetAspect) ||
+                Math.Abs(sourceAspect / lensAspect - 1) > .02 ||
+                Math.Abs(targetAspect / lensAspect - 1) > .02 ||
+                Math.Abs(canvasPixelAspect - 1) > .001)
+                return Fail("Calibrated CGI needs matching footage, lens and composition display aspects with square canvas pixels.");
+            if (native == extent)
+            {
+                // No extra copy or filtering for a source-resolution shot.
+                source.coordinate_domain = "canvas";
+                source.pixel_aspect_ratio = (float)canvasPixelAspect;
+                transferred = true;
+                return source;
+            }
+            using var fit = new Settings { ["fit"] = 2, ["clamp_edges"] = true };
+            var resized = EvaluateWarp(document, CompositeWarpNodes.Reframe, fit,
+                port => port == "image" ? source : null, "image");
+            if (resized != null)
+            {
+                resized.FootagePath = source.FootagePath;
+                resized.FootageTime = source.FootageTime;
+                resized.InputInterpretation = source.InputInterpretation + "\nCalibrated plate fitted to composition raster.";
+            }
+            return resized;
+        }
+        finally
+        {
+            if (!transferred) ReleaseBuffer(source);
+        }
+    }
+
     // Read the solved camera in source time, never from an unrelated scene actor.
     // The isolated scene still evaluates its actors in its own timeline.
     private bool ResolveCgiCamera(Resource document, Settings settings, double time,

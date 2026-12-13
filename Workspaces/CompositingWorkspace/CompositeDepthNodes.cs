@@ -29,9 +29,13 @@ public partial class CompositingEvaluator
         if (kind == CompositeDepthNodes.Merge)
         {
             var foreground = input("foreground_depth");
-            if (foreground?.image is not { } || foreground.depth_convention != "view_z" ||
-                !CompatibleDepth(depth, foreground) || !AlignedRaster(depth, foreground))
-                return Fail("Depth Merge needs aligned depth passes from the same view with compatible units.");
+            if (foreground?.image is not { } otherFrame || otherFrame.IsEmpty() ||
+                foreground.depth_convention != "view_z")
+                return Fail("Depth Merge needs two valid view-space depth passes.");
+            if (!CompatibleDepth(depth, foreground))
+                return Fail($"Depth Merge needs compatible units and camera references ({depth.depth_units}/{foreground.depth_units}, {depth.camera_reference}/{foreground.camera_reference}).");
+            if (!AlignedRaster(depth, foreground))
+                return Fail($"Depth Merge needs aligned rasters (size {size}/{otherFrame.GetSize()}, domain {depth.coordinate_domain}/{foreground.coordinate_domain}, pixel aspect {depth.pixel_aspect_ratio}/{foreground.pixel_aspect_ratio}, conflicting lens {ConflictingLens(depth, foreground)}).");
 
             var depths = ValidDepthSpan(depth, out var bytes);
             var other = ValidDepthSpan(foreground);

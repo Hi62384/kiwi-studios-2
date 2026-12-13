@@ -473,7 +473,13 @@ public partial class CompositingEvaluator : RefCounted
                     {
                         copy.Set("processing_graph_id", "");
                         if (ResolveCgiCamera(document, settings, time, out var calibratedBeauty))
+                        {
                             result = LayerSource(document, copy, time, calibratedBeauty);
+                            if (result != null && kind == "Layer Source" &&
+                                Value(settings, CompositeCgiShot.Plate, "").AsString() == Text(layer, "id") &&
+                                Value(settings, CompositeCgiShot.Scene, "").AsString().Length == 0)
+                                result = AlignCgiPlate(document, copy, result);
+                        }
                     }
                     break;
                 case CompositePatternNodes.Gradient: case CompositePatternNodes.Checkerboard: case CompositePatternNodes.Shape:
