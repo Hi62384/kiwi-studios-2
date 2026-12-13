@@ -39,7 +39,7 @@ internal static class ModelRetopologyFit
         float range = settings.GetValueOrDefault(Distance, .25f).AsSingle();
         float offset = settings.GetValueOrDefault(Offset, 0f).AsSingle();
         float strength=settings.GetValueOrDefault(Strength,1f).AsSingle();
-        int direction=Mathf.Clamp(settings.GetValueOrDefault(Direction,0).AsInt32(),0,2);
+        int direction=Mathf.Clamp(settings.GetValueOrDefault(Direction,0).AsInt32(),0,3);
         float maxAngle=settings.GetValueOrDefault(Angle,90f).AsSingle();
         if(!float.IsFinite(range)||range<=0||!float.IsFinite(offset)||!float.IsFinite(strength)||!float.IsFinite(maxAngle))
             return "Live retopology fit has invalid distance, offset, strength or angle settings.";
@@ -59,9 +59,15 @@ internal static class ModelRetopologyFit
         }
         if (!ownerPose.IsFinite() || !referencePose.IsFinite() ||
             !Invertible(ownerPose.Basis) || !Invertible(referencePose.Basis))return "Live retopology fit requires invertible component and reference transforms.";
-        using var render = source.render_mesh();
-        using var tree = render.GenerateTriangleMesh();
-        if(tree==null)return "The live retopology reference has no usable triangle surface.";
+        ModelNearestSurface? nearest = null;
+        if (direction == 3)
+        {
+            nearest = ModelNearestSurface.Create(source, referencePose, ownerPose.Origin, out string error);
+            if (nearest == null) return error;
+        }
+        using var render = direction == 3 ? null : source.render_mesh();
+        using var tree = render?.GenerateTriangleMesh();
+        if(direction != 3 && tree==null)return "The live retopology reference has no usable triangle surface.";
         var ownerInverse = ownerPose.AffineInverse();
         var referenceInverse = referencePose.AffineInverse();
         var normals = new Vector3[mesh.vertices.Length];
@@ -94,7 +100,18 @@ internal static class ModelRetopologyFit
         for (int index = 0; index < points.Length; index++)
         {
             var normal = (ownerInverse.Basis.Transposed() * normals[index]).Normalized();
-            if (!normal.IsFinite() || normal.IsZeroApprox() || !points[index].IsFinite()) continue;
+            if (!points[index].IsFinite()) continue;
+            if (nearest != null)
+            {
+                float alignment = maxAngle >= 89.999f ? 0 : minimumAlignment;
+                if (!nearest.Find(ownerPose.Basis * points[index],normal,range,alignment,out var closest)) continue;
+                var surface = closest.Normal;
+                if (normal.IsFinite() && surface.Dot(normal) < 0) surface = -surface;
+                var local = ownerInverse.Basis * (closest.Position + surface * offset);
+                if (local.IsFinite()) points[index] = points[index].Lerp(local,strength);
+                continue;
+            }
+            if (!normal.IsFinite() || normal.IsZeroApprox()) continue;
             var world = ownerPose * points[index];
             var center = referenceInverse * world;
             var delta = referenceInverse.Basis * (normal * range);
@@ -117,7 +134,7 @@ internal static class ModelRetopologyFit
                 // face to hide a better-aligned surface behind it.
                 for (int attempt = 0; attempt < 8 && advanced < length; attempt++)
                 {
-                    var candidate = tree.IntersectSegment(center + unit * advanced, end);
+                    var candidate = tree!.IntersectSegment(center + unit * advanced, end);
                     if (candidate == null || candidate.Count == 0) { candidate?.Dispose(); return null; }
                     if (Accept(candidate)) return candidate;
                     Vector3 position = candidate.GetValueOrDefault("position", Vector3.Zero).AsVector3();
