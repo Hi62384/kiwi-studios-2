@@ -17,9 +17,14 @@ public partial class CompositeWorkspaceExporter : Node
     public bool busy { get; private set; }
     internal CompositeSceneRenderHost? SceneRenderer { get; set; }
     private CancellationTokenSource? _cancellation;
+    private CompositingEvaluator? _renderEvaluator;
     internal readonly record struct RenderRange(double Start, double End, double FrameRate, int MaxAxis, int VideoQuality);
-    public override void _ExitTree() => _cancellation?.Cancel();
-    internal void Cancel() => _cancellation?.Cancel();
+    public override void _ExitTree() => Cancel();
+    internal void Cancel()
+    {
+        _cancellation?.Cancel();
+        if (_renderEvaluator != null) _ = _renderEvaluator.CancelLearnedFlow();
+    }
 
     public bool start_export(Resource document, string destination, string format, string encoder)
         => Start(document, destination, format, encoder, "", "");
@@ -165,6 +170,7 @@ public partial class CompositeWorkspaceExporter : Node
                     if (File.Exists(Path.Combine(destinationDirectory, FrameName(i))))
                         throw new InvalidOperationException("Sequence files already exist. Choose another directory.");
             using var evaluator = new CompositingEvaluator { SceneRenderer = SceneRenderer }; using var preview = new CompositeWorkspacePreview();
+            _renderEvaluator = evaluator;
             var outputColor = new CompositeOutputColor(document, format == "mp4");
             CompositeBuffer? Evaluate(double time) => passGraph != null
                 ? evaluator.evaluate_node_output(document, passGraph, nodeId, time)
@@ -289,6 +295,8 @@ public partial class CompositeWorkspaceExporter : Node
         catch (Exception error) { Report("Export failed: " + error.Message); }
         finally
         {
+            if (_renderEvaluator != null) _ = _renderEvaluator.CancelLearnedFlow();
+            _renderEvaluator = null;
             // Clean staging paths owned by this job.
             try
             {

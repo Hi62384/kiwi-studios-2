@@ -191,6 +191,19 @@ public partial class CompositorProjectWorkflowTest
                 Check(changed && temporalMatte!.InputInterpretation.Contains("learned bidirectional"),
                     "Temporal matte consumes validated learned guide flow and retains editable fractional coverage: " + evaluator.last_error);
             }
+            // A canceled evaluation cannot publish a delayed result into the
+            // next document, and the same evaluator remains reusable.
+            evaluator.last_error = "";
+            await evaluator.CancelLearnedFlow();
+            using var pending = evaluator.RepairFrame(document, graph, .5, settings, Sample, () => null, false);
+            Check(pending == null && CompositeSceneRenderHost.Pending(evaluator.last_error),
+                "Clearing learned motion results starts a fresh bounded request");
+            await evaluator.CancelLearnedFlow().WaitAsync(TimeSpan.FromSeconds(15), token);
+            evaluator.last_error = "";
+            using var restarted = evaluator.RepairFrame(document, graph, .5, settings, Sample, () => null, false);
+            Check(restarted == null && CompositeSceneRenderHost.Pending(evaluator.last_error),
+                "Canceled learned motion cannot publish stale results and a fresh request is permitted");
+            await evaluator.CancelLearnedFlow().WaitAsync(TimeSpan.FromSeconds(15), token);
         }
 
         if (matte.Length > 0)

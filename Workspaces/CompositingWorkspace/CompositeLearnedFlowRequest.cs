@@ -29,11 +29,27 @@ public partial class CompositingEvaluator
     private readonly record struct FlowKey(string Model, ulong Modified, long Length, int Range, int Output,
         Vector2I Extent, string Before, string After);
     private sealed record FlowResult(CompositeLearnedFlow.Pair? Pair, string Error);
-    private sealed record FlowWork(FlowKey Key, Task<FlowResult> Task);
+    private sealed record FlowWork(FlowKey Key, CancellationTokenSource Cancel, Task<FlowResult> Task);
     private FlowWork? _learnedFlow;
     // Only compact, content-keyed motion grids are retained. They survive
     // clear_cache(), which is also called between pending render retries.
     private readonly Dictionary<FlowKey, FlowResult> _learnedFlowResults = new();
+
+    // Called on the owning editor/render thread. Ordinary render retries must
+    // retain this cache; document switches and explicit cancellation do not.
+    internal Task CancelLearnedFlow(bool clearResults = true)
+    {
+        if (clearResults) _learnedFlowResults.Clear();
+        var work = _learnedFlow;
+        _learnedFlow = null;
+        if (work == null) return Task.CompletedTask;
+        work.Cancel.Cancel();
+        return work.Task.ContinueWith(task =>
+        {
+            _ = task.Exception;
+            work.Cancel.Dispose();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
 
     private CompositeLearnedFlow.Pair? RequestLearnedFlow(Image before, Image after, Settings settings)
     {
@@ -55,6 +71,7 @@ public partial class CompositingEvaluator
             if (_learnedFlowResults.Count >= 16) _learnedFlowResults.Remove(_learnedFlowResults.Keys.First());
             _learnedFlowResults[work.Key] = work.Task.IsCompletedSuccessfully ? work.Task.Result
                 : new FlowResult(null, work.Task.Exception?.GetBaseException().Message ?? "Optical flow was canceled.");
+            work.Cancel.Dispose();
             _learnedFlow = null;
         }
         if (_learnedFlowResults.TryGetValue(key, out var ready))
@@ -74,21 +91,22 @@ public partial class CompositingEvaluator
         {
             // Only managed, small rasters cross the worker boundary. Neither
             // render-thread resources nor an unbounded model cache are shared.
-            _learnedFlow = new FlowWork(key, Task.Run(async () =>
+            var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var token = timeout.Token;
+            _learnedFlow = new FlowWork(key, timeout, Task.Run(async () =>
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
                 try
                 {
-                    await LearnedFlowSlot.WaitAsync(timeout.Token).ConfigureAwait(false);
+                    await LearnedFlowSlot.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
-                        var pair = CompositeLearnedFlow.Predict(path, a, b, (CompositeLearnedFlow.InputRange)range, output, timeout.Token);
+                        var pair = CompositeLearnedFlow.Predict(path, a, b, (CompositeLearnedFlow.InputRange)range, output, token);
                         return pair != null ? new FlowResult(pair, "") :
                             new FlowResult(null, UnreliableLearnedFlow);
                     }
                     finally { LearnedFlowSlot.Release(); }
                 }
-                catch (OperationCanceledException) { return new FlowResult(null, "The local optical-flow request timed out."); }
+                catch (OperationCanceledException) { return new FlowResult(null, "The local optical-flow request was canceled or timed out."); }
                 catch (Exception error) { return new FlowResult(null, "Local optical flow: " + error.Message); }
             }));
         }
