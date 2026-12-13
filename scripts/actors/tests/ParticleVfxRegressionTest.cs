@@ -298,7 +298,26 @@ public partial class ParticleVfxRegressionTest : Node
         Check(ParticleSpriteBakeJob.Validate(custom with { CameraAngles = new Vector2(0, 90) }).Length > 0 &&
             ParticleSpriteBakeJob.Validate(custom with { Pivot = new Vector2(float.NaN, .5f) }).Length > 0,
             "Invalid camera elevation and pivot are rejected before allocation");
-        options = options with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
+        var rectangular = options with { Height = 96, Columns = 3, Padding = 3, ColumnMajor = true, Supersampling = 2 };
+        Check(ParticleSpriteBakeJob.Validate(rectangular).Length == 0 &&
+            ParticleSpriteBakeJob.Grid(rectangular) == new Vector2I(3, 2) &&
+            ParticleSpriteBakeJob.Validate(rectangular with { Columns = 5 }).Length > 0 &&
+            ParticleSpriteBakeJob.Validate(rectangular with { Supersampling = 3 }).Length > 0,
+            "Rectangular sprite atlas controls validate before any render allocation");
+        var perspective = custom with { PerspectiveFov = 50, CameraDistance = 12 };
+        Check(ParticleSpriteBakeJob.Validate(perspective).Length == 0 &&
+            Math.Abs((ParticleSpriteBakeJob.CameraPosition(perspective) - perspective.Center!.Value).Length() - 12) < .0001 &&
+            ParticleSpriteBakeJob.Validate(perspective with { PerspectiveFov = 180 }).Length > 0,
+            "Perspective framing validates field of view and explicit camera distance");
+        using var edge = Image.CreateFromData(2, 2, false, Image.Format.Rgba8,
+            new byte[] { 255,0,0,128, 0,0,0,0, 0,0,0,0, 0,0,0,0 });
+        using var downsample = ParticleSpriteBakeJob.Resample(edge, 2, false);
+        using var premultiplied = Image.CreateFromData(1, 1, false, Image.Format.Rgba8, new byte[] { 128,0,0,128 });
+        using var straight = ParticleSpriteBakeJob.Resample(premultiplied, 1, true);
+        Check(downsample.GetData().SequenceEqual(new byte[] { 255,0,0,32 }) &&
+            straight.GetData().SequenceEqual(new byte[] { 255,0,0,128 }),
+            "Alpha-aware supersampling preserves edge color and optional unpremultiplication");
+        options = rectangular with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
         if (DisplayServer.GetName() == "headless") return;
         using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
         using var row = ParticleEmitterStack.NewEmitter(true, "Moving sprite");
@@ -312,7 +331,9 @@ public partial class ParticleVfxRegressionTest : Node
         string error = await ParticleSpriteBakeJob.Run(this, data, options, path, () => true, _ => { });
         Check(error.Length == 0, $"Particle sprite sheet bake saves without exporting the application ({error})");
         using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
-        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 64);
+        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 96) &&
+            sheet.Grid == new Vector2I(3,2) && sheet.Padding == 3 && sheet.ColumnMajor &&
+            sheet.Region(1).Position == new Vector2I(3,102) && sheet.Region(2).Position == new Vector2I(70,3);
         Check(valid, "Baked GPU sprites reload as a reusable native sprite-sheet resource");
         Check(valid && sheet!.Pivot.IsEqualApprox(options.Pivot!.Value) && Math.Abs(sheet.SourceStart - options.From) < 1e-9,
             "Sprite bake preserves the authored pivot and nonzero source start");
@@ -327,6 +348,41 @@ public partial class ParticleVfxRegressionTest : Node
                 "Particle sprite bake captures transparent, changing rendered frames");
         }
         DirAccess.RemoveAbsolute(path);
+
+        // Use a dedicated temporary output folder; the second attempt must
+        // refuse to replace an existing valid sequence.
+        var sequence = options with { To = .3, Output = ParticleSpriteBakeJob.OutputMode.PngSequence, Supersampling = 1 };
+        string png = "user://vfx_sequence_" + Guid.NewGuid().ToString("N") + ".png";
+        string folder = ParticleSpriteBakeJob.SequenceDirectory(png);
+        try
+        {
+            string result = await ParticleSpriteBakeJob.Run(this, data, sequence, png, () => true, _ => { });
+            string manifestPath = System.IO.Path.Combine(folder, "manifest.json");
+            string firstPath = System.IO.Path.Combine(folder, "frame_0000.png");
+            bool saved = result.Length == 0 && System.IO.File.Exists(manifestPath) && System.IO.File.Exists(firstPath) &&
+                System.IO.Directory.GetFiles(folder, "*.png").Length == 2;
+            Check(saved, $"Transparent PNG sequence publishes all frames and its manifest ({result})");
+            if (saved)
+            {
+                using var pngFrame = Image.LoadFromFile(firstPath);
+                using var manifest = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(manifestPath));
+                var bytes = pngFrame.GetData();
+                Check(pngFrame.GetSize() == new Vector2I(64,96) && pngFrame.GetFormat() == Image.Format.Rgba8 &&
+                    Enumerable.Range(0,bytes.Length/4).Any(i=>bytes[i*4+3]>0) &&
+                    Enumerable.Range(0,bytes.Length/4).Any(i=>bytes[i*4+3]==0) &&
+                    manifest.RootElement.GetProperty("frame_count").GetInt32()==2,
+                    "Saved sequence preserves rectangular alpha frames and timing metadata");
+                string existing = await ParticleSpriteBakeJob.Run(this, data, sequence, png, () => true, _ => { });
+                Check(existing.Length > 0 && System.IO.File.Exists(firstPath), "Existing PNG sequences cannot be overwritten");
+            }
+            bool cancelled = false;
+            string cancelPath = png.Replace(".png", "_cancel.png");
+            string cancelFolder = ParticleSpriteBakeJob.SequenceDirectory(cancelPath);
+            string cancel = await ParticleSpriteBakeJob.Run(this, data, sequence, cancelPath, () => !cancelled, _ => cancelled = true);
+            Check(cancelled && cancel.Length > 0 && !System.IO.Directory.Exists(cancelFolder),
+                "Cancelled sequence never publishes incomplete output");
+        }
+        finally { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
     }
 
     private void VerifyAppearanceLinks()

@@ -333,10 +333,12 @@ internal sealed class ParticleEmitterStackEditor
         var clip = _model.clip_for_actor_id(_actor.id);
         double duration = clip == null ? 4 : Math.Max(.1, Math.Abs(clip.duration * clip.playback_speed));
         if (!double.IsFinite(duration)) duration = 4;
-        var dialog = new AcceptDialog { Title = "Bake particle sprite sheet", OkButtonText = "Choose save location…" };
+        var dialog = new AcceptDialog { Title = "Bake particle visuals", OkButtonText = "Choose save location…" };
         _dialog.AddChild(dialog);
-        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(420, 0) };
-        dialog.AddChild(grid);
+        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(520, 455) };
+        dialog.AddChild(scroll);
+        var grid = new GridContainer { Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(grid);
         SpinBox Field(string label, double initial, double min, double max, double step)
         {
             grid.AddChild(new Label { Text = label });
@@ -348,16 +350,43 @@ internal sealed class ParticleEmitterStackEditor
         var from = Field("Effect time from (s)", 0, 0, 60, .01);
         var to = Field("Effect time to (s)", Math.Min(3, duration), .01, 60, .01);
         var rate = Field("Frames per second", 24, 1, 30, 1);
-        var size = Field("Square frame size (px)", 256, 64, 512, 32);
-        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view width", _is2D ? 1 : 6, .1, 100, .1);
+        var size = Field("Frame width (px)", 256, 64, 512, 1);
+        var height = Field("Frame height (px)", 256, 64, 512, 1);
+        grid.AddChild(new Label { Text = "Output" });
+        var output = new OptionButton();
+        output.AddItem("Reusable sprite sheet"); output.AddItem("Transparent PNG sequence");
+        output.Select(0); grid.AddChild(output);
+        var columns = Field("Atlas columns (0 = auto)", 0, 0, 120, 1);
+        var padding = Field("Atlas padding (px)", 1, 0, 16, 1);
+        grid.AddChild(new Label { Text = "Atlas frame order" });
+        var columnMajor = new CheckButton { Text = "Column-major" }; grid.AddChild(columnMajor);
+        grid.AddChild(new Label { Text = "Render quality" });
+        var supersample = new CheckButton { Text = "2× supersampling" }; grid.AddChild(supersample);
+        grid.AddChild(new Label { Text = "Alpha encoding" });
+        var unpremultiply = new CheckButton { Text = "Unpremultiply captured RGB",
+            TooltipText = "Enable only when the renderer or custom shader produced premultiplied alpha." };
+        grid.AddChild(unpremultiply);
+        output.ItemSelected += index =>
+        {
+            columns.Editable = padding.Editable = index == 0;
+            columnMajor.Disabled = index != 0;
+        };
+        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view height", _is2D ? 1 : 6, .1, 100, .1);
         var centerX = Field("Capture center X", 0, -10000, 10000, .05);
         var centerY = Field("Capture center Y", _is2D ? 0 : .4, -10000, 10000, .05);
-        SpinBox? centerZ = null, yaw = null, elevation = null;
+        SpinBox? centerZ = null, yaw = null, elevation = null, fov = null, distance = null;
+        CheckButton? perspective = null;
         if (!_is2D)
         {
             centerZ = Field("Capture center Z", 0, -10000, 10000, .05);
             yaw = Field("Camera yaw (degrees)", 28.18, -360, 360, .01);
             elevation = Field("Camera elevation (degrees)", 15.82, -89, 89, .01);
+            grid.AddChild(new Label { Text = "Projection" });
+            perspective = new CheckButton { Text = "Perspective" }; grid.AddChild(perspective);
+            fov = Field("Perspective FOV (degrees)", 50, 10, 120, .1);
+            distance = Field("Camera distance", 6.6, .1, 1000, .1);
+            fov.Editable = distance.Editable = false;
+            perspective.Toggled += value => { fov.Editable = distance.Editable = value; view.Editable = !value; };
         }
         var pivotX = Field("Sprite pivot X (0–1)", .5, 0, 1, .01);
         var pivotY = Field("Sprite pivot Y (0–1)", .5, 0, 1, .01);
@@ -368,7 +397,7 @@ internal sealed class ParticleEmitterStackEditor
         grid.AddChild(playback);
         var explanation = new Label
         {
-            Text = "Isolated preview: transparent frames, up to 120 samples and 32 MiB atlas. No scene-dependent colliders, linked actors or historical physics. Native GPU replay is bounded; this is a visual bake, not a physical state cache.",
+            Text = "Isolated transparent preview, up to 120 samples. Atlas: 32 MiB limit. PNG sequence: a new <name>_frames folder with a manifest, written one frame at a time. Scene-dependent colliders, linked actors and historical physics are not supported in this preview. Native GPU replay remains bounded; this is a visual bake, not a physical state cache.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             CustomMinimumSize = new Vector2(0, 76)
         };
@@ -381,16 +410,22 @@ internal sealed class ParticleEmitterStackEditor
                 (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected,
                 new Vector3((float)centerX.Value, (float)centerY.Value, (float)(centerZ?.Value ?? 0)),
                 yaw != null && elevation != null ? new Vector2((float)yaw.Value, (float)elevation.Value) : null,
-                new Vector2((float)pivotX.Value, (float)pivotY.Value));
+                new Vector2((float)pivotX.Value, (float)pivotY.Value), (int)height.Value, (int)columns.Value,
+                (int)padding.Value, columnMajor.ButtonPressed, supersample.ButtonPressed ? 2 : 1,
+                perspective?.ButtonPressed == true ? (float?)fov!.Value : null,
+                perspective?.ButtonPressed == true ? (float?)distance!.Value : null,
+                (ParticleSpriteBakeJob.OutputMode)output.Selected, unpremultiply.ButtonPressed);
             dialog.QueueFree();
             string problem = ParticleSpriteBakeJob.Validate(options);
             if (problem.Length > 0) { _presetStatus.Text = problem; return; }
-            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save particle sprite sheet", _actor.display_name + " sprites",
-                "res", false, Array.Empty<string>(), default);
+            bool sequence = options.Output == ParticleSpriteBakeJob.OutputMode.PngSequence;
+            var save = ActorProjectResourceSaveDialog.open(_dialog,
+                sequence ? "Choose PNG sequence base name" : "Save particle sprite sheet", _actor.display_name + " sprites",
+                sequence ? "png" : "res", false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
                 if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
-                var progress = new AcceptDialog { Title = "Baking particle sprites", OkButtonText = "Cancel" };
+                var progress = new AcceptDialog { Title = "Baking particle visuals", OkButtonText = "Cancel" };
                 var message = new Label { Text = "Preparing preview…", CustomMinimumSize = new Vector2(340, 0) };
                 progress.AddChild(message); _dialog.AddChild(progress);
                 bool cancelled = false;
@@ -404,7 +439,10 @@ internal sealed class ParticleEmitterStackEditor
                     text => { if (GodotObject.IsInstanceValid(message)) message.Text = text; });
                 if (GodotObject.IsInstanceValid(progress)) progress.QueueFree();
                 if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
-                _presetStatus.Text = error.Length == 0 ? "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook." : error;
+                _presetStatus.Text = error.Length == 0
+                    ? sequence ? "PNG frames and manifest saved to " + ParticleSpriteBakeJob.SequenceDirectory(result["path"].AsString())
+                        : "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook."
+                    : error;
                 if (error.Length == 0) LocalProjectFilesystem.update_root_folder();
             }), (uint)GodotObject.ConnectFlags.OneShot);
         };

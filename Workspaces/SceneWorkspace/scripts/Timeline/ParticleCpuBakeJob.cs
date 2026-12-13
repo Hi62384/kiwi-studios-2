@@ -20,6 +20,11 @@ internal static class ParticleCpuBakeJob
         var clip = model.clip_for_actor_id(actor.id);
         if (clip == null || from < clip.start_time || to > clip.start_time + clip.duration || path.Length == 0)
             return new(null, "The interval must be inside the selected actor clip.");
+        string destination = ProjectSettings.GlobalizePath(path);
+        if (System.IO.Path.GetExtension(destination).ToLowerInvariant() != ".res")
+            return new(null, "Choose a binary .res destination.");
+        string staging = destination + "." + Guid.NewGuid().ToString("N") + ".res";
+        ParticleCpuBake? unsaved = null;
         bool Valid() => GodotObject.IsInstanceValid(owner) && owner.IsInsideTree() &&
             GodotObject.IsInstanceValid(editor) && editor.IsInsideTree() && editor.model == model &&
             model.actor_for_id(actor.id) == actor && model.clip_for_actor_id(actor.id) == clip;
@@ -77,14 +82,17 @@ internal static class ParticleCpuBakeJob
             }
             if (cancelled || !Same() || ParticleCpuBakeDependencies.Signature(model) != signature)
                 return new(null, "Scene inputs changed during bake; previous bake preserved.");
-            var bake = new ParticleCpuBake
+            var bake = unsaved = new ParticleCpuBake
             {
                 dependency = signature, from = from, to = to, world_space = worldSpace,
                 payload = stream.ToArray(), offsets = offsets.ToArray()
             };
-            if (ResourceSaver.Save(bake, path, ResourceSaver.SaverFlags.Compress) != Error.Ok)
-            { bake.Dispose(); return new(null, "Cannot write the CPU motion bake resource."); }
+            if (ResourceSaver.Save(bake, staging, ResourceSaver.SaverFlags.Compress) != Error.Ok)
+                return new(null, "Cannot write the CPU motion bake resource.");
+            if (cancelled || !Same()) return new(null, "Bake cancelled or scene changed; previous bake preserved.");
+            File.Move(staging, destination, true);
             bake.TakeOverPath(path);
+            unsaved = null;
             return new(bake, "");
         }
         catch (Exception error)
@@ -93,6 +101,9 @@ internal static class ParticleCpuBakeJob
         }
         finally
         {
+            unsaved?.Dispose();
+            try { if (File.Exists(staging)) File.Delete(staging); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             if (GodotObject.IsInstanceValid(dialog)) dialog.QueueFree();
             if (GodotObject.IsInstanceValid(editor))
             {
