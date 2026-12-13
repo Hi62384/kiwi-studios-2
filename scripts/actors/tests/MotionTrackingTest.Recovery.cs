@@ -56,6 +56,7 @@ public partial class MotionTrackingTest
         }
         CompareWindows().GetAwaiter().GetResult();
         CheckPlanarSafety();
+        CheckLocalModelPreferences();
         var malformed = new FootageLumaFrame(Width, Height, new byte[3]);
         Check(!FootagePointTracker.Track(malformed, images[0], Feature, Feature, 12, 18, .7).Found &&
             FootagePointTracker.Detect(malformed, 10).Length == 0 &&
@@ -66,6 +67,35 @@ public partial class MotionTrackingTest
             (long)sourceRaster.X*sourceRaster.Y*4 <= FootageTrackingDecode.MemoryBudget &&
             MotionTrackingWorkspace.TrackingRaster(1920,1080,0).X == 720,
             "Source-detail tracking retains 4K luma when four frames fit in the fixed image budget");
+    }
+
+    private void CheckLocalModelPreferences()
+    {
+        string root = "user://tracking_model_fixture_" + Guid.NewGuid().ToString("N");
+        string config = root + "/models.cfg";
+        string installed = root + "/movenet_singlepose.onnx";
+        string custom = root + "/custom.onnx";
+        DirAccess.MakeDirRecursiveAbsolute(root);
+        try
+        {
+            using (var output = Godot.FileAccess.Open(installed, Godot.FileAccess.ModeFlags.Write)) output.Store8(1);
+            using (var output = Godot.FileAccess.Open(custom, Godot.FileAccess.ModeFlags.Write)) output.Store8(1);
+            Check(TrackingLocalModels.Resolve("body", config, root) == ProjectSettings.GlobalizePath(installed) &&
+                TrackingLocalModels.Resolve("face", config, root).Length == 0, "Installed local models resolve by explicit model role");
+            Check(TrackingLocalModels.Remember("body", custom, config) == Error.Ok &&
+                TrackingLocalModels.Resolve("body", config, root) == custom, "A chosen model persists in local preferences");
+            DirAccess.RemoveAbsolute(custom);
+            Check(TrackingLocalModels.Resolve("body", config, root) == ProjectSettings.GlobalizePath(installed) &&
+                TrackingLocalModels.Remember("body", "", config) == Error.Ok &&
+                TrackingLocalModels.Resolve("body", config, root).Length == 0, "Missing files fall back safely; clearing disables automatic selection");
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(installed);
+            DirAccess.RemoveAbsolute(custom);
+            DirAccess.RemoveAbsolute(config);
+            DirAccess.RemoveAbsolute(root);
+        }
     }
 
     private void CheckPlanarSafety()
@@ -128,6 +158,22 @@ public partial class MotionTrackingTest
                 (backward[^1].Point * dimensions).DistanceTo(point) < 2) consistent++;
         }
         Check(consistent >= 3, $"Real outdoor footage retains at least three cycle-consistent feature tracks ({consistent})");
+        // Exercise the actual seekable decoder at non-zero source times,
+        // not only the synthetic continuation state.
+        var presentation = await CompositeFootageDecoder.ReadIndex(ActorVideo.executable("ffprobe"), path, default);
+        var times = presentation.Times.Take(Math.Min(8, frames.Count)).ToArray();
+        var seedPoint = points.FirstOrDefault();
+        var start = new MotionTrackingWorkspace.Sample(times[0], seedPoint / dimensions, 1, true, false);
+        var rasterSize = new Vector2I(width, height);
+        var direct = MotionTrackingWorkspace.TrackFrames(frames.Take(times.Length).ToArray(), 0, 1, start,
+            Array.Empty<MotionTrackingWorkspace.Sample>(), dimensions, 8, 12, .76, true, default);
+        var split = await MotionTrackingWorkspace.TrackIndexedPoint(times, 1, 3, start,
+            Array.Empty<MotionTrackingWorkspace.Sample>(), dimensions, 8, 12, .76, true, false, false, Array.Empty<double>(),
+            (first, count, token) => MotionTrackingWorkspace.ReadIndexedPointWindow(decoder,path,rasterSize,
+                presentation.Times,first,count,presentation.Times[^1]+.1,token), default);
+        Check(split.Samples.Count == direct.Count && split.Times.SequenceEqual(times) &&
+            split.Samples.Zip(direct, (a,b) => a.Lost == b.Lost && a.Point.DistanceTo(b.Point) < .0001f).All(ok => ok),
+            "Real footage tracking across separately decoded windows agrees with contiguous tracking");
         using var media = ActorVideo.info(path);
         int originalWidth=media.GetValueOrDefault("width",0).AsInt32(),originalHeight=media.GetValueOrDefault("height",0).AsInt32();
         var raster=MotionTrackingWorkspace.TrackingRaster(originalWidth,originalHeight,2);

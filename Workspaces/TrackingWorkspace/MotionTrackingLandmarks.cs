@@ -8,7 +8,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class MotionTrackingWorkspace
 {
-    private string _bodyModel = "", _faceModel = "", _headModel = "";
+
 
     private void OpenLandmarks(bool face)
     {
@@ -31,7 +31,7 @@ public partial class MotionTrackingWorkspace
         AddChild(dialog);
         var rows = new VBoxContainer { CustomMinimumSize = new Vector2(340, 0) };
         dialog.AddChild(rows);
-        string model = face ? _faceModel : _bodyModel;
+        string model = TrackingLocalModels.Resolve(face ? "face" : "body");
         var pick = new Button { Text = model.Length > 0 ? model.GetFile() : $"Choose {modelType} ONNX model…" };
         rows.AddChild(pick);
         dialog.GetOkButton().Disabled = model.Length == 0;
@@ -77,7 +77,7 @@ public partial class MotionTrackingWorkspace
                 TooltipText = "Track the subject with Object Tracking first to follow it through the shot." };
             rows.AddChild(useRegion);
         }
-        string headModel = _headModel;
+        string headModel = TrackingLocalModels.Resolve("head");
         OptionButton? faceSource = null;
         if (face)
         {
@@ -134,8 +134,8 @@ public partial class MotionTrackingWorkspace
         {
             if (document == project && _work == null && model.Length > 0)
             {
-                if (face) { _faceModel = model; _headModel = headModel; }
-                else _bodyModel = model;
+                TrackingLocalModels.Remember(face ? "face" : "body", model);
+                if (face) TrackingLocalModels.Remember("head", headModel);
                 string body = faceSource != null ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
                 bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),

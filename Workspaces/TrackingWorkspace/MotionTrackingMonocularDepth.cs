@@ -5,22 +5,23 @@ using System.Threading.Tasks;
 
 public partial class MotionTrackingWorkspace
 {
-    private string _depthModel = "";
+
 
     private void OpenMonocularDepth()
     {
         if (_video.Count == 0) { _status.Text = FootageStatus(); return; }
         if (_work != null) return;
         var project = document;
+        string modelPath = TrackingLocalModels.Resolve("depth");
         double time = project.cursor;
         var dialog = new ConfirmationDialog { Name = "MonocularDepth", Title = "Estimate Relative Depth", OkButtonText = "Preview depth" };
         AddChild(dialog);
         var form = new VBoxContainer { CustomMinimumSize = new Vector2(370, 0) };
         dialog.AddChild(form);
         form.AddChild(new Label { Text = $"Frame at {time:F3} s · Approximate single-frame depth" });
-        var model = new Button { Text = _depthModel.Length == 0 ? "Choose Depth Anything ONNX model…" : _depthModel.GetFile() };
+        var model = new Button { Text = modelPath.Length == 0 ? "Choose Depth Anything ONNX model…" : modelPath.GetFile() };
         form.AddChild(model);
-        dialog.GetOkButton().Disabled = _depthModel.Length == 0;
+        dialog.GetOkButton().Disabled = modelPath.Length == 0;
         model.Pressed += () =>
         {
             var picker = new FileDialog { Title = "Choose a relative Depth Anything ONNX model",
@@ -31,7 +32,7 @@ public partial class MotionTrackingWorkspace
             picker.CloseRequested += picker.QueueFree;
             picker.FileSelected += path =>
             {
-                _depthModel = path;
+                modelPath = path;
                 model.Text = path.GetFile();
                 dialog.GetOkButton().Disabled = false;
                 picker.QueueFree();
@@ -42,7 +43,11 @@ public partial class MotionTrackingWorkspace
         dialog.CloseRequested += dialog.QueueFree;
         dialog.Confirmed += () =>
         {
-            if (project == document && _depthModel.Length != 0) _ = AnalyzeMonocularDepth(project, time, _depthModel);
+            if (project == document && modelPath.Length != 0)
+            {
+                TrackingLocalModels.Remember("depth", modelPath);
+                _ = AnalyzeMonocularDepth(project, time, modelPath);
+            }
             dialog.QueueFree();
         };
         dialog.PopupCentered();

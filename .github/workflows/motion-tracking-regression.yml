@@ -78,7 +78,10 @@ jobs:
       - name: Print failing assertions and errors
         if: always() && !cancelled()
         run: |
-          grep -H -E '^FAIL |^ERROR:|checks=.*failures=|^SCRIPT ERROR:|^SKIP real tracking' .godot/verification/tracking_*.log | head -n 160 || true
+          grep -H -E '^FAIL |^ERROR:|checks=.*failures=|^SCRIPT ERROR:|^SKIP real tracking|SIGABRT|SIGSEGV|Fatal error|Unhandled exception|CRASH' .godot/verification/tracking_*.log | head -n 160 || true
+          if [ -f .godot/verification/tracking_forward_motion_tracking_test.log ]; then
+            tail -n 65 .godot/verification/tracking_forward_motion_tracking_test.log
+          fi
       - name: Retain tracking regression logs
         if: always()
         uses: actions/upload-artifact@v4

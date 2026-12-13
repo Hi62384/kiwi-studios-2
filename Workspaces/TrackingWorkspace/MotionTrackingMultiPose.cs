@@ -8,7 +8,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class MotionTrackingWorkspace
 {
-    private string _multiPoseModel = "";
+
     private static bool IsLandmarkTrack(Settings track) => track.ContainsKey("body_group") || track.ContainsKey("face_group");
     private static int FeatureTrackCount(MotionTrackingDocument project) => project.tracks.Count(track => !IsLandmarkTrack(track));
     private static int LandmarkTrackCount(MotionTrackingDocument project) => project.tracks.Count(IsLandmarkTrack);
@@ -19,7 +19,7 @@ public partial class MotionTrackingWorkspace
         var dialog = new ConfirmationDialog { Title = "Automatic people tracking", OkButtonText = "Track from playhead" };
         AddChild(dialog);
         var rows = new VBoxContainer { CustomMinimumSize = new Vector2(390,0) }; dialog.AddChild(rows);
-        string model = _multiPoseModel;
+        string model = TrackingLocalModels.Resolve("people");
         var choose = new Button { Text = model.Length > 0 ? model.GetFile() : "Choose local MoveNet MultiPose ONNX…" }; rows.AddChild(choose);
         dialog.GetOkButton().Disabled = model.Length == 0;
         choose.Pressed += () =>
@@ -37,7 +37,7 @@ public partial class MotionTrackingWorkspace
         { int n=sessions.ItemCount; sessions.AddItem("Continue "+id[..Math.Min(8,id.Length)]); sessions.SetItemMetadata(n,id); }
         rows.AddChild(sessions);
         rows.AddChild(new Label { Text="Uses local model inference. Ambiguous identities are marked lost rather than switched." , AutowrapMode=TextServer.AutowrapMode.WordSmart });
-        dialog.Confirmed += () => { if(document==project&&_work==null&&model.Length>0) { _multiPoseModel=model; _=TrackPeopleAsync(model,(int)max.Value,(float)confidence.Value,sessions.GetItemMetadata(sessions.Selected).AsString()); } dialog.QueueFree(); };
+        dialog.Confirmed += () => { if(document==project&&_work==null&&model.Length>0) { TrackingLocalModels.Remember("people",model); _=TrackPeopleAsync(model,(int)max.Value,(float)confidence.Value,sessions.GetItemMetadata(sessions.Selected).AsString()); } dialog.QueueFree(); };
         dialog.Canceled += dialog.QueueFree; dialog.CloseRequested += dialog.QueueFree; dialog.PopupCentered();
     }
 

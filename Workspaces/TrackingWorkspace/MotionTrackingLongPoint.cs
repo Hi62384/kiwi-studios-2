@@ -158,10 +158,7 @@ public partial class MotionTrackingWorkspace
             int offset = lo;
             async Task<List<FootageTrackingDecode.TimedFrame>> Read(int first,int count,CancellationToken token)
             {
-                int a = offset+first, z = a+count-1;
-                double from = a > 0 ? (all[a-1]+all[a])*.5 : Math.Max(0,all[a]-.00001);
-                double to = z+1 < all.Length ? (all[z]+all[z+1])*.5 : Math.Max(all[z]+.00001,duration);
-                return await FootageTrackingDecode.Read(decoder,input,raster.X,raster.Y,from,to,token,lowResource:true).ConfigureAwait(false);
+                return await ReadIndexedPointWindow(decoder, input, raster, all, offset + first, count, duration, token).ConfigureAwait(false);
             }
             var progress = new Progress<int>(count => { if (_work == operation && IsInsideTree()) _status.Text = $"Tracking {count}/{times.Length} source frames…"; });
             var result = await Task.Run(() => TrackIndexedPoint(times,direction,window,seed,manual,raster,
@@ -177,6 +174,17 @@ public partial class MotionTrackingWorkspace
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
         finally { if (_work == operation && IsInsideTree()) { _work = null; SchedulePreview(); Refresh(); } }
+    }
+
+    internal static Task<List<FootageTrackingDecode.TimedFrame>> ReadIndexedPointWindow(string decoder, string input,
+        Vector2I raster, double[] times, int first, int count, double duration, CancellationToken cancellation)
+    {
+        if (first < 0 || count < 1 || first + (long)count > times.Length)
+            throw new ArgumentOutOfRangeException(nameof(first));
+        int last = first + count - 1;
+        double from = first > 0 ? (times[first - 1] + times[first]) * .5 : Math.Max(0, times[first] - .00001);
+        double to = last + 1 < times.Length ? (times[last] + times[last + 1]) * .5 : Math.Max(times[last] + .00001, duration);
+        return FootageTrackingDecode.Read(decoder, input, raster.X, raster.Y, from, to, cancellation, lowResource: true);
     }
 
     private static int NearestFrameInShotIndex(double[] times,double time,double[] cuts)
