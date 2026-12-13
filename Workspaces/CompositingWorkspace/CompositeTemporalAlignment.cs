@@ -8,6 +8,8 @@ internal static class CompositeTemporalAlignment
 {
     internal static FootageLumaFrame Proxy(Image source, bool premultiplied = false)
     {
+        if (source.GetFormat() == Image.Format.Rgbaf && !source.HasMipmaps())
+            return FloatProxy(source, premultiplied);
         using var image = (Image)source.Duplicate();
         image.Convert(Image.Format.Rgbaf);
         // Resize associated color so invisible RGB cannot bleed into the proxy
@@ -32,6 +34,44 @@ internal static class CompositeTemporalAlignment
             if (float.IsFinite(luma)) pixels[p] = (byte)Mathf.Round(255 * Mathf.Sqrt(luma / (1 + luma)));
         }
         return new FootageLumaFrame(width, height, pixels);
+    }
+
+    private static FootageLumaFrame FloatProxy(Image source, bool premultiplied)
+    {
+        int sw = source.GetWidth(), sh = source.GetHeight();
+        double scale = Math.Min(1, 320.0 / Math.Max(1, Math.Max(sw, sh)));
+        int width = Math.Max(1, (int)Math.Round(sw * scale)), height = Math.Max(1, (int)Math.Round(sh * scale));
+        var pixels = new byte[checked(width * height)];
+        if (sw < 1 || sh < 1) return new FootageLumaFrame(width, height, pixels);
+        // Interpolate associated luma directly from the existing float raster.
+        // This avoids a full-resolution duplicate, premultiplication pass and
+        // second image allocation just to produce the small motion proxy.
+        var channels = MemoryMarshal.Cast<byte, float>(source.GetData());
+        for (int y = 0; y < height; y++)
+        {
+            float v = Math.Clamp((y + .5f) * sh / height - .5f, 0, sh - 1);
+            int y0 = (int)v, y1 = Math.Min(y0 + 1, sh - 1);
+            for (int x = 0; x < width; x++)
+            {
+                float u = Math.Clamp((x + .5f) * sw / width - .5f, 0, sw - 1);
+                int x0 = (int)u, x1 = Math.Min(x0 + 1, sw - 1);
+                float top = Mathf.Lerp(AssociatedLuma(channels, (y0 * sw + x0) * 4, premultiplied),
+                    AssociatedLuma(channels, (y0 * sw + x1) * 4, premultiplied), u - x0);
+                float bottom = Mathf.Lerp(AssociatedLuma(channels, (y1 * sw + x0) * 4, premultiplied),
+                    AssociatedLuma(channels, (y1 * sw + x1) * 4, premultiplied), u - x0);
+                float luma = Math.Max(0, Mathf.Lerp(top, bottom, v - y0));
+                if (float.IsFinite(luma)) pixels[y * width + x] = (byte)Mathf.Round(255 * Mathf.Sqrt(luma / (1 + luma)));
+            }
+        }
+        return new FootageLumaFrame(width, height, pixels);
+    }
+
+    private static float AssociatedLuma(ReadOnlySpan<float> pixels, int i, bool premultiplied)
+    {
+        float alpha = float.IsFinite(pixels[i + 3]) ? Math.Clamp(pixels[i + 3], 0, 1) : 0;
+        if (alpha <= 0) return 0;
+        float luma = .2126f * pixels[i] + .7152f * pixels[i + 1] + .0722f * pixels[i + 2];
+        return float.IsFinite(luma) ? premultiplied ? luma : luma * alpha : 0;
     }
 
     internal static double[]? Match(FootageLumaFrame reference, Vector2[] features, FootageLumaFrame neighbor, int search)

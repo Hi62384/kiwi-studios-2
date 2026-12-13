@@ -28,7 +28,7 @@ public partial class CompositingEvaluator
         double[]? relative = null;
         double trackingTolerance = 1.1 / fps;
         var trackingShot = (Start: double.NegativeInfinity, End: double.PositiveInfinity);
-        int alignmentMode = Value(settings, "align_mode", Value(settings, "align", false).AsBool() ? 1 : 0).AsInt32();
+        int alignmentMode = Math.Clamp(Value(settings, "align_mode", Value(settings, "align", false).AsBool() ? 1 : 0).AsInt32(), 0, 3);
         int automaticSearch = Math.Clamp(Value(settings, "align_search", 20).AsInt32(), 4, 48);
         float localMotion = alignmentMode == 2 ? Setting("local_motion", 0, 0, 1) : 0;
         if (alignmentMode == 1)
@@ -64,7 +64,7 @@ public partial class CompositingEvaluator
             float[]? weights = null;
             int pixelCount=pixels.Length/4;
             var size = source.GetSize();
-            var motionGuide = alignmentMode == 2 ? CompositeTemporalAlignment.Proxy(source) : null;
+            var motionGuide = alignmentMode >= 2 ? CompositeTemporalAlignment.Proxy(source) : null;
             var featurePoints = motionGuide != null ? FootagePointTracker.Detect(motionGuide, 22) : Array.Empty<Vector2>();
             foreach (int side in new[] { -1, 1 })
             {
@@ -102,11 +102,21 @@ public partial class CompositingEvaluator
                     else if (motionGuide != null)
                     {
                         var neighborGuide = CompositeTemporalAlignment.Proxy(neighborSource);
-                        alignment = CompositeTemporalAlignment.Match(motionGuide, featurePoints, neighborGuide,
-                            Math.Min(48, automaticSearch * offset));
+                        int search = Math.Min(48, automaticSearch * offset);
+                        alignment = CompositeTemporalAlignment.Match(motionGuide, featurePoints, neighborGuide, search);
+                        var flow = alignmentMode == 3 ? CompositeDenseFlow.Estimate(motionGuide, neighborGuide,
+                            alignment, search, DraftTemporal(document)) : null;
+                        if (flow != null)
+                        {
+                            localWarp = _pixels.Transform(neighborSource, size, (Vector2)size / 2, 0, Vector2.One,
+                                Vector2.One / 2, false, null, flow.Map);
+                            neighborSource = localWarp;
+                            alignment = null;
+                        }
                         // Static or low-texture footage may not supply enough
                         // features; accept it only when the unwarped frames agree.
-                        if (alignment == null && !RepairFramesAgree(source, neighborSource, null, cut * .4f)) break;
+                        else if (alignment == null && !RepairFramesAgree(source, neighborSource, null, cut * .4f)) break;
+                        else if (alignmentMode == 3 && alignment != null && !RepairFramesAgree(source, neighborSource, alignment, cut)) break;
                         if (alignment != null && localMotion > 0)
                         {
                             var residual = CompositeTemporalAlignment.LocalResidual(motionGuide, neighborGuide, alignment, 0,
