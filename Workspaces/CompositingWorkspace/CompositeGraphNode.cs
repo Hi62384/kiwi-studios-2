@@ -130,7 +130,8 @@ public partial class CompositeGraphNode : Resource
         "Mask" or "Alpha Extract" => port == "image" ? "image" : port == "mask" ? "mask" : "",
         "Blur" or "Color Grade" or "Temporal Denoise" or "Spatial Denoise" => port is "image" or "output" ? "image" : port == "mask" ? "mask" : "",
         "Motion Blur" => port is "image" or "output" ? "image" : port == "motion" ? "motion" : "",
-        "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Color LUT" => port is "image" or "output" ? "image" : "",
+        CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode => port is "image" or "output" ? "image" : port == "mask" ? "mask" : "",
+        "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Color LUT" => port is "image" or "output" ? "image" : "",
         "Chroma Key" => port is "image" or "output" ? "image" : port is "exclude" or "core" or "mask" ? "mask" : "",
         "Luma Key" => port is "image" or "output" ? "image" : port == "mask" ? "mask" : "",
         "Deflicker" => port == "image" ? "image" : port is "mask" or "reference_mask" or "protect" ? "mask" : "",
@@ -174,7 +175,8 @@ public partial class CompositeGraphNode : Resource
         if (nodeKind == "Scene Material IDs") return port == "material_ids";
         if (nodeKind == "Scene Motion") return port == "motion";
         if (nodeKind == "Scene Normals") return port == "normals";
-        if (nodeKind == "Mask") return port is "image" or "mask";
+        if (nodeKind is "Mask" or CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode)
+            return port is "image" or "mask" || nodeKind != "Mask" && port == "output";
         if (nodeKind == "Clean Plate") return port is "image" or "plate" or "missing";
         if (nodeKind == "Frame Repair") return port is "image" or "uncertainty";
         if (nodeKind is "Chroma Key" or "Luma Key") return port is "output" or "image" or "mask";
@@ -201,7 +203,8 @@ public partial class CompositeGraphNode : Resource
         if (nodeKind is CompositeLinkedGroup.Input or "Image Source" or CompositeImageSequence.Kind or "Solid Color" or "Layer Source" or "Depth Map" or "Reference Plane Depth" or "Scene Depth" or "Occlusion Proxy Depth" or "Scene Normals" or "Scene Motion" or "Scene Shadows" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" or "Scene Object IDs" or "Scene Material IDs" or "Roto Matte") return false;
         if (nodeKind == "Object Matte") return port == "ids";
         if (nodeKind == "Alpha Extract") return port == "image";
-        if (nodeKind is "Mask" or "Blur" or "Color Grade" or "Temporal Denoise" or "Spatial Denoise") return port is "image" or "mask";
+        if (nodeKind is "Mask" or "Blur" or "Color Grade" or "Temporal Denoise" or "Spatial Denoise" or
+            CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode) return port is "image" or "mask";
         if (nodeKind == "Depth Compare") return port is "image" or "depth" or "foreground_depth" or "occlusion_mask" or "confidence_mask" or "depth_bypass_mask";
         if (nodeKind == "Depth of Field") return port is "image" or "depth";
         if (nodeKind == "Depth Range Matte") return port == "depth";

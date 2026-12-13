@@ -19,6 +19,9 @@ internal static class CompositePaintedMatte
     internal const string SourceStart = "painted_matte_source_start";
     internal const string SourceEnd = "painted_matte_source_end";
     internal const string RasterSize = "painted_matte_raster_size";
+    internal const string SourceModified = "painted_matte_source_modified";
+    internal const string SourceLength = "painted_matte_source_length";
+    internal const string SourceFields = "painted_matte_source_fields";
 
     internal static bool SourceBound(Settings settings) =>
         settings.GetValueOrDefault(SourceIdentity, "").AsString().Length > 0;
@@ -36,7 +39,24 @@ internal static class CompositePaintedMatte
         foreach (var value in layers)
         {
             if (value.As<Resource>() is not { } video || video.Get("id").AsString() != id) continue;
-            if (!CompositeFootageRelink.SameSource(path, video.Get("source_path").AsString())) return false;
+            string currentPath = video.Get("source_path").AsString();
+            if (!CompositeFootageRelink.SameSource(path, currentPath)) return false;
+            // Older manually linked/generated mattes have only a path binding.
+            // New inference results also reject an in-place source replacement.
+            if (settings.ContainsKey(SourceModified) || settings.ContainsKey(SourceLength))
+            {
+                string resolved = CompositeSourceAssets.Resolve(currentPath, ProjectAssetReference.Root());
+                var stamp = CompositingEvaluator.TrackingFileStamp(resolved);
+                if (stamp.Modified == 0 || stamp.Length <= 0 ||
+                    (long)stamp.Modified != settings.GetValueOrDefault(SourceModified, -1L).AsInt64() ||
+                    stamp.Length != settings.GetValueOrDefault(SourceLength, -1L).AsInt64()) return false;
+            }
+            if (settings.ContainsKey(SourceFields))
+            {
+                using var options = video.Get("settings").AsGodotDictionary();
+                int fields = Math.Clamp(options.GetValueOrDefault("deinterlace_fields", 0).AsInt32(), 0, 3);
+                if (fields != settings[SourceFields].AsInt32()) return false;
+            }
             double start = settings.GetValueOrDefault(SourceStart, double.NaN).AsDouble();
             double end = settings.GetValueOrDefault(SourceEnd, double.NaN).AsDouble();
             if (!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start) return false;
@@ -47,7 +67,7 @@ internal static class CompositePaintedMatte
         }
         return false;
     }
-    internal const int MaximumFrames = 256;
+    internal const int MaximumFrames = 4096;
     internal readonly record struct Frame(string Key, double Time, string Path);
 
     internal static string At(double seconds) =>
@@ -61,6 +81,26 @@ internal static class CompositePaintedMatte
             !double.IsFinite(seconds) || seconds < 0) return false;
         frame = new Frame(key, seconds, path);
         return true;
+    }
+
+    // Playback needs only the two adjacent paths, not a sorted list of every
+    // correction in the sequence. Scan metadata without allocating a frame list.
+    internal static (Frame? Previous, Frame? Next) Bracket(Settings settings, double at)
+    {
+        Frame? previous = null, next = null;
+        double boundary = at + .0000005;
+        foreach (var key in settings.Keys)
+        {
+            string property = key.AsString();
+            if (!property.StartsWith(Prefix, StringComparison.Ordinal) ||
+                !TryFrame(property, settings[key].AsString(), out var frame)) continue;
+            if (frame.Time <= boundary)
+            {
+                if (previous == null || frame.Time > previous.Value.Time) previous = frame;
+            }
+            else if (next == null || frame.Time < next.Value.Time) next = frame;
+        }
+        return (previous, next);
     }
 
     internal static List<Frame> Frames(Settings settings)
@@ -87,7 +127,6 @@ public partial class CompositingEvaluator
     private CompositeBuffer? RenderPaintedMatte(Resource document, Resource layer, Settings settings, double time,
         Vector2I? extent = null)
     {
-        var frames = CompositePaintedMatte.Frames(settings);
         var size = extent ?? Canvas(document);
         double at = source_time_for_layer(layer, time);
         bool sourceBound = CompositePaintedMatte.SourceBound(settings);
@@ -95,36 +134,38 @@ public partial class CompositingEvaluator
         if (sourceBound && !CompositePaintedMatte.TrySourceClock(document, settings, time, out at, out active))
             return Fail("This subject matte belongs to missing or different footage. Restore the source or generate a new matte.");
         if (!double.IsFinite(at)) return Fail("The painted matte time is invalid.");
-        int next = frames.FindIndex(frame => frame.Time > at + .0000005);
-        int left = next < 0 ? frames.Count - 1 : Math.Max(0, next - 1);
+        var (previous, next) = active ? CompositePaintedMatte.Bracket(settings, at) : (null, null);
+        var left = previous ?? next;
         string identity = "painted matte:" + Text(layer, "id");
         // Never hold the last inference into a range that has not been analyzed.
         // Likewise, an edited/deleted key may not hold across a source shot cut.
         var plate = sourceBound ? _documents.layer_resource(document,
             Value(settings, CompositeRotoTiming.Property, "").AsString()) : null;
         var shot = plate != null ? SourceShotBounds(plate, at) : (Start: double.NegativeInfinity, End: double.PositiveInfinity);
-        if (!active || frames.Count == 0 || next == 0 && Value(settings, CompositePaintedMatte.TransparentBefore, false).AsBool() ||
-            left >= 0 && frames[left].Time < shot.Start - .0000005)
+        if (!active || left == null ||
+            previous == null && Value(settings, CompositePaintedMatte.TransparentBefore, false).AsBool() ||
+            left.Value.Time < shot.Start - .0000005)
         {
             var clear = Buffer(Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8), time, identity, document);
             clear.channel_layout = "mask_coverage";
             return clear;
         }
         bool luminance = Value(settings, CompositePaintedMatte.Luminance, false).AsBool();
-        var coverage = PaintedCoverage(frames[left], size, luminance);
+        var leftFrame = left.Value;
+        var coverage = PaintedCoverage(leftFrame, size, luminance);
         if (coverage == null) return null;
         float[]? target = null;
         float weight = 0;
-        bool interpolate = next > 0 && Value(settings, CompositePaintedMatte.BlendFrames, false).AsBool() &&
-            at > frames[left].Time && frames[next].Time < shot.End;
+        bool interpolate = previous != null && next != null && Value(settings, CompositePaintedMatte.BlendFrames, false).AsBool() &&
+            at > leftFrame.Time && next.Value.Time < shot.End;
         double[]? leftMotion = null, rightMotion = null;
         string detail = sourceBound ? "Subject matte · source presentation time" : "";
         // The source-framed renderer already follows the video's transform and
         // stabilization. Applying a second linked planar warp would double it.
         if (!sourceBound && Value(settings, CompositePaintedMatte.Align, false).AsBool())
         {
-            if (TryPaintedMotion(document, layer, settings, time, frames[left].Time,
-                interpolate ? frames[next].Time : null, out leftMotion, out rightMotion))
+            if (TryPaintedMotion(document, layer, settings, time, leftFrame.Time,
+                interpolate ? next?.Time : null, out leftMotion, out rightMotion))
             {
                 interpolate &= rightMotion != null;
                 detail = "Painted matte · aligned to the linked plane";
@@ -135,11 +176,11 @@ public partial class CompositingEvaluator
                 detail = "Painted matte · holding coverage because linked alignment is unavailable";
             }
         }
-        if (interpolate)
+        if (interpolate && next is { } rightFrame)
         {
-            target = PaintedCoverage(frames[next], size, luminance);
+            target = PaintedCoverage(rightFrame, size, luminance);
             if (target == null) return null;
-            weight = (float)Math.Clamp((at - frames[left].Time) / (frames[next].Time - frames[left].Time), 0, 1);
+            weight = (float)Math.Clamp((at - leftFrame.Time) / (rightFrame.Time - leftFrame.Time), 0, 1);
         }
         var bytes = new byte[checked(coverage.Length * 16)];
         var pixels = MemoryMarshal.Cast<byte, Vector4>(bytes);

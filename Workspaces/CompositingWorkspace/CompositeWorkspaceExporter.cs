@@ -17,9 +17,14 @@ public partial class CompositeWorkspaceExporter : Node
     public bool busy { get; private set; }
     internal CompositeSceneRenderHost? SceneRenderer { get; set; }
     private CancellationTokenSource? _cancellation;
+    private CompositingEvaluator? _renderEvaluator;
     internal readonly record struct RenderRange(double Start, double End, double FrameRate, int MaxAxis, int VideoQuality);
-    public override void _ExitTree() => _cancellation?.Cancel();
-    internal void Cancel() => _cancellation?.Cancel();
+    public override void _ExitTree() => Cancel();
+    internal void Cancel()
+    {
+        _cancellation?.Cancel();
+        if (_renderEvaluator != null) _ = _renderEvaluator.CancelLearnedFlow();
+    }
 
     public bool start_export(Resource document, string destination, string format, string encoder)
         => Start(document, destination, format, encoder, "", "");
@@ -150,13 +155,22 @@ public partial class CompositeWorkspaceExporter : Node
             string metadata = passGraph == null && !matteOnly ? "" :
                 Path.Combine(destinationDirectory, prefix + (namedExr ? "frames.jsonl" : "frames.json"));
             if (metadata.Length > 0 && File.Exists(metadata)) throw new InvalidOperationException("Pass metadata already exists. Choose another directory.");
-            CompositeBakeDependencies.Stamp[] dependencies =
-                metadata.Length > 0 ? CompositeBakeDependencies.Capture(document, SceneRenderer) : [];
+            string dependencyRoot = ProjectAssetReference.Root();
+            CompositeBakeDependencies.Stamp[] capturedDependencies =
+                metadata.Length > 0 ? CompositeBakeDependencies.Capture(document, SceneRenderer, dependencyRoot) : [];
+            CompositeBakeDependencies.Stamp[] dependencies = capturedDependencies;
+            if (capturedDependencies.Length > 0)
+            {
+                Report("Fingerprinting portable bake inputs…");
+                dependencies = await Task.Run(() => CompositeBakeDependencies.HashContents(
+                    capturedDependencies, dependencyRoot, cancellation), cancellation);
+            }
             if (sequence)
                 for (int i = 0; i < frames; i++)
                     if (File.Exists(Path.Combine(destinationDirectory, FrameName(i))))
                         throw new InvalidOperationException("Sequence files already exist. Choose another directory.");
             using var evaluator = new CompositingEvaluator { SceneRenderer = SceneRenderer }; using var preview = new CompositeWorkspacePreview();
+            _renderEvaluator = evaluator;
             var outputColor = new CompositeOutputColor(document, format == "mp4");
             CompositeBuffer? Evaluate(double time) => passGraph != null
                 ? evaluator.evaluate_node_output(document, passGraph, nodeId, time)
@@ -242,6 +256,19 @@ public partial class CompositeWorkspaceExporter : Node
                 if (process.ExitCode != 0 || !File.Exists(encodedFile)) throw new IOException("FFmpeg: " + errors);
                 File.Move(encodedFile, absolute, true); encodedFile = null;
             }
+            if (metadata.Length > 0)
+            {
+                if (dependencyRoot != ProjectAssetReference.Root() ||
+                    !capturedDependencies.SequenceEqual(CompositeBakeDependencies.Capture(document, SceneRenderer, dependencyRoot)))
+                    throw new InvalidOperationException("A tracked bake input changed while rendering. Re-render from stable sources.");
+                if (dependencies.Any(stamp => stamp.Sha256.Length > 0))
+                {
+                    Report("Verifying bake input fingerprints…");
+                    var audit = await Task.Run(() => CompositeBakeDependencies.VerifyContent(dependencies, dependencyRoot, cancellation), cancellation);
+                    if (audit.Mismatch)
+                        throw new InvalidOperationException("A fingerprinted input changed or became unavailable while rendering. " + audit.Summary);
+                }
+            }
             if (sequence)
             {
                 publishedFrames = new List<string>();
@@ -268,6 +295,8 @@ public partial class CompositeWorkspaceExporter : Node
         catch (Exception error) { Report("Export failed: " + error.Message); }
         finally
         {
+            if (_renderEvaluator != null) _ = _renderEvaluator.CancelLearnedFlow();
+            _renderEvaluator = null;
             // Clean staging paths owned by this job.
             try
             {
@@ -304,7 +333,8 @@ public partial class CompositeWorkspaceExporter : Node
             if (buffer?.image != null) return buffer;
             buffer?.Dispose();
             string error = evaluator.last_error;
-            if (!CompositeSceneRenderHost.Pending(error) || waiting.Elapsed.TotalSeconds >= 40)
+            double limit = error.StartsWith(CompositingEvaluator.WaitingForLearnedFlow, StringComparison.Ordinal) ? 120 : 40;
+            if (!CompositeSceneRenderHost.Pending(error) || waiting.Elapsed.TotalSeconds >= limit)
                 throw new InvalidOperationException($"Render stopped at frame {frame}: " +
                     (error.Length > 0 ? error : "The selected output produced no image."));
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -348,7 +378,7 @@ public partial class CompositeWorkspaceExporter : Node
             source_composition = bakeSource.Path,
             source_modified = bakeSource.Modified,
             source_bytes = bakeSource.Length,
-            dependencies = dependencies.Select(input => new { path = input.Path, modified = input.Modified, bytes = input.Bytes }),
+            dependencies = dependencies.Select(input => new { path = input.Path, modified = input.Modified, bytes = input.Bytes, sha256 = input.Sha256 }),
             coordinate_domain = pass.coordinate_domain.ToString(),
             precision = matteOnly ? $"{matteDepth}-bit unsigned normalized integer" : pass.precision.ToString(),
             depth_units = pass.depth_units.ToString(),

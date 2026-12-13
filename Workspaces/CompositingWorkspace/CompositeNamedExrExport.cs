@@ -45,7 +45,7 @@ public partial class CompositeWorkspaceExporter
             source_composition = source.Path,
             source_modified = source.Modified,
             source_bytes = source.Length,
-            dependencies = dependencies.Select(stamp => new { path = stamp.Path, modified = stamp.Modified, bytes = stamp.Bytes }),
+            dependencies = dependencies.Select(stamp => new { path = stamp.Path, modified = stamp.Modified, bytes = stamp.Bytes, sha256 = stamp.Sha256 }),
             layers = passes.Select(pass => new
             {
                 node_id = pass.NodeId,

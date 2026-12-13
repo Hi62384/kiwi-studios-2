@@ -5,7 +5,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositingEvaluator
 {
-    private CompositeBuffer? SmoothMatte(Resource document, Resource graph, double time, Settings settings,
+    internal CompositeBuffer? SmoothMatte(Resource document, Resource graph, double time, Settings settings,
         Func<double, CompositeBuffer?> sampleMask, Func<double, CompositeBuffer?>? sampleGuide)
     {
         if (_temporalDepth >= 2) return Fail("The graph nests too many temporal effects.");
@@ -23,6 +23,12 @@ public partial class CompositingEvaluator
         float decay = Setting("temporal_decay", 1f, 0, 4);
         int search = Math.Clamp(Value(settings, "motion_search", 20).AsInt32(), 4, 48);
         bool denseMotion = Value(settings, "dense_motion", false).AsBool();
+        bool learned = denseMotion && UsesLearnedFlow(document, settings);
+        if (learned)
+        {
+            if (sampleGuide == null) return Fail("Connect original footage to the Guide input for learned matte motion.");
+            radius = Math.Min(radius, 2);
+        }
         bool holdCore = Value(settings, "hold_core", true).AsBool();
         bool stabilizeHardEdges = Value(settings, "stabilize_hard_edges", false).AsBool();
         int direction = Math.Clamp(Value(settings, "temporal_direction", 0).AsInt32(), 0, 2);
@@ -41,7 +47,7 @@ public partial class CompositingEvaluator
             if (sampleGuide != null && guide?.image == null) return null;
             using var guideCopy = guide is { image: { } guideImage } ? LinearRepairCopy(guide, guideImage) : null;
             var guideRaster = guideCopy ?? guide?.image;
-            var features = guideRaster == null ? null : CompositeTemporalAlignment.Proxy(guideRaster);
+            var features = guideRaster == null || learned ? null : CompositeTemporalAlignment.Proxy(guideRaster);
             var points = features == null ? Array.Empty<Vector2>() : FootagePointTracker.Detect(features, 20);
             bool changed = false;
             foreach (int side in new[] { -1, 1 })
@@ -54,7 +60,7 @@ public partial class CompositingEvaluator
                     at = Math.Clamp(at, start, end);
                     double[]? motion = null;
                     CompositeDenseFlow.Field? flow = null;
-                    if (sampleGuide != null && guideRaster != null && features != null)
+                    if (sampleGuide != null && guideRaster != null && (features != null || learned))
                     {
                         var otherGuide = sampleGuide(at);
                         if (otherGuide?.image is not { } otherFrame) return null;
@@ -65,10 +71,24 @@ public partial class CompositingEvaluator
                         }
                         using var otherCopy = LinearRepairCopy(otherGuide, otherFrame);
                         var otherRaster = otherCopy ?? otherFrame;
-                        var neighborGuide = CompositeTemporalAlignment.Proxy(otherRaster);
-                        int motionSearch = Math.Min(48, search * index);
-                        motion = CompositeTemporalAlignment.Match(features, points, neighborGuide, motionSearch);
-                        if (denseMotion) flow = CompositeDenseFlow.Estimate(features, neighborGuide, motion, motionSearch, DraftTemporal(document));
+                        if (learned)
+                        {
+                            var solved = RequestLearnedFlow(guideRaster, otherRaster, settings);
+                            if (solved == null)
+                            {
+                                if (SkipUnreliableLearnedFlow()) break;
+                                return null;
+                            }
+                            flow = solved.Forward;
+                            if (!RepairFramesAgree(guideRaster, otherRaster, null, cut, flow.Map)) break;
+                        }
+                        else
+                        {
+                            var neighborGuide = CompositeTemporalAlignment.Proxy(otherRaster);
+                            int motionSearch = Math.Min(48, search * index);
+                            motion = CompositeTemporalAlignment.Match(features!, points, neighborGuide, motionSearch);
+                            if (denseMotion) flow = CompositeDenseFlow.Estimate(features!, neighborGuide, motion, motionSearch, DraftTemporal(document));
+                        }
                         // Dense motion has its own bidirectional and photometric gates;
                         // otherwise retain the existing conservative planar/static check.
                         if (flow != null) motion = null;
@@ -116,7 +136,9 @@ public partial class CompositingEvaluator
                 pixels[j] = pixels[j + 1] = pixels[j + 2] = sums![i] / (1 + weights![i]);
                 pixels[j + 3] = 1;
             }
-            return MatteResult(source, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, bytes), time);
+            var result = MatteResult(source, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, bytes), time);
+            if (learned) result.InputInterpretation = "Temporal matte · learned bidirectional optical flow";
+            return result;
         }
         finally { _temporalDepth--; }
     }

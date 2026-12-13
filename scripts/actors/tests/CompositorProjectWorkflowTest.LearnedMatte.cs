@@ -18,11 +18,28 @@ public partial class CompositorProjectWorkflowTest
         var index = new CompositeFootageDecoder.Index(new[] { 0d, .04, .09, .17, .22 });
         var times = CompositeLearnedMatteSequence.Plan(index, .045, .17);
         Check(times.SequenceEqual(new[] { .04, .09 }), "Subject sequence starts on the held VFR frame and excludes its end boundary");
+        int capacity = CompositePaintedMatte.MaximumFrames;
+        var extended = new CompositeFootageDecoder.Index(Enumerable.Range(0, capacity + 1).Select(i => i / 30d).ToArray());
+        var full = CompositeLearnedMatteSequence.Plan(extended, 0, capacity / 30d);
+        Check(full.Length == capacity && full[^1] == (capacity - 1) / 30d && full.Length > 256,
+            "Long matte planning retains every presentation frame up to the expanded bounded capacity");
+        using var longSettings = new Settings();
+        // Deliberately insert keys in reverse order, with a malformed entry.
+        for (int i = full.Length - 1; i >= 0; i--)
+            longSettings[CompositePaintedMatte.At(full[i])] = "user://frame-" + i + ".png";
+        longSettings[CompositePaintedMatte.Prefix + "bad"] = "user://invalid.png";
+        var (left, right) = CompositePaintedMatte.Bracket(longSettings, (capacity - 3.5) / 30d);
+        Check(left?.Path == "user://frame-" + (capacity - 4) + ".png" &&
+            right?.Path == "user://frame-" + (capacity - 3) + ".png",
+            "Long-sequence playback finds adjacent presentation paths without sorting the sequence");
+        var (beforeFirst, firstFrame) = CompositePaintedMatte.Bracket(longSettings, -.5);
+        var (lastFrame, afterLast) = CompositePaintedMatte.Bracket(longSettings, capacity / 30d);
+        Check(beforeFirst == null && firstFrame?.Time == 0 && lastFrame?.Path == "user://frame-" + (capacity - 1) + ".png" &&
+            afterLast == null, "Long matte bracketing preserves before-first and after-last semantics");
         bool rejected = false;
         try
         {
-            CompositeLearnedMatteSequence.Plan(new CompositeFootageDecoder.Index(
-                Enumerable.Range(0, 300).Select(i => i / 30d).ToArray()), 0, 10);
+            CompositeLearnedMatteSequence.Plan(extended, 0, (capacity + 1) / 30d);
         }
         catch (InvalidOperationException) { rejected = true; }
         Check(rejected, "Oversized subject ranges are rejected instead of silently dropping source frames");
@@ -42,6 +59,34 @@ public partial class CompositorProjectWorkflowTest
         bool outside = CompositePaintedMatte.TrySourceClock(document, settings, .31, out _, out bool outsideActive);
         Check(atFrame && active && Math.Abs(sample - .13) < 1e-8 && outside && !outsideActive,
             "A learned matte follows source trim and speed and becomes transparent outside the analyzed interval");
+        using var tracking = new MotionTrackingDocument { footage = video.source_path };
+        var selected = new MotionObjectTrack { title = "Selected subject", region = new Rect2(.1f, .2f, .2f, .5f) };
+        tracking.object_tracks.Add(selected);
+        tracking.object_tracks.Add(new MotionObjectTrack { title = "Distractor", region = new Rect2(.65f, .2f, .2f, .5f) });
+        tracking.selected_object_id = tracking.object_tracks[1].id;
+        double[] Identity(float offset) => new[] { 1d, 0, (double)offset, 0, 1, 0, 0, 0, 1 };
+        selected.samples.Add(new Settings { ["time"] = 0d, ["valid"] = true, ["matrix"] = Identity(0) });
+        selected.samples.Add(new Settings { ["time"] = .1d, ["valid"] = true, ["identity_uncertain"] = true, ["matrix"] = Identity(.5f) });
+        selected.samples.Add(new Settings { ["time"] = .2d, ["valid"] = false });
+        selected.samples.Add(new Settings { ["time"] = .3d, ["valid"] = true, ["matrix"] = Identity(.5f) });
+        var guide = CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, 0, new[] { .35d });
+        var guideSize = new Vector2I(100, 100);
+        Check(guide.RegionAt(0, guideSize).HasPoint(new Vector2I(20, 40)) &&
+            !guide.RegionAt(0, guideSize).HasPoint(new Vector2I(75, 40)),
+            "Explicit subject selection does not switch to the tracking workspace's current object");
+        Check(!guide.RegionAt(.1, guideSize).HasArea() && !guide.RegionAt(.2, guideSize).HasArea(),
+            "Uncertain identity and lost observations never generate foreground");
+        Check(guide.RegionAt(.3, guideSize).HasPoint(new Vector2I(70, 40)) &&
+            !guide.RegionAt(.36, guideSize).HasArea() && !guide.RegionAt(.6, guideSize).HasArea(),
+            "Reliable reacquisition resumes the selected region but never holds it across a cut or stale interval");
+        var pixels = new byte[400];
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = (byte)i;
+        var crop = CompositeSubjectTrackGuide.Crop(pixels, new Vector2I(10, 10), new Rect2I(2, 3, 4, 2));
+        Check(crop.Length == 32 && crop[0] == pixels[128] && crop[16] == pixels[168],
+            "Track-guided inference crops exact source pixels without changing row stride");
+        Check(guide.Matches(CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, 0, new[] { .35d })) &&
+            !guide.Matches(CompositeSubjectTrackGuide.Capture(tracking, selected.id, video.source_path, 10, .2f, new[] { .35d })),
+            "A track snapshot detects changed analysis inputs");
         video.source_path = "user://other-clip.mkv";
         Check(!CompositePaintedMatte.TrySourceClock(document, settings, .24, out _, out _),
             "A generated matte refuses to follow a different footage source");
@@ -137,6 +182,20 @@ public partial class CompositorProjectWorkflowTest
             using (var wrong = renderer.evaluate_layer_preview(composition, matteId, .22))
                 Check(wrong == null && renderer.last_error.Contains("different footage"), "A relink does not silently reuse stale learned alpha");
             actual.source_path = footage;
+            var originalStamp = File.GetLastWriteTimeUtc(footage);
+            try
+            {
+                File.SetLastWriteTimeUtc(footage, originalStamp.AddSeconds(10));
+                using var replaced = renderer.evaluate_layer_preview(composition, matteId, .22);
+                Check(replaced == null && renderer.last_error.Contains("different footage"),
+                    "A generated matte rejects in-place replacement of its source, even at the original path");
+            }
+            finally { File.SetLastWriteTimeUtc(footage, originalStamp); }
+            actual.settings["deinterlace_fields"] = 2;
+            using (var reinterpreted = renderer.evaluate_layer_preview(composition, matteId, .22))
+                Check(reinterpreted == null && renderer.last_error.Contains("different footage"),
+                    "A generated matte rejects an incompatible change to source field decoding");
+            actual.settings["deinterlace_fields"] = 0;
 
             string saved = ProjectSettings.LocalizePath(Path.Combine(folder, "composition.tres"));
             Check(ResourceSaver.Save(composition, saved) == Error.Ok, "A composition with disk-backed learned frames can be saved");
@@ -154,6 +213,63 @@ public partial class CompositorProjectWorkflowTest
             Check(after.layer(matteId) is CompositeLayer returned && CompositePaintedMatte.Frames(returned.settings).Count == 3 &&
                 ((CompositeLayer)after.layer(videoId)!).mask_id == matteId,
                 "Redo restores the same editable generated files and attachment");
+
+            // Reuse the verified small disk sequence to exercise the distinct
+            // graph-mode publication contract without a second model run.
+            var processed = (CompositeLayer)after.layer(videoId)!;
+            using var graphEdits = new CompositeWorkspaceGraphEdits();
+            var processing = (CompositeGraph)graphEdits.create_graph(after, videoId);
+            int oldNodes = processing.nodes.Count, oldWires = processing.connections.Count;
+            string oldOutput = processing.output_node, oldMask = processed.mask_id;
+            workspace.selected_id = videoId;
+            workspace._refresh_inspector();
+            var graphLaunch = workspace.inspector.GetChildren().OfType<Button>()
+                .Single(button => button.Name == "GenerateLearnedMatte");
+            Check(!graphLaunch.Disabled, "Subject matte generation is available for an existing processing graph");
+            graphLaunch.EmitSignal(Button.SignalName.Pressed);
+            var graphDialog = workspace.GetChildren().OfType<AcceptDialog>()
+                .Single(window => window.Title == "Generate Subject Matte Sequence" && !window.IsQueuedForDeletion());
+            Check(graphDialog.FindChildren("*", "CheckButton", true, false).OfType<CheckButton>().Single().Disabled,
+                "Graph-mode generation disables automatic canvas-mask attachment");
+            graphDialog.QueueFree();
+            var reusable = new CompositeLearnedMatteSequence.Batch(folder, .05, .25, size, frames)
+            { SourceStamp = CompositingEvaluator.TrackingFileStamp(footage), Fields = CompositeFootageDecoder.Fields.Original };
+            string graphMaskId = workspace.CommitLearnedMatte(processed, reusable, footage, ProjectAssetReference.Root(), false);
+            var rawNode = processing.nodes.OfType<CompositeGraphNode>().Single(n => n.kind == "Roto Matte");
+            Check(processing.nodes.Count == oldNodes + 1 && processing.connections.Count == oldWires &&
+                processing.output_node == oldOutput && processed.mask_id == oldMask &&
+                rawNode.settings["layer_id"].AsString() == graphMaskId &&
+                rawNode.settings[CompositingEvaluator.RawRotoPort].AsBool(),
+                "Publishing a processed-clip matte adds a source-space node without replacing existing graph wiring or masks");
+            using (var raw = renderer.evaluate_node_output(after, processing, rawNode.id, .22))
+                Check(raw?.coordinate_domain.ToString() == "source" && raw.image?.GetPixel(12, 20).A > .6f &&
+                    raw.image?.GetPixel(46, 20).A < .06f, "Generated graph matte evaluates in source coordinates");
+            using (var preview = renderer.evaluate_layer_preview(after, graphMaskId, .24))
+                Check(preview?.coordinate_domain.ToString() == "source" && preview.image?.GetPixel(46, 20).A > .6f,
+                    "Processed matte layer previews the editable source raster rather than guessing a graph transform");
+            workspace.undo();
+            var graphUndone = (CompositingDocument)workspace.document;
+            var restoredGraph = graphUndone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id);
+            Check(graphUndone.layer(graphMaskId) == null && restoredGraph.nodes.Count == oldNodes,
+                "One undo removes both the generated graph matte and its source node");
+            workspace.redo();
+            var graphRedone = (CompositingDocument)workspace.document;
+            Check(graphRedone.layer(graphMaskId) != null &&
+                graphRedone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id).nodes.Count == oldNodes + 1,
+                "Redo restores the graph source node and editable matte layer together");
+
+            var autoVideo = (CompositeLayer)graphRedone.layer(videoId)!;
+            autoVideo.mask_id = "";
+            var autoGraph = graphRedone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id);
+            int autoNodes = autoGraph.nodes.Count;
+            string autoMaskId = workspace.CommitLearnedMatte(autoVideo, reusable, footage, ProjectAssetReference.Root(), true);
+            Check(autoGraph.nodes.Count == autoNodes + 2 && autoGraph.nodes.OfType<CompositeGraphNode>().Count(n => n.kind == "Mask") == 1 &&
+                autoVideo.mask_id.Length == 0 && autoGraph.validate().Length == 0 &&
+                graphRedone.layer(autoMaskId) != null,
+                "Opted-in learned matte publication wires a final graph mask without creating a second canvas attachment");
+            workspace.undo();
+            Check(((CompositingDocument)workspace.document).layer(autoMaskId) == null,
+                "Automatic graph matte routing is removed together with its layer by undo");
 
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
@@ -181,6 +297,45 @@ public partial class CompositorProjectWorkflowTest
             catch (OperationCanceledException) { interrupted = true; }
             Check(interrupted && Directory.GetDirectories(folder).Length == previousFolders,
                 "Stopping a partially generated sequence deletes only its incomplete output");
+
+            using var trackDoc = new MotionTrackingDocument { footage = footage };
+            var objectTrack = new MotionObjectTrack { title = "One moving subject", region = new Rect2(4f / width, 9f / height, 18f / width, 22f / height) };
+            trackDoc.object_tracks.Add(objectTrack);
+            objectTrack.samples.Add(new Settings { ["time"] = 0d, ["valid"] = true,
+                ["matrix"] = new[] { 1d, 0, 0, 0, 1, 0, 0, 0, 1 } });
+            objectTrack.samples.Add(new Settings { ["time"] = .1d, ["valid"] = false });
+            objectTrack.samples.Add(new Settings { ["time"] = .2d, ["valid"] = true,
+                ["matrix"] = new[] { 1d, 0, 34d / width, 0, 1, 0, 0, 0, 1 } });
+            var selectedGuide = CompositeSubjectTrackGuide.Capture(trackDoc, objectTrack.id, footage, 10, .1f, Array.Empty<double>());
+            var guided = await Task.Run(() => CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe,
+                size, 0, .3, CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original,
+                0, 0, null, CancellationToken.None, selectedGuide));
+            try
+            {
+                using var firstGuided = Image.LoadFromFile(guided.Frames[0].Path);
+                using var lostGuided = Image.LoadFromFile(guided.Frames[1].Path);
+                using var lastGuided = Image.LoadFromFile(guided.Frames[2].Path);
+                Check(guided.TrackId == objectTrack.id && guided.MissingTrackFrames == 1 &&
+                    firstGuided.GetPixel(12, 20).A > .6f && firstGuided.GetPixel(46, 20).A < .01f &&
+                    lostGuided.GetPixel(46, 20).A < .01f &&
+                    lastGuided.GetPixel(46, 20).A > .6f && lastGuided.GetPixel(12, 20).A < .01f,
+                    "Native track-guided matte follows the selected subject, writes a transparent lost frame and resumes on reacquisition");
+            }
+            finally { CompositeLearnedMatteSequence.Discard(guided); }
+
+            var autonomous = await Task.Run(() => CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe,
+                size, 0, .3, CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original,
+                0, 0, null, CancellationToken.None, selection: new CompositeSelectedSubject.Selection(
+                    new Vector2(12f / width, 20f / height), .5f, new[] { .15d })));
+            try
+            {
+                using var selectedFirst = Image.LoadFromFile(autonomous.Frames[0].Path);
+                using var selectedLast = Image.LoadFromFile(autonomous.Frames[2].Path);
+                Check(autonomous.TrackId == CompositeSelectedSubject.ModeId && selectedFirst.GetPixel(12, 20).A > .6f &&
+                    selectedFirst.GetPixel(46, 20).A < .01f && selectedLast.GetPixel(46, 20).A < .01f &&
+                    autonomous.MissingTrackFrames >= 1, "Native model inference supports independent subject selection and stops at a shot cut");
+            }
+            finally { CompositeLearnedMatteSequence.Discard(autonomous); }
 
             if (System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE") is { Length: > 0 } real)
             {

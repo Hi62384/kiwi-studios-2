@@ -72,7 +72,8 @@ internal partial class CompositeSceneRenderHost : Node
 
     internal static bool Pending(string message) => message.StartsWith(Waiting, StringComparison.Ordinal)
         || message.StartsWith("Waiting for the requested video frame:", StringComparison.Ordinal)
-        || message.StartsWith(CompositingEvaluator.WaitingForInpaint, StringComparison.Ordinal);
+        || message.StartsWith(CompositingEvaluator.WaitingForInpaint, StringComparison.Ordinal)
+        || message.StartsWith(CompositingEvaluator.WaitingForLearnedFlow, StringComparison.Ordinal);
 
     internal static string PassUnavailable(Pass view)
     {

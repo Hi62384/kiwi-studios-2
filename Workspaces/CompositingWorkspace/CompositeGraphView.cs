@@ -15,7 +15,8 @@ public partial class CompositeGraphView : RefCounted
         "Light Wrap" => ["foreground", "background", "edge_mask"],
         "Color Match" => new[] { "image", "reference" },
         "Color Grade" or "Temporal Denoise" or "Spatial Denoise" => new[] { "image", "mask" },
-        CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode or "Color LUT" or "Alpha Extract" or "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Lens Correction" or "Output" or "Luma Key" => new[] { "image" },
+        CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode => ["image", "mask"],
+        "Color LUT" or "Alpha Extract" or "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Lens Correction" or "Output" or "Luma Key" => new[] { "image" },
         "Motion Blur" => new[] { "image", "motion" },
         "Chroma Key" => new[] { "image", "exclude", "core" },
         "Deflicker" => ["image", "mask", "reference_mask", "protect"],
@@ -37,8 +38,8 @@ public partial class CompositeGraphView : RefCounted
         CompositeRgbNodes.Handles(kind) ? [CompositeRgbNodes.Output(kind)] :
         CompositeAlphaNodes.Handles(kind) ? [CompositeAlphaNodes.Output(kind)] : CompositeWarpNodes.SupportsMask(kind) ? CompositeWarpNodes.Outputs(kind) : CompositeSurfaceNodes.Contains(kind) ? ["image"] : CompositeMatteNodes.Contains(kind) ? ["mask"] : CompositeDepthNodes.Contains(kind) ? [CompositeDepthNodes.Output(kind)] : CompositePatternNodes.Contains(kind) ? ["image"] : CompositeChannelNodes.Contains(kind) ? [CompositeChannelNodes.Output(kind)] : kind switch
     {
-        CompositeLinkedGroup.Input or CompositeLinkedGroup.Kind or "Image Source" or CompositeImageSequence.Kind or "Layer Source" or "Solid Color" or "Over" or "Merge" or "Blur" or "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Light Wrap" or "Motion Blur" or "Temporal Denoise" or CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Lens Correction" or "Scene Shadows" or "Scene Reflections" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" => new[] { "image" },
-        "Mask" => ["image", "mask"],
+        CompositeLinkedGroup.Input or CompositeLinkedGroup.Kind or "Image Source" or CompositeImageSequence.Kind or "Layer Source" or "Solid Color" or "Over" or "Merge" or "Blur" or "Glow" or "Grain" or "Vignette" or "Chromatic Aberration" or "Light Wrap" or "Motion Blur" or "Temporal Denoise" or "Frame Blend" or "Temporal Smooth" or "Echo Trails" or "Frame Difference" or "Rolling Shutter" or "Lens Correction" or "Scene Shadows" or "Scene Reflections" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" => new[] { "image" },
+        "Mask" or CompositingEvaluator.RetimeNode or CompositingEvaluator.FrameDelayNode => ["image", "mask"],
         "Chroma Key" or "Luma Key" => ["output", "mask"],
         "Color Grade" or "Color LUT" => new[] { "output" },
         "Alpha Extract" or "Roto Matte" or "Normal Matte" or "Object Matte" or "Temporal Matte" or "Depth Range Matte" => new[] { "mask" },

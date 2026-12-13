@@ -16,6 +16,9 @@ internal static class CompositeDenseFlow
         private readonly Vector2[] _offsets;
         private readonly float[] _confidence;
         internal int ValidCount { get; }
+        internal Vector2 Size => _size;
+        internal int Columns => _columns;
+        internal int Rows => _rows;
         internal Field(int width, int height, int columns, int rows, Vector2[] offsets, float[] confidence, int valid)
         {
             _size = new(width, height);
@@ -25,7 +28,13 @@ internal static class CompositeDenseFlow
 
         internal Vector2 Map(Vector2 uv)
         {
-            if (!uv.IsFinite() || uv.X < 0 || uv.X >= 1 || uv.Y < 0 || uv.Y >= 1) return Invalid;
+            var mapped = uv + OffsetAt(uv);
+            return InFrame(mapped) ? mapped : Invalid;
+        }
+
+        internal Vector2 OffsetAt(Vector2 uv)
+        {
+            if (!InFrame(uv)) return Invalid;
             var point = uv * _size - Vector2.One * (.5f + Margin);
             var grid = (point / _span).Clamp(Vector2.Zero, Vector2.One) * new Vector2(_columns - 1, _rows - 1);
             int x = Math.Min((int)grid.X, _columns - 2), y = Math.Min((int)grid.Y, _rows - 2);
@@ -56,9 +65,82 @@ internal static class CompositeDenseFlow
                 total += weight;
             }
             if (support < .35f || total < .18f) return Invalid;
-            var mapped = uv + sum / total / _size;
-            return mapped.IsFinite() && mapped.X >= 0 && mapped.X < 1 && mapped.Y >= 0 && mapped.Y < 1 ? mapped : Invalid;
+            return sum / total / _size;
         }
+    }
+
+    private static bool InFrame(Vector2 p) => p.IsFinite() && p.X >= 0 && p.X < 1 && p.Y >= 0 && p.Y < 1;
+
+    // One paired displacement field in intermediate-time coordinates, so
+    // left/right samples use the same motion cluster at an object boundary.
+    internal sealed class Intermediate
+    {
+        private readonly Field _displacement;
+        private readonly float _fraction;
+        internal Intermediate(Field displacement, float fraction) { _displacement = displacement; _fraction = fraction; }
+        internal int ValidCount => _displacement.ValidCount;
+        internal bool TryMap(Vector2 point, out Vector2 before, out Vector2 after)
+        {
+            var delta = _displacement.OffsetAt(point);
+            before = point - delta * _fraction;
+            after = point + delta * (1 - _fraction);
+            return InFrame(before) && InFrame(after);
+        }
+    }
+
+    internal static Intermediate? Between(Field forward, Field backward, float fraction)
+    {
+        if (forward.Size != backward.Size || !float.IsFinite(fraction) || fraction <= 0 || fraction >= 1) return null;
+        var size = forward.Size;
+        int columns = forward.Columns, rows = forward.Rows;
+        var offsets = new Vector2[columns * rows];
+        var confidence = new float[offsets.Length];
+        int valid = 0;
+        for (int y = 0; y < rows; y++)
+        for (int x = 0; x < columns; x++)
+        {
+            var pixel = new Vector2(Margin + (size.X - 1 - 2 * Margin) * x / (columns - 1),
+                Margin + (size.Y - 1 - 2 * Margin) * y / (rows - 1));
+            var point = (pixel + Vector2.One * .5f) / size;
+            bool foundA = Solve(forward, backward, point, fraction, out var first);
+            bool foundB = Solve(backward, forward, point, 1 - fraction, out var reversed);
+            var second = -reversed;
+            if (!foundA && !foundB) continue;
+            // Two different surfaces mapping to the same intermediate pixel
+            // are ambiguous, not evidence for an averaged displacement.
+            if (foundA && foundB && ((first - second) * size).LengthSquared() > 4) continue;
+            int slot = y * columns + x;
+            offsets[slot] = (foundA ? first : second) * size;
+            confidence[slot] = foundA && foundB ? 1 : .8f;
+            valid++;
+        }
+        if (valid < Math.Max(4, offsets.Length / 4)) return null;
+        return new Intermediate(new Field((int)size.X, (int)size.Y, columns, rows, offsets, confidence, valid), fraction);
+    }
+
+    private static bool Solve(Field forward, Field backward, Vector2 middle, float fraction, out Vector2 delta)
+    {
+        delta = Vector2.Zero;
+        var source = middle;
+        var size = forward.Size;
+        // Invert the intermediate correspondence on a small proxy grid,
+        // rather than running iterations for every output-resolution pixel.
+        for (int i = 0; i < 6; i++)
+        {
+            var other = forward.Map(source);
+            if (!other.IsFinite()) return false;
+            var next = middle - (other - source) * fraction;
+            float change = ((next - source) * size).LengthSquared();
+            source = next;
+            if (change < .01f) break;
+        }
+        var end = forward.Map(source);
+        if (!end.IsFinite()) return false;
+        var roundTrip = backward.Map(end);
+        if (!roundTrip.IsFinite() || ((roundTrip - source) * size).LengthSquared() > 2.25f ||
+            ((source.Lerp(end, fraction) - middle) * size).LengthSquared() > .5625f) return false;
+        delta = end - source;
+        return delta.IsFinite();
     }
 
     internal static Field? Estimate(FootageLumaFrame before, FootageLumaFrame after, double[]? global, int search, bool draft)

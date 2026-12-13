@@ -179,7 +179,7 @@ internal static class CompositeImageSequence
         string manifest = pattern[..start] + "frames.json";
         if (!Godot.FileAccess.FileExists(manifest)) return false;
         using var file = Godot.FileAccess.Open(manifest, Godot.FileAccess.ModeFlags.Read);
-        if (file == null || file.GetLength() > 65536) return false;
+        if (file == null || file.GetLength() > CompositeBakeDependencies.MaxManifestBytes) return false;
         try
         {
             using var json = JsonDocument.Parse(file.GetAsText());

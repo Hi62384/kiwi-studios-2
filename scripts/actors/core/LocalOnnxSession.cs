@@ -37,19 +37,55 @@ internal sealed class LocalOnnxSession : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate nint Tensor(nint memory, nint data, nuint bytes, long[] shape,
         nuint rank, int type, out nint value);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate nint RunModel(nint session, nint options,
-        ref nint inputName, ref nint input, nuint inputs, nint outputNames, nuint count, nint outputs);
+        nint inputNames, nint inputValues, nuint inputs, nint outputNames, nuint count, nint outputs);
 
-    private nint _library, _table, _environment, _session, _cpu, _allocator, _input;
+    private nint _library, _table, _environment, _session, _cpu, _allocator;
+    private nint[] _inputs = Array.Empty<nint>();
     private nint[] _outputs = Array.Empty<nint>();
     internal const int Float32 = 1, UInt8 = 2, Int32 = 6, Int64 = 7;
     internal readonly record struct TensorDescription(int Type, long[] Dimensions);
-    internal TensorDescription Input { get; }
+    internal TensorDescription[] Inputs { get; private set; } = Array.Empty<TensorDescription>();
+    internal TensorDescription Input => Inputs[0];
 
-    internal LocalOnnxSession(string path, params string[] outputNames)
+    private static string RuntimeLibrary()
     {
         string? runtime = System.Environment.GetEnvironmentVariable("KIWI_ONNX_RUNTIME");
-        if (string.IsNullOrWhiteSpace(runtime))
-            runtime = OperatingSystem.IsWindows() ? "onnxruntime.dll" : OperatingSystem.IsMacOS() ? "libonnxruntime.dylib" : "libonnxruntime.so";
+        return !string.IsNullOrWhiteSpace(runtime) ? runtime :
+            OperatingSystem.IsWindows() ? "onnxruntime.dll" : OperatingSystem.IsMacOS() ? "libonnxruntime.dylib" : "libonnxruntime.so";
+    }
+
+    // Probe only the ABI. Do not create an environment, load weights or
+    // allocate inference tensors just to populate a capability report.
+    internal static bool RuntimeAvailable(string? library = null)
+    {
+        nint handle = 0;
+        try
+        {
+            if (!NativeLibrary.TryLoad(library ?? RuntimeLibrary(), typeof(LocalOnnxSession).Assembly,
+                DllImportSearchPath.SafeDirectories, out handle)) return false;
+            if (!NativeLibrary.TryGetExport(handle, "OrtGetApiBase", out nint entry)) return false;
+            nint apiBase = Marshal.GetDelegateForFunctionPointer<GetBase>(entry)();
+            return apiBase != 0 && Marshal.GetDelegateForFunctionPointer<GetApi>(Marshal.ReadIntPtr(apiBase))(14) != 0;
+        }
+        catch (Exception error) when (error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
+            or ArgumentException or InvalidOperationException)
+        { return false; }
+        finally { if (handle != 0) NativeLibrary.Free(handle); }
+    }
+
+    internal LocalOnnxSession(string path, params string[] outputNames)
+        : this(path, 1, 0, outputNames) { }
+
+    // Explicit indexed output selection for models with multiple image inputs
+    // and intermediate outputs. Existing single-image callers are unchanged.
+    internal LocalOnnxSession(string path, int expectedInputs, int outputIndex)
+        : this(path, expectedInputs, outputIndex, Array.Empty<string>()) { }
+
+    private LocalOnnxSession(string path, int expectedInputs, int outputIndex, string[] outputNames)
+    {
+        if (expectedInputs is < 1 or > 2 || outputIndex < 0 || outputIndex >= 64)
+            throw new ArgumentException("Unsupported local ONNX input/output contract.");
+        string runtime = RuntimeLibrary();
         if (!NativeLibrary.TryLoad(runtime, typeof(LocalOnnxSession).Assembly, DllImportSearchPath.SafeDirectories, out _library))
             throw new InvalidOperationException("Local ONNX Runtime is unavailable. Set KIWI_ONNX_RUNTIME to the installed runtime library.");
         try
@@ -72,17 +108,23 @@ internal sealed class LocalOnnxSession : IDisposable
             }
             finally { Drop(Slot.ReleaseSessionOptions, options); }
             Check(Function<ReadSize>(Slot.InputCount)(_session, out var count));
-            if (count != 1) throw new InvalidDataException("This model must have a single image tensor input.");
-            Check(Function<ReadIndex>(Slot.InputType)(_session, 0, out var type));
-            try
-            {
-                Check(Function<ReadPointer>(Slot.TensorInfo)(type, out var info));
-                Input = Describe(info);
-            }
-            finally { Drop(Slot.ReleaseType, type); }
+            if (count != (nuint)expectedInputs)
+                throw new InvalidDataException($"This model must have {expectedInputs} tensor input(s).");
+            _inputs = new nint[expectedInputs];
+            Inputs = new TensorDescription[expectedInputs];
             Check(Function<Create>(Slot.DefaultAllocator)(out _allocator));
-            Check(Function<Name>(Slot.InputName)(_session, 0, _allocator, out _input));
-            ChooseOutputs(outputNames);
+            for (int i = 0; i < expectedInputs; i++)
+            {
+                Check(Function<ReadIndex>(Slot.InputType)(_session, (nuint)i, out var type));
+                try
+                {
+                    Check(Function<ReadPointer>(Slot.TensorInfo)(type, out var info));
+                    Inputs[i] = Describe(info);
+                }
+                finally { Drop(Slot.ReleaseType, type); }
+                Check(Function<Name>(Slot.InputName)(_session, (nuint)i, _allocator, out _inputs[i]));
+            }
+            ChooseOutputs(outputNames, outputIndex);
             Check(Function<Memory>(Slot.CpuMemory)(0, 0, out _cpu));
         }
         catch
@@ -92,16 +134,17 @@ internal sealed class LocalOnnxSession : IDisposable
         }
     }
 
-    private void ChooseOutputs(string[] names)
+    private void ChooseOutputs(string[] names, int outputIndex)
     {
         _outputs = new nint[Math.Max(1, names.Length)];
+        Check(Function<ReadSize>(Slot.OutputCount)(_session, out var count));
+        if (count is < 1 or > 64) throw new InvalidDataException("Choose a model with one to 64 outputs.");
         if (names.Length == 0)
         {
-            Check(Function<Name>(Slot.OutputName)(_session, 0, _allocator, out _outputs[0]));
+            if ((nuint)outputIndex >= count) throw new InvalidDataException("The selected output index is not available.");
+            Check(Function<Name>(Slot.OutputName)(_session, (nuint)outputIndex, _allocator, out _outputs[0]));
             return;
         }
-        Check(Function<ReadSize>(Slot.OutputCount)(_session, out var count));
-        if (count > 64) throw new InvalidDataException("Choose a model with at most 64 outputs.");
         for (nuint i = 0; i < count; i++)
         {
             Check(Function<Name>(Slot.OutputName)(_session, i, _allocator, out var candidate));
@@ -117,33 +160,52 @@ internal sealed class LocalOnnxSession : IDisposable
         PredictOutputs(pixels, dimensions, cancellation)[0];
 
     internal (float[] Values, long[] Dimensions)[] PredictOutputs(Array pixels, long[] dimensions, CancellationToken cancellation)
+        => PredictMany(new[] { pixels }, new[] { dimensions }, cancellation);
+
+    internal (float[] Values, long[] Dimensions) PredictInputs(float[][] pixels, long[][] dimensions, CancellationToken cancellation)
+        => PredictMany(Array.ConvertAll(pixels, p => (Array)p), dimensions, cancellation)[0];
+
+    private (float[] Values, long[] Dimensions)[] PredictMany(Array[] pixels, long[][] dimensions, CancellationToken cancellation)
     {
-        int elementBytes = pixels switch
+        if (pixels.Length != Inputs.Length || dimensions.Length != Inputs.Length)
+            throw new ArgumentException("The number of tensors does not match the model.");
+        var elementBytes = new int[pixels.Length];
+        for (int i = 0; i < pixels.Length; i++)
         {
-            float[] when Input.Type == Float32 => sizeof(float),
-            byte[] when Input.Type == UInt8 => 1,
-            int[] when Input.Type == Int32 => sizeof(int),
-            long[] when Input.Type == Int64 => sizeof(long),
-            _ => throw new ArgumentException("The input buffer type does not match the model.", nameof(pixels))
-        };
-        int size = ElementCount(dimensions);
-        if (size != pixels.Length || dimensions.Length != Input.Dimensions.Length)
-            throw new ArgumentException("The input buffer size does not match the model.", nameof(dimensions));
-        for (int i = 0; i < dimensions.Length; i++)
-            if (Input.Dimensions[i] > 0 && dimensions[i] != Input.Dimensions[i])
-                throw new ArgumentException("The input dimensions do not match the model.", nameof(dimensions));
+            var description = Inputs[i];
+            elementBytes[i] = pixels[i] switch
+            {
+                float[] when description.Type == Float32 => sizeof(float),
+                byte[] when description.Type == UInt8 => 1,
+                int[] when description.Type == Int32 => sizeof(int),
+                long[] when description.Type == Int64 => sizeof(long),
+                _ => throw new ArgumentException("The input buffer type does not match the model.")
+            };
+            if (ElementCount(dimensions[i]) != pixels[i].Length || dimensions[i].Length != description.Dimensions.Length)
+                throw new ArgumentException("The input buffer size does not match the model.");
+            for (int axis = 0; axis < dimensions[i].Length; axis++)
+                if (description.Dimensions[axis] > 0 && dimensions[i][axis] != description.Dimensions[axis])
+                    throw new ArgumentException("The input dimensions do not match the model.");
+        }
         cancellation.ThrowIfCancellationRequested();
-        nint input = 0, options = 0;
+        nint options = 0;
+        var inputs = new nint[pixels.Length];
         var outputs = new nint[_outputs.Length];
-        GCHandle pin = default, names = default, values = default;
+        var pins = new GCHandle[pixels.Length];
+        GCHandle inputNames = default, inputValues = default, outputNames = default, outputValues = default;
         try
         {
-            pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-            names = GCHandle.Alloc(_outputs, GCHandleType.Pinned);
-            values = GCHandle.Alloc(outputs, GCHandleType.Pinned);
+            inputNames = GCHandle.Alloc(_inputs, GCHandleType.Pinned);
+            inputValues = GCHandle.Alloc(inputs, GCHandleType.Pinned);
+            outputNames = GCHandle.Alloc(_outputs, GCHandleType.Pinned);
+            outputValues = GCHandle.Alloc(outputs, GCHandleType.Pinned);
             Check(Function<Create>(Slot.CreateRunOptions)(out options));
-            Check(Function<Tensor>(Slot.CreateTensor)(_cpu, pin.AddrOfPinnedObject(), (nuint)(pixels.Length * elementBytes),
-                dimensions, (nuint)dimensions.Length, Input.Type, out input));
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                pins[i] = GCHandle.Alloc(pixels[i], GCHandleType.Pinned);
+                Check(Function<Tensor>(Slot.CreateTensor)(_cpu, pins[i].AddrOfPinnedObject(),
+                    (nuint)(pixels[i].Length * elementBytes[i]), dimensions[i], (nuint)dimensions[i].Length, Inputs[i].Type, out inputs[i]));
+            }
             var terminate = Function<Operation>(Slot.TerminateRun);
             var releaseStatus = Function<Release>(Slot.ReleaseStatus);
             nint activeOptions = options;
@@ -153,8 +215,9 @@ internal sealed class LocalOnnxSession : IDisposable
                 nint result = terminate(activeOptions);
                 if (result != 0) releaseStatus(result);
             }))
-                status = Function<RunModel>(Slot.Run)(_session, options, ref _input, ref input, 1,
-                    names.AddrOfPinnedObject(), (nuint)outputs.Length, values.AddrOfPinnedObject());
+                status = Function<RunModel>(Slot.Run)(_session, options, inputNames.AddrOfPinnedObject(),
+                    inputValues.AddrOfPinnedObject(), (nuint)inputs.Length, outputNames.AddrOfPinnedObject(),
+                    (nuint)outputs.Length, outputValues.AddrOfPinnedObject());
             if (cancellation.IsCancellationRequested)
             {
                 Drop(Slot.ReleaseStatus, status);
@@ -166,11 +229,13 @@ internal sealed class LocalOnnxSession : IDisposable
         finally
         {
             foreach (var output in outputs) Drop(Slot.ReleaseValue, output);
-            Drop(Slot.ReleaseValue, input);
+            foreach (var input in inputs) Drop(Slot.ReleaseValue, input);
             Drop(Slot.ReleaseRunOptions, options);
-            if (values.IsAllocated) values.Free();
-            if (names.IsAllocated) names.Free();
-            if (pin.IsAllocated) pin.Free();
+            foreach (var pin in pins) if (pin.IsAllocated) pin.Free();
+            if (inputNames.IsAllocated) inputNames.Free();
+            if (inputValues.IsAllocated) inputValues.Free();
+            if (outputNames.IsAllocated) outputNames.Free();
+            if (outputValues.IsAllocated) outputValues.Free();
         }
     }
 
@@ -232,7 +297,8 @@ internal sealed class LocalOnnxSession : IDisposable
     public void Dispose()
     {
         if (_library == 0) return;
-        if (_input != 0) Drop(Slot.ReleaseStatus, Function<Free>(Slot.FreeAllocation)(_allocator, _input));
+        foreach (var input in _inputs)
+            if (input != 0) Drop(Slot.ReleaseStatus, Function<Free>(Slot.FreeAllocation)(_allocator, input));
         foreach (var output in _outputs)
             if (output != 0) Drop(Slot.ReleaseStatus, Function<Free>(Slot.FreeAllocation)(_allocator, output));
         Drop(Slot.ReleaseMemory, _cpu);

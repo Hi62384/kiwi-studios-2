@@ -294,6 +294,20 @@ public partial class CompositingEvaluator : RefCounted
         var kind = (CompositeLayer.Kind)layer.Get("kind").AsInt32();
         if (kind == CompositeLayer.Kind.Mask)
         {
+            // Processed footage has no implicit canvas mapping for its
+            // original source alpha. Preview that generated mask in its
+            // authored source coordinates; normal Mask() consumers continue
+            // to require a valid canvas mapping.
+            using var maskOptions = Options(layer);
+            if (CompositePaintedMatte.SourceBound(maskOptions) &&
+                Value(maskOptions, CompositePaintedMatte.Enabled, false).AsBool() &&
+                _documents.layer_resource(document, Value(maskOptions, CompositeRotoTiming.Property, "").AsString()) is { } source &&
+                Text(source, "processing_graph_id").Length > 0)
+            {
+                var raw = RenderSourceRoto(document, layer, time);
+                if (raw != null) raw.InputInterpretation = "Source-space matte · route through the footage processing graph";
+                return raw;
+            }
             var matte = Mask(document, id, time);
             if (matte == null) return Fail(last_error.Length > 0 ? last_error : "The selected mask has no image.");
             var result = Buffer(matte, time, "mask:" + id, document);
@@ -337,13 +351,14 @@ public partial class CompositingEvaluator : RefCounted
         if (node == null) return Fail("Graph contains a missing node.");
         string kind = Text(node, "kind");
         bool warpedMask = outputPort == "mask" && CompositeWarpNodes.SupportsMask(kind);
+        bool retimedMask = outputPort == "mask" && kind is RetimeNode or FrameDelayNode;
         bool auxiliaryWarp = CompositeWarpNodes.Auxiliary(kind, outputPort);
         bool repairPlate = outputPort == "plate" && kind == "Clean Plate";
         bool repairMissing = outputPort == "missing" && kind == "Clean Plate";
         bool repairUncertainty = outputPort == "uncertainty" && kind == "Frame Repair";
         bool depthVisibility = outputPort == "mask" && kind == "Depth Compare";
         bool alphaOutput = outputPort == "mask" && (kind is "Mask" or "Chroma Key" or "Luma Key");
-        var memoKey = (id, kind == CompositeLinkedGroup.Kind || warpedMask || auxiliaryWarp || alphaOutput || repairPlate || repairMissing ||
+        var memoKey = (id, kind == CompositeLinkedGroup.Kind || warpedMask || retimedMask || auxiliaryWarp || alphaOutput || repairPlate || repairMissing ||
             repairUncertainty || depthVisibility ? outputPort : "");
         if (memo.TryGetValue(memoKey, out var cached)) return cached;
         if (alphaOutput)
@@ -364,7 +379,7 @@ public partial class CompositingEvaluator : RefCounted
             bool diagnostic = groupInput == null && id == _keyDiagnosticNode && _keyDiagnosticView != CompositePixelFilters.KeyView.Color;
             var dependency = plan.Cache && !diagnostic && groupInput == null ? plan.KeyAt(id, time) : null;
             long outputKey = dependency is { } stamp
-                ? warpedMask || auxiliaryWarp || repairPlate || repairMissing || repairUncertainty || depthVisibility
+                ? warpedMask || retimedMask || auxiliaryWarp || repairPlate || repairMissing || repairUncertainty || depthVisibility
                     ? Key(stamp.Key, outputPort) : stamp.Key : 0;
             if (!force && dependency is { Reuse: true } saved && ReadCache(outputKey) is { } source)
             {
@@ -749,9 +764,9 @@ public partial class CompositingEvaluator : RefCounted
                         result = Defocus(lensSubject, viewDepth, settings, PreviewRasterScale(document), DraftTemporal(document));
                     break;
                 case FrameDelayNode:
-                    result = FrameDelay(document, settings, time, mapped => InputAt("image", mapped)); break;
+                    result = FrameDelay(document, settings, time, mapped => InputAt(retimedMask ? "mask" : "image", mapped), retimedMask); break;
                 case RetimeNode:
-                    result = Retime(document, settings, time, mapped => InputAt("image", mapped)); break;
+                    result = Retime(document, settings, time, mapped => InputAt(retimedMask ? "mask" : "image", mapped), retimedMask); break;
                 case "Output":
                 case CompositeLinkedGroup.Output:
                     result = Input("image"); break;

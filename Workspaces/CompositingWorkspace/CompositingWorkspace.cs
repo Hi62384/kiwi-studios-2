@@ -285,6 +285,7 @@ public partial class CompositingWorkspace : Control
 
     public override void _ExitTree()
     {
+        _ = evaluator.CancelLearnedFlow();
         evaluator.clear_cache();
         _referenceImage?.Dispose();
         _referenceImage = null;
@@ -306,6 +307,7 @@ public partial class CompositingWorkspace : Control
     { var before = Snapshot(); document.Set("title", string.IsNullOrWhiteSpace(value) ? "Untitled Composition" : value.Trim()); _commit("Rename composition", before); }
     public void open_document(Variant value, Settings state)
     {
+        _ = evaluator.CancelLearnedFlow();
         play_timer.Stop();
         bool failed = false;
         if (state.TryGetValue("document", out var retained) && retained.As<Resource>() is { } editing)
@@ -494,6 +496,7 @@ public partial class CompositingWorkspace : Control
     private void PublishChange(string message, bool invalidateRenderCache)
     {
         dirty = true;
+        _ = evaluator.CancelLearnedFlow(clearResults: false);
         if (invalidateRenderCache) evaluator.clear_cache();
         status.Text = message;
         _refresh_ui();

@@ -59,11 +59,18 @@ public partial class CompositingEvaluator
                 {
                     if (Value(options, CompositePaintedMatte.Enabled, false).AsBool())
                     {
-                        foreach (var frame in CompositePaintedMatte.Frames(options))
+                        // Long disk-backed mattes sample and stamp only their
+                        // active raster(s). Skip thousands of file stats per
+                        // frame and disable outer-cache reuse, as for image sequences.
+                        if (options.Count > 512) imageSequences = true;
+                        else
                         {
-                            string resolved = CompositeSourceAssets.Resolve(frame.Path, ProjectAssetReference.Root());
-                            if (visited.Count >= 512) { imageSequences = true; break; }
-                            if (visited.Add(LinkedPath(resolved))) signature.Add(TrackingFileStamp(resolved));
+                            foreach (var frame in CompositePaintedMatte.Frames(options))
+                            {
+                                string resolved = CompositeSourceAssets.Resolve(frame.Path, ProjectAssetReference.Root());
+                                if (visited.Count >= 512) { imageSequences = true; break; }
+                                if (visited.Add(LinkedPath(resolved))) signature.Add(TrackingFileStamp(resolved));
+                            }
                         }
                     }
                     path = Value(options, CompositingWorkspace.LinkedMatte, "").AsString();
@@ -119,6 +126,16 @@ public partial class CompositingEvaluator
                 {
                     string model = CompositeSourceAssets.Resolve(Value(options, LocalInpaintPath, "").AsString(), ProjectAssetReference.Root());
                     if (model.Length > 0 && visited.Add(LinkedPath(model))) signature.Add(TrackingFileStamp(model));
+                    continue;
+                }
+                if (IsLearnedFlowConsumer(kind))
+                {
+                    // Model settings may be animated. Avoid outer-cache reuse
+                    // when an external flow model is present.
+                    string model = CompositeSourceAssets.Resolve(Value(options, LearnedFlowPath, "").AsString(), ProjectAssetReference.Root());
+                    if (model.Length > 0 && visited.Add(LinkedPath(model))) signature.Add(TrackingFileStamp(model));
+                    if (model.Length > 0 || node is CompositeGraphNode flowNode && flowNode.parameter_tracks.ContainsKey(LearnedFlowPath))
+                        imageSequences = true;
                     continue;
                 }
                 if (kind is not ("Depth Map" or "Image Source")) continue;

@@ -16,8 +16,13 @@ public partial class CompositorProjectWorkflowTest
     private void VerifyCore()
     {
         VerifyRoto();
+        VerifyMatteControls();
+        VerifyTemporalReferenceAgreement();
         VerifyRotoMotion();
         VerifyLearnedMattePlanning();
+        VerifySelectedSubject();
+        VerifyLongMatteBakeDependencies();
+        VerifyMatteGraphRouting();
         VerifyLut();
         VerifyPatchRepair();
         VerifyLensCorrection();
@@ -25,6 +30,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyMaskedBlur();
         VerifyDenoise();
         VerifyDenseTemporalFlow();
+        VerifyLearnedFlowValidation();
         VerifyDeflicker();
         VerifyDeblock();
         VerifyDefocus();
