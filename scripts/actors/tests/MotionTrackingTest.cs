@@ -41,6 +41,34 @@ public partial class MotionTrackingTest : Node
         return new FootageLumaFrame(Width, Height, pixels);
     }
 
+    private void CheckLightPhotometry()
+    {
+        var size = new Vector2I(48,24);
+        var image = new byte[size.X*size.Y*8];
+        var half = System.Runtime.InteropServices.MemoryMarshal.Cast<byte,Half>(image.AsSpan());
+        for(int y=0;y<size.Y;y++)
+        for(int x=0;x<size.X;x++)
+        {
+            int i=(y*size.X+x)*4;
+            half[i]=(Half)(x<24?.45f:.15f);
+            half[i+1]=(Half)(x<24?.30f:.15f);
+            half[i+2]=(Half)(x<24?.225f:.15f);
+            half[i+3]=(Half)1;
+        }
+        var lit=new Vector2(.25f,.5f); var shade=new Vector2(.75f,.5f);
+        var match=FootageLightPhotometry.Estimate(image,size,true,lit,shade,4,.5);
+        Check(match is { } light && light.Tint.R > light.Tint.G && light.Tint.G > light.Tint.B &&
+            Math.Abs(light.Energy - .5*(.3*.2126+.15*.7152+.075*.0722)/.15)<.005,
+            "Neutral patch photometry estimates warm tint and relative direct-light energy in linear space");
+        Check(FootageLightPhotometry.Estimate(image,size,true,shade,lit,4,.5)==null &&
+            FootageLightPhotometry.Estimate(image,size,true,lit,lit,4,.5)==null,
+            "Photometry rejects reversed and overlapping patch measurements");
+        for(int y=8;y<17;y++)
+        for(int x=8;x<17;x++) half[(y*size.X+x)*4]=(Half)1;
+        Check(FootageLightPhotometry.Estimate(image,size,true,lit,shade,4,.5)==null,
+            "Clipped plate samples do not produce false light estimates");
+    }
+
     private void CheckShadowLight()
     {
         var calibration = new FootageCameraCalibration.Intrinsics(54, 1.5, new Vector2(.47f, .53f), -.03, .01, .002, -.003);
@@ -54,6 +82,33 @@ public partial class MotionTrackingTest : Node
             FootageCameraCalibration.Project(calibration, camera, shadow), 0, objectHeight);
         Check(toward is { } direction && direction.DistanceTo((foot + Vector3.Up * objectHeight - shadow).Normalized()) < .001f,
             "The shadow light solver recovers a known direction with a calibrated off-center lens");
+        var normal = new Vector3(.2f, 1, .3f).Normalized();
+        const float offset = .3f;
+        var tiltedBase = normal * offset + new Vector3(-.4f, 0, .1f).Slide(normal);
+        var tiltedTip = normal * offset + new Vector3(1.1f, 0, -.6f).Slide(normal);
+        var tilted = MotionTrackingWorkspace.LightFromShadow(calibration, camera,
+            FootageCameraCalibration.Project(calibration, camera, tiltedBase),
+            FootageCameraCalibration.Project(calibration, camera, tiltedTip),
+            offset, objectHeight, normal, Vector3.Up);
+        Check(tilted is { } tiltedDirection &&
+            tiltedDirection.DistanceTo((tiltedBase + Vector3.Up * objectHeight - tiltedTip).Normalized()) < .002f,
+            "Shadow matching handles tilted receivers, signed offsets and world-vertical reference objects");
+        Check(MotionTrackingWorkspace.LightFromShadow(calibration, camera,
+            FootageCameraCalibration.Project(calibration, camera, tiltedBase),
+            FootageCameraCalibration.Project(calibration, camera, tiltedTip),
+            offset, objectHeight, normal, -normal) == null,
+            "A reference object directed into the receiver cannot produce a physical shadow solve");
+        Vector3 expected = new Vector3(.5f, .8f, -.2f).Normalized();
+        var consensus = MotionTrackingWorkspace.ConsensusShadowDirection(new[]
+        {
+            expected, expected.Rotated(Vector3.Up, .025f), expected.Rotated(Vector3.Up, -.025f),
+            -expected, new Vector3(float.NaN, 0, 0)
+        }, out int agreed, out double spread);
+        Check(consensus is { } robust && robust.DistanceTo(expected) < .01f && agreed == 3 && spread < 2,
+            "Same-shot shadow consensus rejects a disagreeing observation and nonfinite directions");
+        var ambiguous = MotionTrackingWorkspace.ConsensusShadowDirection(new[] { expected, -expected },
+            out _, out _);
+        Check(ambiguous == null, "Incompatible shadow observations are not averaged into invented lighting");
         var level = new Transform3D(Basis.Identity, position);
         Check(MotionTrackingWorkspace.LightFromShadow(calibration, level, calibration.Principal,
             new Vector2(.6f, .7f), 0, 1) == null, "Camera rays parallel to the ground cannot estimate a sun direction");
@@ -162,6 +217,7 @@ public partial class MotionTrackingTest : Node
         try
         {
             CheckShadowLight();
+            CheckLightPhotometry();
             CheckObjectRecovery();
             CheckLongPointRecovery();
             CheckPointEdits();
@@ -921,6 +977,7 @@ public partial class MotionTrackingTest : Node
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
                 string details = (workspace.FindChild("TrackingStatus", true, false) as Label)?.Text ?? "";
+                details += " · " + workspace.document.title + " · source " + workspace.document.footage.GetFile();
                 throw new InvalidOperationException("The reconstructed mesh save dialog did not open. " + details);
             }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -1092,6 +1149,7 @@ public partial class MotionTrackingTest : Node
             if (OS.Execute(ffmpeg, new[] { "-nostdin", "-v", "error", "-framerate", "4", "-i", folder.PathJoin("sweep%02d.png"),
                 "-c:v", "ffv1", sweepFile }, encodeLog, true) != 0 || !workspace.SetFootage(sweepFile))
                 throw new InvalidOperationException("Could not load the calibrated depth fixture.");
+            workspace.document.metric_scale_known = true;
             workspace.document.camera_fov = lens.VerticalFov;
             workspace.document.camera_aspect = lens.Aspect;
             workspace.document.camera_principal = lens.Principal;

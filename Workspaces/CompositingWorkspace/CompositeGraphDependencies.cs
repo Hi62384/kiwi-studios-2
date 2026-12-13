@@ -62,12 +62,30 @@ public partial class CompositingEvaluator
                 "Deblock" or "Spatial Denoise" or "Sharpen";
             if (!source && !local && kind is not ("Solid Color" or "Depth Map" or "Output")) return null;
             using var settings = NodeSettings(node, time);
+            // The selected linked depth resource can change independently.
+            // Do not cache an entire sequence or stale downstream branches.
+            if (kind == "Depth Map" && CompositeDepthSequence.Enabled(settings)) return null;
             using var key = new Array
             {
                 "compositor node", Text(_document, "document_id"), Text(_graph, "id"), id, kind, settings,
                 Canvas(_document), Number(_document, "frame_rate"), _document.Get("pixel_aspect_ratio"), time,
                 PackPreviewCache(_document)
             };
+            if (settings.ContainsKey(CompositeCgiShot.Plate))
+            {
+                key.Add(_sourceSignature ??= _evaluator._documents.SignatureWithGraph(_document, null,
+                    includeLayout: false, includeGraphs: false));
+                var shotPlate = _evaluator._documents.layer_resource(_document, Value(settings, CompositeCgiShot.Plate, "").AsString());
+                if (shotPlate != null && _evaluator.CgiShotCalibration(shotPlate) is { } shotSolve)
+                {
+                    key.Add(MotionTrackingWorkspace.Lens(shotSolve).GetHashCode());
+                    key.Add(GD.Hash(shotSolve.camera_samples));
+                    var footage = Text(shotPlate, "source_path");
+                    var shotIndex = _evaluator.FootageReader?.ReadyIndex(footage);
+                    key.Add(shotIndex != null);
+                    if (shotIndex != null) key.Add(shotIndex.At(_evaluator.source_time_for_layer(shotPlate, time)));
+                }
+            }
             if (kind is "Spatial Denoise" or "Sharpen") key.Add(DraftTemporal(_document));
             bool scenePass = kind == "Occlusion Proxy Depth" || kind.StartsWith("Scene ", StringComparison.Ordinal);
             if (kind is "Layer Source" or "Depth Compare" || scenePass)
@@ -135,6 +153,24 @@ public partial class CompositingEvaluator
             }
             if (kind == "Depth Map")
             {
+                string timingId = Value(settings, "layer_id", "").AsString();
+                if (timingId.Length > 0)
+                {
+                    // A still depth observation may not be reused for a different
+                    // trim, speed, relink, or indexed presentation timestamp.
+                    key.Add(_sourceSignature ??= _evaluator._documents.SignatureWithGraph(_document, null,
+                        includeLayout: false, includeGraphs: false));
+                    if (_evaluator._documents.layer_resource(_document, timingId) is { } depthPlate)
+                    {
+                        string path = Text(depthPlate, "source_path");
+                        var footageStamp = TrackingFileStamp(path);
+                        key.Add(footageStamp.Modified);
+                        key.Add(footageStamp.Length);
+                        var index = _evaluator.FootageReader?.ReadyIndex(path);
+                        key.Add(index != null);
+                        if (index != null) key.Add(index.At(_evaluator.source_time_for_layer(depthPlate, time)));
+                    }
+                }
                 string depthPath = ResolveDepthPath(Value(settings, "path", "").AsString());
                 key.Add(depthPath);
                 var stamp = TrackingFileStamp(depthPath);

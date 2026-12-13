@@ -81,6 +81,7 @@ public partial class CompositeGraphInspector : RefCounted
                 {
                     settings.Remove(CompositeNamedExrSequence.Layer);
                     settings.Remove("texture");
+                    settings.Remove(CompositeDepthSequence.Property);
                 }
                 if (kind == "Scene Reflections" && key == "layer_id") settings.Remove("receiver");
                 if (key == "tracking_path" && kind is ("Lens Correction" or "Reference Plane Depth" or CompositeWarpNodes.Tracked))
@@ -912,6 +913,7 @@ public partial class CompositeGraphInspector : RefCounted
                 }
                 break;
             case "Mask":
+                BooleanField("Fit mask to image", "fit_mask", false);
                 var replaceAlpha = _controls.check(parent, "Replace alpha", Value("replace_alpha", false).AsBool());
                 replaceAlpha.TooltipText = "Apply the new matte directly while retaining the image's color.";
                 replaceAlpha.Toggled += enabled => Set("replace_alpha", enabled);
@@ -1211,9 +1213,62 @@ public partial class CompositeGraphInspector : RefCounted
                             Set("path", ProjectAssetReference.Encode(path, ProjectAssetReference.Root()));
                     }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
                 };
-                bool kiwiDepthAsset = KiwiFootageDepthMap.IsResourcePath(resolvedDepthPath);
+                bool depthSequenceEnabled;
+                CompositeDepthSequence.Manifest? depthManifest;
+                using (var currentDepthSettings = node.Get("settings").AsGodotDictionary())
+                {
+                    depthSequenceEnabled = CompositeDepthSequence.Enabled(currentDepthSettings);
+                    depthManifest = CompositeDepthSequence.Read(currentDepthSettings);
+                }
+                if (depthSequenceEnabled)
+                    Note(depthManifest == null ? "Depth sequence metadata is invalid." :
+                        $"{depthManifest.Times.Length} linked depth frames · {depthManifest.Times[0]:F3}–{depthManifest.Times[^1]:F3} s · {depthManifest.Footage.GetFile()}");
+                var chooseSequence = new Button { Text = "Build / replace measured depth sequence…" };
+                parent.AddChild(chooseSequence);
+                chooseSequence.Pressed += () =>
+                {
+                    var picker = new FileDialog { Title = "Select aligned metric depth resources",
+                        FileMode = FileDialog.FileModeEnum.OpenFiles, Access = FileDialog.AccessEnum.Filesystem,
+                        Filters = new[] { "*.res, *.tres ; Kiwi depth resources" } };
+                    workspace.AddChild(picker);
+                    picker.FilesSelected += files =>
+                    {
+                        picker.QueueFree();
+                        if (!GodotObject.IsInstanceValid(parent) || parent.IsQueuedForDeletion() ||
+                            workspace.Get("document").As<Resource>() != document) return;
+                        using var manifest = CompositeDepthSequence.Build(files, out string error);
+                        if (manifest != null) Set(CompositeDepthSequence.Property, manifest);
+                        else
+                        {
+                            var warning = new AcceptDialog { Title = "Depth sequence", DialogText = error };
+                            workspace.AddChild(warning);
+                            warning.Confirmed += warning.QueueFree;
+                            warning.CloseRequested += warning.QueueFree;
+                            warning.PopupCentered();
+                        }
+                    };
+                    picker.Canceled += picker.QueueFree;
+                    picker.CloseRequested += picker.QueueFree;
+                    picker.PopupCenteredRatio(.75f);
+                };
+                if (depthSequenceEnabled)
+                {
+                    var clearSequence = new Button { Text = "Remove depth sequence" };
+                    parent.AddChild(clearSequence);
+                    clearSequence.Pressed += () => { using var empty = new Godot.Collections.Dictionary(); Set(CompositeDepthSequence.Property, empty); };
+                    Note("Only the matching source frame is loaded. Missing frames remain unknown; moving depth is never held or interpolated.");
+                }
+                bool kiwiDepthAsset = depthSequenceEnabled || KiwiFootageDepthMap.IsResourcePath(resolvedDepthPath);
                 if (kiwiDepthAsset)
+                {
                     Number("Kiwi asset confidence cutoff", "asset_minimum_confidence", 0, 0, 1, .01);
+                    LayerField(depthSequenceEnabled ? "Depth sequence footage layer (required)" : "Bind to measured footage frame (optional)", CompositeLayer.Kind.Video);
+                    if (Value("layer_id", "").AsString().Length > 0)
+                    {
+                        BooleanField("Depth raster is rectified", "rectified", false);
+                        Note("A depth observation is unknown at other source frames. It is not stretched across a moving shot.");
+                    }
+                }
                 int legacyDepth = Value("normalized", false).AsBool() ? 1 : 0;
                 int depthEncoding = Value("interpretation", legacyDepth).AsInt32();
                 if (!kiwiDepthAsset)

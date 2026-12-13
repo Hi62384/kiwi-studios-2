@@ -18,15 +18,44 @@ public partial class CompositingEvaluator
         color_space = "data", depth_convention = "view_z", depth_units = "meters", camera_reference = camera
     };
 
-    private CompositeBuffer? DepthMap(Settings settings, double time)
+    private CompositeBuffer? DepthMap(Resource document, Settings settings, double time, KiwiFootageDepthMap? loadedAsset = null)
     {
+        if (CompositeDepthSequence.Enabled(settings)) return DepthSequence(document, settings, time);
         string path = ResolveDepthPath(Value(settings, "path", "").AsString());
         var property = Value(settings, "texture");
         var texture = property.VariantType == Variant.Type.Object ? property.AsGodotObject() as Texture2D : null;
         string namedLayer = Value(settings, CompositeNamedExrSequence.Layer, "").AsString();
-        var asset = texture == null ? KiwiFootageDepthMap.LoadAsset(path) : null;
+        var asset = texture == null ? loadedAsset ?? KiwiFootageDepthMap.LoadAsset(path) : null;
         if (texture == null && asset == null && KiwiFootageDepthMap.IsResourcePath(path))
             return Fail("Choose a valid Kiwi depth resource.");
+        bool outsideMeasuredFrame = false;
+        string timingId = Value(settings, "layer_id", "").AsString();
+        if (timingId.Length > 0)
+        {
+            if (asset is not { HasAlignedCamera: true } || asset.FootagePath.Length == 0)
+                return Fail("Footage timing requires a Kiwi depth asset with its recorded camera and source frame.");
+            var plate = _documents.layer_resource(document, timingId);
+            if (plate == null || !CompositeRotoTiming.TryResolve(document, timingId, out var timing))
+                return Fail("Depth Map needs its linked footage timing layer.");
+            string footage = Text(plate, "source_path");
+            if (!CompositeFootageRelink.SameSource(asset.FootagePath, footage))
+                return Fail("Depth Map belongs to a different recorded footage source.");
+            double at = timing.SourceTime(time), measured = asset.SourceTime;
+            double tolerance = .0001;
+            if (FootageReader?.ReadyIndex(footage) is { } index)
+            {
+                at = index.At(at);
+                measured = index.At(measured);
+            }
+            else
+            {
+                using var media = ActorVideo.info(footage);
+                double fps = media.GetValueOrDefault("fps", 0.0).AsDouble();
+                if (double.IsFinite(fps) && fps > 0) tolerance = .49 / fps;
+            }
+            outsideMeasuredFrame = !timing.Contains(time) || !double.IsFinite(at) ||
+                !double.IsFinite(measured) || Math.Abs(at - measured) > tolerance;
+        }
         float pixelAspect = 1;
         using var source = texture != null ? texture.GetImage() : asset != null ? asset.CopySamples() : path.Length > 0 && Godot.FileAccess.FileExists(path)
             ? namedLayer.Length > 0 ? CompositeNamedExrReader.ReadLayer(path, namedLayer, out pixelAspect, redOnly: true) : Image.LoadFromFile(path) : null;
@@ -66,6 +95,7 @@ public partial class CompositingEvaluator
             }
             else if (data[i] < 0) data[i] = 0;
         }
+        if (outsideMeasuredFrame) Array.Clear(depthBytes);
         string camera = Value(settings, "camera_reference", "").AsString().Trim();
         if (camera.Length == 0) camera = asset?.FootagePath ?? "";
         if (asset is { HasAlignedCamera: true })
@@ -73,10 +103,18 @@ public partial class CompositingEvaluator
         var result = DepthBuffer(Image.CreateFromData(source.GetWidth(), source.GetHeight(), false, Image.Format.Rf, depthBytes),
             time, "depth:" + path, camera);
         result.pixel_aspect_ratio = pixelAspect;
+        if (timingId.Length > 0 && asset is { HasAlignedCamera: true })
+        {
+            var lens = asset.Lens;
+            if (lens.HasDistortion) result.LensMapping = (lens, !Value(settings, "rectified", false).AsBool());
+            result.InputInterpretation = outsideMeasuredFrame
+                ? "No aligned depth at this source frame; unknown-depth policy applies."
+                : $"Depth aligned to source frame {asset.SourceTime:F3} s.";
+        }
         if (asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular || asset?.DepthUnits == 3)
         {
             result.depth_units = "approximate";
-            if (asset is { CalibrationAnchorCount: > 0 })
+            if (!outsideMeasuredFrame && asset is { CalibrationAnchorCount: > 0 })
                 result.InputInterpretation = $"Estimated depth fitted to {asset.CalibrationAnchorCount} {(asset.CalibrationMetricAnchors ? "metric" : "relative")} landmarks · inverse-depth residual {asset.CalibrationRelativeRms:P1}. Not measured depth.";
         }
         else if (asset?.DepthUnits == 2 || interpretation == 3)
@@ -96,13 +134,15 @@ public partial class CompositingEvaluator
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
             return Fail("Scene Depth needs a linked Kiwi scene layer.");
         string path = Text(layer, "source_path");
+        if (!ResolveCgiCamera(composition, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(composition),
             proxiesOnly ? CompositeSceneRenderHost.Pass.OccluderDepth : CompositeSceneRenderHost.Pass.Depth,
-            quality: SceneQuality(composition));
+            quality: SceneQuality(composition), calibrated: calibrated);
         if (frame.Frame == null) return Fail(frame.Error);
         var result = DepthBuffer((Image)frame.Frame.Duplicate(), time, (proxiesOnly ? "proxy_depth:" : "scene_depth:") + path,
             Value(settings, "camera_reference", "").AsString().Trim());
         result.pixel_aspect_ratio = composition.Get("pixel_aspect_ratio").AsSingle();
+        if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
         if (frame.Overlay != null) result.InputInterpretation = frame.Overlay.Summary;
         return result;
     }

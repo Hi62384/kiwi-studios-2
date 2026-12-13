@@ -39,11 +39,11 @@ public partial class CompositingEvaluator
     }
 
     private CompositeBuffer? EvaluateOwnedGraphBranch(Resource document, Resource graph, GraphDependencies dependencies,
-        string id, double time, bool force, string output = "")
+        string id, double time, bool force, string output = "", HashSet<string>? visiting = null)
     {
         var memo = new Dictionary<(string Node, string Port), CompositeBuffer>();
         CompositeBuffer? result = null;
-        try { return result = EvalNode(document, graph, dependencies, id, time, memo, new(), force, outputPort: output); }
+        try { return result = EvalNode(document, graph, dependencies, id, time, memo, visiting ?? new(), force, outputPort: output); }
         finally
         {
             var buffers = new HashSet<CompositeBuffer>(ReferenceEqualityComparer.Instance);
@@ -161,6 +161,8 @@ public partial class CompositingEvaluator
             if (_planned.Count >= 48 || dependencies.Node(id) is not { } model) return null;
             _planned[id] = null;
             string kind = Text(model, "kind");
+            using (var nodeOptions = NodeSettings(model, time))
+                if (CompositeCgiShot.RequiresFullFrame(nodeOptions)) return null;
             if (kind is "Output" or CompositeLinkedGroup.Output)
                 return _planned[id] = Input("image");
             if (!SupportsTiledNode(kind)) return null;

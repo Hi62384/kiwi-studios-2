@@ -13,8 +13,9 @@ internal partial class CompositeSceneRenderHost : Node
     internal readonly record struct ReflectionOptions(string Receiver, float Roughness, float Fresnel);
     internal readonly record struct CaptureResult(Image? Frame, string Error, IReadOnlyDictionary<string, int>? Identities = null,
         CompositeShotInspection.Overlay? Overlay = null);
+    internal readonly record struct CalibratedCamera(Transform3D Pose, FootageCameraCalibration.Intrinsics Lens);
     private readonly record struct Request(string Path, ulong Modified, long Bytes, int SourceVersion, double Time, Vector2I Size, Pass View,
-        double Interval, ReflectionOptions Reflection, Quality RenderQuality);
+        double Interval, ReflectionOptions Reflection, Quality RenderQuality, CalibratedCamera? Camera);
     private sealed class SceneSources((ulong Modified, long Length) stamp, string[] paths)
     {
         internal readonly (ulong Modified, long Length) Stamp = stamp;
@@ -41,7 +42,7 @@ internal partial class CompositeSceneRenderHost : Node
     internal ActorFootagePlayback ActorFootage => _actorFootage ??= new ActorFootagePlayback(this);
     private SubViewport? _viewport;
     private ActorTimelineEditor? _editor;
-    private Camera3D? _fallback;
+    private Camera3D? _fallback, _shotCamera;
     private string _depthCameraLabel = "";
     private Camera3D? _depthCamera;
     private Compositor? _previousCompositor;
@@ -49,6 +50,7 @@ internal partial class CompositeSceneRenderHost : Node
     private CompositeGeometryCapture? _capture;
     private CompositePlanarReflection? _reflection;
     private Image? _reflectionForeground;
+    private readonly List<GeometryInstance3D> _reflectionDepthOnly = new();
     private bool _capturingMirror;
     private Image? _shadowed;
     private CompositeShotInspection.Overlay? _shotOverlay;
@@ -104,7 +106,7 @@ internal partial class CompositeSceneRenderHost : Node
     };
 
     internal CaptureResult Frame(string path, double time, Vector2I size, Pass view = Pass.Beauty,
-        double interval = 0, ReflectionOptions reflection = default, Quality quality = Quality.Final)
+        double interval = 0, ReflectionOptions reflection = default, Quality quality = Quality.Final, CalibratedCamera? calibrated = null)
     {
         try
         {
@@ -117,9 +119,14 @@ internal partial class CompositeSceneRenderHost : Node
             if (unavailable.Length > 0) return new(null, unavailable);
             if (view == Pass.Motion && (!double.IsFinite(interval) || interval <= 0))
                 return new(null, "Scene motion needs a valid frame interval.");
+            if (calibrated is { } shot && (!FootageCameraCalibration.Valid(shot.Lens) ||
+                Math.Abs(shot.Lens.Aspect / ((double)size.X / size.Y) - 1) > .02))
+                return new(null, "The scene viewport does not match the solved camera aspect.");
+            if (calibrated != null && view == Pass.Motion)
+                return new(null, "Use sampled shutter motion for a calibrated shot.");
             var stamp = (Modified: (ulong)source.LastWriteTimeUtc.Ticks, Length: source.Length);
             var request = new Request(path, stamp.Modified, stamp.Length, SourceVersion(path, stamp),
-                time, size, view, interval, reflection, quality);
+                time, size, view, interval, reflection, quality, calibrated);
             if (_frames.TryGetValue(request, out var cached)) return cached.Capture;
             if (_active != request && !_queue.Contains(request))
             {
@@ -329,6 +336,36 @@ internal partial class CompositeSceneRenderHost : Node
                     _readyPose = (sampleTime, rasterSize, videoPixels, includePlates);
                 }
                 var camera = _render.render_camera_for_time(editor, viewport, _fallback, sampleTime);
+                if (request.Camera is { } solved)
+                {
+                    // Reuse one camera in the isolated viewport. Preserve the
+                    // scene's lighting/exposure, but not its authored pose.
+                    if (_shotCamera == null)
+                    {
+                        _shotCamera = new Camera3D { Name = "CalibratedShotCamera" };
+                        viewport.AddChild(_shotCamera);
+                    }
+                    var shot = _shotCamera;
+                    shot.CullMask = camera?.CullMask ?? uint.MaxValue;
+                    shot.Environment = camera?.Environment;
+                    shot.Attributes = camera?.Attributes;
+                    shot.KeepAspect = Camera3D.KeepAspectEnum.Height;
+                    float near = camera?.Near ?? .05f, far = camera?.Far ?? 4000f;
+                    float fov = (float)solved.Lens.VerticalFov;
+                    if (solved.Lens.Principal.IsEqualApprox(Vector2.One * .5f))
+                        shot.SetPerspective(fov, near, far);
+                    else
+                    {
+                        float height = 2 * near * Mathf.Tan(Mathf.DegToRad(fov) * .5f);
+                        var principal = solved.Lens.Principal;
+                        var shift = new Vector2((.5f - principal.X) * height * (float)solved.Lens.Aspect,
+                            (principal.Y - .5f) * height);
+                        shot.SetFrustum(height, shift, near, far);
+                    }
+                    shot.GlobalTransform = solved.Pose;
+                    shot.MakeCurrent();
+                    camera = shot;
+                }
                 if (request.View is Pass.Depth or Pass.OccluderDepth)
                     _depthCameraLabel = camera == null ? "No active camera" : camera == _fallback
                         ? "Editor camera" : CompositeObjectIds.ActorFor(camera)?.actor?.display_name ?? camera.Name.ToString();
@@ -339,7 +376,8 @@ internal partial class CompositeSceneRenderHost : Node
                 using var runtimeTools = new TimelineEditorOperations();
                 runtimeTools.sync_particle_seeks(editor);
                 if (!includePlates) HideCompositingPlates(viewport);
-                int proxyCount = PrepareOcclusionGeometry(viewport, request.View, camera);
+                int proxyCount = PrepareOcclusionGeometry(viewport, request.View, camera,
+                    request.View == Pass.Reflection && request.RenderQuality != Quality.Fast);
                 if (request.View == Pass.OccluderDepth && proxyCount == 0)
                 {
                     _shotOverlay = new CompositeShotInspection.Overlay(
@@ -585,6 +623,10 @@ internal partial class CompositeSceneRenderHost : Node
 
     private void CaptureMirror(SubViewport viewport, Camera3D source, CompositePlanarReflection reflection)
     {
+        // Reconstructed foreground proxies block the reflection on the
+        // original-camera depth pass; they must not appear in mirror beauty.
+        foreach (var geometry in _reflectionDepthOnly)
+            if (IsInstanceValid(geometry)) geometry.Visible = false;
         var mirrored = reflection.CreateCamera(source, viewport);
         _restorePass.Add(() =>
         {
@@ -739,7 +781,7 @@ internal partial class CompositeSceneRenderHost : Node
         }
     }
 
-    private int PrepareOcclusionGeometry(SubViewport viewport, Pass pass, Camera3D? camera)
+    private int PrepareOcclusionGeometry(SubViewport viewport, Pass pass, Camera3D? camera, bool reflectionDepth = false)
     {
         if (pass == Pass.Setup) return 0;
         bool depthOnly = pass == Pass.OccluderDepth;
@@ -748,16 +790,22 @@ internal partial class CompositeSceneRenderHost : Node
         {
             if (child is not GeometryInstance3D { Visible: true } geometry) continue;
             var (proxy, visible) = OcclusionRole(geometry);
-            bool shown = depthOnly ? proxy : visible;
+            bool reflectionProxy = reflectionDepth && proxy && !visible;
+            bool shown = depthOnly ? proxy : visible || reflectionProxy;
             if (!shown)
             {
                 _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.Visible = true; });
                 geometry.Visible = false;
             }
-            else if (depthOnly && geometry.IsVisibleInTree() && camera != null &&
+            else if ((depthOnly || reflectionProxy) && geometry.IsVisibleInTree() && camera != null &&
                      (geometry.Layers & camera.CullMask) != 0)
             {
                 activeProxies++;
+                if (reflectionProxy)
+                {
+                    _reflectionDepthOnly.Add(geometry);
+                    _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.Visible = true; });
+                }
                 _occluderMaterial ??= new StandardMaterial3D { CullMode = BaseMaterial3D.CullModeEnum.Disabled };
                 var previous = geometry.MaterialOverride;
                 _restorePass.Add(() => { if (IsInstanceValid(geometry)) geometry.MaterialOverride = previous; });
@@ -796,6 +844,7 @@ internal partial class CompositeSceneRenderHost : Node
         _shadowed = null;
         _withVolumes = null;
         _reflection = null;
+        _reflectionDepthOnly.Clear();
         _capturingMirror = false;
         _reflectionForeground?.Dispose();
         _reflectionForeground = null;
@@ -847,16 +896,20 @@ internal partial class CompositeSceneRenderHost : Node
         }
         if (_viewport != null)
         {
-            _viewport.RemoveMeta(ActorVideo.RenderFrames);
-            _viewport.RemoveMeta(ActorVideo.RenderFootageEdits);
-            if (removeViewport)
+            if (IsInstanceValid(_viewport))
             {
-                RemoveChild(_viewport);
-                _viewport.QueueFree();
+                _viewport.RemoveMeta(ActorVideo.RenderFrames);
+                _viewport.RemoveMeta(ActorVideo.RenderFootageEdits);
+                if (removeViewport)
+                {
+                    if (_viewport.GetParent() == this) RemoveChild(_viewport);
+                    _viewport.QueueFree();
+                }
             }
             _viewport = null;
         }
         _fallback = null;
+        _shotCamera = null;
         _loaded = null;
         _readyPose = null;
         _shotOverlay = null;

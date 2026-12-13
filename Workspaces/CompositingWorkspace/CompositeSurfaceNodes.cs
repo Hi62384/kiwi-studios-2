@@ -36,6 +36,9 @@ public partial class CompositingEvaluator
         bool useShadowMask = shadow && connected("shadow_mask");
         if (useShadowMask && connected("shadow"))
             return Fail("Connect either the shadow image or a shadow matte, then use the receiver mask to limit its coverage.");
+        // Disabled passes must not schedule costly scene captures.
+        float strength = Coverage(Value(settings, "strength", spill ? .35f : 1f).AsSingle());
+        if (strength <= 0) return plate;
         string effectPort = spill ? "emission" : !shadow ? "reflection" : useShadowMask ? "shadow_mask" : "shadow";
         var effect = input(effectPort);
         if (effect?.image is not { } pass || pass.IsEmpty())
@@ -56,9 +59,6 @@ public partial class CompositingEvaluator
         if (!fit && (!AlignedRaster(plate, effect) || receiver != null && !AlignedRaster(plate, receiver) ||
             distortion != null && !AlignedRaster(plate, distortion)))
             return Fail(kind + " needs aligned inputs. Enable Fit passes to plate for normalized image coordinates.");
-
-        float strength = Coverage(Value(settings, "strength", spill ? .35f : 1f).AsSingle());
-        if (strength <= 0) return plate;
 
         var size = target.GetSize();
         int spillRadius = spill ? Math.Clamp(Value(settings, "radius", 0).AsInt32(), 0, 32) : 0;

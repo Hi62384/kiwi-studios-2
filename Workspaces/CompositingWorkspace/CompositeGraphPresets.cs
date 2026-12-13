@@ -8,9 +8,9 @@ internal static class CompositeGraphPresets
         Over, GreenScreen, Roto, Cgi, Shadow, Reflection, Occlusion, Glow,
         LightWrap, ColorMatch, Grain, Defocus, MotionBlur, Grade, Vfx, FootageRepair, StabilizedKey, TrackedInsert, StabilizeFootage, FilmMatch,
         LensMatchedCgi, ProxyOcclusion, ProxyAndMatteOcclusion, LensMatchedProxyOcclusion, EmissionSpill, SceneIntegration,
-        ReferencePlaneOcclusion
+        ReferencePlaneOcclusion, CalibratedShot, CalibratedShotMatte
     }
-    internal enum Source { Image, Scene, Matte, Footage, TrackedFootage, MetricPlaneFootage }
+    internal enum Source { Image, Scene, Matte, Footage, TrackedFootage, MetricPlaneFootage, CalibratedFootage }
     internal readonly record struct Input(string Name, Source Source = Source.Image);
     internal readonly record struct Preset(Kind Kind, string Name, Input[] Inputs);
 
@@ -34,6 +34,17 @@ internal static class CompositeGraphPresets
         {
             new Input("Scene with CGI, proxies, and catchers", Source.Scene),
             new Input("Rectified footage or plate")
+        }),
+        new(Kind.CalibratedShot, "Calibrated CGI Shot", new[]
+        {
+            new Input("Camera-matched CGI scene", Source.Scene),
+            new Input("Calibrated original footage", Source.CalibratedFootage)
+        }),
+        new(Kind.CalibratedShotMatte, "Calibrated CGI Shot + Foreground", new[]
+        {
+            new Input("Camera-matched CGI scene", Source.Scene),
+            new Input("Calibrated original footage", Source.CalibratedFootage),
+            new Input("Foreground matte in original footage coordinates", Source.Matte)
         }),
         new(Kind.Reflection, "Reflection Composite", new[] { new Input("Scene with Reflection Catcher", Source.Scene), Background }),
         new(Kind.Occlusion, "Depth Occlusion", new[] { Foreground, Background, new Input("Occluder depth scene", Source.Scene) }),
@@ -68,6 +79,8 @@ internal static class CompositeGraphPresets
         var kind = (CompositeLayer.Kind)layer.Get("kind").AsInt32();
         if (expected == Source.Matte) return kind == CompositeLayer.Kind.Mask;
         if (expected == Source.Footage) return kind == CompositeLayer.Kind.Video;
+        if (expected == Source.CalibratedFootage)
+            return evaluator != null && evaluator.CgiShotCalibration(layer) != null;
         if (expected is Source.TrackedFootage or Source.MetricPlaneFootage)
         {
             if (kind != CompositeLayer.Kind.Video) return false;
@@ -169,6 +182,61 @@ internal static class CompositeGraphPresets
                 Wire(Layer(0, "Scene Emission"), litPlate, "emission");
                 result = Over(Layer(0), litPlate);
                 break;
+            case Kind.CalibratedShot:
+            case Kind.CalibratedShotMatte:
+            {
+                // The shotSource is never warped or shutter-sampled. Compare depth
+                // before distorting the CGI, then restore the moving real
+                // foreground over every virtual contribution in plate space.
+                var shotSource = Layer(1);
+                shotSource.settings[CompositeCgiShot.Plate] = layers[1];
+                CompositeGraphNode Scene(string kind = "Layer Source")
+                {
+                    var pass = Layer(0, kind);
+                    pass.settings[CompositeCgiShot.Plate] = layers[1];
+                    pass.settings[CompositeCgiShot.Scene] = layers[0];
+                    return pass;
+                }
+                CompositeGraphNode Shutter(CompositeGraphNode image) =>
+                    Apply(image, "Motion Blur", new Settings
+                    {
+                        ["layer_id"] = layers[1], ["blur_mode"] = 2,
+                        ["shutter"] = 0.0, ["samples"] = 3
+                    });
+                CompositeGraphNode Distort(CompositeGraphNode image)
+                {
+                    var lens = Apply(image, "Lens Correction", new Settings
+                    {
+                        ["layer_id"] = layers[1], ["add_distortion"] = true
+                    });
+                    Wire(shotSource, lens, "plate");
+                    return lens;
+                }
+                var sceneDepth = Scene("Scene Depth");
+                var shotOcclusion = Apply(Scene(), "Depth Compare");
+                Wire(sceneDepth, shotOcclusion, "foreground_depth", "depth");
+                Wire(Scene("Occlusion Proxy Depth"), shotOcclusion, "depth", "depth");
+                var focus = Apply(shotOcclusion, "Depth of Field", new Settings { ["radius"] = 0 });
+                Wire(sceneDepth, focus, "depth", "depth");
+                var beauty = Distort(Shutter(focus));
+                var shaded = Apply(shotSource, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
+                Wire(Distort(Shutter(Scene("Scene Shadows"))), shaded, "shadow");
+                var reflected = Apply(shaded, CompositeSurfaceNodes.Reflection, new Settings { ["fit_pass"] = true });
+                Wire(Distort(Shutter(Scene("Scene Reflections"))), reflected, "reflection");
+                var lit = Apply(reflected, CompositeSurfaceNodes.Spill, new Settings
+                    { ["fit_pass"] = true, ["strength"] = 0.0, ["radius"] = 12 });
+                Wire(Distort(Scene("Scene Emission")), lit, "emission");
+                result = Over(beauty, lit);
+                if (preset.Kind == Kind.CalibratedShotMatte)
+                {
+                    var foreground = Apply(shotSource, "Mask", new Settings { ["fit_mask"] = true });
+                    var matte = Layer(2, "Roto Matte");
+                    matte.settings[CompositeCgiShot.Plate] = layers[1];
+                    Wire(matte, foreground, "mask", "mask");
+                    result = Over(foreground, result);
+                }
+                break;
+            }
             case Kind.SceneIntegration:
                 var shotPlate = Layer(1);
                 var shadedPlate = Apply(shotPlate, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
@@ -256,6 +324,8 @@ internal static class CompositeGraphPresets
                 break;
         }
         var output = Node("Output");
+        if (preset.Kind is Kind.CalibratedShot or Kind.CalibratedShotMatte)
+            output.settings[CompositeCgiShot.Plate] = layers[1];
         Wire(result, output, source: outputPort);
         graph.output_node = output.id;
         using var edits = new CompositeWorkspaceGraphEdits();

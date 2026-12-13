@@ -17,6 +17,7 @@ public partial class CompositingEvaluator
         var embedded = Value(settings, "tracking_document");
         string plateId = Value(settings, "layer_id", "").AsString();
         bool inherited = false;
+        string inheritedFootage = "";
         if (plateId.Length > 0 && path.Length == 0 && embedded.VariantType != Variant.Type.Object)
         {
             var layer = _documents.layer_resource(document, plateId);
@@ -26,11 +27,15 @@ public partial class CompositingEvaluator
             path = Value(options, "tracking_path", "").AsString();
             embedded = Value(options, "tracking_document");
             inherited = true;
+            inheritedFootage = Text(layer, "source_path");
         }
         Resource? calibration = embedded.VariantType == Variant.Type.Object && embedded.AsGodotObject() is MotionTrackingDocument tracking
             ? tracking : path.Length == 0 ? null : LoadLinked(ResolveTrackingPath(path));
         if (inherited && calibration is not (MotionTrackingDocument { camera_samples.Count: > 0 } or KiwiCameraCalibrationPreset))
             return Fail("The selected footage layer needs a linked camera calibration.");
+        if (inherited && calibration is MotionTrackingDocument solved &&
+            !CompositeFootageRelink.SameSource(solved.footage, inheritedFootage))
+            return Fail("The linked lens solve belongs to different footage. Rebind the correct tracking source.");
         var model = (FootageCameraCalibration.ProjectionModel)Value(settings, "lens_projection", 0).AsInt32();
         bool tangential = model == FootageCameraCalibration.ProjectionModel.Rectilinear;
         var lens = calibration switch

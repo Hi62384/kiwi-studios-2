@@ -167,7 +167,8 @@ internal static class CompositeFootageDecoder
             _ => ""
         };
         if (deinterlace.Length > 0) filter = deinterlace + "," + filter;
-        using var process = Start(ffmpeg, "-nostdin", "-v", "error", "-ss", stamp, "-i", path, "-map", "0:v:0",
+        using var process = Start(ffmpeg, "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+            "-ss", stamp, "-i", path, "-map", "0:v:0",
             "-an", "-dn", "-sn", "-vf", filter, "-frames:v", "1", "-pix_fmt", color.LinearDecode ? "rgba64le" : "rgba",
             "-threads:v", "1", "-f", "rawvideo", "pipe:1");
         using var stop = cancellation.Register(() => Stop(process));
@@ -175,7 +176,13 @@ internal static class CompositeFootageDecoder
         {
             var error = process.StandardError.ReadToEndAsync(cancellation);
             var bytes = new byte[checked(width * height * (color.LinearDecode ? 8 : 4))];
-            await process.StandardOutput.BaseStream.ReadExactlyAsync(bytes.AsMemory(), cancellation).ConfigureAwait(false);
+            try { await process.StandardOutput.BaseStream.ReadExactlyAsync(bytes.AsMemory(), cancellation).ConfigureAwait(false); }
+            catch (EndOfStreamException)
+            {
+                await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
+                string reason = await error.ConfigureAwait(false);
+                throw new IOException("The source frame was incomplete. " + reason.Trim());
+            }
             await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
             string diagnostic = await error.ConfigureAwait(false);
             if (process.ExitCode != 0) throw new IOException(diagnostic.Trim());

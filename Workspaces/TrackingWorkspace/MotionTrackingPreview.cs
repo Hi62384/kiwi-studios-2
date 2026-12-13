@@ -46,8 +46,10 @@ public partial class MotionTrackingWorkspace
 
     private void CancelPreview()
     {
-        _previewWork?.Cancel();
+        var operation = _previewWork;
         _previewWork = null;
+        try { operation?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private void SchedulePreview()

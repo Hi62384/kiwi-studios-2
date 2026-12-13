@@ -4,7 +4,11 @@ using System.Linq;
 
 public partial class CompositingWorkspace
 {
-    public void _choose_graph_preset()
+    public void _choose_graph_preset() => ChooseGraphPreset();
+    internal void ChooseCalibratedCgiShot(string plateId) =>
+        ChooseGraphPreset(CompositeGraphPresets.Kind.CalibratedShot, plateId);
+
+    private void ChooseGraphPreset(CompositeGraphPresets.Kind? initial = null, string preferredPlate = "")
     {
         var project = document;
         var dialog = new ConfirmationDialog { Name = "CompositeGraphPresetDialog", Title = "Start from a Graph Preset", OkButtonText = "Create graph" };
@@ -13,7 +17,7 @@ public partial class CompositingWorkspace
         dialog.AddChild(fields);
         var preset = new OptionButton { Name = "GraphPreset" };
         foreach (var entry in CompositeGraphPresets.Library) preset.AddItem(entry.Name);
-        preset.Select(0);
+        preset.Select(initial.HasValue ? Math.Max(0, Array.FindIndex(CompositeGraphPresets.Library, item => item.Kind == initial.Value)) : 0);
         fields.AddChild(preset);
         var sources = new VBoxContainer { Name = "SourceLayers" };
         fields.AddChild(sources);
@@ -49,14 +53,19 @@ public partial class CompositingWorkspace
                     picker.Disabled = true;
                 }
                 picker.Select(Math.Min(index, picker.ItemCount - 1));
-                if (index == 0)
+                string preferred = index == 1 && input.Source == CompositeGraphPresets.Source.CalibratedFootage
+                    ? preferredPlate : index == 0 ? selected_id : "";
+                if (preferred.Length > 0)
                     for (int item = 0; item < picker.ItemCount; item++)
-                        if (selected_id.Length > 0 && picker.GetItemMetadata(item).AsString() == selected_id) picker.Select(item);
+                        if (picker.GetItemMetadata(item).AsString() == preferred) picker.Select(item);
                 return picker;
             }).ToArray();
             bool missing = picks.Any(picker => picker.Disabled);
             dialog.GetOkButton().Disabled = missing;
-            hint.Text = !missing ? "" : entry.Kind == CompositeGraphPresets.Kind.ReferencePlaneOcclusion
+            hint.Text = entry.Kind is CompositeGraphPresets.Kind.CalibratedShot or CompositeGraphPresets.Kind.CalibratedShotMatte
+                ? missing ? "Add a live scene, the same footage with a metric camera solve, and a foreground matte if selected."
+                    : "Use the solved camera in the scene, align its clip to the footage, and check Shot Setup. Shutter, defocus and light spill start disabled; match the actual filmed exposure. The foreground matte must be in original plate coordinates."
+                : !missing ? "" : entry.Kind == CompositeGraphPresets.Kind.ReferencePlaneOcclusion
                 ? "Link a CGI scene and a footage layer with a solved camera and a metric reference plane."
                 : "Add the required source layers in Layers first.";
         }
