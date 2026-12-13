@@ -122,6 +122,7 @@ public partial class PhysicsDataTest
             Check(editor._runtime_for_clip(model.clip_for_actor_id(cloth.id)!.id)?.Get("content").AsGodotObject() is MeshInstance3D { Mesh: ArrayMesh },
                 "Cloth drives the rendered mesh");
             await VerifyClothSelfCollision(editor);
+            VerifySweptRopeSelfCollision();
             var triangle = new[] { Vector3.Zero, Vector3.Right, Vector3.Up };
             using var fixedPoint = new Settings { [0] = Vector3.Zero };
             var pressureVelocities = new Vector3[3];
@@ -241,6 +242,60 @@ public partial class PhysicsDataTest
             DirAccess.RemoveAbsolute(bakePath);
             DirAccess.RemoveAbsolute(scenePath);
         }
+    }
+
+    private void VerifySweptRopeSelfCollision()
+    {
+        // Two nonadjacent links of a four-point rope cross between
+        // samples, while the connecting link remains excluded.
+        var before = new[] { new Vector3(-1, 0, 0), new Vector3(1, 0, 0),
+            new Vector3(0, 1, -1), new Vector3(0, 1, 1) };
+        var crossed = (Vector3[])before.Clone();
+        crossed[2].Y = crossed[3].Y = -1;
+        var pinned = new[] { true, true, false, false };
+        var replay = (Vector3[])crossed.Clone();
+        RopeSelfCollision.Project(crossed, before, pinned, .05f, 2f);
+        Check(crossed[0] == before[0] && crossed[1] == before[1] &&
+            crossed[2].Y >= .099f && crossed[3].Y >= .099f,
+            "Swept rope contact prevents fast links passing through pinned nonadjacent links");
+        RopeSelfCollision.Project(replay, before, pinned, .05f, 2f);
+        Check(crossed.SequenceEqual(replay), "Swept rope contacts are deterministic");
+
+        var missBefore = (Vector3[])before.Clone();
+        missBefore[2].X = missBefore[3].X = 3;
+        var miss = (Vector3[])missBefore.Clone();
+        miss[2].Y = miss[3].Y = -1;
+        var missOriginal = (Vector3[])miss.Clone();
+        RopeSelfCollision.Project(miss, missBefore, pinned, .05f, 2f);
+        Check(miss.SequenceEqual(missOriginal), "Swept rope broad phase rejects nonintersecting links");
+
+        var movingBefore = new[] { new Vector3(-1, -1, 0), new Vector3(1, -1, 0),
+            new Vector3(0, 0, -1), new Vector3(0, 0, 1) };
+        var moving = (Vector3[])movingBefore.Clone();
+        moving[0].Y = moving[1].Y = 1;
+        RopeSelfCollision.Project(moving, movingBefore, pinned, .05f, 2f);
+        Check(moving[0].Y == 1 && moving[1].Y == 1 &&
+            moving[2].Y >= 1.099f && moving[3].Y >= 1.099f,
+            "An animated pinned rope link cannot sweep through a free link");
+
+        var free = (Vector3[])before.Clone();
+        free[2].Y = free[3].Y = -1;
+        var center = (free[0] + free[1] + free[2] + free[3]) * .25f;
+        RopeSelfCollision.Project(free, before, new bool[4], .05f, 2f);
+        Check(((free[0] + free[1] + free[2] + free[3]) * .25f).DistanceTo(center) < .00001f &&
+            ((free[2] + free[3] - free[0] - free[1]) * .5f).Y >= .099f,
+            "Free rope links share symmetric swept-contact corrections");
+
+        var adjacent = new[] { Vector3.Zero, Vector3.Right, Vector3.Zero };
+        var adjacentOriginal = (Vector3[])adjacent.Clone();
+        RopeSelfCollision.Project(adjacent, adjacentOriginal, new bool[3], .05f, 1);
+        Check(adjacent.SequenceEqual(adjacentOriginal), "Adjacent rope links are excluded from self-contact");
+
+        var invalid = (Vector3[])before.Clone();
+        invalid[2].Y = float.NaN;
+        RopeSelfCollision.Project(invalid, before, pinned, .05f, 2);
+        Check(invalid[3] == before[3] && invalid[0] == before[0],
+            "Nonfinite rope segments cannot poison other simulation points");
     }
 
     private async Task VerifyClothSelfCollision(ActorTimelineEditor editor)

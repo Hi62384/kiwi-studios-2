@@ -1,7 +1,7 @@
 name: Timeline physics and fluid regressions
 on:
   push:
-    branches: [dev/timeline-physics-fluids-20261209]
+    branches: [dev/timeline-physics-fluids-20261209, dev/overhaul-physics-20261212]
   workflow_dispatch:
 permissions:
   contents: read

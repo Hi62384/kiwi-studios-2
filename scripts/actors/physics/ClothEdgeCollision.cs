@@ -80,13 +80,13 @@ internal sealed class ClothEdgeCollision
                 if (pinned[a] && pinned[b] && pinned[c] && pinned[d] ||
                     Adjacent(a, c) || Adjacent(a, d) || Adjacent(b, c) || Adjacent(b, d))
                     continue;
-                SolvePair(a, b, c, d, points, previous, pinned);
+                SolvePair(a, b, c, d, points, previous, pinned, _thickness);
                 if (++tested >= PairBudget) return;
             }
         }
     }
 
-    private void SolvePair(int a, int b, int c, int d, Vector3[] points, Vector3[] previous, bool[] pinned)
+    internal static void SolvePair(int a, int b, int c, int d, Vector3[] points, Vector3[] previous, bool[] pinned, float thickness)
     {
         var va = points[a] - previous[a];
         var vb = points[b] - previous[b];
@@ -109,15 +109,15 @@ internal sealed class ClothEdgeCollision
         Closest before = At(0);
         Closest hit = before;
         float startDistance = before.Delta.Length();
-        bool swept = startDistance is > .000001f && startDistance < _thickness &&
+        bool swept = startDistance is > .000001f && startDistance < thickness &&
             (va.Lerp(vb, before.A) - vc.Lerp(vd, before.B)).Dot(before.Delta) < 0;
-        if (speed > .000001f && startDistance >= _thickness)
+        if (speed > .000001f && startDistance >= thickness)
         {
             // Relative endpoint motion bounds how fast segment separation can shrink.
             for (int step = 0; step < 24 && time < 1; step++)
             {
-                float gap = hit.Delta.Length() - _thickness;
-                if (gap <= _thickness * .001f)
+                float gap = hit.Delta.Length() - thickness;
+                if (gap <= thickness * .001f)
                 {
                     swept = true;
                     break;
@@ -130,7 +130,7 @@ internal sealed class ClothEdgeCollision
         if (!swept)
         {
             hit = At(1);
-            if (hit.Delta.LengthSquared() >= _thickness * _thickness) return;
+            if (hit.Delta.LengthSquared() >= thickness * thickness) return;
         }
 
         var normal = hit.Delta.Normalized();
@@ -145,7 +145,7 @@ internal sealed class ClothEdgeCollision
         }
         if (!normal.IsFinite()) return;
         var separation = points[a].Lerp(points[b], hit.A) - points[c].Lerp(points[d], hit.B);
-        float correction = _thickness - separation.Dot(normal);
+        float correction = thickness - separation.Dot(normal);
         if (!float.IsFinite(correction) || correction <= 0) return;
         float wa = pinned[a] ? 0 : 1 - hit.A, wb = pinned[b] ? 0 : hit.A;
         float wc = pinned[c] ? 0 : 1 - hit.B, wd = pinned[d] ? 0 : hit.B;
