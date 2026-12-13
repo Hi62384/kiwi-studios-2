@@ -60,10 +60,12 @@ public partial class FogMotionBridgeOperations
             if (!float.IsFinite(motion)) motion = 0;
             string boundaryActor = (int)N(values, "shape", 3) == 7
                 ? values.GetValueOrDefault("boundary_actor", "").AsString() : "";
+            var meshActors = RasterizeLinkedMeshObstacles(controller, id, boundaryActor, time, values,
+                domain, previousInverseDomain, dimensions, motion, points, previous, next, solid, velocities);
             bool characterProxies = values.GetValueOrDefault("fog_character_proxies", true).AsBool();
             var handledRigs = characterProxies
                 ? RasterizeCharacters(controller, id, boundaryActor, time, values, dimensions, n, inverseDomain, previousInverseDomain,
-                    motion, points, previous, next, solid, velocities) : null;
+                    motion, points, previous, next, solid, velocities, meshActors) : null;
             var sets = new List<Settings> { controller.world.bodies };
             if (values.GetValueOrDefault("fog_character_proxies", true).AsBool())
                 sets.Add(controller.fluid.proxies.bodies);
@@ -77,7 +79,8 @@ public partial class FogMotionBridgeOperations
                     // The chosen mesh defines the *inside* of the domain;
                     // treating its actor as an ordinary filled collider too
                     // would incorrectly mark the entire interior solid.
-                    if (key == id || (boundaryActor.Length > 0 && key == boundaryActor) ||
+                    if (key == id || meshActors?.Contains(key) == true ||
+                        (boundaryActor.Length > 0 && key == boundaryActor) ||
                         key.StartsWith("@probe:", StringComparison.Ordinal) ||
                         !entry.GetValueOrDefault("enabled", false).AsBool()) continue;
                     // Bone segments are sampled directly by fog; do not add
@@ -86,7 +89,7 @@ public partial class FogMotionBridgeOperations
                     if (setIndex == 1 && controller.fluid.proxy_owners.TryGetValue(key, out var ownerId))
                     {
                         string proxyActor = ownerId.AsString();
-                        if (proxyActor == boundaryActor || proxyActor == id) continue;
+                        if (proxyActor == boundaryActor || proxyActor == id || meshActors?.Contains(proxyActor) == true) continue;
                         if (handledRigs?.Contains(proxyActor) == true) continue;
                     }
                     var pose = entry.GetValueOrDefault("pose", Transform3D.Identity).AsTransform3D();

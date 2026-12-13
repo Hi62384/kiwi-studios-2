@@ -11,7 +11,8 @@ public partial class FogMotionBridgeOperations
     // Only active clips are sampled; history is stored in the existing snapshots.
     private HashSet<string> RasterizeCharacters(KiwiTimelinePhysics controller, string id, string boundaryActor,
         double time, Settings values, Vector3 dimensions, int n, Transform3D inverse, Transform3D priorInverse,
-        float motion, Vector3[] points, Settings previous, Settings next, byte[] solid, Vector3[] velocity)
+        float motion, Vector3[] points, Settings previous, Settings next, byte[] solid, Vector3[] velocity,
+        HashSet<string>? excluded = null)
     {
         var handled = new HashSet<string>(StringComparer.Ordinal);
         if (controller._model is not ActorTimeline model) return handled;
@@ -21,7 +22,7 @@ public partial class FogMotionBridgeOperations
         string boundaryRig = boundaryActor.Length > 0 ? model.actor_for_id(boundaryActor)?.get_value("model_skeleton_actor", "").AsString() ?? "" : "";
         foreach (var actor in model.actors)
         {
-            if (actor.id == id || actor.id == boundaryActor || actor.id == boundaryRig) continue;
+            if (actor.id == id || actor.id == boundaryActor || actor.id == boundaryRig || excluded?.Contains(actor.id) == true) continue;
             var clip = model.clip_for_actor_id(actor.id);
             if (clip == null || time < clip.start_time || time >= clip.start_time + clip.duration) continue;
             using var bones = actor.values.GetValueOrDefault("rig_bones", new GArray()).AsGodotArray();
