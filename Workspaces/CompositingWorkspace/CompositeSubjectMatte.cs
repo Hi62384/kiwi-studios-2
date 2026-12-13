@@ -14,6 +14,16 @@ internal static class CompositeSubjectMatte
     {
         cancellation.ThrowIfCancellationRequested();
         using var session = new LocalOnnxSession(model);
+        return Predict(session, image, width, height, cancellation);
+    }
+
+    // A footage sequence reuses one native session instead of loading the
+    // weights and allocating runtime state again for every presentation frame.
+    internal static Result Predict(LocalOnnxSession session, byte[] image, int width, int height, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (width <= 0 || height <= 0 || (long)width * height * 4 != image.LongLength)
+            throw new System.IO.InvalidDataException("The subject-analysis raster is invalid.");
         var shape = session.Input.Dimensions;
         if (session.Input.Type != LocalOnnxSession.Float32 || shape.Length != 4 || shape[0] is not (1 or -1) ||
             shape[1] != 3 || shape[2] is < -1 or 0 or > 1024 || shape[3] is < -1 or 0 or > 1024)

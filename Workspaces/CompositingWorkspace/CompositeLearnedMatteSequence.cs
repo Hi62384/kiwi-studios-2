@@ -1,0 +1,299 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+
+// Disk-backed foreground estimates on native presentation timestamps. The
+// working raster and one inference are retained, not the complete video.
+internal static class CompositeLearnedMatteSequence
+{
+    internal sealed record Batch(string Folder, double Start, double End, List<CompositePaintedMatte.Frame> Frames);
+
+    internal static double[] Plan(CompositeFootageDecoder.Index index, double start, double end)
+    {
+        if (index.Times.Length == 0 || !double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start)
+            throw new ArgumentException("Select a nonempty source-time range.");
+        int first = index.Ordinal(index.At(start));
+        if (first < 0) throw new InvalidDataException("The source presentation index is invalid.");
+        var times = new List<double>();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = first; i < index.Times.Length && index.Times[i] < end - .0000005; i++)
+        {
+            double at = index.Times[i];
+            if (!double.IsFinite(at) || at < 0 || !keys.Add(CompositePaintedMatte.At(at)))
+                throw new InvalidDataException("The footage contains invalid or indistinguishable presentation times.");
+            if (times.Count == CompositePaintedMatte.MaximumFrames)
+                throw new InvalidOperationException($"This range exceeds {CompositePaintedMatte.MaximumFrames} source frames. Choose a shorter range.");
+            times.Add(at);
+        }
+        if (times.Count == 0) throw new InvalidOperationException("No presentation frames fall inside this range.");
+        return times.ToArray();
+    }
+
+    internal static async Task<Batch> Generate(string source, string model, string destination,
+        string ffmpeg, string ffprobe, Vector2I size, double start, double end,
+        CompositeInputColor.Profile profile, CompositeFootageDecoder.Fields fields,
+        float shift, float feather, IProgress<string>? progress, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (size.X < 1 || size.Y < 1 || Math.Max(size.X, size.Y) > 1024)
+            throw new ArgumentException("Use an analysis raster no larger than 1024 pixels per side.");
+        if (!Directory.Exists(destination)) throw new DirectoryNotFoundException("Choose an existing matte destination folder.");
+        if (!float.IsFinite(shift) || !float.IsFinite(feather)) throw new ArgumentException("Invalid matte edge settings.");
+        progress?.Report("Reading source timestamps…");
+        CompositeFootageDecoder.Index index;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            index = await CompositeFootageDecoder.ReadIndex(ffprobe, source, timeout.Token).ConfigureAwait(false);
+        }
+        var times = Plan(index, start, end);
+        string folder = Path.Combine(destination, "SubjectMatte-" + Guid.NewGuid().ToString("N"));
+        var batch = new Batch(folder, start, end, new List<CompositePaintedMatte.Frame>(times.Length));
+        bool complete = false;
+        try
+        {
+            using var session = new LocalOnnxSession(model);
+            Directory.CreateDirectory(folder);
+            var color = index.Color with { Interpretation = profile };
+            for (int i = 0; i < times.Length; i++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                double at = times[i];
+                progress?.Report($"Analyzing {i + 1}/{times.Length} · {at:F3} s");
+                byte[] rgba;
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                    rgba = await CompositeFootageDecoder.Decode(ffmpeg, source, at, size.X, size.Y,
+                        timeout.Token, color, fields).ConfigureAwait(false);
+                }
+                if (color.LinearDecode) rgba = MotionTrackingWorkspace.LinearProjectionBytes(rgba, size.X, size.Y, cancel);
+                var result = CompositeSubjectMatte.Predict(session, rgba, size.X, size.Y, cancel);
+                // Preserve fractional scores, including fully transparent frames.
+                // Independent frame inference is not a persistent subject-ID solve.
+                using var image = CompositeSubjectMatte.SoftMatte(result, size, new Rect2I(Vector2I.Zero, size), shift, feather);
+                cancel.ThrowIfCancellationRequested();
+                string path = Path.Combine(folder, $"matte-{i:D4}.png");
+                batch.Frames.Add(new(CompositePaintedMatte.At(at), at, path));
+                if (image.SavePng(path) != Error.Ok) throw new IOException("Could not save " + Path.GetFileName(path));
+            }
+            cancel.ThrowIfCancellationRequested();
+            complete = true;
+            return batch;
+        }
+        finally { if (!complete) Discard(batch); }
+    }
+
+    internal static void Discard(Batch batch)
+    {
+        // Only remove files created by this exact job. Do not recursively
+        // delete a user-selected directory or destroy files retained for redo.
+        foreach (var frame in batch.Frames)
+        {
+            try { File.Delete(frame.Path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        try { if (Directory.Exists(batch.Folder)) Directory.Delete(batch.Folder, false); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal static void SetSettings(Settings settings, Batch batch, string videoId, string source, string projectRoot)
+    {
+        if (batch.Frames.Count is < 1 or > CompositePaintedMatte.MaximumFrames ||
+            !double.IsFinite(batch.Start) || !double.IsFinite(batch.End) || batch.End <= batch.Start || videoId.Length == 0 || source.Length == 0)
+            throw new ArgumentException("Invalid learned matte sequence.");
+        settings[CompositeSubjectMatte.CanvasMatte] = true; // Do not composite the mask as independent white artwork.
+        settings[CompositePaintedMatte.Enabled] = true;
+        settings[CompositePaintedMatte.TransparentBefore] = true;
+        settings[CompositePaintedMatte.BlendFrames] = false;
+        settings[CompositePaintedMatte.Align] = false;
+        settings[CompositePaintedMatte.Luminance] = false;
+        settings[CompositeRotoTiming.Property] = videoId;
+        settings[CompositingEvaluator.RotoFramingProperty] = true;
+        settings[CompositePaintedMatte.SourceIdentity] = ProjectAssetReference.Encode(source, projectRoot);
+        settings[CompositePaintedMatte.SourceStart] = batch.Start;
+        settings[CompositePaintedMatte.SourceEnd] = batch.End;
+        foreach (var frame in batch.Frames)
+            settings[frame.Key] = ProjectAssetReference.Encode(frame.Path, projectRoot);
+    }
+}
+
+public partial class CompositingWorkspace
+{
+    internal void AddLearnedMatteControl(Control parent, Resource video)
+    {
+        bool graph = Text(video, "processing_graph_id").Length > 0;
+        var button = new Button
+        {
+            Name = "GenerateLearnedMatte", Text = "Generate subject matte sequence…",
+            Disabled = video.Get("locked").AsBool() || graph || Text(video, "source_path").Length == 0,
+            TooltipText = graph ? "Use an unprocessed footage layer. Graph-based spatial changes cannot be inferred from the original raster."
+                : "Run a local U²-Net-compatible model on actual source frames. Save editable alpha PNGs and one mask layer."
+        };
+        parent.AddChild(button);
+        button.Pressed += () => OpenLearnedMatte(video);
+    }
+
+    internal void OpenLearnedMatte(Resource video)
+    {
+        Resource active = document;
+        string id = Text(video, "id"), source = Text(video, "source_path");
+        if (video.Get("locked").AsBool() || Layer(id) != video || Text(video, "processing_graph_id").Length > 0 ||
+            !CompositeRotoTiming.TryResolve(active, id, out var timing)) return;
+        string path = CompositeSourceAssets.Resolve(source, ProjectAssetReference.Root());
+        using var media = ActorVideo.info(path);
+        double duration = media.GetValueOrDefault("duration", 0d).AsDouble();
+        var native = CompositeFootageGeometry.Read(media).Size;
+        if (native.X <= 0 || native.Y <= 0 || !double.IsFinite(duration) || duration <= 0) return;
+        double lower = Math.Max(0, timing.Start);
+        double upper = Math.Min(Math.Min(timing.End, active.Get("duration").AsDouble()), timing.CompositionTime(duration));
+        if (!double.IsFinite(lower) || !double.IsFinite(upper) || upper <= lower) return;
+        var stamp = CompositingEvaluator.TrackingFileStamp(path);
+        using var options = video.Get("settings").AsGodotDictionary();
+        var profile = CompositeInputColor.Read(options.GetValueOrDefault(CompositeInputColor.Property, 0));
+        var fields = (CompositeFootageDecoder.Fields)Math.Clamp(options.GetValueOrDefault("deinterlace_fields", 0).AsInt32(), 0, 3);
+        string root = ProjectAssetReference.Root();
+        string folder = ProjectSettings.GlobalizePath(root);
+        string modelPath = "";
+        var dialog = new AcceptDialog { Title = "Generate Subject Matte Sequence", OkButtonText = "Close" };
+        AddChild(dialog);
+        var form = new VBoxContainer { CustomMinimumSize = new Vector2(500, 0) };
+        dialog.AddChild(form);
+        form.AddChild(new Label { Text = "Local foreground inference · one editable alpha image per source frame. Does not guarantee a persistent subject identity.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        var model = new Button { Text = "Choose local U²-Net ONNX…" };
+        var output = new Button { Text = "Destination: " + folder, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+        form.AddChild(model);
+        form.AddChild(output);
+        SpinBox NumberField(string label, string name, double min, double max, double value, double step)
+        {
+            var row = new HBoxContainer(); form.AddChild(row);
+            row.AddChild(new Label { Text = label, SizeFlagsHorizontal = SizeFlags.ExpandFill });
+            var field = new SpinBox { Name = name, MinValue = min, MaxValue = max, Step = step, Value = value, CustomMinimumSize = new Vector2(130, 0) };
+            row.AddChild(field); return field;
+        }
+        double initial = Math.Clamp(preview_time, lower, Math.Max(lower, upper - .001));
+        var start = NumberField("Composition start (s)", "LearnedMatteStart", lower, upper, initial, .001);
+        var end = NumberField("Composition end (s)", "LearnedMatteEnd", lower, upper, Math.Min(upper, initial + 2), .001);
+        var side = NumberField("Analysis longest side (px)", "LearnedMatteSide", 128, 1024, 640, 16);
+        var shift = NumberField("Edge expansion / contraction (px)", "LearnedMatteShift", -32, 32, 0, 1);
+        var feather = NumberField("Edge feather (px)", "LearnedMatteFeather", 0, 32, 0, 1);
+        var attach = new CheckButton { Text = "Use as video layer mask (transparent outside generated range)", Disabled = Text(video, "mask_id").Length > 0 };
+        form.AddChild(attach);
+        var status = new Label { Text = $"Maximum {CompositePaintedMatte.MaximumFrames} source frames per sequence.", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        form.AddChild(status);
+        var actions = new HBoxContainer(); form.AddChild(actions);
+        var generate = new Button { Text = "Generate editable matte", Name = "RunLearnedMatte", Disabled = true };
+        var stop = new Button { Text = "Cancel analysis", Disabled = true };
+        actions.AddChild(generate); actions.AddChild(stop);
+        CancellationTokenSource? operation = null;
+        bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && GodotObject.IsInstanceValid(dialog) &&
+            !dialog.IsQueuedForDeletion() && document == active && Layer(id) == video && !video.Get("locked").AsBool();
+        void Refresh()
+        {
+            bool busy = operation != null;
+            generate.Disabled = busy || modelPath.Length == 0 || end.Value <= start.Value || !System.IO.Directory.Exists(folder);
+            stop.Disabled = !busy;
+            model.Disabled = output.Disabled = busy;
+            foreach (var field in new[] { start, end, side, shift, feather }) field.Editable = !busy;
+            attach.Disabled = busy || Text(video, "mask_id").Length > 0;
+        }
+        void Pick(bool chooseModel)
+        {
+            if (!Current() || operation != null) return;
+            var picker = new FileDialog { Access = FileDialog.AccessEnum.Filesystem,
+                FileMode = chooseModel ? FileDialog.FileModeEnum.OpenFile : FileDialog.FileModeEnum.OpenDir,
+                Title = chooseModel ? "Choose a local ONNX foreground model" : "Choose matte output folder" };
+            dialog.AddChild(picker);
+            if (chooseModel) picker.AddFilter("*.onnx", "ONNX model");
+            else if (System.IO.Directory.Exists(folder)) picker.CurrentDir = folder;
+            picker.FileSelected += chosen => { modelPath = ProjectSettings.GlobalizePath(chosen); model.Text = chosen.GetFile(); picker.QueueFree(); Refresh(); };
+            picker.DirSelected += chosen => { folder = ProjectSettings.GlobalizePath(chosen); output.Text = "Destination: " + folder; picker.QueueFree(); Refresh(); };
+            picker.Canceled += picker.QueueFree;
+            picker.CloseRequested += picker.QueueFree;
+            picker.PopupCenteredRatio(.65f);
+        }
+        async void Generate()
+        {
+            if (!Current() || operation != null || generate.Disabled) return;
+            if (!CompositeRotoTiming.TryResolve(active, id, out var currentTiming) || currentTiming != timing ||
+                !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
+                CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0)
+            { status.Text = "The source or clip timing changed. Reopen this tool."; return; }
+            double from = Math.Max(0, timing.SourceTime(start.Value)), to = Math.Min(duration, timing.SourceTime(end.Value));
+            float scale = Math.Min(1, (float)side.Value / Math.Max(native.X, native.Y));
+            var size = new Vector2I(Math.Max(1, Mathf.RoundToInt(native.X * scale)), Math.Max(1, Mathf.RoundToInt(native.Y * scale)));
+            string chosenModel = modelPath, chosenFolder = folder;
+            float expand = (float)shift.Value, blur = (float)feather.Value;
+            bool useMask = attach.ButtonPressed && Text(video, "mask_id").Length == 0;
+            string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
+            using var job = new CancellationTokenSource();
+            operation = job;
+            Refresh();
+            CompositeLearnedMatteSequence.Batch? batch = null;
+            bool published = false;
+            try
+            {
+                var progress = new Progress<string>(message => { if (Current() && operation == job) status.Text = message; });
+                batch = await Task.Run(() => CompositeLearnedMatteSequence.Generate(path, chosenModel, chosenFolder,
+                    decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token), job.Token);
+                job.Token.ThrowIfCancellationRequested();
+                if (!Current() || !CompositeRotoTiming.TryResolve(active, id, out var after) || after != timing ||
+                    !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
+                    CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0 ||
+                    ProjectAssetReference.Root() != root)
+                    throw new InvalidOperationException("The footage, project or clip changed during analysis.");
+                // One history checkpoint; never replace a pre-existing authored mask.
+                string matte = CommitLearnedMatte(video, batch, source, root, useMask);
+                published = true;
+                LocalProjectFilesystem.update_root_folder();
+                status.Text = $"Created {batch.Frames.Count} editable matte frames. Use Painted matte frames to correct individual images.";
+                selected_id = matte;
+                dialog.QueueFree();
+            }
+            catch (OperationCanceledException) { if (Current()) status.Text = job.IsCancellationRequested ? "Analysis canceled." : "Source decoding timed out."; }
+            catch (Exception error) { if (Current()) status.Text = error.Message; }
+            finally
+            {
+                if (batch != null && !published) CompositeLearnedMatteSequence.Discard(batch);
+                operation = null;
+                if (Current()) Refresh();
+            }
+        }
+        void Close() { operation?.Cancel(); dialog.QueueFree(); }
+        model.Pressed += () => Pick(true);
+        output.Pressed += () => Pick(false);
+        start.ValueChanged += _ => Refresh();
+        end.ValueChanged += _ => Refresh();
+        generate.Pressed += Generate;
+        stop.Pressed += () => operation?.Cancel();
+        dialog.Confirmed += Close;
+        dialog.Canceled += Close;
+        dialog.CloseRequested += Close;
+        dialog.TreeExiting += () => operation?.Cancel();
+        Refresh();
+        dialog.PopupCentered();
+    }
+
+    internal string CommitLearnedMatte(Resource video, CompositeLearnedMatteSequence.Batch batch,
+        string source, string root, bool attach)
+    {
+        string id = Text(video, "id");
+        if (Layer(id) != video || video.Get("locked").AsBool() || !CompositeFootageRelink.SameSource(source, Text(video, "source_path")))
+            throw new InvalidOperationException("The source layer is no longer editable.");
+        using var settings = new Settings();
+        CompositeLearnedMatteSequence.SetSettings(settings, batch, id, source, root);
+        var before = Snapshot();
+        var mask = (CompositeLayer)_documents.add_layer_resource(document, (int)CompositeLayer.Kind.Mask, "Learned Subject Matte");
+        mask.settings = settings.Duplicate(true);
+        if (attach && Text(video, "mask_id").Length == 0) video.Set("mask_id", mask.id);
+        selected_id = mask.id;
+        _commit("Generate subject matte sequence", before);
+        return mask.id;
+    }
+}
