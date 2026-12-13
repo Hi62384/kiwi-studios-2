@@ -20,7 +20,9 @@ public partial class CompositorProjectWorkflowTest
                 {
                     if (x < 0 || y < 0 || x >= size.X || y >= size.Y) continue;
                     int p = y * size.X + x;
-                    scores[p] = rect.HasPoint(new Vector2I(x, y)) ? .85f : .24f;
+                    float score = rect.HasPoint(new Vector2I(x, y)) ? .85f : .24f;
+                    if (score < scores[p]) continue; // Adjacent soft borders cannot erase a core.
+                    scores[p] = score;
                     rgba[p * 4] = r; rgba[p * 4 + 1] = g; rgba[p * 4 + 2] = b; rgba[p * 4 + 3] = 255;
                 }
             }
@@ -42,5 +44,49 @@ public partial class CompositorProjectWorkflowTest
             "Competing indistinguishable foreground regions are rejected rather than switching identity");
         Check(Frame(.8, (new Rect2I(38, 20, 14, 20), 210, 24, 20)) == null,
             "A selected identity is not propagated across an authored shot cut");
+
+        selector = new CompositeSelectedSubject(new CompositeSelectedSubject.Selection(
+            new Vector2(.16f, .45f), .5f, Array.Empty<double>()));
+        Check(At(Frame(0, (new Rect2I(10, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(40, 20, 8, 20), 30, 30, 220)), 16, 28) > .8f,
+            "Contact fixture starts with an independently selected subject");
+        var touching = Frame(.1, (new Rect2I(10, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(24, 20, 8, 20), 30, 30, 220));
+        Check(At(touching, 16, 28) > .8f && At(touching, 23, 28) > .8f &&
+            At(touching, 24, 28) == 0 && At(touching, 29, 28) == 0,
+            "Touching contrasting objects retain the chosen core without including the distractor");
+        var equalContact = Frame(.2, (new Rect2I(10, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(24, 20, 14, 20), 30, 30, 220));
+        Check(At(equalContact, 16, 28) > .8f && At(equalContact, 30, 28) == 0 &&
+            Math.Abs(At(equalContact, 9, 28) - .24f) < .001f,
+            "Repeated contact with an equally large distractor preserves the selected soft edge");
+        var separated = Frame(.3, (new Rect2I(14, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(40, 20, 14, 20), 30, 30, 220));
+        Check(At(separated, 20, 28) > .8f && At(separated, 46, 28) == 0,
+            "The same identity continues after two objects separate");
+
+        selector = new CompositeSelectedSubject(new CompositeSelectedSubject.Selection(
+            new Vector2(.16f, .45f), .5f, Array.Empty<double>()));
+        Check(At(Frame(0, (new Rect2I(10, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(26, 20, 14, 20), 210, 24, 20)), 16, 28) > .8f,
+            "An explicit seed distinguishes initially separate matching-color subjects");
+        Check(Frame(.1, (new Rect2I(10, 20, 14, 20), 210, 24, 20),
+            (new Rect2I(24, 20, 14, 20), 210, 24, 20)) == null,
+            "Contact between indistinguishable known subjects is treated as loss, not a combined identity");
+
+        selector = new CompositeSelectedSubject(new CompositeSelectedSubject.Selection(
+            new Vector2(.16f, .45f), .5f, Array.Empty<double>()));
+        Frame(0, (new Rect2I(10, 20, 14, 20), 210, 24, 20));
+        var growth = Frame(.1, (new Rect2I(10, 20, 24, 20), 210, 24, 20));
+        Check(At(growth, 30, 28) > .8f,
+            "Unambiguous same-appearance subject growth is not mistaken for contact");
+
+        selector = new CompositeSelectedSubject(new CompositeSelectedSubject.Selection(
+            new Vector2(.16f, .45f), .5f, Array.Empty<double>()));
+        Frame(0, (new Rect2I(10, 20, 14, 20), 210, 24, 20));
+        Check(Frame(.1, (new Rect2I(10, 20, 7, 20), 210, 24, 20),
+            (new Rect2I(17, 20, 9, 20), 30, 30, 220),
+            (new Rect2I(26, 20, 7, 20), 210, 24, 20)) == null,
+            "A contaminated core with no coherent recoverable subject is rejected");
     }
 }
