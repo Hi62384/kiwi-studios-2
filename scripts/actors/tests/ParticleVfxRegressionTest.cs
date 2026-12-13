@@ -417,9 +417,18 @@ public partial class ParticleVfxRegressionTest : Node
             ParticleCpuLayer.CrossedRibbon().GetAabb().Size.IsEqualApprox(Vector3.One),
             "Crossed CPU ribbon shares one mesh containing two intersecting quads");
         const string materialPath = "user://vfx_cpu_trail_material.tres";
+        using var mapImage = Image.CreateEmpty(2,2,false,Image.Format.Rgba8);
+        mapImage.Fill(new Color(.3f,.5f,.8f,1));
+        using var mapTexture = ImageTexture.CreateFromImage(mapImage);
         using (var authored = new StandardMaterial3D { AlbedoColor = Colors.Coral, Metallic = .4f,
-            Roughness = .3f, EmissionEnabled = true, Emission = Colors.Blue, EmissionEnergyMultiplier = 2 })
+            Roughness = .3f, EmissionEnabled = true, Emission = Colors.Blue, EmissionEnergyMultiplier = 2,
+            RoughnessTexture = mapTexture, MetallicTexture = mapTexture, NormalEnabled = true, NormalTexture = mapTexture,
+            NormalScale = .65f, EmissionTexture = mapTexture })
         {
+            authored.Set("metallic_texture_channel",2);
+            authored.Set("ao_enabled",true);
+            authored.Set("ao_texture",mapTexture);
+            authored.Set("ao_texture_channel",1);
             Check(ResourceSaver.Save(authored, materialPath) == Error.Ok, "Authored trail material saves");
             var styleAppearance = new ParticleCpuAppearance();
             styleAppearance.ConfigureTrail(1, false, false, true, .1f, "", 2, .1f, 1, Colors.White, Colors.Transparent, materialPath);
@@ -428,6 +437,17 @@ public partial class ParticleVfxRegressionTest : Node
                 Math.Abs(material.GetShaderParameter("material_metallic").AsSingle() - .4f) < .0001f &&
                 Math.Abs(material.GetShaderParameter("material_emission_energy").AsSingle() - 2f) < .0001f &&
                 authored.AlbedoColor == Colors.Coral, "CPU trail material preserves compatible PBR and emission without modifying source");
+            Check(material!=null&&material.GetShaderParameter("has_roughness_map").AsBool()&&
+                material.GetShaderParameter("has_metallic_map").AsBool()&&material.GetShaderParameter("has_normal_map").AsBool()&&
+                material.GetShaderParameter("has_ao_map").AsBool()&&material.GetShaderParameter("has_emissive_map").AsBool()&&
+                material.GetShaderParameter("metallic_channel").AsInt32()==2&&material.GetShaderParameter("ao_channel").AsInt32()==1&&
+                Math.Abs(material.GetShaderParameter("normal_strength").AsSingle()-.65f)<.0001f&&
+                material.Shader!.Code.Contains("NORMAL_MAP = texture")&&material.Shader.Code.Contains("trail_channel(texture(metallic_map"),
+                "Trail materials preserve packed PBR texture channels, normal strength, AO and emission maps");
+            styleAppearance.ConfigureTrail(1,false,false,true,.1f,"",2,.1f,1,Colors.White,Colors.Transparent);
+            Check(styleAppearance.TrailMaterial is { } reset&&!reset.GetShaderParameter("has_roughness_map").AsBool()&&
+                !reset.GetShaderParameter("has_normal_map").AsBool()&&!reset.GetShaderParameter("has_emissive_map").AsBool(),
+                "Removing a trail material clears its PBR texture bindings");
             DirAccess.RemoveAbsolute(materialPath);
         }
 

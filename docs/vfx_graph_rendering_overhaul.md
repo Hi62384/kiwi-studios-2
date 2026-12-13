@@ -76,3 +76,6 @@ Integrated main 9360840e5cccc01960ac6d53acead1407df604d5 without replacing the d
 
 ### Linked random stream isolation
 - Amount, tint, offset and cone randomization now use the same stable call-path seed scope as dynamic Event Value randomness. Probability gate seeds also delimit the call path consistently. Two calls to the same subgraph at the same time produce independent streams while consumers of the same upstream random node continue sharing that node's seed. Root graph streams are unchanged. Linked graph bake signatures include a revision marker so old cached streams cannot silently disagree with live execution. Added a saved linked-asset fixture comparing four channels and baked reverse samples. Runtime verification pending.
+
+### Trail PBR material textures
+CPU spatial ribbon, crossed-ribbon and tube trails now retain compatible authored roughness, metallic, normal, ambient-occlusion and emission textures, packed channel selection, specular, normal strength, AO light affect and emission mixing in their shared age-based UV shader. Sprite sheets keep the lighter existing shader. UV2-dependent maps are not interpreted as UV1; arbitrary custom shaders and triplanar/refraction features are still outside this material adapter. Added material transfer and reset regressions. Runtime verification pending.

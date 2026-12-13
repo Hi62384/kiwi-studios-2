@@ -11,6 +11,8 @@ internal sealed class ParticleCpuAppearance
     private Texture2D? _trailTexture;
     private string _sheetPath = "", _trailPath = "", _materialPath = "";
     private StandardMaterial3D? _trailSource;
+    private ulong _materialStamp;
+    private bool _materialCanvas;
     internal bool HasSheet => _sheet != null;
     internal ShaderMaterial? SheetMaterial { get; private set; }
     internal ShaderMaterial? TrailMaterial { get; private set; }
@@ -54,12 +56,15 @@ internal sealed class ParticleCpuAppearance
     internal void ConfigureTrail(int kind, bool canvas, bool additive, bool lit, float depth, string path,
         float repeats, float tailWidth, float taper, Color head, Color tail, string materialPath = "")
     {
-        if (kind == 0) { TrailMaterial = null; _trailTexture = null; _trailPath = ""; _trailSource = null; _materialPath = ""; return; }
+        if (kind == 0) { TrailMaterial = null; _trailTexture = null; _trailPath = ""; _trailSource = null; _materialPath = ""; _materialStamp = 0; return; }
         if (path != _trailPath) { _trailPath = path; _trailTexture = Load<Texture2D>(path); }
-        if (_materialPath != materialPath)
+        ulong stamp = !canvas && materialPath.Length > 0 && Godot.FileAccess.FileExists(materialPath)
+            ? Godot.FileAccess.GetModifiedTime(materialPath) : 0;
+        if (_materialPath != materialPath || _materialStamp != stamp || _materialCanvas != canvas)
         {
-            _materialPath = materialPath;
-            _trailSource = canvas ? null : Load<StandardMaterial3D>(materialPath);
+            _materialPath = materialPath; _materialStamp = stamp; _materialCanvas = canvas;
+            _trailSource = canvas || materialPath.Length == 0 || !ResourceLoader.Exists(materialPath) ? null :
+                ResourceLoader.Load(materialPath, cacheMode: ResourceLoader.CacheMode.Replace) as StandardMaterial3D;
         }
         var source = _trailSource;
         TrailMaterial = MaterialFor(TrailMaterial, canvas, additive, lit, kind);
@@ -73,6 +78,7 @@ internal sealed class ParticleCpuAppearance
             TrailMaterial.SetShaderParameter("material_emission_energy", source is { EmissionEnabled: true } ? source.EmissionEnergyMultiplier : 0f);
             TrailMaterial.SetShaderParameter("material_uv_scale", source is { } m ? new Vector2(m.Uv1Scale.X, m.Uv1Scale.Y) : Vector2.One);
             TrailMaterial.SetShaderParameter("material_uv_offset", source is { } o ? new Vector2(o.Uv1Offset.X, o.Uv1Offset.Y) : Vector2.Zero);
+            ApplyTrailPbr(TrailMaterial, source);
         }
         TrailMaterial.SetShaderParameter("repeats", repeats);
         TrailMaterial.SetShaderParameter("tail_width", tailWidth);
@@ -80,6 +86,31 @@ internal sealed class ParticleCpuAppearance
         TrailMaterial.SetShaderParameter("head_tint", head);
         TrailMaterial.SetShaderParameter("tail_tint", tail);
         if (!canvas) TrailMaterial.SetShaderParameter("soft_distance", depth);
+    }
+
+    private static void ApplyTrailPbr(ShaderMaterial shader, StandardMaterial3D? source)
+    {
+        void Map(string name, string flag, Texture2D? texture)
+        {
+            shader.SetShaderParameter(name, texture == null ? default : Variant.From(texture));
+            shader.SetShaderParameter(flag, texture != null);
+        }
+        Map("roughness_map","has_roughness_map",source?.RoughnessTexture);
+        Map("metallic_map","has_metallic_map",source?.MetallicTexture);
+        Map("normal_map","has_normal_map",source is { NormalEnabled:true } ? source.NormalTexture : null);
+        // Procedural trail meshes have one age-based UV set. Do not
+        // accidentally interpret an authored UV2 map as a valid UV1 map.
+        Map("ao_map","has_ao_map",source != null && source.Get("ao_enabled").AsBool() &&
+            !source.Get("ao_on_uv2").AsBool() ? source.Get("ao_texture").AsGodotObject() as Texture2D : null);
+        Map("emissive_map","has_emissive_map",source is { EmissionEnabled:true } &&
+            !source.Get("emission_on_uv2").AsBool() ? source.EmissionTexture : null);
+        shader.SetShaderParameter("roughness_channel",source == null ? 0 : (int)source.RoughnessTextureChannel);
+        shader.SetShaderParameter("metallic_channel",source == null ? 0 : (int)source.MetallicTextureChannel);
+        shader.SetShaderParameter("ao_channel",source == null ? 0 : source.Get("ao_texture_channel").AsInt32());
+        shader.SetShaderParameter("normal_strength",source?.NormalScale ?? 1f);
+        shader.SetShaderParameter("ao_light",source == null ? 0f : source.Get("ao_light_affect").AsSingle());
+        shader.SetShaderParameter("material_specular",source?.MetallicSpecular ?? .5f);
+        shader.SetShaderParameter("emission_multiply",source != null && (int)source.EmissionOperator == 1);
     }
 
     private static ShaderMaterial MaterialFor(ShaderMaterial? material, bool canvas, bool additive, bool lit, int kind)
@@ -91,7 +122,7 @@ internal sealed class ParticleCpuAppearance
             string header = canvas ? "shader_type canvas_item;\nrender_mode " + mode + ";\n" :
                 "shader_type spatial;\nrender_mode " + mode + ", cull_disabled" + (lit ? "" : ", unshaded") + ";\n";
             string source = header + (kind == 0 ? SheetVertex(canvas) : TrailVertex(kind == 2, canvas)) +
-                (canvas ? CanvasFragment : SpatialFragment);
+                (canvas ? CanvasFragment : kind == 0 ? SpatialFragment : TrailSpatialFragment);
             shader = new Shader { Code = source };
             Shaders.Add(key, shader);
         }
@@ -133,6 +164,54 @@ internal sealed class ParticleCpuAppearance
 
     private const string CanvasFragment = """
         void fragment() { COLOR *= texture(image_texture, UV); }
+        """;
+
+    // Only trail variants carry the additional PBR samplers. Sprite
+    // sheets retain their original small shader and uniform layout.
+    private static readonly string TrailSpatialFragment = SpatialFragment
+        .Replace("void fragment() {", TrailPbrUniforms + "\nvoid fragment() {")
+        .Replace("vec4 pixel = texture(image_texture, UV * material_uv_scale + material_uv_offset) * COLOR * material_tint;",
+            "vec2 material_uv = UV * material_uv_scale + material_uv_offset;\nvec4 pixel = texture(image_texture, material_uv) * COLOR * material_tint;")
+        .Replace("ROUGHNESS = material_roughness;", TrailPbrBody)
+        .Replace("METALLIC = material_metallic;", "")
+        .Replace("EMISSION = material_emission.rgb * material_emission_energy * pixel.a;", "");
+    
+    private const string TrailPbrUniforms = """
+        uniform sampler2D roughness_map : hint_default_white, repeat_enable, filter_linear;
+        uniform sampler2D metallic_map : hint_default_white, repeat_enable, filter_linear;
+        uniform sampler2D normal_map : hint_normal, repeat_enable, filter_linear;
+        uniform sampler2D ao_map : hint_default_white, repeat_enable, filter_linear;
+        uniform sampler2D emissive_map : source_color, hint_default_black, repeat_enable, filter_linear;
+        uniform bool has_roughness_map = false;
+        uniform bool has_metallic_map = false;
+        uniform bool has_normal_map = false;
+        uniform bool has_ao_map = false;
+        uniform bool has_emissive_map = false;
+        uniform int roughness_channel = 0;
+        uniform int metallic_channel = 0;
+        uniform int ao_channel = 0;
+        uniform float normal_strength = 1.0;
+        uniform float ao_light = 0.0;
+        uniform float material_specular = 0.5;
+        uniform bool emission_multiply = false;
+        float trail_channel(vec4 value, int channel) {
+            if (channel == 1) { return value.g; }
+            if (channel == 2) { return value.b; }
+            if (channel == 3) { return value.a; }
+            if (channel == 4) { return (value.r + value.g + value.b) / 3.0; }
+            return value.r;
+        }
+        """;
+
+    private const string TrailPbrBody = """
+        ROUGHNESS = clamp(material_roughness * (has_roughness_map ? trail_channel(texture(roughness_map, material_uv), roughness_channel) : 1.0), 0.0, 1.0);
+        METALLIC = clamp(material_metallic * (has_metallic_map ? trail_channel(texture(metallic_map, material_uv), metallic_channel) : 1.0), 0.0, 1.0);
+        SPECULAR = material_specular;
+        if (has_normal_map) { NORMAL_MAP = texture(normal_map, material_uv).rgb; NORMAL_MAP_DEPTH = normal_strength; }
+        AO = has_ao_map ? trail_channel(texture(ao_map, material_uv), ao_channel) : 1.0;
+        AO_LIGHT_AFFECT = ao_light;
+        vec3 emitted = has_emissive_map ? texture(emissive_map, material_uv).rgb : (emission_multiply ? vec3(1.0) : vec3(0.0));
+        EMISSION = (emission_multiply ? material_emission.rgb * emitted : material_emission.rgb + emitted) * material_emission_energy * pixel.a;
         """;
 
     internal const string SpatialFragment = """
