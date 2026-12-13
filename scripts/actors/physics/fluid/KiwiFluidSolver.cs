@@ -1,4 +1,5 @@
 using Godot;
+using System;
 using Settings = Godot.Collections.Dictionary;
 
 [GlobalClass]
@@ -13,12 +14,13 @@ public partial class KiwiFluidSolver : RefCounted
         Operations.emit(state, values, pose, velocity, local, dt);
 
     internal static void EmitMesh(Settings state, Settings values, Transform3D pose, Transform3D previous,
-        Vector3 velocity, ParticleMeshEmission.Samples samples, double local, double dt, bool inheritMotion) =>
-        Operations.Emit(state, values, pose, velocity, local, dt, samples, previous, inheritMotion, true);
+        Vector3 velocity, ParticleMeshEmission.Samples samples, double local, double dt, bool inheritMotion,
+        Func<Vector3,long,bool>? acceptBirth = null) =>
+        Operations.Emit(state, values, pose, velocity, local, dt, samples, previous, inheritMotion, true, acceptBirth);
 
     internal static void EmitMoving(Settings state, Settings values, Transform3D pose, Transform3D previous,
-        Vector3 velocity, double local, double dt, bool inheritMotion) =>
-        Operations.Emit(state, values, pose, velocity, local, dt, null, previous, inheritMotion, true);
+        Vector3 velocity, double local, double dt, bool inheritMotion, Func<Vector3,long,bool>? acceptBirth = null) =>
+        Operations.Emit(state, values, pose, velocity, local, dt, null, previous, inheritMotion, true, acceptBirth);
 
     public static double random(long seed) => Operations.random(seed);
     public static Settings neighbors(Vector3[] points, double radius) => Operations.neighbors(points, radius);

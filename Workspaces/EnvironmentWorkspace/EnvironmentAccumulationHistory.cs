@@ -55,18 +55,23 @@ internal sealed class EnvironmentAccumulationHistory
         var candidateBake = useBakes && animatedOcclusion == null ? sceneBake ?? climate.surface_bake : null;
         var sample = (clock, signature, authored, candidateBake?.GetInstanceId() ?? 0UL, animatedOcclusion?.Signature ?? 0);
         if (_sample == sample) return;
-        Reset();
+        bool reuseRegions=_sample?.Climate==signature;
+        Reset(reuseRegions);
         _sample = sample;
         _animatedOcclusion = animatedOcclusion;
         _thermal = EnvironmentPrecipitationField.Thermal(climate);
         _humidity = (float)climate.humidity;
-        using (var regions = new Godot.Collections.Array())
+        if(!reuseRegions)
         {
+            using var regions = new Godot.Collections.Array();
             foreach (var region in climate.regions) regions.Add(region);
-            EnvironmentPrecipitationField.ReadRegions(regions, _regions, true, climate.surface_solar_melt_influence > 0 ? climate : null);
+            // Wind/humidity are only used by optional climate-driven evaporation.
+            // Compile and retain immutable region tracks across scene-time steps.
+            EnvironmentPrecipitationField.ReadRegions(regions, _regions, climate.surface_evaporation_influence>0,
+                climate.surface_solar_melt_influence > 0 ? climate : null);
+            foreach (var region in climate.regions)
+                if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
         }
-        foreach (var region in climate.regions)
-            if (EnvironmentPrecipitationShelters.TryRead(region, out var shelter)) _shelters.Add(shelter);
         double start = keyed ? Math.Clamp(clip!.start_time, 0, end) : 0;
         var boundaries = Boundaries(climate, start, end, keyed ? actor : null, keyed ? clip : null, animatedOcclusion?.Events);
         for (int i = 1; i < boundaries.Length; i++)
@@ -293,8 +298,8 @@ internal sealed class EnvironmentAccumulationHistory
             var interval = _intervals[intervalIndex];
             double shelter = _animatedOcclusion?.Covers(intervalIndex, probe) == true ? 0 : geometryExposure;
             foreach (var track in _shelters) shelter = Math.Min(shelter, 1 - track.At(interval.Time).Weight(shelterPosition));
-            var wind = interval.Wind + EnvironmentWindField.Turbulence(position, interval.Time, (float)climate.wind_turbulence,
-                (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity;
+            var wind = climate.surface_evaporation_influence>0 ? interval.Wind + EnvironmentWindField.Turbulence(position, interval.Time, (float)climate.wind_turbulence,
+                (float)climate.gust_period, (float)climate.wind_turbulence_scale, climate.weather_seed).Velocity : Vector3.Zero;
             var weather = EnvironmentPrecipitationField.Sample(interval.Precipitation, _thermal, _regions, position, interval.Humidity, wind, interval.Time, interval.Atmosphere);
             double temperature = weather.Temperature;
             double hailMelt = float.IsFinite(weather.Temperature) ? Mathf.SmoothStep(-1f, 2f, weather.Temperature) : 0;
@@ -354,12 +359,11 @@ internal sealed class EnvironmentAccumulationHistory
     private static double Unit(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0;
     private static double Rate(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 5) : 0;
 
-    internal void Reset()
+    internal void Reset(bool preserveRegions=false)
     {
         if (_sample == null) return;
         _intervals.Clear();
-        _regions.Clear();
-        _shelters.Clear();
+        if(!preserveRegions){_regions.Clear();_shelters.Clear();}
         _cache.Clear();
         _sample = null;
         _animatedOcclusion = null;
