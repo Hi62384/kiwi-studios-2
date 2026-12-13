@@ -28,6 +28,7 @@ public partial class SceneReconstructionTest : Node
             CheckAxialShotRange();
             CheckDepthSampling();
             CheckLensGeometry();
+            CheckSweepPresentation();
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
@@ -289,6 +290,16 @@ public partial class SceneReconstructionTest : Node
             "Camera resection rejects a scaled, non-rigid pose seed");
     }
 
+    private void CheckSweepPresentation()
+    {
+        var cuts = new[] { .5 };
+        Check(MotionTrackingWorkspace.AcceptSweepPresentation(.48, .49, .03, cuts) &&
+            !MotionTrackingWorkspace.AcceptSweepPresentation(.49, .51, .03, cuts) &&
+            !MotionTrackingWorkspace.AcceptSweepPresentation(.1, .2, .03, cuts) &&
+            !MotionTrackingWorkspace.AcceptSweepPresentation(.1, double.NaN, .03, cuts),
+            "Sweep source-time selection accepts only finite in-shot presentation frames within tolerance");
+    }
+
     private void CheckSimplification()
     {
         const int side = 14;
@@ -485,5 +496,73 @@ public partial class SceneReconstructionTest : Node
             surface.Geometry.Indices.All(i => (uint)i < (uint)surface.Geometry.Vertices.Length) &&
             surface.Geometry.Normals.All(n => n.IsFinite()),
             $"{name}: real captured depth produces {surface?.Geometry.Indices.Length / 3 ?? 0} valid surface triangles");
+
+        // No supplied camera direction, orientation, 3D landmarks or depth
+        // samples enter this separate test. Only the calibrated lens and a
+        // chosen scalar baseline are supplied to the native camera solver.
+        using var trackLimit = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        await Task.Run(() => CheckTrackedCapturedCameras(name, reference, views[2], views[3], size, lens,
+            focal, baseline, disparity, known.Length, trackLimit.Token), trackLimit.Token);
+    }
+
+    private void CheckTrackedCapturedCameras(string name, FootageDepthSweep.View first,
+        FootageDepthSweep.View middle, FootageDepthSweep.View last, Vector2I size,
+        FootageCameraCalibration.Intrinsics lens, float focal, float baseline, float[] truth,
+        int known, CancellationToken token)
+    {
+        var a = new FootageLumaFrame(size.X, size.Y, first.Pixels);
+        var b = new FootageLumaFrame(size.X, size.Y, middle.Pixels);
+        var c = new FootageLumaFrame(size.X, size.Y, last.Pixels);
+        var dimensions = (Vector2)size;
+        var points = FootagePointTracker.Detect(a, 80, cancellation: token,
+            accept: p => p.X >= 15 && p.Y >= 15 && p.X < size.X - 15 && p.Y < size.Y - 15);
+        var matches = new List<FootageRelativePose.Pair>();
+        var observations = new Dictionary<string, Vector2>();
+        foreach (var point in points)
+        {
+            token.ThrowIfCancellationRequested();
+            var m = FootagePointTracker.Track(a, b, point, point, 12, 48, .78, token);
+            if (!m.Found) continue;
+            var n = FootagePointTracker.Track(b, c, m.Position, m.Position * 2 - point, 12, 32, .78, token);
+            if (!n.Found) continue;
+            var direct = FootagePointTracker.Track(a, c, point, n.Position, 12, 8, .78, token);
+            if (!direct.Found || direct.Position.DistanceTo(n.Position) > 2) continue;
+            string id = matches.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            matches.Add(new FootageRelativePose.Pair(id, point / dimensions, direct.Position / dimensions));
+            observations[id] = m.Position / dimensions;
+        }
+        var estimate = FootageRelativePose.Solve(lens, matches, baseline, .007, token);
+        bool solved = estimate is { } pose && pose.Points.Length >= 8 &&
+            FootageCameraCalibration.ValidCamera(pose.Camera);
+        Check(solved, $"{name}: captured frames yielded {matches.Count} tracked correspondences and {estimate?.Points.Length ?? 0} solved static points without imported camera poses");
+        if (!solved || estimate is not { } solution) return;
+        // The calibrated capture direction is used for evaluation only.
+        var actual = first.Camera.AffineInverse() * last.Camera;
+        float direction = solution.Camera.Origin.Normalized().Dot(actual.Origin.Normalized());
+        float orientation = solution.Camera.Basis.Z.Dot(actual.Basis.Z);
+        Check(direction > .85f && orientation > .97f,
+            $"{name}: camera solve direction agreement {direction:F3}, optical-axis agreement {orientation:F3}");
+        var world = solution.Points.Select(point =>
+            new FootageCameraResection.Observation(point.World, observations[point.Id])).ToArray();
+        var mid = FootageCameraResection.Solve(lens, world, Transform3D.Identity.InterpolateWith(solution.Camera, .5f),
+            .008, token);
+        var actualMiddle = first.Camera.AffineInverse() * middle.Camera;
+        Check(mid is { Inliers: >= 6 } recovered && recovered.Camera.Origin.DistanceTo(actualMiddle.Origin) < baseline * .3f &&
+            recovered.Camera.Basis.Z.Dot(actualMiddle.Basis.Z) > .97f,
+            $"{name}: tracked intermediate camera resection retained {mid?.Inliers ?? 0} measured landmarks");
+        if (mid is not { } recoveredMid || direction <= .85f || orientation <= .97f) return;
+        var sparseDepth = solution.Points.Select(point => -point.World.Z).Where(z => float.IsFinite(z) && z > .01f).Order().ToArray();
+        if (sparseDepth.Length < 8) { Check(false, name + ": insufficient solved depth bounds"); return; }
+        float near = Math.Max(.01f, sparseDepth[sparseDepth.Length / 10] * .55f);
+        float far = sparseDepth[(sparseDepth.Length - 1) * 9 / 10] * 1.8f;
+        var input = first with { Camera = Transform3D.Identity };
+        var supports = new[] { middle with { Camera = recoveredMid.Camera }, last with { Camera = solution.Camera } };
+        var dense = FootageDepthSweep.Estimate(input, supports, size, lens, near, far, 96, token);
+        if (dense == null) { Check(false, name + ": dense solve using tracked cameras returned no result"); return; }
+        var errors = Enumerable.Range(0, truth.Length).Where(i => truth[i] > 0 && dense.Confidence[i] > 0 && dense.Depth[i] > 0)
+            .Select(i => Math.Abs(focal * baseline / dense.Depth[i] - truth[i])).Order().ToArray();
+        float median = errors.Length == 0 ? float.PositiveInfinity : errors[errors.Length / 2];
+        Check(errors.Length > known * .025 && median < 6,
+            $"{name}: camera-solved depth measured {errors.Length}/{known} pixels, median disparity error {median:F3}px");
     }
 }

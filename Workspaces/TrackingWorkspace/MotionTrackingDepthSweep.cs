@@ -276,6 +276,11 @@ public partial class MotionTrackingWorkspace
         return plans.OrderBy(group => group[0].Time).ToArray();
     }
 
+    internal static bool AcceptSweepPresentation(double requested, double decoded, double tolerance, double[] cuts) =>
+        double.IsFinite(requested) && double.IsFinite(decoded) && double.IsFinite(tolerance) && tolerance >= 0 &&
+        Math.Abs(requested - decoded) <= tolerance &&
+        FootageShotCuts.SameShot(cuts, requested, decoded);
+
     private async Task EstimateDepthSweep(MotionTrackingDocument project, SweepFrame[] frames, SweepFrame reference,
         float near, float far, int longest, int levels, double window, bool includeConfidence, bool verifyMatches,
         float voxelSize, SweepOutput output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
@@ -314,6 +319,11 @@ public partial class MotionTrackingWorkspace
             string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
             var lens = Lens(project);
             double tolerance = 1.1 / FrameRate();
+            var cuts = (double[])project.shot_cuts.Clone();
+            // The worker owns these collections until its awaited result
+            // completes. Record only actual decoded frames and verified views.
+            var decodedTimes = new Dictionary<double, double>();
+            var verifiedCameras = new HashSet<Transform3D>();
             var exclusions = excludeMoving ? needed.ToDictionary(frame => frame.Time,
                 frame => SweepExclusionPolygons(project, frame.Time, tolerance)) : null;
             var progress = new Progress<string>(message =>
@@ -334,7 +344,7 @@ public partial class MotionTrackingWorkspace
                 async Task<FootageDepthSweep.View?> Load(SweepFrame frame)
                 {
                     double time = index.At(frame.Time);
-                    if (Math.Abs(time - frame.Time) > tolerance * .5) return null;
+                    if (!AcceptSweepPresentation(frame.Time, time, tolerance * .5, cuts)) return null;
                     if (cache.TryGetValue(frame.Time, out var cached)) return cached;
                     if (!used.Add(time)) return null;
                     using var frameDecode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
@@ -352,6 +362,7 @@ public partial class MotionTrackingWorkspace
                         for (int i = 0; i < mask.Length; i++) mask[i] = Math.Min(mask[i], baseMask[i]);
                     var view = new FootageDepthSweep.View(frame.Camera, pixels, voxelSize > 0 ? rgba : null, mask);
                     cache.Add(frame.Time, view);
+                    decodedTimes.Add(frame.Time, time);
                     return view;
                 }
                 if (range)
@@ -388,6 +399,8 @@ public partial class MotionTrackingWorkspace
                     cache.Clear();
                     ((IProgress<string>)progress).Report("Cross-checking depth and fusing points…");
                     var verified = FootageDepthFusion.VerifyViews(solved.ToArray(), size, lens, operation.Token);
+                    foreach (var view in verified)
+                        if (view.Result.ValidPixels > 0) verifiedCameras.Add(view.Camera);
                     var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, verified, size, lens, voxelSize, operation.Token);
@@ -411,6 +424,8 @@ public partial class MotionTrackingWorkspace
                         (1 / near - 1 / far) / Math.Max(1, levels - 1), ProjectionMask: first.AnalysisMask);
                     var peers = FootageDepthConsistency.SolvePeers(first, matches, size, lens, near, far, levels, operation.Token);
                     var solvedViews = FootageDepthFusion.VerifyViews(peers.Prepend(referenceDepth).ToArray(), size, lens, operation.Token);
+                    foreach (var view in solvedViews)
+                        if (view.Result.ValidPixels > 0) verifiedCameras.Add(view.Camera);
                     var fused = FootageDepthFusion.Fuse(solvedViews, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, solvedViews, size, lens, voxelSize, operation.Token);
@@ -433,13 +448,20 @@ public partial class MotionTrackingWorkspace
             }
             if (voxelSize > 0)
             {
-                var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(needed.Select(frame =>
-                    new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = frame.Time, ["pose"] = frame.Camera }));
+                var decoded = needed.Where(frame => decodedTimes.ContainsKey(frame.Time)).ToArray();
+                var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(decoded.Select(frame =>
+                    new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = decodedTimes[frame.Time],
+                        ["pose"] = frame.Camera, ["verified_depth"] = verifiedCameras.Contains(frame.Camera) }));
+                // Preview from an actually measured camera near the playhead,
+                // not a failed or skipped planned region.
+                double previewTime = decoded.Where(frame => verifiedCameras.Contains(frame.Camera))
+                    .OrderBy(frame => Math.Abs(decodedTimes[frame.Time] - reference.Time))
+                    .Select(frame => decodedTimes[frame.Time]).DefaultIfEmpty(reference.Time).First();
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";
                 if (atlas != null) await SaveReconstructedMesh(project, atlas.Geometry, "Textured Footage Surface", false,
-                    reference.Time, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature, sources: sources);
+                    previewTime, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature, sources: sources);
                 else if (cloud == null) _status.Text = "The views did not agree on enough depth for this output.";
-                else await SaveReconstructedMesh(project, cloud.Geometry, title, false, reference.Time, cloud.Colors, operation.Token,
+                else await SaveReconstructedMesh(project, cloud.Geometry, title, false, previewTime, cloud.Colors, operation.Token,
                     expectedSource: sourceSignature, sources: sources);
                 return;
             }
@@ -462,7 +484,7 @@ public partial class MotionTrackingWorkspace
             Buffer.BlockCopy(channels, 0, bytes, 0, bytes.Length);
             using var image = Image.CreateFromData(size.X, size.Y, false, includeConfidence ? Image.Format.Rgbf : Image.Format.Rf, bytes);
             await SaveDepthMap(project, operation, image, "Footage Depth", (double)result.ValidPixels / result.Depth.Length,
-                KiwiFootageDepthMap.Method.Multiview, reference.Time, reference.Camera, Lens(project), project.footage, includeConfidence,
+                KiwiFootageDepthMap.Method.Multiview, decodedTimes[reference.Time], reference.Camera, Lens(project), project.footage, includeConfidence,
                 expectedSource: sourceSignature);
         }
         catch (OperationCanceledException)
