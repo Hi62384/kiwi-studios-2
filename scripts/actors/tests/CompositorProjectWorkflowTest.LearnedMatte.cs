@@ -186,6 +186,50 @@ public partial class CompositorProjectWorkflowTest
                 ((CompositeLayer)after.layer(videoId)!).mask_id == matteId,
                 "Redo restores the same editable generated files and attachment");
 
+            // Reuse the verified small disk sequence to exercise the distinct
+            // graph-mode publication contract without a second model run.
+            var processed = (CompositeLayer)after.layer(videoId)!;
+            using var graphEdits = new CompositeWorkspaceGraphEdits();
+            var processing = (CompositeGraph)graphEdits.create_graph(after, videoId);
+            int oldNodes = processing.nodes.Count, oldWires = processing.connections.Count;
+            string oldOutput = processing.output_node, oldMask = processed.mask_id;
+            workspace.selected_id = videoId;
+            workspace._refresh_inspector();
+            var graphLaunch = workspace.inspector.GetChildren().OfType<Button>()
+                .Single(button => button.Name == "GenerateLearnedMatte");
+            Check(!graphLaunch.Disabled, "Subject matte generation is available for an existing processing graph");
+            graphLaunch.EmitSignal(Button.SignalName.Pressed);
+            var graphDialog = workspace.GetChildren().OfType<AcceptDialog>()
+                .Single(window => window.Title == "Generate Subject Matte Sequence" && !window.IsQueuedForDeletion());
+            Check(graphDialog.FindChildren("*", "CheckButton", true, false).OfType<CheckButton>().Single().Disabled,
+                "Graph-mode generation disables automatic canvas-mask attachment");
+            graphDialog.QueueFree();
+            var reusable = new CompositeLearnedMatteSequence.Batch(folder, .05, .25, size, frames)
+            { SourceStamp = CompositingEvaluator.TrackingFileStamp(footage), Fields = CompositeFootageDecoder.Fields.Original };
+            string graphMaskId = workspace.CommitLearnedMatte(processed, reusable, footage, ProjectAssetReference.Root(), true);
+            var rawNode = processing.nodes.OfType<CompositeGraphNode>().Single(n => n.kind == "Roto Matte");
+            Check(processing.nodes.Count == oldNodes + 1 && processing.connections.Count == oldWires &&
+                processing.output_node == oldOutput && processed.mask_id == oldMask &&
+                rawNode.settings["layer_id"].AsString() == graphMaskId &&
+                rawNode.settings[CompositingEvaluator.RawRotoPort].AsBool(),
+                "Publishing a processed-clip matte adds a source-space node without replacing existing graph wiring or masks");
+            using (var raw = renderer.evaluate_node_output(after, processing, rawNode.id, .22))
+                Check(raw?.coordinate_domain.ToString() == "source" && raw.image?.GetPixel(12, 20).A > .6f &&
+                    raw.image?.GetPixel(46, 20).A < .06f, "Generated graph matte evaluates in source coordinates");
+            using (var preview = renderer.evaluate_layer_preview(after, graphMaskId, .24))
+                Check(preview?.coordinate_domain.ToString() == "source" && preview.image?.GetPixel(46, 20).A > .6f,
+                    "Processed matte layer previews the editable source raster rather than guessing a graph transform");
+            workspace.undo();
+            var graphUndone = (CompositingDocument)workspace.document;
+            var restoredGraph = graphUndone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id);
+            Check(graphUndone.layer(graphMaskId) == null && restoredGraph.nodes.Count == oldNodes,
+                "One undo removes both the generated graph matte and its source node");
+            workspace.redo();
+            var graphRedone = (CompositingDocument)workspace.document;
+            Check(graphRedone.layer(graphMaskId) != null &&
+                graphRedone.graphs.OfType<CompositeGraph>().Single(g => g.id == processing.id).nodes.Count == oldNodes + 1,
+                "Redo restores the graph source node and editable matte layer together");
+
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
             bool canceled = false;

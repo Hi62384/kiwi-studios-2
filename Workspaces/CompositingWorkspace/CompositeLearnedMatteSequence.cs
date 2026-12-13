@@ -152,14 +152,24 @@ internal static class CompositeLearnedMatteSequence
 
 public partial class CompositingWorkspace
 {
+    private CompositeGraph? LearnedMatteGraph(Resource video)
+    {
+        string graphId = Text(video, "processing_graph_id");
+        if (graphId.Length == 0) return null;
+        using var graphs = document.Get("graphs").AsGodotArray();
+        foreach (var entry in graphs)
+            if (entry.As<Resource>() is CompositeGraph graph && graph.id == graphId) return graph;
+        return null;
+    }
+
     internal void AddLearnedMatteControl(Control parent, Resource video)
     {
         bool graph = Text(video, "processing_graph_id").Length > 0;
         var button = new Button
         {
             Name = "GenerateLearnedMatte", Text = "Generate subject matte sequence…",
-            Disabled = video.Get("locked").AsBool() || graph || Text(video, "source_path").Length == 0,
-            TooltipText = graph ? "Use an unprocessed footage layer. Graph-based spatial changes cannot be inferred from the original raster."
+            Disabled = video.Get("locked").AsBool() || graph && LearnedMatteGraph(video) == null || Text(video, "source_path").Length == 0,
+            TooltipText = graph ? "Generate an editable source-space matte and add an unconnected Roto Matte node to this processing graph. Route it through the same spatial transforms as the footage."
                 : "Run a local U²-Net-compatible model on actual source frames. Save editable alpha PNGs and one mask layer."
         };
         parent.AddChild(button);
@@ -170,8 +180,13 @@ public partial class CompositingWorkspace
     {
         Resource active = document;
         string id = Text(video, "id"), source = Text(video, "source_path");
-        if (video.Get("locked").AsBool() || Layer(id) != video || Text(video, "processing_graph_id").Length > 0 ||
+        string processingId = Text(video, "processing_graph_id");
+        bool graphMode = processingId.Length > 0;
+        var processing = graphMode ? LearnedMatteGraph(video) : null;
+        if (video.Get("locked").AsBool() || Layer(id) != video || graphMode && processing == null ||
             !CompositeRotoTiming.TryResolve(active, id, out var timing)) return;
+        bool SameProcessing() => Text(video, "processing_graph_id") == processingId &&
+            (!graphMode || LearnedMatteGraph(video) == processing);
         string path = CompositeSourceAssets.Resolve(source, ProjectAssetReference.Root());
         using var media = ActorVideo.info(path);
         double duration = media.GetValueOrDefault("duration", 0d).AsDouble();
@@ -192,6 +207,8 @@ public partial class CompositingWorkspace
         var form = new VBoxContainer { CustomMinimumSize = new Vector2(500, 0) };
         dialog.AddChild(form);
         form.AddChild(new Label { Text = "Local foreground inference · one editable alpha image per source frame. Does not guarantee a persistent subject identity.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        if (graphMode)
+            form.AddChild(new Label { Text = "Processing graph: a source-space Roto Matte node will be added without changing existing connections. Connect its Mask output before the matching spatial/temporal transforms. The layer mask is not automatically attached.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         var model = new Button { Text = "Choose local U²-Net ONNX…" };
         var output = new Button { Text = "Destination: " + folder, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
         form.AddChild(model);
@@ -209,7 +226,9 @@ public partial class CompositingWorkspace
         var side = NumberField("Analysis longest side (px)", "LearnedMatteSide", 128, 1024, 640, 16);
         var shift = NumberField("Edge expansion / contraction (px)", "LearnedMatteShift", -32, 32, 0, 1);
         var feather = NumberField("Edge feather (px)", "LearnedMatteFeather", 0, 32, 0, 1);
-        var attach = new CheckButton { Text = "Use as video layer mask (transparent outside generated range)", Disabled = Text(video, "mask_id").Length > 0 };
+        var attach = new CheckButton { Text = "Use as video layer mask (transparent outside generated range)",
+            Disabled = graphMode || Text(video, "mask_id").Length > 0,
+            TooltipText = graphMode ? "Use the generated source-space node in the processing graph instead." : "" };
         form.AddChild(attach);
         var status = new Label { Text = $"Maximum {CompositePaintedMatte.MaximumFrames:N0} source frames or 2 GiB of generated PNGs per sequence.", AutowrapMode = TextServer.AutowrapMode.WordSmart };
         form.AddChild(status);
@@ -227,7 +246,7 @@ public partial class CompositingWorkspace
             stop.Disabled = !busy;
             model.Disabled = output.Disabled = busy;
             foreach (var field in new[] { start, end, side, shift, feather }) field.Editable = !busy;
-            attach.Disabled = busy || Text(video, "mask_id").Length > 0;
+            attach.Disabled = busy || graphMode || Text(video, "mask_id").Length > 0;
         }
         void Pick(bool chooseModel)
         {
@@ -252,14 +271,14 @@ public partial class CompositingWorkspace
                 CompositeInputColor.Read(currentOptions.GetValueOrDefault(CompositeInputColor.Property, 0)) != profile ||
                 !CompositeRotoTiming.TryResolve(active, id, out var currentTiming) || currentTiming != timing ||
                 !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
-                CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0)
-            { status.Text = "The source or clip timing changed. Reopen this tool."; return; }
+                CompositingEvaluator.TrackingFileStamp(path) != stamp || !SameProcessing())
+            { status.Text = "The source, clip timing or processing graph changed. Reopen this tool."; return; }
             double from = Math.Max(0, timing.SourceTime(start.Value)), to = Math.Min(duration, timing.SourceTime(end.Value));
             float scale = Math.Min(1, (float)side.Value / Math.Max(native.X, native.Y));
             var size = new Vector2I(Math.Max(1, Mathf.RoundToInt(native.X * scale)), Math.Max(1, Mathf.RoundToInt(native.Y * scale)));
             string chosenModel = modelPath, chosenFolder = folder;
             float expand = (float)shift.Value, blur = (float)feather.Value;
-            bool useMask = attach.ButtonPressed && Text(video, "mask_id").Length == 0;
+            bool useMask = !graphMode && attach.ButtonPressed && Text(video, "mask_id").Length == 0;
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             using var job = new CancellationTokenSource();
             operation = job;
@@ -278,7 +297,7 @@ public partial class CompositingWorkspace
                     CompositeInputColor.Read(afterOptions.GetValueOrDefault(CompositeInputColor.Property, 0)) != profile ||
                     !CompositeRotoTiming.TryResolve(active, id, out var after) || after != timing ||
                     !CompositeFootageRelink.SameSource(source, Text(video, "source_path")) ||
-                    CompositingEvaluator.TrackingFileStamp(path) != stamp || Text(video, "processing_graph_id").Length > 0 ||
+                    CompositingEvaluator.TrackingFileStamp(path) != stamp || !SameProcessing() ||
                     ProjectAssetReference.Root() != root)
                     throw new InvalidOperationException("The footage, project or clip changed during analysis.");
                 // One history checkpoint; never replace a pre-existing authored mask.
@@ -319,12 +338,33 @@ public partial class CompositingWorkspace
         string id = Text(video, "id");
         if (Layer(id) != video || video.Get("locked").AsBool() || !CompositeFootageRelink.SameSource(source, Text(video, "source_path")))
             throw new InvalidOperationException("The source layer is no longer editable.");
+        bool graphMode = Text(video, "processing_graph_id").Length > 0;
+        var processing = graphMode ? LearnedMatteGraph(video) : null;
+        if (graphMode && processing == null) throw new InvalidOperationException("The footage processing graph is missing.");
         using var settings = new Settings();
         CompositeLearnedMatteSequence.SetSettings(settings, batch, id, source, root);
         var before = Snapshot();
         var mask = (CompositeLayer)_documents.add_layer_resource(document, (int)CompositeLayer.Kind.Mask, "Learned Subject Matte");
         mask.settings = settings.Duplicate(true);
-        if (attach && Text(video, "mask_id").Length == 0) video.Set("mask_id", mask.id);
+        if (processing != null)
+        {
+            // Raw node evaluation does not evaluate the video graph again.
+            // Leave it unconnected: arbitrary graph warps and retiming must
+            // be authored explicitly rather than guessed or double-applied.
+            var raw = new CompositeGraphNode
+            {
+                kind = "Roto Matte",
+                position = new Vector2(80 + processing.nodes.Count * 35, 320 + processing.nodes.Count * 35),
+                settings = new Settings
+                {
+                    ["layer_id"] = mask.id,
+                    [CompositingEvaluator.RawRotoPort] = true
+                }
+            };
+            processing.nodes.Add(raw);
+            document.Set("active_graph_id", processing.id);
+        }
+        else if (attach && Text(video, "mask_id").Length == 0) video.Set("mask_id", mask.id);
         selected_id = mask.id;
         _commit("Generate subject matte sequence", before);
         return mask.id;

@@ -294,6 +294,20 @@ public partial class CompositingEvaluator : RefCounted
         var kind = (CompositeLayer.Kind)layer.Get("kind").AsInt32();
         if (kind == CompositeLayer.Kind.Mask)
         {
+            // Processed footage has no implicit canvas mapping for its
+            // original source alpha. Preview that generated mask in its
+            // authored source coordinates; normal Mask() consumers continue
+            // to require a valid canvas mapping.
+            using var maskOptions = Options(layer);
+            if (CompositePaintedMatte.SourceBound(maskOptions) &&
+                Value(maskOptions, CompositePaintedMatte.Enabled, false).AsBool() &&
+                _documents.layer_resource(document, Value(maskOptions, CompositeRotoTiming.Property, "").AsString()) is { } source &&
+                Text(source, "processing_graph_id").Length > 0)
+            {
+                var raw = RenderSourceRoto(document, layer, time);
+                if (raw != null) raw.InputInterpretation = "Source-space matte · route through the footage processing graph";
+                return raw;
+            }
             var matte = Mask(document, id, time);
             if (matte == null) return Fail(last_error.Length > 0 ? last_error : "The selected mask has no image.");
             var result = Buffer(matte, time, "mask:" + id, document);
