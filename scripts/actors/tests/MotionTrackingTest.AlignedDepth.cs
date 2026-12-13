@@ -121,6 +121,22 @@ public partial class MotionTrackingTest
             "An aligned depth resource supplies its recorded camera, frame and lens automatically");
         Check(!dialog.GetOkButton().Disabled, "Two calibrated frame and depth pairs enable a reconstruction");
         dialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+        // The current UI previews fused geometry before opening the save
+        // picker. Drive the real confirmation rather than waiting for a
+        // picker that cannot appear until the preview is accepted.
+        ulong deadline = Time.GetTicksMsec() + 50_000;
+        ConfirmationDialog? preview = null;
+        while (Time.GetTicksMsec() < deadline)
+        {
+            preview = workspace.GetChildren().OfType<ConfirmationDialog>()
+                .FirstOrDefault(window => window.Visible && window.Title == "Reconstruction Preview");
+            if (preview != null) break;
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        Check(preview != null, "Aligned depth fusion opens the interactive reconstruction preview");
+        if (preview == null) throw new InvalidOperationException("Aligned depth preview did not open: " +
+            (workspace.FindChild("TrackingStatus", true, false) as Label)?.Text);
+        preview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
         (await assetPicker())._resolve(output);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         using var resource = ResourceLoader.Load<ArrayMesh>(output, cacheMode: ResourceLoader.CacheMode.Ignore);

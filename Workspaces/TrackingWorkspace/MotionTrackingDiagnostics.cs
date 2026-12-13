@@ -28,7 +28,7 @@ internal sealed partial class MotionTrackingDiagnostics : Control
         var lanes = new List<Lane>(4);
         if (selected != null)
             Add("Point", false, MotionTrackingWorkspace.ReadSamples(selected).Select(row =>
-                new Sample(row.Time, row.Quality, row.Lost ? Quality.Lost : row.Manual ? Quality.Anchor : Quality.Match)));
+                new Sample(row.Time, row.Quality, row.Uncertain || row.Estimated ? Quality.Uncertain : row.Lost ? Quality.Lost : row.Manual ? Quality.Anchor : Quality.Match)));
         Add("Object", false, (document.ObjectTrack()?.samples ?? document.object_samples).Select(row =>
             new Sample(row.GetValueOrDefault("time", 0.0).AsDouble(), row.GetValueOrDefault("confidence", 0.0).AsDouble(),
                 row.GetValueOrDefault("identity_uncertain", false).AsBool() ? Quality.Uncertain :
@@ -43,7 +43,7 @@ internal sealed partial class MotionTrackingDiagnostics : Control
                 !row.GetValueOrDefault("valid", true).AsBool() ? Quality.Lost : Quality.Match)));
         Add(document.camera_original_samples.Count > 0 ? "Cam raw" : "Camera", true, cameraSource.Select(row =>
             new Sample(row.GetValueOrDefault("time", double.NaN).AsDouble(), row.GetValueOrDefault("error", double.NaN).AsDouble(),
-                !row.GetValueOrDefault("valid", true).AsBool() ? Quality.Lost :
+                !row.GetValueOrDefault("valid", true).AsBool() || !row.ContainsKey("pose") ? Quality.Lost :
                 row.GetValueOrDefault("anchor", false).AsBool() ? Quality.Anchor : Quality.Match)));
         _lanes = lanes.ToArray();
         Visible = _lanes.Length > 0 && double.IsFinite(duration) && duration > 0;

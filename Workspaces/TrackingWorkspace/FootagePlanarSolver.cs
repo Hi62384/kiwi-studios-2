@@ -10,8 +10,10 @@ internal static class FootagePlanarSolver
 
     public static Vector2 Map(double[] matrix, Vector2 point)
     {
-        double w = matrix[6] * point.X + matrix[7] * point.Y + matrix[8];
-        return Math.Abs(w) < 1e-10 || !double.IsFinite(w)
+        if (matrix.Length != 9 || !point.IsFinite()) return new Vector2(float.NaN, float.NaN);
+        double x = matrix[6] * point.X, y = matrix[7] * point.Y, w = x + y + matrix[8];
+        double denominatorScale = Math.Abs(x) + Math.Abs(y) + Math.Abs(matrix[8]);
+        return !double.IsFinite(w) || denominatorScale == 0 || Math.Abs(w) <= denominatorScale * 1e-12
             ? new Vector2(float.NaN, float.NaN)
             : new Vector2((float)((matrix[0] * point.X + matrix[1] * point.Y + matrix[2]) / w),
                 (float)((matrix[3] * point.X + matrix[4] * point.Y + matrix[5]) / w));
@@ -19,7 +21,12 @@ internal static class FootagePlanarSolver
 
     public static double[]? Inverse(double[] m)
     {
-        if (m.Length != 9) return null;
+        if (m.Length != 9 || m.Any(value => !double.IsFinite(value))) return null;
+        // Homographies are homogeneous: arbitrary coefficient scaling must
+        // not change their validity. Normalize before evaluating cofactors.
+        double scale = m.Max(value => Math.Abs(value));
+        if (scale == 0) return null;
+        m = m.Select(value => value / scale).ToArray();
         double[] inverse =
         {
             m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
@@ -27,13 +34,48 @@ internal static class FootagePlanarSolver
             m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]
         };
         double determinant = m[0] * inverse[0] + m[1] * inverse[3] + m[2] * inverse[6];
-        if (!double.IsFinite(determinant) || Math.Abs(determinant) < 1e-10) return null;
-        for (int i = 0; i < 9; i++) inverse[i] /= determinant;
-        return inverse;
+        double magnitude = Math.Abs(m[0] * inverse[0]) + Math.Abs(m[1] * inverse[3]) + Math.Abs(m[2] * inverse[6]);
+        if (!double.IsFinite(determinant) || magnitude == 0 || Math.Abs(determinant) <= magnitude * 1e-12) return null;
+        for (int i = 0; i < 9; i++) inverse[i] = inverse[i] / determinant / scale;
+        return inverse.All(double.IsFinite) ? inverse : null;
+    }
+
+    // A projective horizon inside the authored rectangle makes a finite
+    // center meaningless. Reject folded, collapsed or unbounded quadrilaterals.
+    internal static Vector2[] ProjectRegion(Rect2 region, double[] matrix)
+    {
+        if (!region.HasArea() || !region.Position.IsFinite() || !region.Size.IsFinite() ||
+            matrix.Length != 9 || matrix.Any(value => !double.IsFinite(value))) return Array.Empty<Vector2>();
+        Vector2[] corners = { region.Position, new(region.End.X, region.Position.Y),
+            region.End, new(region.Position.X, region.End.Y) };
+        int sign = 0;
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var p = corners[i];
+            double w = matrix[6] * p.X + matrix[7] * p.Y + matrix[8];
+            if (!double.IsFinite(w) || w == 0 || sign != 0 && Math.Sign(w) != sign) return Array.Empty<Vector2>();
+            sign = Math.Sign(w);
+            corners[i] = Map(matrix, p);
+            if (!corners[i].IsFinite()) return Array.Empty<Vector2>();
+        }
+        sign = 0;
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var a = corners[(i + 1) % 4] - corners[i];
+            var b = corners[(i + 2) % 4] - corners[(i + 1) % 4];
+            double cross = a.Cross(b);
+            double edgeScale = (double)a.Length() * b.Length();
+            if (!double.IsFinite(cross) || !double.IsFinite(edgeScale) || edgeScale == 0 ||
+                Math.Abs(cross) <= edgeScale * 1e-6 || sign != 0 && Math.Sign(cross) != sign)
+                return Array.Empty<Vector2>();
+            sign = Math.Sign(cross);
+        }
+        return corners;
     }
 
     public static Result? Solve(IEnumerable<PointPair> pairs, double tolerance = .006)
     {
+        if (!double.IsFinite(tolerance) || tolerance <= 0) return null;
         var valid = pairs.Where(pair => pair.Reference.IsFinite() && pair.Observed.IsFinite()).Take(64).ToArray();
         if (valid.Length < 4) return null;
         tolerance = Math.Clamp(tolerance, .00005, .1);
@@ -77,6 +119,7 @@ internal static class FootagePlanarSolver
 
     internal static double[]? Fit(PointPair[] points)
     {
+        if (points.Length < 4 || points.Any(pair => !pair.Reference.IsFinite() || !pair.Observed.IsFinite())) return null;
         Vector2 from = Vector2.Zero, to = Vector2.Zero;
         foreach (var pair in points) { from += pair.Reference; to += pair.Observed; }
         from /= points.Length;

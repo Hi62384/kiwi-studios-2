@@ -12,6 +12,8 @@ public partial class MotionTrackCanvas : Control
     internal Vector2[] GeometryLines { get; set; } = Array.Empty<Vector2>();
     internal IReadOnlyList<(Vector2 Point, bool Selected, bool Lost)> Markers { get; set; } =
         Array.Empty<(Vector2, bool, bool)>();
+    internal Rect2 FeatureRegion { get; set; }
+    internal Rect2[] CameraExclusions { get; set; } = Array.Empty<Rect2>();
     internal Vector2[] Plane { get; set; } = Array.Empty<Vector2>();
     internal Vector2[] ProxyBoundary { get; set; } = Array.Empty<Vector2>();
     internal Rect2? ProxyOpening { get; set; }
@@ -52,6 +54,15 @@ public partial class MotionTrackCanvas : Control
                 new Color(.42f, .91f, .81f, .85f), 1.5f, true);
         }
         if (!ShowTrackMarks) return;
+        if (FeatureRegion.HasArea())
+            DrawRect(new Rect2(Project(FeatureRegion.Position), FeatureRegion.Size * picture.Size), new Color("6ebdc8"), false, 1);
+        foreach (var excluded in CameraExclusions)
+        {
+            if (!excluded.HasArea()) continue;
+            var rect = new Rect2(Project(excluded.Position), excluded.Size * picture.Size);
+            DrawRect(rect, new Color(.9f,.3f,.25f,.12f));
+            DrawRect(rect, new Color("df7d75"), false, 1);
+        }
         if (Plane.Length == 4)
         {
             var outline = Array.ConvertAll(Plane, Project);

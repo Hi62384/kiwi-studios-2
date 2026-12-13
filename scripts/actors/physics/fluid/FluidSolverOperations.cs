@@ -22,7 +22,8 @@ public partial class FluidSolverOperations:RefCounted
         Emit(state, values, pose, velocity, local, dt, null, pose);
 
     internal void Emit(Settings state, Settings values, Transform3D pose, Vector3 velocity, double local, double dt,
-        ParticleMeshEmission.Samples? mesh, Transform3D previous, bool inheritMotion = true, bool sweep = false)
+        ParticleMeshEmission.Samples? mesh, Transform3D previous, bool inheritMotion = true, bool sweep = false,
+        Func<Vector3,long,bool>? acceptBirth = null)
     {
         int shape = Get(values, "fluid_emit_shape", 0).AsInt32();
         if (values["fluid_source_mode"].AsInt32() == 0 || dt <= 0 ||
@@ -157,7 +158,8 @@ public partial class FluidSolverOperations:RefCounted
             if (sweep && inheritMotion && (float)dt > 0) inherited += (pose * offset - previous * offset) / (float)dt;
             var position = samplePose * offset + surfaceClearance;
             var particleVelocity = inherited + nozzle * speed;
-            if (!position.IsFinite() || !particleVelocity.IsFinite()) continue;
+            if (!position.IsFinite() || !particleVelocity.IsFinite() ||
+                acceptBirth != null && !acceptBirth(position,id)) continue;
             int index = original.Length + added++;
             points[index] = position;
             origins[index] = position;

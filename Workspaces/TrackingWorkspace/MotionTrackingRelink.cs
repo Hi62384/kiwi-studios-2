@@ -153,6 +153,7 @@ public partial class MotionTrackingWorkspace
             return;
         }
         Cancel();
+        ResetPresentationIndex();
         var before = document.Snapshot();
         document.footage = newPath;
         RememberMedia(newPath, info);

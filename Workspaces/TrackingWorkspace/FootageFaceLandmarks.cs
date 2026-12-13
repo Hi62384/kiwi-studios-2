@@ -51,7 +51,8 @@ internal static class FootageFaceLandmarks
             if ((long)width * height * 3 != source.Pixels.LongLength)
                 throw new InvalidDataException("The decoded face-tracking frame has invalid dimensions.");
             if (regions[frame] is { } region && region.Position.IsFinite() && region.Size.IsFinite() &&
-                region.Size.X * width >= 8 && region.Size.Y * height >= 8)
+                region.Size.X * width >= 8 && region.Size.Y * height >= 8 &&
+                region.Intersection(new Rect2(Vector2.Zero, Vector2.One)).HasArea())
             {
                 for (int y = 0; y < side; y++)
                 for (int x = 0; x < side; x++)
@@ -78,7 +79,7 @@ internal static class FootageFaceLandmarks
                     }
                 }
                 var (values, dimensions) = session.Predict(input, session.Input.Dimensions, cancellation);
-                if (dimensions is not [1, 70] && dimensions is not [1, 70, 1, 1])
+                if (values.Length != Names.Length * 2 || dimensions is not [1, 70] && dimensions is not [1, 70, 1, 1])
                     throw new InvalidDataException("The facial model must return 35 ordered x/y landmark pairs.");
                 var coordinates = new Vector2[Names.Length];
                 for (int i = 0; i < coordinates.Length; i++) coordinates[i] = new Vector2(values[i * 2], values[i * 2 + 1]);
@@ -113,7 +114,7 @@ internal static class FootageFaceLandmarks
                 if (points != null)
                 {
                     var angles = head.PredictOutputs(input, head.Input.Dimensions, cancellation);
-                    if (angles.Any(angle => angle.Values.Length != 1))
+                    if (angles.Length != 3 || angles.Any(angle => angle.Values.Length != 1))
                         throw new InvalidDataException("Each head-pose output must contain one angle in degrees.");
                     var measured = new Vector3(angles[0].Values[0], angles[1].Values[0], angles[2].Values[0]);
                     if (measured.IsFinite() && Math.Abs(measured.X) <= 90 && Math.Abs(measured.Y) <= 70 && Math.Abs(measured.Z) <= 70)

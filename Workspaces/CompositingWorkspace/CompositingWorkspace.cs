@@ -989,7 +989,8 @@ public partial class CompositingWorkspace : Control
         var before = Snapshot();
         var result = _graphs.Arrange(graph);
         bool changed = result["changed"].AsBool();
-        // ApplyGraph owns and disposes the dictionary and rejected snapshot.
+        // ApplyGraph owns and disposes the result, and owns the snapshot
+        // on both paths. Never read a native dictionary after disposal.
         ApplyGraph(result, before);
         if (changed) Callable.From(() => _graphView.Frame(graph_edit, false)).CallDeferred();
     }

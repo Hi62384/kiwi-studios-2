@@ -288,7 +288,11 @@ public partial class MotionTrackingWorkspace
                 expectedSource: sourceSignature, depthUnits: inputs.All(input => input.DepthUnits == 1) ? 1 : 2,
                 sources: sources);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            if (!operation.IsCancellationRequested && _work == operation && IsInsideTree())
+                _status.Text = "A source frame could not be decoded before the timeout.";
+        }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
         finally
         {
