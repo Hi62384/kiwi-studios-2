@@ -128,7 +128,7 @@ public partial class CompositingEvaluator
                     if (model.Length > 0 && visited.Add(LinkedPath(model))) signature.Add(TrackingFileStamp(model));
                     continue;
                 }
-                if (kind == "Frame Repair")
+                if (IsLearnedFlowConsumer(kind))
                 {
                     // Model settings may be animated. Avoid outer-cache reuse
                     // when an external flow model is present.

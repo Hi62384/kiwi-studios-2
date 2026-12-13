@@ -187,6 +187,43 @@ public partial class CompositeGraphInspector : RefCounted
             field.ItemSelected += index => Set(key, (int)index);
         }
         void Note(string text) => parent.AddChild(new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        void LocalFlowOptions()
+        {
+            string flowModel = Value(CompositingEvaluator.LearnedFlowPath, "").AsString();
+            var chooseFlow = new Button
+            {
+                Text = flowModel.Length == 0 ? "Choose optional local optical-flow model…" : flowModel.GetFile(),
+                TooltipText = "Two float32 RGB inputs; selected output is full-size XY displacement. The OpenCV Zoo RAFT model uses byte range and output 1."
+            };
+            parent.AddChild(chooseFlow);
+            chooseFlow.Pressed += () =>
+            {
+                var picker = new FileDialog { Title = "Choose trusted local RAFT-compatible ONNX model",
+                    Access = FileDialog.AccessEnum.Filesystem, FileMode = FileDialog.FileModeEnum.OpenFile };
+                workspace.AddChild(picker);
+                picker.AddFilter("*.onnx", "Optical-flow models");
+                picker.FileSelected += file =>
+                {
+                    if (workspace.Get("document").As<Resource>() == document && GodotObject.IsInstanceValid(node))
+                        Set(CompositingEvaluator.LearnedFlowPath, ProjectSettings.LocalizePath(file));
+                    picker.QueueFree();
+                };
+                picker.Canceled += picker.QueueFree;
+                picker.CloseRequested += picker.QueueFree;
+                picker.PopupCentered(new Vector2I(640, 420));
+            };
+            if (flowModel.Length > 0)
+            {
+                Choice("Flow model RGB range", "learned_flow_range", ["0–255", "0–1", "−1–1"], 0);
+                Number("Flow output index", "learned_flow_output", 1, 0, 63, 1, true);
+                var removeFlow = new Button { Text = "Use classical motion only" };
+                parent.AddChild(removeFlow);
+                removeFlow.Pressed += () => Set(CompositingEvaluator.LearnedFlowPath, "");
+            }
+            Note("Optional local model: bidirectional consistency and color checks still reject unknown pixels. Draft uses the classical solver.");
+            if (kind != "Frame Repair")
+                Note("Learned flow limits the detailed temporal window to two neighbors on each side; nested effects use a smaller window. Each frame pair is analyzed locally and reused across effects.");
+        }
         bool LutFile(string caption, string key)
         {
             var value = Value(key, default);
@@ -749,7 +786,11 @@ public partial class CompositeGraphInspector : RefCounted
                 {
                     Number("Motion search", "align_search", 20, 4, 48, 1, true);
                     if (compensate.Selected == 2) Number("Local motion correction", "local_motion", 0, 0, 1, .05);
-                    else Note("Bidirectional local correspondences reject uncertain or occluded areas; slower than camera alignment.");
+                    else
+                    {
+                        Note("Bidirectional local correspondences reject uncertain or occluded areas; slower than camera alignment.");
+                        LocalFlowOptions();
+                    }
                 }
                 break;
             case "Frame Blend":
@@ -774,6 +815,7 @@ public partial class CompositeGraphInspector : RefCounted
                     Number("Motion search", "align_search", 20, 4, 48, 1, true);
                     var denseSmooth = _controls.check(parent, "Dense local motion", Value("dense_motion", false).AsBool());
                     denseSmooth.Toggled += enabled => Set("dense_motion", enabled);
+                    if (denseSmooth.ButtonPressed) LocalFlowOptions();
                 }
                 break;
             case "Echo Trails":
@@ -871,38 +913,7 @@ public partial class CompositeGraphInspector : RefCounted
                         var nativeDetail = _controls.check(parent, "Native-resolution subpixel detail", Value("native_flow_detail", false).AsBool());
                         nativeDetail.TooltipText = "Detailed rendering refines reliable local correspondences at native output resolution. Slower than the proxy; skipped in Draft or above the bounded 8-megapixel raster.";
                         nativeDetail.Toggled += enabled => Set("native_flow_detail", enabled);
-                        string flowModel = Value(CompositingEvaluator.LearnedFlowPath, "").AsString();
-                        var chooseFlow = new Button
-                        {
-                            Text = flowModel.Length == 0 ? "Choose optional local optical-flow model…" : flowModel.GetFile(),
-                            TooltipText = "Two float32 RGB inputs; selected output is full-size XY displacement. The OpenCV Zoo RAFT model uses byte range and output 1."
-                        };
-                        parent.AddChild(chooseFlow);
-                        chooseFlow.Pressed += () =>
-                        {
-                            var picker = new FileDialog { Title = "Choose trusted local RAFT-compatible ONNX model",
-                                Access = FileDialog.AccessEnum.Filesystem, FileMode = FileDialog.FileModeEnum.OpenFile };
-                            workspace.AddChild(picker);
-                            picker.AddFilter("*.onnx", "Optical-flow models");
-                            picker.FileSelected += file =>
-                            {
-                                if (workspace.Get("document").As<Resource>() == document && GodotObject.IsInstanceValid(node))
-                                    Set(CompositingEvaluator.LearnedFlowPath, ProjectSettings.LocalizePath(file));
-                                picker.QueueFree();
-                            };
-                            picker.Canceled += picker.QueueFree;
-                            picker.CloseRequested += picker.QueueFree;
-                            picker.PopupCentered(new Vector2I(640, 420));
-                        };
-                        if (flowModel.Length > 0)
-                        {
-                            Choice("Flow model RGB range", "learned_flow_range", ["0–255", "0–1", "−1–1"], 0);
-                            Number("Flow output index", "learned_flow_output", 1, 0, 63, 1, true);
-                            var removeFlow = new Button { Text = "Use classical motion only" };
-                            parent.AddChild(removeFlow);
-                            removeFlow.Pressed += () => Set(CompositingEvaluator.LearnedFlowPath, "");
-                        }
-                        Note("Optional local model: bidirectional consistency and color checks still reject unknown pixels. Draft uses the classical solver.");
+                        LocalFlowOptions();
                     }
                     else Number("Local motion refinement", "local_motion", 0, 0, 1, .01);
                 }
@@ -1110,6 +1121,7 @@ public partial class CompositeGraphInspector : RefCounted
                 hardMatteEdges.Toggled += enabled => Set("stabilize_hard_edges", enabled);
                 var denseMatte = _controls.check(parent, "Dense local guide motion", Value("dense_motion", false).AsBool());
                 denseMatte.Toggled += enabled => Set("dense_motion", enabled);
+                if (denseMatte.ButtonPressed) LocalFlowOptions();
                 Note("Connect original footage to Guide. Dense local motion follows separate moving regions and rejects uncertain correspondences. A key's Mask output retains source framing.");
                 break;
             case "Roto Matte":

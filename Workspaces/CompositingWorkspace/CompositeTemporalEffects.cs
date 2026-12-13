@@ -5,7 +5,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class CompositingEvaluator
 {
-    private CompositeBuffer? TemporalEffect(Resource document, Resource graph, double time, string kind,
+    internal CompositeBuffer? TemporalEffect(Resource document, Resource graph, double time, string kind,
         Settings settings, Func<double, CompositeBuffer?> sample)
     {
         double fps = Number(document, "frame_rate");
@@ -30,11 +30,13 @@ public partial class CompositingEvaluator
         int directionMode = Math.Clamp(Value(settings, "temporal_direction", 0).AsInt32(), 0, 2);
         bool autoAlign = smooth && Value(settings, "auto_align", false).AsBool();
         bool denseAlign = autoAlign && Value(settings, "dense_motion", false).AsBool();
+        bool learned = denseAlign && UsesLearnedFlow(document, settings);
         int alignSearch = Math.Clamp(Value(settings, "align_search", 20).AsInt32(), 4, 48);
         int offset = Math.Clamp(Value(settings, "offset", -1).AsInt32(), -24, 24);
         int spacing = Math.Clamp(Value(settings, "spacing", 2).AsInt32(), 1, 24);
         int radius = smooth || echo ? Math.Clamp(Value(settings, "radius", 3).AsInt32(), 1, 6) : 1;
-        if (_temporalDepth > 0 || DraftTemporal(document)) radius = Math.Min(radius, 2);
+        if (_temporalDepth > 0 || DraftTemporal(document) || learned) radius = Math.Min(radius, 2);
+        if (learned && _temporalDepth > 0) radius = 1;
         var (start, end, layer) = TemporalClipBounds(document, graph, time, settings);
 
         _temporalDepth++;
@@ -50,7 +52,7 @@ public partial class CompositingEvaluator
             byte[] bytes = TemporalPixels(sourceImage);
             var output = MemoryMarshal.Cast<byte, float>(bytes);
             int pixelCount = output.Length / 4;
-            var guide = autoAlign ? CompositeTemporalAlignment.Proxy(sourceImage) : null;
+            var guide = autoAlign && !learned ? CompositeTemporalAlignment.Proxy(sourceImage) : null;
             var features = guide != null ? FootagePointTracker.Detect(guide, 22) : Array.Empty<Vector2>();
             float[]? sampleWeights = autoAlign || motionThreshold > 0 ? new float[pixelCount] : null;
             if (sampleWeights != null) Array.Fill(sampleWeights, 1f);
@@ -104,7 +106,20 @@ public partial class CompositingEvaluator
                 int search = Math.Min(48, alignSearch * index);
                 double[]? alignment = guide == null || neighborGuide == null ? null :
                     CompositeTemporalAlignment.Match(guide, features, neighborGuide, search);
-                var flow = denseAlign && guide != null && neighborGuide != null
+                CompositeDenseFlow.Field? flow;
+                if (learned)
+                {
+                    var solved = RequestLearnedFlow(sourceImage, neighborSource, settings);
+                    if (solved == null)
+                    {
+                        if (SkipUnreliableLearnedFlow()) break;
+                        return null;
+                    }
+                    flow = solved.Forward;
+                    if (!RepairFramesAgree(sourceImage, neighborSource, null,
+                        cutThreshold > 0 ? cutThreshold : .22f, flow.Map)) break;
+                }
+                else flow = denseAlign && guide != null && neighborGuide != null
                     ? CompositeDenseFlow.Estimate(guide, neighborGuide, alignment, search, DraftTemporal(document)) : null;
                 // Smooth stationary, low-texture footage even when there are
                 // too few features for a motion fit, provided frames agree.
@@ -204,6 +219,7 @@ public partial class CompositingEvaluator
             result.frame_time = time;
             result.FootagePath = "";
             result.FootageTime = double.NaN;
+            if (learned) result.InputInterpretation = "Temporal smooth · learned bidirectional optical flow";
             return result;
         }
         finally { _temporalDepth--; }

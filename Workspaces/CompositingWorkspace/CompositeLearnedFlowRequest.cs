@@ -12,6 +12,19 @@ public partial class CompositingEvaluator
 {
     internal const string LearnedFlowPath = "learned_flow_model";
     internal const string WaitingForLearnedFlow = "Waiting for local optical flow:";
+    private const string UnreliableLearnedFlow = "The learned flow has insufficient consistent visible motion.";
+    internal static bool IsLearnedFlowConsumer(string kind) =>
+        kind is "Frame Repair" or "Temporal Denoise" or "Temporal Matte" or "Temporal Smooth";
+
+    private static bool UsesLearnedFlow(Resource document, Settings settings) =>
+        !DraftTemporal(document) && Value(settings, LearnedFlowPath, "").AsString().Length > 0;
+
+    private bool SkipUnreliableLearnedFlow()
+    {
+        if (last_error != UnreliableLearnedFlow) return false;
+        last_error = "";
+        return true;
+    }
     private static readonly SemaphoreSlim LearnedFlowSlot = new(1);
     private readonly record struct FlowKey(string Model, ulong Modified, long Length, int Range, int Output,
         Vector2I Extent, string Before, string After);
@@ -37,7 +50,9 @@ public partial class CompositingEvaluator
             Convert.ToHexString(SHA256.HashData(a.Rgba)), Convert.ToHexString(SHA256.HashData(b.Rgba)));
         if (_learnedFlow is { } work && work.Task.IsCompleted)
         {
-            if (_learnedFlowResults.Count >= 3) _learnedFlowResults.Remove(_learnedFlowResults.Keys.First());
+            // Two temporal levels and up to two neighbors per side can share
+            // at most sixteen recent motion pairs; the bounded grids cost < 7 MiB.
+            if (_learnedFlowResults.Count >= 16) _learnedFlowResults.Remove(_learnedFlowResults.Keys.First());
             _learnedFlowResults[work.Key] = work.Task.IsCompletedSuccessfully ? work.Task.Result
                 : new FlowResult(null, work.Task.Exception?.GetBaseException().Message ?? "Optical flow was canceled.");
             _learnedFlow = null;
@@ -46,6 +61,14 @@ public partial class CompositingEvaluator
         {
             if (ready.Pair == null) Fail(ready.Error);
             return ready.Pair;
+        }
+        // Inference already produces both directions. Temporal filters may
+        // approach the exact same recorded pair in the opposite order.
+        var reversed = key with { Before = key.After, After = key.Before };
+        if (_learnedFlowResults.TryGetValue(reversed, out var reverseReady))
+        {
+            if (reverseReady.Pair == null) { Fail(reverseReady.Error); return null; }
+            return new CompositeLearnedFlow.Pair(reverseReady.Pair.Backward, reverseReady.Pair.Forward);
         }
         if (_learnedFlow == null)
         {
@@ -61,7 +84,7 @@ public partial class CompositingEvaluator
                     {
                         var pair = CompositeLearnedFlow.Predict(path, a, b, (CompositeLearnedFlow.InputRange)range, output, timeout.Token);
                         return pair != null ? new FlowResult(pair, "") :
-                            new FlowResult(null, "The learned flow has insufficient consistent visible motion.");
+                            new FlowResult(null, UnreliableLearnedFlow);
                     }
                     finally { LearnedFlowSlot.Release(); }
                 }

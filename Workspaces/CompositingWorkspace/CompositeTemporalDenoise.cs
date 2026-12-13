@@ -31,6 +31,8 @@ public partial class CompositingEvaluator
         int alignmentMode = Math.Clamp(Value(settings, "align_mode", Value(settings, "align", false).AsBool() ? 1 : 0).AsInt32(), 0, 3);
         int automaticSearch = Math.Clamp(Value(settings, "align_search", 20).AsInt32(), 4, 48);
         float localMotion = alignmentMode == 2 ? Setting("local_motion", 0, 0, 1) : 0;
+        bool learned = alignmentMode == 3 && UsesLearnedFlow(document, settings);
+        if (learned) radius = Math.Min(radius, 2);
         if (alignmentMode == 1)
         {
             if (layer == null) return Fail("Use a video layer's processing graph to align denoise samples.");
@@ -64,7 +66,7 @@ public partial class CompositingEvaluator
             float[]? weights = null;
             int pixelCount=pixels.Length/4;
             var size = source.GetSize();
-            var motionGuide = alignmentMode >= 2 ? CompositeTemporalAlignment.Proxy(source) : null;
+            var motionGuide = alignmentMode >= 2 && !learned ? CompositeTemporalAlignment.Proxy(source) : null;
             var featurePoints = motionGuide != null ? FootagePointTracker.Detect(motionGuide, 22) : Array.Empty<Vector2>();
             foreach (int side in new[] { -1, 1 })
             {
@@ -98,6 +100,19 @@ public partial class CompositingEvaluator
                             trackingShot.Start, trackingShot.End);
                         if (map == null) break;
                         alignment = FootagePlanarSolver.Multiply(map, relative);
+                    }
+                    else if (learned)
+                    {
+                        var solved = RequestLearnedFlow(source, neighborSource, settings);
+                        if (solved == null)
+                        {
+                            if (SkipUnreliableLearnedFlow()) break;
+                            return null;
+                        }
+                        if (!RepairFramesAgree(source, neighborSource, null, cut, solved.Forward.Map)) break;
+                        localWarp = _pixels.Transform(neighborSource, size, (Vector2)size / 2, 0, Vector2.One,
+                            Vector2.One / 2, false, null, solved.Forward.Map);
+                        neighborSource = localWarp;
                     }
                     else if (motionGuide != null)
                     {
@@ -204,6 +219,7 @@ public partial class CompositingEvaluator
             }
             var result = ProcessStraightColor(reference, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, sumBytes), "denoise:" + reference.source_identity);
             result.color_space = "linear_srgb";
+            if (learned) result.InputInterpretation = "Temporal denoise · learned bidirectional optical flow";
             return result;
         }
         finally { _temporalDepth--; }

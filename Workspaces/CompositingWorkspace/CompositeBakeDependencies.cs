@@ -101,7 +101,7 @@ internal static class CompositeBakeDependencies
                 Read(node.settings, "path", "tracking_path", CompositeLinkedGroup.Path);
                 if (node.kind == "Patch Repair" && node.settings.GetValueOrDefault("mode", 0).AsInt32() == 2)
                     Read(node.settings, CompositingEvaluator.LocalInpaintPath);
-                if (node.kind == "Frame Repair")
+                if (CompositingEvaluator.IsLearnedFlowConsumer(node.kind))
                 {
                     Read(node.settings, CompositingEvaluator.LearnedFlowPath);
                     if (node.parameter_tracks.TryGetValue(CompositingEvaluator.LearnedFlowPath, out var flowTrack))

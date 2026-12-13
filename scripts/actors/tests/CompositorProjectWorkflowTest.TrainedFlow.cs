@@ -148,6 +148,48 @@ public partial class CompositorProjectWorkflowTest
                     "Pretrained RAFT repairs translated recorded imagery better than unaligned crossfade: " + evaluator.last_error);
                 using var uncertainty = evaluator.RepairFrame(document, graph, .5, settings, Sample, () => null, true);
                 Check(uncertainty?.image != null, "The learned repair exposes a cached, matching uncertainty output without a second model job");
+
+                // Reuse the exact trained flow pair in reverse for all three
+                // temporal consumers. No extra native inference is required.
+                using var filter = new Settings
+                {
+                    [CompositingEvaluator.LearnedFlowPath] = flow, ["learned_flow_range"] = 0,
+                    ["learned_flow_output"] = 1, ["radius"] = 1, ["temporal_direction"] = 1,
+                    ["strength"] = 1f, ["align_mode"] = 3, ["motion"] = .4f, ["cut"] = .25f,
+                    ["auto_align"] = true, ["dense_motion"] = true, ["cut_threshold"] = .25f
+                };
+                evaluator.last_error = "";
+                var denoised = evaluator.Denoise(document, graph, .5, filter, Sample);
+                using var denoiseOwned = denoised != before && denoised != after ? denoised : null;
+                Check(denoised?.image != null && denoised.InputInterpretation.Contains("learned bidirectional") &&
+                    denoised.image.GetPixel(80, 60).A > .98f,
+                    "Temporal denoise consumes the cached reverse learned correspondence: " + evaluator.last_error);
+                evaluator.last_error = "";
+                var smoothed = evaluator.TemporalEffect(document, graph, .5, "Temporal Smooth", filter, Sample);
+                using var smoothOwned = smoothed != before && smoothed != after ? smoothed : null;
+                Check(smoothed?.image != null && smoothed.InputInterpretation.Contains("learned bidirectional") &&
+                    smoothed.image.GetPixel(80, 60).A > .98f,
+                    "Temporal Smooth shares the same bidirectional learned flow without a new inference job: " + evaluator.last_error);
+
+                using var oldMatte = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+                using var newMatte = Image.CreateEmpty(width, height, false, Image.Format.Rgbaf);
+                oldMatte.Fill(new Color(.3f, .3f, .3f, 1));
+                newMatte.Fill(new Color(.5f, .5f, .5f, 1));
+                using var priorMask = new CompositeBuffer { image = oldMatte, channel_layout = "mask_coverage" };
+                using var currentMask = new CompositeBuffer { image = newMatte, channel_layout = "mask_coverage" };
+                filter["hold_core"] = false;
+                filter["tolerance"] = 1f;
+                filter["cut"] = .7f;
+                evaluator.last_error = "";
+                using var temporalMatte = evaluator.SmoothMatte(document, graph, .5, filter,
+                    at => at < .5 ? priorMask : currentMask, Sample);
+                bool changed = false;
+                if (temporalMatte?.image is { } alpha)
+                    for (int y = 15; y < height - 15 && !changed; y++)
+                    for (int x = 15; x < width - 15 && !changed; x++)
+                        changed |= alpha.GetPixel(x, y).R < .49f;
+                Check(changed && temporalMatte!.InputInterpretation.Contains("learned bidirectional"),
+                    "Temporal matte consumes validated learned guide flow and retains editable fractional coverage: " + evaluator.last_error);
             }
         }
 
