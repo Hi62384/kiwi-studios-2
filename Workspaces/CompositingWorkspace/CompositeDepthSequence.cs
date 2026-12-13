@@ -25,8 +25,12 @@ internal static class CompositeDepthSequence
         if (!settings.TryGetValue(Property, out var raw) || raw.VariantType != Variant.Type.Dictionary) return null;
         using var data = raw.AsGodotDictionary();
         string footage = data.GetValueOrDefault("footage", "").AsString();
-        var times = data.GetValueOrDefault("times", Array.Empty<double>()).AsFloat64Array();
-        var paths = data.GetValueOrDefault("paths", Array.Empty<string>()).AsStringArray();
+        var timeData = data.GetValueOrDefault("times", Array.Empty<double>());
+        var pathData = data.GetValueOrDefault("paths", Array.Empty<string>());
+        if (timeData.VariantType != Variant.Type.PackedFloat64Array || pathData.VariantType != Variant.Type.PackedStringArray)
+            return null;
+        var times = timeData.AsFloat64Array();
+        var paths = pathData.AsStringArray();
         if (footage.Length == 0 || times.Length == 0 || times.Length > MaximumFrames || paths.Length != times.Length) return null;
         for (int i = 0; i < times.Length; i++)
             if (!double.IsFinite(times[i]) || times[i] < 0 || i > 0 && times[i]-times[i-1] <= .000001 ||

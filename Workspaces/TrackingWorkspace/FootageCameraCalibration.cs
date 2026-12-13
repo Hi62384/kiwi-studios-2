@@ -23,6 +23,21 @@ internal static class FootageCameraCalibration
         double.IsFinite(lens.P1) && double.IsFinite(lens.P2) &&
         (lens.Model == ProjectionModel.Rectilinear || lens.Model == ProjectionModel.Fisheye && lens.P1 == 0 && lens.P2 == 0);
 
+    // Camera-Z depths require a rigid right-handed camera frame.
+    internal static bool ValidCamera(Transform3D camera)
+    {
+        if (!camera.IsFinite()) return false;
+        var b = camera.Basis;
+        const float tolerance = .005f;
+        return Math.Abs(b.Determinant() - 1) < tolerance &&
+            Math.Abs(b.X.LengthSquared() - 1) < tolerance &&
+            Math.Abs(b.Y.LengthSquared() - 1) < tolerance &&
+            Math.Abs(b.Z.LengthSquared() - 1) < tolerance &&
+            Math.Abs(b.X.Dot(b.Y)) < tolerance &&
+            Math.Abs(b.X.Dot(b.Z)) < tolerance &&
+            Math.Abs(b.Y.Dot(b.Z)) < tolerance;
+    }
+
     private static Vector2 Ray(Intrinsics lens, Vector2 point)
     {
         var distorted = (point - lens.Principal) / new Vector2((float)lens.Fx, (float)lens.Fy);

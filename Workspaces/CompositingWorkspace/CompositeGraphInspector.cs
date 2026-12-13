@@ -1213,9 +1213,13 @@ public partial class CompositeGraphInspector : RefCounted
                             Set("path", ProjectAssetReference.Encode(path, ProjectAssetReference.Root()));
                     }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
                 };
-                using var currentDepthSettings = node.Get("settings").AsGodotDictionary();
-                bool depthSequenceEnabled = CompositeDepthSequence.Enabled(currentDepthSettings);
-                var depthManifest = CompositeDepthSequence.Read(currentDepthSettings);
+                bool depthSequenceEnabled;
+                CompositeDepthSequence.Manifest? depthManifest;
+                using (var currentDepthSettings = node.Get("settings").AsGodotDictionary())
+                {
+                    depthSequenceEnabled = CompositeDepthSequence.Enabled(currentDepthSettings);
+                    depthManifest = CompositeDepthSequence.Read(currentDepthSettings);
+                }
                 if (depthSequenceEnabled)
                     Note(depthManifest == null ? "Depth sequence metadata is invalid." :
                         $"{depthManifest.Times.Length} linked depth frames · {depthManifest.Times[0]:F3}–{depthManifest.Times[^1]:F3} s · {depthManifest.Footage.GetFile()}");
