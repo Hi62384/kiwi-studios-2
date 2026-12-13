@@ -323,6 +323,20 @@ public partial class CompositorProjectWorkflowTest
             }
             finally { CompositeLearnedMatteSequence.Discard(guided); }
 
+            var autonomous = await Task.Run(() => CompositeLearnedMatteSequence.Generate(footage, model, folder, ffmpeg, ffprobe,
+                size, 0, .3, CompositeInputColor.Profile.Auto, CompositeFootageDecoder.Fields.Original,
+                0, 0, null, CancellationToken.None, selection: new CompositeSelectedSubject.Selection(
+                    new Vector2(12f / width, 20f / height), .5f, new[] { .15d })));
+            try
+            {
+                using var selectedFirst = Image.LoadFromFile(autonomous.Frames[0].Path);
+                using var selectedLast = Image.LoadFromFile(autonomous.Frames[2].Path);
+                Check(autonomous.TrackId == CompositeSelectedSubject.ModeId && selectedFirst.GetPixel(12, 20).A > .6f &&
+                    selectedFirst.GetPixel(46, 20).A < .01f && selectedLast.GetPixel(46, 20).A < .01f &&
+                    autonomous.MissingTrackFrames >= 1, "Native model inference supports independent subject selection and stops at a shot cut");
+            }
+            finally { CompositeLearnedMatteSequence.Discard(autonomous); }
+
             if (System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE") is { Length: > 0 } real)
             {
                 using var timeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(60));

@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Settings = Godot.Collections.Dictionary;
@@ -16,6 +17,7 @@ internal static class CompositeLearnedMatteSequence
         internal CompositeFootageDecoder.Fields Fields { get; init; }
         internal string TrackId { get; init; } = "";
         internal int MissingTrackFrames { get; set; }
+        internal CompositeSelectedSubject.Selection? SubjectSelection { get; init; }
     }
 
     internal const long MaximumOutputBytes = 2L * 1024 * 1024 * 1024;
@@ -45,7 +47,7 @@ internal static class CompositeLearnedMatteSequence
         string ffmpeg, string ffprobe, Vector2I size, double start, double end,
         CompositeInputColor.Profile profile, CompositeFootageDecoder.Fields fields,
         float shift, float feather, IProgress<string>? progress, CancellationToken cancel,
-        CompositeSubjectTrackGuide? guide = null)
+        CompositeSubjectTrackGuide? guide = null, CompositeSelectedSubject.Selection? selection = null)
     {
         cancel.ThrowIfCancellationRequested();
         if (size.X < 1 || size.Y < 1 || Math.Max(size.X, size.Y) > 1024)
@@ -63,9 +65,12 @@ internal static class CompositeLearnedMatteSequence
             index = await CompositeFootageDecoder.ReadIndex(ffprobe, source, timeout.Token).ConfigureAwait(false);
         }
         var times = Plan(index, start, end);
+        if (guide != null && selection != null) throw new ArgumentException("Choose one subject selection mode.");
+        var selector = selection == null ? null : new CompositeSelectedSubject(selection);
         string folder = Path.Combine(destination, "SubjectMatte-" + Guid.NewGuid().ToString("N"));
         var batch = new Batch(folder, start, end, size, new List<CompositePaintedMatte.Frame>(times.Length))
-        { SourceStamp = sourceStamp, Fields = fields, TrackId = guide?.Id ?? "" };
+        { SourceStamp = sourceStamp, Fields = fields, TrackId = guide?.Id ?? (selector == null ? "" : CompositeSelectedSubject.ModeId),
+            SubjectSelection = selection };
         long outputBytes = 0;
         bool complete = false;
         try
@@ -79,10 +84,10 @@ internal static class CompositeLearnedMatteSequence
                 double at = times[i];
                 progress?.Report($"Analyzing {i + 1}/{times.Length} · {at:F3} s");
                 var region = guide == null ? new Rect2I(Vector2I.Zero, size) : guide.RegionAt(at, size);
-                using var image = region.HasArea()
-                    ? await InferFrame(at, region).ConfigureAwait(false)
-                    : Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
-                if (!region.HasArea())
+                using var inferred = region.HasArea() ? await InferFrame(at, region).ConfigureAwait(false) : null;
+                using var empty = inferred == null ? Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8) : null;
+                var image = inferred ?? empty!;
+                if (inferred == null)
                 {
                     batch.MissingTrackFrames++;
                     progress?.Report($"Frame {i + 1}/{times.Length}: subject lost or uncertain; writing an empty matte.");
@@ -103,7 +108,7 @@ internal static class CompositeLearnedMatteSequence
             complete = true;
             return batch;
 
-            async Task<Image> InferFrame(double at, Rect2I region)
+            async Task<Image?> InferFrame(double at, Rect2I region)
             {
                 byte[] rgba;
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
@@ -115,6 +120,12 @@ internal static class CompositeLearnedMatteSequence
                 if (color.LinearDecode) rgba = MotionTrackingWorkspace.LinearProjectionBytes(rgba, size.X, size.Y, cancel);
                 var crop = CompositeSubjectTrackGuide.Crop(rgba, size, region);
                 var result = CompositeSubjectMatte.Predict(session, crop, region.Size.X, region.Size.Y, cancel);
+                if (selector != null)
+                {
+                    var selected = selector.Select(result, rgba, size, at, cancel);
+                    if (selected == null) return null;
+                    result = selected.Value;
+                }
                 return CompositeSubjectMatte.SoftMatte(result, size, region, shift, feather);
             }
         }
@@ -166,6 +177,11 @@ internal static class CompositeLearnedMatteSequence
         {
             settings[CompositeSubjectTrackGuide.TrackIdProperty] = batch.TrackId;
             settings[CompositeSubjectTrackGuide.MissingProperty] = batch.MissingTrackFrames;
+        }
+        if (batch.SubjectSelection is { } selected)
+        {
+            settings["painted_matte_subject_seed"] = selected.Seed;
+            settings["painted_matte_subject_threshold"] = selected.Threshold;
         }
         foreach (var frame in batch.Frames)
             settings[frame.Key] = ProjectAssetReference.Encode(frame.Path, projectRoot);
@@ -249,6 +265,8 @@ public partial class CompositingWorkspace
         var subject = new OptionButton { Name = "LearnedMatteSubject" };
         subject.AddItem("All foreground (independent frames)");
         subject.SetItemMetadata(0, "");
+        subject.AddItem("Selected subject (no linked track required)");
+        subject.SetItemMetadata(1, CompositeSelectedSubject.ModeId);
         if (evaluator.ResolveTracking(options) is { } linked &&
             CompositeFootageRelink.SameSource(linked.footage, source))
         {
@@ -266,7 +284,22 @@ public partial class CompositingWorkspace
         }
         form.AddChild(subject);
         subject.Select(0);
-        subject.TooltipText = "Choose a linked object track to restrict inference to the tracked subject. Lost or uncertain observations remain transparent.";
+        subject.TooltipText = "Select an initial foreground region or an existing object track. Lost or uncertain observations remain transparent.";
+        bool SeedMode() => subject.Selected == 1;
+        var seedX = NumberField("Subject seed X (left → right)", "LearnedMatteSeedX", 0, .999, .5, .001);
+        var seedY = NumberField("Subject seed Y (top → bottom)", "LearnedMatteSeedY", 0, .999, .5, .001);
+        var threshold = NumberField("Foreground core threshold", "LearnedMatteSubjectThreshold", .2, .85, .5, .01);
+        var chooseSeed = new Button { Text = "Pick subject on start frame…", Name = "LearnedMattePickSubject" };
+        form.AddChild(chooseSeed);
+        double[] CaptureCuts(Settings sourceOptions)
+        {
+            var authored = CompositeFootageRelink.CutsMatch(video, sourceOptions)
+                ? sourceOptions.GetValueOrDefault("shot_cuts", Array.Empty<double>()).AsFloat64Array() : Array.Empty<double>();
+            var tracking = evaluator.ResolveTracking(sourceOptions);
+            var linkedCuts = tracking != null && CompositeFootageRelink.SameSource(tracking.footage, source)
+                ? tracking.shot_cuts : Array.Empty<double>();
+            return authored.Concat(linkedCuts).Where(c => double.IsFinite(c) && c > 0).Distinct().OrderBy(c => c).ToArray();
+        }
         var padding = NumberField("Tracked subject margin", "LearnedMatteTrackMargin", 0, .5, .15, .01);
         padding.Editable = false;
         double guideFps = media.GetValueOrDefault("fps", 24d).AsDouble();
@@ -302,8 +335,15 @@ public partial class CompositingWorkspace
             stop.Disabled = !busy;
             model.Disabled = output.Disabled = busy;
             foreach (var field in new[] { start, end, side, shift, feather }) field.Editable = !busy;
-            subject.Disabled = busy || subject.ItemCount < 2;
-            padding.Editable = !busy && subject.Selected > 0;
+            subject.Disabled = busy;
+            padding.Editable = !busy && subject.Selected > 1;
+            foreach (var field in new[] { seedX, seedY, threshold })
+            {
+                if (field.GetParent() is Control row) row.Visible = SeedMode();
+                field.Editable = !busy && SeedMode();
+            }
+            chooseSeed.Visible = SeedMode();
+            chooseSeed.Disabled = busy;
             string routeError = "";
             bool compatible = !graphMode || processing != null && CompositeMatteGraphRoute.Trace(processing, id, out routeError) != null;
             bool existingMask = Text(video, "mask_id").Length > 0;
@@ -327,6 +367,57 @@ public partial class CompositingWorkspace
             picker.CloseRequested += picker.QueueFree;
             picker.PopupCenteredRatio(.65f);
         }
+        async void PickSeed()
+        {
+            if (!Current() || operation != null || !SeedMode()) return;
+            double sourceTime = Math.Max(0, timing.SourceTime(start.Value));
+            string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
+            float scale = Math.Min(1, 480f / Math.Max(native.X, native.Y));
+            var raster = new Vector2I(Math.Max(1, Mathf.RoundToInt(native.X * scale)), Math.Max(1, Mathf.RoundToInt(native.Y * scale)));
+            using var job = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            operation = job; Refresh(); status.Text = "Reading the first source presentation frame…";
+            try
+            {
+                var index = await CompositeFootageDecoder.ReadIndex(probe, path, job.Token);
+                var color = index.Color with { Interpretation = profile };
+                var bytes = await CompositeFootageDecoder.Decode(decoder, path, index.At(sourceTime), raster.X, raster.Y, job.Token, color, fields);
+                if (color.LinearDecode) bytes = MotionTrackingWorkspace.LinearProjectionBytes(bytes, raster.X, raster.Y, job.Token);
+                if (!Current() || job.IsCancellationRequested) return;
+                using var image = Image.CreateFromData(raster.X, raster.Y, false, Image.Format.Rgba8, bytes);
+                var picker = new AcceptDialog { Title = "Click inside the desired foreground subject", OkButtonText = "Cancel" };
+                dialog.AddChild(picker);
+                var thumbnail = new TextureRect
+                {
+                    Texture = ImageTexture.CreateFromImage(image), CustomMinimumSize = new Vector2(480, 270),
+                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                    MouseFilter = Control.MouseFilterEnum.Stop
+                };
+                picker.AddChild(thumbnail);
+                thumbnail.GuiInput += input =>
+                {
+                    if (input is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } mouse || !Current()) return;
+                    var extent = (Vector2)raster;
+                    float fit = Math.Min(thumbnail.Size.X / extent.X, thumbnail.Size.Y / extent.Y);
+                    if (fit <= 0) return;
+                    var displayed = extent * fit;
+                    var uv = (mouse.Position - (thumbnail.Size - displayed) * .5f) / displayed;
+                    if (!uv.IsFinite() || uv.X < 0 || uv.X >= 1 || uv.Y < 0 || uv.Y >= 1) return;
+                    seedX.Value = Math.Min(.999, uv.X); seedY.Value = Math.Min(.999, uv.Y);
+                    status.Text = "Subject point selected. Generate the sequence to follow its learned foreground region.";
+                    picker.QueueFree();
+                };
+                picker.Confirmed += picker.QueueFree;
+                picker.Canceled += picker.QueueFree;
+                picker.CloseRequested += picker.QueueFree;
+                picker.PopupCentered();
+                status.Text = "Click on the subject in the source preview.";
+            }
+            catch (OperationCanceledException) { if (Current()) status.Text = "Source preview canceled or timed out."; }
+            catch (Exception error) { if (Current()) status.Text = error.Message; }
+            finally { operation = null; if (Current()) Refresh(); }
+        }
+        chooseSeed.Pressed += PickSeed;
+
         async void Generate()
         {
             if (!Current() || operation != null || generate.Disabled) return;
@@ -353,10 +444,14 @@ public partial class CompositingWorkspace
             {
                 string trackId = subject.GetSelectedMetadata().AsString();
                 float margin = (float)padding.Value;
-                var guide = trackId.Length == 0 ? null : CaptureGuide(currentOptions, trackId, margin);
+                bool selectedSubject = trackId == CompositeSelectedSubject.ModeId;
+                var selection = selectedSubject
+                    ? new CompositeSelectedSubject.Selection(new Vector2((float)seedX.Value, (float)seedY.Value), (float)threshold.Value, CaptureCuts(currentOptions))
+                    : null;
+                var guide = trackId.Length == 0 || selectedSubject ? null : CaptureGuide(currentOptions, trackId, margin);
                 var progress = new Progress<string>(message => { if (Current() && operation == job) status.Text = message; });
                 batch = await Task.Run(() => CompositeLearnedMatteSequence.Generate(path, chosenModel, chosenFolder,
-                    decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token, guide), job.Token);
+                    decoder, probe, size, from, to, profile, fields, expand, blur, progress, job.Token, guide, selection), job.Token);
                 job.Token.ThrowIfCancellationRequested();
                 if (!Current()) throw new InvalidOperationException("The source layer is no longer editable.");
                 using var afterOptions = video.Get("settings").AsGodotDictionary();
@@ -367,6 +462,8 @@ public partial class CompositingWorkspace
                     CompositingEvaluator.TrackingFileStamp(path) != stamp || !SameProcessing() ||
                     ProjectAssetReference.Root() != root)
                     throw new InvalidOperationException("The footage, project or clip changed during analysis.");
+                if (selection != null && !selection.Cuts.SequenceEqual(CaptureCuts(afterOptions)))
+                    throw new InvalidOperationException("The source shot boundaries changed during matte analysis.");
                 if (guide != null && !guide.Matches(CaptureGuide(afterOptions, trackId, margin)))
                     throw new InvalidOperationException("The selected object track changed during matte analysis.");
                 // One history checkpoint; never replace a pre-existing authored mask.
