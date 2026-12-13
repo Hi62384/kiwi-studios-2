@@ -196,15 +196,28 @@ public partial class MotionTrackingWorkspace
     private static SweepFrame[] SelectSweepSupports(SweepFrame[] frames, SweepFrame reference,
         double[] cuts, float typicalDepth, double window, int maximum)
     {
+        if (!double.IsFinite(reference.Time) || !FootageCameraCalibration.ValidCamera(reference.Camera) ||
+            !float.IsFinite(typicalDepth) || typicalDepth <= 0 || !double.IsFinite(window) || window <= 0 || maximum < 1)
+            return Array.Empty<SweepFrame>();
         var supporting = new List<SweepFrame>(3);
-        var suitable = frames.Where(frame => Math.Abs(frame.Time - reference.Time) is > .00001 &&
+        var suitable = frames.Where(frame => double.IsFinite(frame.Time) && FootageCameraCalibration.ValidCamera(frame.Camera) &&
+                Math.Abs(frame.Time - reference.Time) is > .00001 &&
                 Math.Abs(frame.Time - reference.Time) <= window && frame.Camera.Basis.Z.Dot(reference.Camera.Basis.Z) > .65f &&
                 FootageShotCuts.SameShot(cuts, reference.Time, frame.Time))
             .DistinctBy(frame => frame.Time)
             .Select(frame =>
             {
                 Vector3 offset = frame.Camera.Origin - reference.Camera.Origin;
-                float parallax = offset.Cross(reference.Camera.Basis.Z).Length() / typicalDepth;
+                // Forward/backward movement creates radial parallax away from
+                // the optical axis. Lateral displacement alone rejects useful
+                // dolly footage; count axial motion conservatively, while pure
+                // rotation still has zero translation. Bound the actual axial
+                // displacement as well so cameras past the reference subject
+                // do not look like a useful small-baseline match.
+                float axial = offset.Dot(reference.Camera.Basis.Z) / typicalDepth;
+                float lateral = offset.Cross(reference.Camera.Basis.Z).Length() / typicalDepth;
+                float parallax = MathF.Sqrt(lateral * lateral + .16f * axial * axial);
+                if (Math.Abs(axial) > .6f) parallax = float.PositiveInfinity;
                 return (Frame: frame, Parallax: parallax);
             })
             .Where(item => item.Parallax is > .006f and < .6f)
@@ -223,7 +236,9 @@ public partial class MotionTrackingWorkspace
     internal static SweepFrame[][] PlanShotSweeps(SweepFrame[] frames, SweepFrame reference,
         double[] cuts, float typicalDepth, double window, double duration, int regions)
     {
-        if (!float.IsFinite(typicalDepth) || typicalDepth <= 0 || !double.IsFinite(duration) || duration <= 0)
+        if (!float.IsFinite(typicalDepth) || typicalDepth <= 0 || !double.IsFinite(duration) || duration <= 0 ||
+            !double.IsFinite(reference.Time) || !FootageCameraCalibration.ValidCamera(reference.Camera) ||
+            !double.IsFinite(window) || window <= 0)
             return Array.Empty<SweepFrame[]>();
         regions = Math.Clamp(regions, 2, FootageDepthFusion.MaxViews / 3);
         var candidates = frames.Where(f => double.IsFinite(f.Time) && FootageCameraCalibration.ValidCamera(f.Camera) &&
@@ -347,12 +362,16 @@ public partial class MotionTrackingWorkspace
                     {
                         operation.Token.ThrowIfCancellationRequested();
                         ((IProgress<string>)progress).Report($"Estimating region {++completed}/{plans.Length} · {plan[0].Time:F2}s");
-                        var group = new List<FootageDepthSweep.View>(3);
-                        foreach (var frame in plan)
+                        // The plan's depth interval and source identity refer
+                        // to its anchor. Do not silently substitute a peer if
+                        // the exact anchor could not be decoded.
+                        var anchor = await Load(plan[0]).ConfigureAwait(false);
+                        if (anchor == null) continue;
+                        var group = new List<FootageDepthSweep.View>(plan.Length - 1);
+                        foreach (var frame in plan.Skip(1))
                             if (await Load(frame).ConfigureAwait(false) is { } view) group.Add(view);
-                        if (group.Count < 3) continue;
-                        var anchor = group[0];
-                        var neighbors = group.Skip(1).ToArray();
+                        if (group.Count < 2) continue;
+                        var neighbors = group.ToArray();
                         var measured = FootageDepthSweep.Estimate(anchor, neighbors, size, lens, near, far, levels, operation.Token);
                         if (measured == null || measured.ValidPixels == 0) continue;
                         var witnesses = FootageDepthConsistency.SolvePeers(anchor, neighbors, size, lens, near, far, levels, operation.Token);

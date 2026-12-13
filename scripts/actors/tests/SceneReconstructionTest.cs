@@ -25,6 +25,8 @@ public partial class SceneReconstructionTest : Node
             CheckExposure();
             CheckLargeRegistration();
             CheckShotRange();
+            CheckAxialShotRange();
+            CheckDepthSampling();
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
@@ -208,6 +210,52 @@ public partial class SceneReconstructionTest : Node
         var rotationOnly = frames.Select(f => f with { Camera = Transform3D.Identity }).ToArray();
         Check(MotionTrackingWorkspace.PlanShotSweeps(rotationOnly, rotationOnly[40], Array.Empty<double>(), 4, 2, 12, 8).Length == 0,
             "Shot range cannot invent geometry from stationary camera centers");
+    }
+
+    private void CheckAxialShotRange()
+    {
+        var dolly = Enumerable.Range(0, 81).Select(i => new MotionTrackingWorkspace.SweepFrame(i * .1,
+            new Transform3D(Basis.Identity, Vector3.Forward * (i * .025f)))).ToArray();
+        var groups = MotionTrackingWorkspace.PlanShotSweeps(dolly, dolly[40], Array.Empty<double>(), 4, 3, 8, 5);
+        Check(groups.Length >= 3 && groups.All(group => group.Length == 3 &&
+            group.Select(frame => frame.Time).Distinct().Count() == 3),
+            "Forward/backward camera translation can supply multiple independent depth groups");
+        var stationary = dolly.Select(frame => frame with { Camera = Transform3D.Identity }).ToArray();
+        Check(MotionTrackingWorkspace.PlanShotSweeps(stationary, stationary[40], Array.Empty<double>(), 4, 3, 8, 5).Length == 0,
+            "Stationary footage remains ineligible for geometric depth");
+        var invalid = dolly[40] with { Camera = new Transform3D(Basis.FromScale(new Vector3(1, 0, 1)), Vector3.Zero) };
+        Check(MotionTrackingWorkspace.PlanShotSweeps(dolly, invalid, Array.Empty<double>(), 4, 3, 8, 5).Length == 0,
+            "Invalid reference camera cannot seed a shot-range reconstruction");
+    }
+
+    private void CheckDepthSampling()
+    {
+        var size = new Vector2I(2, 2);
+        var uv = Vector2.One * .5f;
+        var smooth = new FootageDepthSweep.Result(new[] { 4f, 4.2f, 4f, 4.2f }, new byte[] { 220, 200, 240, 250 }, 4);
+        float expected = (float)(2 / (1 / 4.0 + 1 / 4.2));
+        Check(FootageDepthConsistency.TrySampleDepth(smooth, size, uv, out float value, out byte confidence) &&
+            Math.Abs(value - expected) < .0001f && confidence == 200,
+            "Subpixel witness depth interpolates inverse Z on smooth surfaces and preserves conservative confidence");
+        var edge = smooth with { Depth = new[] { 2f, 6f, 2f, 6f } };
+        Check(FootageDepthConsistency.TrySampleDepth(edge, size, uv, out value, out _) && value == 6,
+            "Subpixel verification does not blend foreground/background depth");
+        var missing = smooth with { Confidence = new byte[] { 220, 200, 240, 0 }, ValidPixels = 3 };
+        Check(!FootageDepthConsistency.TrySampleDepth(missing, size, uv, out _, out _),
+            "Neighboring valid observations cannot manufacture a missing witness pixel");
+        var corner = new Vector2(.999999f, .999999f);
+        Check(FootageDepthConsistency.TrySampleDepth(smooth, size, corner, out value, out _) && value == 4.2f,
+            "Depth sampling safely preserves the last valid pixel at the raster boundary");
+        var lens = new FootageCameraCalibration.Intrinsics(50, 1, uv);
+        var camera = Transform3D.Identity;
+        var peer = new Transform3D(Basis.Identity, Vector3.Right * .01f);
+        var reference = new FootageDepthConsistency.DepthView(new FootageDepthSweep.View(camera, Array.Empty<byte>()),
+            smooth, 0, size, lens);
+        var empty = new FootageDepthConsistency.DepthView(new FootageDepthSweep.View(peer, Array.Empty<byte>()),
+            smooth with { Depth = new float[4], Confidence = new byte[4], ValidPixels = 0 }, 0, size, lens);
+        var valid = empty with { Result = smooth };
+        var verified = FootageDepthConsistency.VerifyView(reference, new[] { empty, valid }, size, lens, default);
+        Check(verified.ValidPixels > 0, "An empty duplicate witness cannot suppress measured depth from the same camera");
     }
 
     private void CheckSimplification()
