@@ -8,6 +8,28 @@ internal static class FootageDepthFusion
 {
     internal sealed record Cloud(FootageDepthMesher.Geometry Geometry, Color[] Colors, int ViewsUsed);
 
+    // Explicit failure is preferable to exhausting RAM or silently dropping
+    // the far end of a scene. The UI can rerun with a larger voxel spacing.
+    internal const int MaxVoxels = 300_000, MaxViews = 24, MaxInputPixels = 3_000_000;
+
+    internal static int BoundedSide(int requested, int views) =>
+        Math.Clamp(Math.Min(requested, (int)Math.Sqrt(MaxInputPixels / (double)Math.Max(1, views))), 16, 512);
+
+    private static void CheckBudget(FootageDepthConsistency.DepthView[] views, Vector2I size)
+    {
+        if (views.Length > MaxViews)
+            throw new InvalidOperationException($"Fuse up to {MaxViews} calibrated views at a time.");
+        long total = 0;
+        foreach (var view in views)
+        {
+            var dimensions = view.PixelSize ?? size;
+            if (dimensions.X > 0 && dimensions.Y > 0)
+                total += (long)dimensions.X * dimensions.Y;
+            if (total > MaxInputPixels)
+                throw new InvalidOperationException("The input raster budget is exceeded. Reduce the depth map resolution.");
+        }
+    }
+
     private struct Sample
     {
         public Vector3 Position, Normal;
@@ -18,14 +40,9 @@ internal static class FootageDepthFusion
     internal static FootageDepthConsistency.DepthView[] VerifyViews(FootageDepthConsistency.DepthView[] views,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, CancellationToken cancellation)
     {
-        var valid = views.Where(view =>
-        {
-            var dimensions = view.PixelSize ?? size;
-            long count = (long)dimensions.X * dimensions.Y;
-            return dimensions.X > 0 && dimensions.Y > 0 && count <= int.MaxValue &&
-                view.Result.Depth.LongLength == count && view.Result.Confidence.LongLength == count &&
-                view.Camera.IsFinite() && Math.Abs(view.Camera.Basis.Determinant()) > 1e-8f;
-        }).ToArray();
+        cancellation.ThrowIfCancellationRequested();
+        CheckBudget(views, size);
+        var valid = views.Where(view => FootageDepthConsistency.ValidDepthView(view, size, lens)).ToArray();
         return valid.Select((view, index) => view with
         {
             Result = FootageDepthConsistency.VerifyView(view,
@@ -34,14 +51,58 @@ internal static class FootageDepthFusion
     }
 
     internal static Cloud? Fuse(FootageDepthConsistency.DepthView[] views, Vector2I size,
-        FootageCameraCalibration.Intrinsics lens, float voxelSize, CancellationToken cancellation)
+        FootageCameraCalibration.Intrinsics lens, float voxelSize, CancellationToken cancellation,
+        int voxelBudget = MaxVoxels, FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (views.Length < 2 || !float.IsFinite(voxelSize) || voxelSize <= 0) return null;
+        CheckBudget(views, size);
+        voxelBudget = Math.Clamp(voxelBudget, 1, MaxVoxels);
+        // Exposure and color are estimated from a bounded subset of measured
+        // world points, with depth-checked overlap rather than image histograms.
+        // This also covers vertex-colored surfaces and point clouds, not only
+        // texture atlases. Disconnected views retain their original colors.
+        views = views.Where(view =>
+        {
+            if (!FootageDepthConsistency.ValidDepthView(view, size, lens)) return false;
+            var dimensions = view.PixelSize ?? size;
+            return view.Result.ValidPixels > 0 && view.View.Rgba?.LongLength == (long)dimensions.X * dimensions.Y * 4;
+        }).ToArray();
+        if (views.Length < 2) return null;
+        var pointsForBalance = new List<Vector3>(2048);
+        if (balance != FootageTextureAtlas.Balance.Off)
+        {
+            int perView = Math.Max(1, 2048 / views.Length);
+            foreach (var view in views)
+            {
+                var dimensions = view.PixelSize ?? size;
+                int count = dimensions.X * dimensions.Y;
+                int stride = Math.Max(1, (count + perView - 1) / perView);
+                var cameraLens = view.Calibration ?? lens;
+                Vector3 cameraNormal = view.Camera.Basis.Z.Normalized();
+                for (int i = stride / 2; i < count && pointsForBalance.Count < 2048; i += stride)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    float z = view.Result.Depth[i];
+                    if (!float.IsFinite(z) || z <= 0 || view.Result.Confidence[i] == 0) continue;
+                    var ray = FootageCameraCalibration.WorldRay(cameraLens, view.Camera,
+                        new Vector2((i % dimensions.X + .5f) / dimensions.X, (i / dimensions.X + .5f) / dimensions.Y));
+                    float cosine = ray.Dot(cameraNormal);
+                    if (!ray.IsFinite() || cosine >= -.00001f) continue;
+                    var point = view.Camera.Origin - ray * (z / cosine);
+                    if (point.IsFinite()) pointsForBalance.Add(point);
+                }
+            }
+        }
+        var gains = FootageTextureAtlas.MatchViews(pointsForBalance.ToArray(), views, size, lens,
+            voxelSize, 0, balance, cancellation);
         var cells = new Dictionary<(long, long, long), Sample>();
         int used = 0;
         for (int index = 0; index < views.Length; index++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var view = views[index];
+            if (!FootageDepthConsistency.ValidDepthView(view, size, lens)) continue;
             var pixels = view.View.Rgba;
             var dimensions = view.PixelSize ?? size;
             var cameraLens = view.Calibration ?? lens;
@@ -111,6 +172,8 @@ internal static class FootageDepthFusion
                     int colorIndex = pixel * 4;
                     var color = new Color(pixels[colorIndex] / 255f, pixels[colorIndex + 1] / 255f,
                         pixels[colorIndex + 2] / 255f, 1).SrgbToLinear();
+                    var gain = gains[index];
+                    color = new Color(color.R * gain.X, color.G * gain.Y, color.B * gain.Z, 1);
                     Vector3 horizontal = Vector3.Zero, vertical = Vector3.Zero;
                     if (Neighbor(x + 1, y, depth, out var right)) horizontal = right - position;
                     else if (Neighbor(x - 1, y, depth, out var left)) horizontal = position - left;
@@ -127,7 +190,8 @@ internal static class FootageDepthFusion
                     // projects fewer source pixels onto the actual surface.
                     float incidence = Math.Clamp(normal.Dot(-ray), .05f, 1f);
                     float weight = Math.Max(1, (int)verified.Confidence[pixel]) * -cosine * incidence;
-                    cells.TryGetValue(key, out var sample);
+                    if (!cells.TryGetValue(key, out var sample) && cells.Count >= voxelBudget)
+                        throw new InvalidOperationException("The point cloud exceeds its voxel budget. Increase voxel spacing or reduce image size.");
                     sample.Position += position * weight;
                     sample.Normal += normal * weight;
                     // Projection masks and source alpha restrict color observations;
@@ -151,6 +215,7 @@ internal static class FootageDepthFusion
         int output = 0;
         foreach (var sample in cells.Values)
         {
+            if ((output & 2047) == 0) cancellation.ThrowIfCancellationRequested();
             points[output] = sample.Position / sample.Weight;
             normals[output] = sample.Normal.Normalized();
             confidence[output] = (byte)Math.Clamp(Mathf.RoundToInt(sample.WeightedConfidence / sample.Weight), 0, 255);

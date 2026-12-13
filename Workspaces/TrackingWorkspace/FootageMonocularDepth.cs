@@ -11,6 +11,12 @@ internal static class FootageMonocularDepth
     internal static float[] Estimate(byte[] frame, Vector2I size, string model, CancellationToken cancellation)
     {
         using var session = new LocalOnnxSession(model);
+        return Estimate(frame, size, session, cancellation);
+    }
+
+    // Reuse the model session across a shot instead of loading the network per view.
+    internal static float[] Estimate(byte[] frame, Vector2I size, LocalOnnxSession session, CancellationToken cancellation)
+    {
         var input = session.Input.Dimensions;
         if (session.Input.Type != LocalOnnxSession.Float32 || input.Length != 4 ||
             (input[0] > 0 && input[0] != 1) || (input[1] > 0 && input[1] != 3))
@@ -40,16 +46,21 @@ internal static class FootageMonocularDepth
 
     internal static float[] Normalize(float[] inverseDepth, Vector2I source, Vector2I size, CancellationToken cancellation)
     {
+        if (source.X < 1 || source.Y < 1 || size.X < 1 || size.Y < 1 ||
+            (long)source.X * source.Y != inverseDepth.LongLength || inverseDepth.Length > 4_194_304)
+            throw new InvalidDataException("The depth model returned an invalid or oversized output raster.");
         var sorted = Array.FindAll(inverseDepth, float.IsFinite);
         if (sorted.Length == 0) throw new InvalidDataException("The model returned no valid depth.");
         Array.Sort(sorted);
         float low = sorted[(int)((sorted.Length - 1) * .02)], high = sorted[(int)((sorted.Length - 1) * .98)];
         double span = (double)high - low;
+        if (span <= 1e-7) throw new InvalidDataException("The model returned a flat depth prediction; no relative depth could be measured.");
         var normalized = new float[inverseDepth.Length];
         for (int i = 0; i < normalized.Length; i++)
         {
-            double value = float.IsFinite(inverseDepth[i]) ? inverseDepth[i] : low;
-            normalized[i] = span > 1e-7 ? (float)Math.Clamp((value - low) / span, 0, 1) : .5f;
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+            normalized[i] = float.IsFinite(inverseDepth[i])
+                ? (float)Math.Clamp((inverseDepth[i] - low) / span, 0, 1) : float.NaN;
         }
         cancellation.ThrowIfCancellationRequested();
         if (size == source) return normalized;
@@ -69,5 +80,5 @@ internal static class FootageMonocularDepth
     }
 
     internal static float[] ToApproximateDepth(float[] inverse, float near, float far) =>
-        Array.ConvertAll(inverse, value => 1 / Mathf.Lerp(1 / far, 1 / near, Mathf.Clamp(value, 0, 1)));
+        Array.ConvertAll(inverse, value => float.IsFinite(value) ? 1 / Mathf.Lerp(1 / far, 1 / near, Mathf.Clamp(value, 0, 1)) : 0);
 }

@@ -156,7 +156,11 @@ public partial class MotionTrackingWorkspace
         {
             // Interpolate the visible quadrilateral, not arbitrary homography coefficients.
             // A valid, consistently wound quad is refitted to a perspective transform.
+            // Older tracking resources (and imported normalized homographies)
+            // may omit the reference rectangle. Fit the full normalized frame
+            // in that case rather than stepping to the nearest observation.
             var region = project.planar_reference;
+            if (!region.HasArea()) region = new Rect2(Vector2.Zero, Vector2.One);
             if (region.HasArea())
             {
                 Vector2[] corners = { region.Position, new(region.End.X, region.Position.Y), region.End, new(region.Position.X, region.End.Y) };

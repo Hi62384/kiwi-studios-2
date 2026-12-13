@@ -145,7 +145,8 @@ public partial class MotionTrackingTest : Node
         var calibrationPoints = points.Concat(Enumerable.Range(1, 21).Select(index =>
             points[0] + new Vector3(index % 6 * .13f, -(index / 6) * .14f, 0))).ToArray();
         var exposure = FootageTextureAtlas.Bake(new FootageDepthFusion.Cloud(
-            geometry with { Vertices = calibrationPoints, Normals = Enumerable.Repeat(Vector3.Back, calibrationPoints.Length).ToArray(), UV = new Vector2[calibrationPoints.Length] }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
+            geometry with { Vertices = calibrationPoints, Normals = Enumerable.Repeat(Vector3.Back, calibrationPoints.Length).ToArray(),
+                UV = new Vector2[calibrationPoints.Length] }, Enumerable.Repeat(Colors.White, calibrationPoints.Length).ToArray(), 2),
             new[] { View(Vector3.Zero, 4, -1, 120), View(Vector3.Right * .15f, 4, -1, 150) }, size, calibration, .07f, default);
         Check(Math.Abs(exposure.Pixels[texel] - 120) <= 1 && exposure.Pixels[texel] == exposure.Pixels[texel + 1] &&
             exposure.Pixels[texel] == exposure.Pixels[texel + 2],
@@ -654,7 +655,8 @@ public partial class MotionTrackingTest : Node
                 });
             }
             await workspace.SolveCameraAsync(cornerIds, physicalSize, 50, false, lens.Principal,
-                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2), measuredScale: true);
+                new Vector2((float)lens.K1, (float)lens.K2), new Vector2((float)lens.P1, (float)lens.P2),
+                measuredScale: true);
             Check(workspace.document.metric_scale_known && workspace.document.camera_samples.Count == 5 &&
                 MotionTrackingWorkspace.CameraAt(workspace.document, .5, .01) is { } endCamera &&
                 endCamera.Origin.DistanceTo(cameraPosition + Vector3.Right * .3f) < .002f,
@@ -695,7 +697,7 @@ public partial class MotionTrackingTest : Node
             using var evaluator = new CompositingEvaluator();
             using var occluded = evaluator.evaluate_graph(composition, graph, 0, true);
             Check(occluded?.image != null && occluded.image.GetPixel(32, 24).A < .01 && occluded.image.GetPixel(0, 0).A > .99,
-                "Calibrated geometry creates a typed depth pass and a real occlusion matte");
+                "Calibrated geometry creates a typed depth pass and a real occlusion matte · " + evaluator.last_error);
 
             string destination = folder.PathJoin("Motion.tres");
             written.Add(destination);
@@ -909,6 +911,13 @@ public partial class MotionTrackingTest : Node
                 {
                     var picker = workspace.GetChildren().OfType<ActorProjectResourceSaveDialog>().FirstOrDefault(dialog => dialog.Visible);
                     if (picker != null) return picker;
+                    var preview = workspace.GetChildren().OfType<ConfirmationDialog>().FirstOrDefault(dialog =>
+                        dialog.Visible && !dialog.IsQueuedForDeletion() && dialog.Title == "Reconstruction Preview");
+                    if (preview != null)
+                    {
+                        Check(preview.OkButtonText == "Continue to Save…", "The reconstruction offers an explicit preview confirmation before saving");
+                        preview.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+                    }
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
                 string details = (workspace.FindChild("TrackingStatus", true, false) as Label)?.Text ?? "";
@@ -972,6 +981,8 @@ public partial class MotionTrackingTest : Node
                 Check(storedCloud.GetSurfaceCount() == 1 && storedCloud.SurfaceGetPrimitiveType(0) == Mesh.PrimitiveType.Points &&
                     storedCloud.SurfaceGetArrayLen(0) > 100,
                     "A saved depth resource builds a point cloud from its own camera and range");
+                Check(storedCloud.GetMeta("reconstruction_depth_units", 0).AsInt32() == 3,
+                    "The saved learned-depth point cloud retains its approximate units");
                 using var composite = new CompositingDocument();
                 using var depthGraph = new CompositeGraph();
                 using var depth = new CompositeGraphNode { kind = "Depth Map", settings = new Godot.Collections.Dictionary

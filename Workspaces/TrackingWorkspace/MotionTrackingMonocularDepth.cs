@@ -1,5 +1,7 @@
 using Godot;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -58,6 +60,7 @@ public partial class MotionTrackingWorkspace
         if (_work != null || document != project) return;
         if (_video.Count == 0) { _status.Text = "The footage stream could not be read."; return; }
         var size = DecodeDimensions();
+        long signature = ReconstructionSource(project);
         using var operation = new CancellationTokenSource();
         _work = operation;
         try
@@ -79,14 +82,23 @@ public partial class MotionTrackingWorkspace
                 if (index.Color.LinearDecode) bytes = LinearProjectionBytes(bytes, size.X, size.Y, operation.Token);
                 return (Depth: FootageMonocularDepth.Estimate(bytes, size, model, operation.Token), Time: frame);
             }, operation.Token);
-            if (!IsInsideTree() || document != project || _work != operation) return;
-            var range = await PreviewMonocularDepth(result.Depth, size, result.Time, operation.Token);
-            if (range == null || !IsInsideTree() || document != project || _work != operation) return;
-            var depth = FootageMonocularDepth.ToApproximateDepth(result.Depth, range.Value.X, range.Value.Y);
+            if (!IsInsideTree() || document != project || _work != operation || signature != ReconstructionSource(project)) return;
+            var camera = CameraAt(project, result.Time, 1.1 / FrameRate());
+            var anchors = MonocularAnchors(project, result.Depth, size, result.Time, camera, .65 / FrameRate());
+            var calibrated = await Task.Run(() => FootageMonocularDepthCalibration.Estimate(anchors, operation.Token), operation.Token);
+            if (!IsInsideTree() || document != project || _work != operation || signature != ReconstructionSource(project)) return;
+            var choice = await PreviewMonocularDepth(result.Depth, size, result.Time, calibrated, project.metric_scale_known, operation.Token);
+            if (choice == null || !IsInsideTree() || document != project || _work != operation ||
+                signature != ReconstructionSource(project) || operation.IsCancellationRequested) return;
+            var fit = choice.Value.Calibration;
+            var range = choice.Value.Range;
+            var depth = fit.HasValue ? fit.Value.Apply(result.Depth, operation.Token)
+                : FootageMonocularDepth.ToApproximateDepth(result.Depth, range.X, range.Y);
+            double coverage = (double)depth.Count(value => float.IsFinite(value) && value > 0) / depth.Length;
             using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, FootageMonocularDepth.ToBytes(depth));
-            await SaveDepthMap(project, operation, image, "Approximate Relative Depth", 1, KiwiFootageDepthMap.Method.Monocular,
-                result.Time, CameraAt(project, result.Time, 1.1 / FrameRate()), Lens(project), project.footage,
-                approximateRange: range.Value);
+            await SaveDepthMap(project, operation, image, fit.HasValue ? "Landmark Calibrated Approximate Depth" : "Approximate Relative Depth",
+                coverage, KiwiFootageDepthMap.Method.Monocular, result.Time, camera, Lens(project), project.footage,
+                approximateRange: range, expectedSource: signature, monocularCalibration: fit);
         }
         catch (OperationCanceledException)
         {
@@ -94,16 +106,68 @@ public partial class MotionTrackingWorkspace
                 _status.Text = "The footage could not be decoded in time.";
         }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
-        finally { if (_work == operation && IsInsideTree()) { _work = null; Refresh(); } }
+        finally
+        {
+            if (_work == operation)
+            {
+                _work = null;
+                if (IsInsideTree()) Refresh();
+            }
+        }
     }
 
-    private async Task<Vector2?> PreviewMonocularDepth(float[] inverse, Vector2I size, double time, CancellationToken cancellation)
+    private static FootageMonocularDepthCalibration.Anchor[] MonocularAnchors(MotionTrackingDocument project,
+        float[] inverseDepth, Vector2I size, double time, Transform3D? camera, double tolerance)
+        => MonocularObservationGeometry(project, size, time, camera, tolerance)
+            .Where(anchor => anchor.Slot < inverseDepth.Length && float.IsFinite(inverseDepth[anchor.Slot]))
+            .Select(anchor => new FootageMonocularDepthCalibration.Anchor(inverseDepth[anchor.Slot], anchor.Depth, anchor.Pixel)).ToArray();
+
+    // Snapshot only small, plain-data anchor observations on the editor thread.
+    private static FootageLearnedReconstruction.Observation[] MonocularObservationGeometry(MotionTrackingDocument project,
+        Vector2I size, double time, Transform3D? camera, double tolerance)
+    {
+        if (!camera.HasValue || !FootageCameraCalibration.ValidCamera(camera.Value)) return [];
+        var lens = Lens(project);
+        if (!FootageCameraCalibration.Valid(lens)) return [];
+        var inverseCamera = camera.Value.AffineInverse();
+        var points = new Dictionary<string, Vector3>();
+        foreach (var row in project.reconstructed_points)
+        {
+            string id = row.GetValueOrDefault("track_id", "").AsString();
+            if (id.Length == 0 || !row.ContainsKey("position")) continue;
+            var point = row["position"].AsVector3();
+            if (point.IsFinite()) points[id] = point;
+        }
+        var anchors = new List<FootageLearnedReconstruction.Observation>(128);
+        foreach (var track in project.tracks.Where(IsStaticTrack))
+        {
+            if (!points.TryGetValue(track.GetValueOrDefault("id", "").AsString(), out var world)) continue;
+            var samples = ReadSamples(track);
+            int nearest = Nearest(samples, time, tolerance);
+            if (nearest < 0) continue;
+            var sample = samples[nearest];
+            if (sample.Lost || !sample.Point.IsFinite() || sample.Point.X is < 0 or >= 1 ||
+                sample.Point.Y is < 0 or >= 1 || !FootageShotCuts.SameShot(project.shot_cuts, time, sample.Time)) continue;
+            var local = inverseCamera * world;
+            var projected = FootageCameraCalibration.ProjectCameraSpace(lens, local);
+            if (!projected.IsFinite() || local.Z >= -.0001f || projected.DistanceTo(sample.Point) > .008f) continue;
+            int slot = FootageDepthConsistency.PixelIndex(sample.Point, size);
+            anchors.Add(new FootageLearnedReconstruction.Observation(slot, -local.Z, sample.Point));
+            if (anchors.Count >= 128) break;
+        }
+        return anchors.ToArray();
+    }
+
+    private readonly record struct MonocularChoice(Vector2 Range, FootageMonocularDepthCalibration.Fit? Calibration);
+
+    private async Task<MonocularChoice?> PreviewMonocularDepth(float[] inverse, Vector2I size, double time,
+        FootageMonocularDepthCalibration.Fit? calibrated, bool metric, CancellationToken cancellation)
     {
         var dialog = new ConfirmationDialog { Name = "PreviewMonocularDepth", Title = "Relative Depth Preview", OkButtonText = "Save EXR…" };
         AddChild(dialog);
         var form = new VBoxContainer { CustomMinimumSize = new Vector2(405, 0) };
         dialog.AddChild(form);
-        var pixels = Array.ConvertAll(inverse, value => (byte)Mathf.RoundToInt(255 * value));
+        var pixels = Array.ConvertAll(inverse, value => float.IsFinite(value) ? (byte)Mathf.RoundToInt(255 * value) : (byte)0);
         using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.L8, pixels);
         using var texture = ImageTexture.CreateFromImage(image);
         form.AddChild(new TextureRect { Name = "RelativeDepthImage", Texture = texture, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -113,11 +177,35 @@ public partial class MotionTrackingWorkspace
         var far = new SpinBox { MinValue = .001, MaxValue = 100_000, Value = 20, Step = .001, Suffix = " units" };
         Setting(form, "Near distance", near);
         Setting(form, "Far distance", far);
-        void CheckRange(double _) => dialog.GetOkButton().Disabled = far.Value <= near.Value;
+        var fit = new CheckButton
+        {
+            Name = "CalibrateMonocularToLandmarks",
+            Text = metric ? "Fit approximate depth to metric landmarks" : "Fit approximate depth to reconstructed landmarks",
+            Disabled = !calibrated.HasValue
+        };
+        form.AddChild(fit);
+        form.AddChild(new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = calibrated is { } solution
+                ? $"{solution.Anchors} agreeing anchors · inverse-depth residual {solution.RelativeRms:P1}. Unconstrained depths stay unknown."
+                : "No reliable scale fit: reconstruct at least six static, widely distributed points at different depths."
+        });
+        void CheckRange(double _)
+        {
+            near.Editable = far.Editable = !fit.ButtonPressed;
+            dialog.GetOkButton().Disabled = !fit.ButtonPressed && far.Value <= near.Value;
+        }
         near.ValueChanged += CheckRange;
         far.ValueChanged += CheckRange;
-        var completion = new TaskCompletionSource<Vector2?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        dialog.Confirmed += () => completion.TrySetResult(new Vector2((float)near.Value, (float)far.Value));
+        fit.Toggled += _ => CheckRange(0);
+        var completion = new TaskCompletionSource<MonocularChoice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Confirmed += () =>
+        {
+            if (fit.ButtonPressed && calibrated is { } result)
+                completion.TrySetResult(new MonocularChoice(new Vector2(result.DepthAt(result.Maximum), result.DepthAt(result.Minimum)), result));
+            else completion.TrySetResult(new MonocularChoice(new Vector2((float)near.Value, (float)far.Value), null));
+        };
         dialog.Canceled += () => completion.TrySetResult(null);
         dialog.CloseRequested += () => completion.TrySetResult(null);
         dialog.PopupCentered();

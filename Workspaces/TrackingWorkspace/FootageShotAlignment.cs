@@ -75,7 +75,12 @@ internal static class FootageShotAlignment
         if (symmetric[column, column] - symmetric[order[^2], order[^2]] < 1e-6) return null;
         var rotation = new Basis(new Quaternion((float)vectors[1, column], (float)vectors[2, column],
             (float)vectors[3, column], (float)vectors[0, column]).Normalized());
-        double scale = estimateScale ? Math.Sqrt(referenceSpread / sourceSpread) : 1;
+        // Optimal least-squares scale for the fitted rotation. The ratio
+        // of spreads is biased upward by measurement noise in the reference.
+        double correlation = 0;
+        for (int i = 0; i < source.Length; i++)
+            correlation += (rotation * source[i]).Dot(reference[i]);
+        double scale = estimateScale ? correlation / sourceSpread : 1;
         if (!double.IsFinite(scale) || scale is < 1e-6 or > 1e6) return null;
         double errors = 0;
         for (int i = 0; i < source.Length; i++)

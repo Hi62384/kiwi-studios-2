@@ -200,7 +200,9 @@ public partial class MotionTrackingWorkspace : Control
         Button(settings, "Estimate Stereo Depth…", StereoDepthDialog);
         Button(settings, "Estimate Depth from Footage…", DepthSweepDialog);
         Button(settings, "Estimate Relative Depth…", OpenMonocularDepth);
+        Button(settings, "Reconstruct from Learned Depth…", OpenLearnedReconstruction);
         Button(settings, "Fuse aligned depth maps…", OpenAlignedDepthFusion);
+        Button(settings, "Reconstruction assets…", OpenReconstructionAssets);
 
         var timeline = new HBoxContainer();
         root.AddChild(timeline);
@@ -299,7 +301,8 @@ public partial class MotionTrackingWorkspace : Control
     private double Duration() => _video.Count == 0 ? _offlineDuration : _video.GetValueOrDefault("duration", 0.0).AsDouble();
     private long Fingerprint() => unchecked((uint)GD.Hash(new Godot.Collections.Array
     {
-        document.title, document.footage, document.source_bytes, document.source_modified, document.source_frame_size,
+        document.title, document.reconstruction_id, document.reconstruction_schema, document.reconstruction_assets,
+        document.footage, document.source_bytes, document.source_modified, document.source_frame_size,
         document.source_frame_rate, document.source_duration, document.feature_region, document.camera_exclusion_regions, document.tracks, document.planar_samples, document.planar_original_samples, document.planar_smoothing_settings, document.planar_reference, document.camera_samples, document.camera_original_samples, document.camera_original_points, document.camera_smoothing_settings, document.shot_cuts,
         document.camera_fov, document.camera_aspect, document.camera_principal, document.camera_radial, document.camera_tangential, document.camera_projection,
         document.calibration_size, document.calibration_plane, document.calibration_report, document.planar_proxy_draft, document.reconstructed_points,

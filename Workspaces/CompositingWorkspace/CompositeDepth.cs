@@ -44,12 +44,13 @@ public partial class CompositingEvaluator
         bool missingFar = Value(settings, "missing_far", interpretation == 2).AsBool();
         var data = DepthPixelSpan(source, out var depthBytes);
         float confidenceThreshold = Coverage(Value(settings, "asset_minimum_confidence", 0f).AsSingle());
-        if (asset?.HasConfidence == true && confidenceThreshold > 0)
+        if (asset?.HasConfidence == true)
         {
             // Kiwi depth resources store distance in red and confidence in green.
             var channels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(source.GetData().AsSpan());
             for (int i = 0; i < data.Length; i++)
-                if (Coverage(channels[i * 3 + 1]) < confidenceThreshold) data[i] = 0;
+                if (!float.IsFinite(channels[i * 3 + 1]) || channels[i * 3 + 1] <= 0 ||
+                    Coverage(channels[i * 3 + 1]) < confidenceThreshold) data[i] = 0;
         }
         for (int i = 0; i < data.Length; i++)
         {
@@ -73,7 +74,11 @@ public partial class CompositingEvaluator
             time, "depth:" + path, camera);
         result.pixel_aspect_ratio = pixelAspect;
         if (asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular || asset?.DepthUnits == 3)
+        {
             result.depth_units = "approximate";
+            if (asset is { CalibrationAnchorCount: > 0 })
+                result.InputInterpretation = $"Estimated depth fitted to {asset.CalibrationAnchorCount} {(asset.CalibrationMetricAnchors ? "metric" : "relative")} landmarks · inverse-depth residual {asset.CalibrationRelativeRms:P1}. Not measured depth.";
+        }
         else if (asset?.DepthUnits == 2 || interpretation == 3)
             result.depth_units = "relative";
         return result;

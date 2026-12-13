@@ -28,7 +28,7 @@ public partial class MotionTrackingWorkspace
         form.AddChild(rows);
         var picks = new List<Func<AlignedDepthInput?>>();
         var add = new Button { Text = "+ Add calibrated frame",
-            TooltipText = "Add up to eight aligned views. More views increase processing time and memory use." };
+            TooltipText = $"Add up to {FootageDepthFusion.MaxViews} aligned views. Analysis resolution is automatically bounded for memory." };
         form.AddChild(add);
         var grid = new VBoxContainer();
         form.AddChild(grid);
@@ -36,6 +36,7 @@ public partial class MotionTrackingWorkspace
         output.AddItem("Textured surface");
         output.AddItem("Color surface");
         output.AddItem("Color point cloud");
+        var simplify = SurfaceSimplificationControl();
         var balance = ProjectionBalancePicker();
         var projectionInset = ProjectionInsetControl();
         var fillGaps = ProjectionGapToggle();
@@ -49,12 +50,13 @@ public partial class MotionTrackingWorkspace
         var cutoff = new SpinBox { MinValue = 0, MaxValue = 1, Step = .01,
             TooltipText = "Set above zero when the maps store confidence in the green channel." };
         Setting(grid, "Output", output);
-        Setting(grid, "Texture matching", balance);
+        Setting(grid, "Color matching", balance);
         Setting(grid, "Projection inset", projectionInset);
         grid.AddChild(fillGaps);
         grid.AddChild(maskDepth);
         grid.AddChild(preview);
         Setting(grid, "Voxel spacing", spacing);
+        Setting(grid, "Simplification error", simplify);
         Setting(grid, "Longest image side", size);
         Setting(grid, "Minimum confidence", cutoff);
 
@@ -63,14 +65,15 @@ public partial class MotionTrackingWorkspace
             var entries = picks.Select(read => read()).Where(value => value.HasValue).Select(value => value!.Value).ToArray();
             bool masked = entries.Any(entry => entry.ProjectionMask.Length > 0);
             maskDepth.Disabled = !masked;
-            balance.Disabled = output.Selected != 0;
-            projectionInset.Editable = !balance.Disabled;
+            balance.Disabled = false;
+            simplify.Editable = output.Selected != 2;
+            projectionInset.Editable = output.Selected == 0;
             fillGaps.Disabled = output.Selected != 0 || masked || projectionInset.Value > 0;
             fillGaps.TooltipText = masked || projectionInset.Value > 0 ? "Texture gaps remain transparent when projections are masked or inset."
                 : "Turn off to leave texels transparent where every view was blocked or failed the depth check.";
             dialog.GetOkButton().Disabled = entries.Select(value => (value.Footage, value.Time)).Distinct().Count() < 2 ||
-                entries.Select(value => value.Camera).Distinct().Count() < 2;
-            add.Disabled = picks.Count >= 8;
+                entries.Select(value => value.Camera.Origin).Distinct().Count() < 2;
+            add.Disabled = picks.Count >= FootageDepthFusion.MaxViews;
         }
         void AddRow(MotionTrackingDocument? selected = null)
         {
@@ -96,8 +99,11 @@ public partial class MotionTrackingWorkspace
             {
                 selected = next;
                 frame.Clear();
-                cameras = next?.camera_samples.Select(row => (Time: row["time"].AsDouble(), Pose: row["pose"].AsTransform3D()))
-                    .Where(sample => double.IsFinite(sample.Time) && sample.Pose.IsFinite()).ToArray() ?? Array.Empty<(double, Transform3D)>();
+                cameras = next?.camera_samples.Where(row => row.GetValueOrDefault("valid", true).AsBool() &&
+                        row.ContainsKey("time") && row.ContainsKey("pose"))
+                    .Select(row => (Time: row["time"].AsDouble(), Pose: row["pose"].AsTransform3D()))
+                    .Where(sample => double.IsFinite(sample.Time) && FootageCameraCalibration.ValidCamera(sample.Pose))
+                    .ToArray() ?? Array.Empty<(double, Transform3D)>();
                 if (cameras.Length > 0)
                 {
                     foreach (var camera in cameras) frame.AddItem($"{camera.Time:F3} s");
@@ -219,7 +225,7 @@ public partial class MotionTrackingWorkspace
                     .DistinctBy(value => (value.Footage, value.Time)).ToArray();
                 _ = FuseAlignedDepth(project, inputs, (int)size.Value, (float)cutoff.Value, (float)spacing.Value,
                     output.Selected, (FootageTextureAtlas.Balance)balance.Selected, !fillGaps.Disabled && fillGaps.ButtonPressed,
-                    (float)projectionInset.Value / 100, !maskDepth.Disabled && maskDepth.ButtonPressed, preview.ButtonPressed);
+                    (float)projectionInset.Value / 100, !maskDepth.Disabled && maskDepth.ButtonPressed, preview.ButtonPressed, simplify.Editable ? (float)simplify.Value : 0);
             }
             dialog.QueueFree();
         };
@@ -230,9 +236,13 @@ public partial class MotionTrackingWorkspace
 
     private async Task FuseAlignedDepth(MotionTrackingDocument project, AlignedDepthInput[] inputs, int longest,
         float threshold, float voxel, int output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
-        bool maskDepth, bool preview)
+        bool maskDepth, bool preview, float simplifyError = 0)
     {
         if (_work != null || inputs.Length < 2) return;
+        long sourceSignature = ReconstructionSource(project);
+        if (inputs.Length > FootageDepthFusion.MaxViews) return;
+        int requested = longest;
+        longest = FootageDepthFusion.BoundedSide(longest, inputs.Length);
         if (inputs.Where(input => input.DepthUnits > 0).Select(input => input.DepthUnits).Distinct().Skip(1).Any())
         {
             _status.Text = "The selected depth maps use different scales. Align or calibrate them to the same units before fusion.";
@@ -240,12 +250,14 @@ public partial class MotionTrackingWorkspace
         }
         using var operation = new CancellationTokenSource();
         _work = operation;
-        _playing = false;
-        _play.Text = "Play";
         try
         {
+            _playing = false;
+            _play.Text = "Play";
             Refresh();
-            _status.Text = "Checking overlapping depth and fusing calibrated views…";
+            _status.Text = longest < requested
+                ? $"Checking {inputs.Length} aligned views at {longest}px (bounded memory)…"
+                : $"Checking overlapping depth in {inputs.Length} calibrated views…";
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             var (result, atlas) = await Task.Run(async () =>
             {
@@ -253,18 +265,28 @@ public partial class MotionTrackingWorkspace
                 foreach (var input in inputs)
                     views.Add(await ReadAlignedDepth(input, decoder, probe, longest, threshold, output == 0, operation.Token,
                         maskDepth).ConfigureAwait(false));
-                return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset);
+                return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset, simplifyError);
             }, operation.Token);
-            if (!IsInsideTree() || document != project || _work != operation) return;
+            if (!IsInsideTree() || document != project || _work != operation || operation.IsCancellationRequested) return;
+            if (sourceSignature != ReconstructionSource(project))
+            {
+                _status.Text = "Reconstruction inputs changed during fusion. Rebuild the aligned depth maps.";
+                return;
+            }
             if (result == null)
             {
                 _status.Text = "The maps have insufficient overlapping depth. Check the camera frames and shot alignment.";
                 return;
             }
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
+            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select(input =>
+                new Godot.Collections.Dictionary { ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = input.Time,
+                    ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits, ["projection_mask"] = input.ProjectionMask }));
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
-                false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview);
+                false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview,
+                expectedSource: sourceSignature, depthUnits: inputs.All(input => input.DepthUnits == 1) ? 1 : 2,
+                sources: sources);
         }
         catch (OperationCanceledException)
         {
@@ -272,24 +294,39 @@ public partial class MotionTrackingWorkspace
                 _status.Text = "A source frame could not be decoded before the timeout.";
         }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
-        finally { if (_work == operation && IsInsideTree()) { _work = null; Refresh(); } }
+        finally
+        {
+            if (_work == operation)
+            {
+                _work = null;
+                if (IsInsideTree()) Refresh();
+            }
+        }
     }
 
     internal static (FootageDepthFusion.Cloud? Cloud, FootageTextureAtlas.Atlas? Atlas) FuseAlignedViews(
         FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
-        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0)
+        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
     {
         if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null);
         var dimensions = views[0].PixelSize!.Value;
         var lens = views[0].Calibration!.Value;
         var verified = FootageDepthFusion.VerifyViews(views, dimensions, lens, cancellation);
-        var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation);
+        var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation, balance: balance);
         if (cloud == null || cloud.ViewsUsed < 2) return (null, null);
         if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, dimensions, lens, voxel, cancellation);
+        if (surface && cloud != null && simplifyError > 0)
+            cloud = FootageSurfaceSimplifier.Simplify(cloud, simplifyError, cancellation);
         var atlas = textured && cloud != null
             ? FootageTextureAtlas.Bake(cloud, verified, dimensions, lens, voxel, cancellation, balance, fillGaps, frameInset) : null;
         return (cloud, atlas);
     }
+
+    private static SpinBox SurfaceSimplificationControl() => new()
+    {
+        MinValue = 0, MaxValue = 10000, Step = .001, Value = 0, Suffix = " units",
+        TooltipText = "Optional maximum vertex movement before texturing. Zero keeps the full mesh. Measured edges and holes are preserved."
+    };
 
     private static OptionButton ProjectionBalancePicker()
     {
@@ -405,11 +442,13 @@ public partial class MotionTrackingWorkspace
         return ReadDepthChannels(image, input.Map, longest, asset.HasConfidence ? threshold : 0, asset.HasConfidence);
     }
 
-    private static (Vector2I Size, FootageDepthSweep.Result Depth) ReadDepthChannels(Image? image, string path, int longest,
+    internal static (Vector2I Size, FootageDepthSweep.Result Depth) ReadDepthChannels(Image? image, string path, int longest,
         float threshold, bool hasConfidence)
     {
         if (image == null || image.IsEmpty() || (long)image.GetWidth() * image.GetHeight() > 32_000_000)
             throw new InvalidDataException($"Could not read depth map {Path.GetFileName(path)} within the pixel budget.");
+        if (longest is < 16 or > 512 || !float.IsFinite(threshold) || threshold is < 0 or > 1)
+            throw new InvalidDataException("Depth resampling size or confidence threshold is invalid.");
         var size = image.GetSize();
         float scale = Math.Min(1, longest / (float)Math.Max(size.X, size.Y));
         size = (Vector2I)((Vector2)size * scale).Round();
@@ -425,7 +464,7 @@ public partial class MotionTrackingWorkspace
         for (int i = 0; i < depth.Length; i++)
         {
             float value = raw[i * stride], score = hasConfidence ? raw[i * stride + 1] : 1;
-            if (!float.IsFinite(value) || value <= .00001f || !float.IsFinite(score) || score < threshold) continue;
+            if (!float.IsFinite(value) || value <= .00001f || !float.IsFinite(score) || score <= 0 || score < threshold) continue;
             depth[i] = value;
             confidence[i] = (byte)Math.Clamp(Mathf.RoundToInt(score * 255), 1, 255);
             valid++;

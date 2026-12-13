@@ -79,14 +79,19 @@ public partial class CompositorProjectWorkflowTest : Node
         workspace.open_document(document, new Settings());
         workspace.selected_id = video.id;
         workspace._refresh_inspector();
-        var add = workspace.inspector.GetChildren().OfType<MenuButton>()
+        // The footage inspector now presents restoration operations in a menu.
+        var menu = workspace.inspector.FindChildren("*", "MenuButton", true, false).OfType<MenuButton>()
             .FirstOrDefault(button => button.Text.StartsWith("Restore footage") && !button.IsQueuedForDeletion());
-        var menu = add?.GetPopup();
-        int operation = menu == null ? -1 : Enumerable.Range(0, menu.ItemCount)
-            .FirstOrDefault(index => menu.GetItemText(index) == "Exposure flicker", -1);
-        if (operation >= 0) menu!.EmitSignal(PopupMenu.SignalName.IdPressed, (long)menu.GetItemId(operation));
+        int item = -1;
+        if (menu != null)
+        {
+            var popup = menu.GetPopup();
+            for (int i = 0; i < popup.ItemCount; i++)
+                if (popup.GetItemText(i) == "Exposure flicker") { item = popup.GetItemId(i); break; }
+            if (item >= 0) popup.EmitSignal(PopupMenu.SignalName.IdPressed, (long)item);
+        }
         var graph = workspace._graph_by_id(video.processing_graph_id) as CompositeGraph;
-        Check(operation >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
+        Check(menu != null && item >= 0 && graph?.compile_errors().Length == 0 && graph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Deflicker"),
             "The footage inspector inserts and connects Deflicker in one edit");
         workspace.undo();
         Check(workspace.document.Get("graphs").AsGodotArray().Count == 0, "Undo removes the Deflicker operation and its new graph");
@@ -1381,10 +1386,13 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace._video_selected(video);
                 string videoLayer = workspace.selected_id;
-                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Object removal…");
+                var repair = workspace.inspector.GetChildren().OfType<Button>()
+                    .FirstOrDefault(button => button.Text == "Object removal…" && !button.IsQueuedForDeletion());
                 repair?.EmitSignal(Button.SignalName.Pressed);
                 await Frame();
-                var removal = workspace.GetChildren().OfType<ConfirmationDialog>().FirstOrDefault(dialog => dialog.Title == "Object removal" && !dialog.IsQueuedForDeletion());
+                var removal = workspace.GetChildren().OfType<ConfirmationDialog>()
+                    .FirstOrDefault(dialog => dialog.Title == "Object removal" && !dialog.IsQueuedForDeletion());
+                Check(removal?.Visible == true, "The footage inspector opens the object removal dialog");
                 if (removal != null)
                 {
                     removal.FindChildren("*", "OptionButton", true, false).OfType<OptionButton>().Single().Select(2);
@@ -1392,12 +1400,15 @@ public partial class CompositorProjectWorkflowTest : Node
                     removal.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
                     await Frame();
                 }
+                var layerWithRepair = Current().layer(videoLayer) as CompositeLayer;
                 var videoGraph = Current().graphs.OfType<CompositeGraph>().FirstOrDefault(graph =>
-                    graph.id == ((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id);
-                Check(videoGraph?.compile_errors().Length == 0 && videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
+                    layerWithRepair != null && graph.id == layerWithRepair.processing_graph_id);
+                Check(videoGraph?.compile_errors().Length == 0 &&
+                    videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
                     "The video inspector assembles a connected repair graph and editable matte");
                 if (videoGraph != null) workspace.undo();
-                Check(Current().layer(videoLayer) is CompositeLayer restoredVideo && restoredVideo.processing_graph_id.Length == 0,
+                Check(videoGraph != null && Current().layer(videoLayer) is CompositeLayer restoredVideo &&
+                    restoredVideo.processing_graph_id.Length == 0,
                     "Adding a clean plate restores the prior footage graph on undo");
             }
             using var unrelated = new Resource();
