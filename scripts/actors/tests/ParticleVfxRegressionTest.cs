@@ -664,13 +664,19 @@ public partial class ParticleVfxRegressionTest : Node
         var live = ParticleCueGraph.Compile(graph);
         Check(Sample(live, 1.1, curve.Sample(.25f)) && Sample(live, 2.1, curve.Sample(.75f)) &&
             Sample(live, 3.1, 1), "Per-event remap and nonlinear curve sample each individual impact");
-        Check(!live.TryWindow("sparks", 4.1, 0, Query, out _, out _, out _, out _),
+        // TryWindow reports whether an emitter is connected, not whether a
+        // cue survived. A rejected connected cue must suppress emission;
+        // returning false would let callers fall back to authored emission.
+        bool Suppressed(ParticleCueGraph plan, double at) =>
+            plan.TryWindow("sparks", at, 0, Query, out var start, out _, out var position, out float amount) &&
+            double.IsNegativeInfinity(start) && amount == 0 && position == null;
+        Check(Suppressed(live, 4.1),
             "Missing speed does not turn into an unintended curve response");
         using var bake = ParticleCueGraph.Bake(graph);
         graph[ParticleCueGraph.BakeProperty] = bake;
         var replay = ParticleCueGraph.Compile(graph);
         Check(ParticleCueGraph.HasCurrentBake(graph) && Sample(replay, 3.1, 1) &&
-            Sample(replay, 2.1, curve.Sample(.75f)) && Sample(replay, 1.1, curve.Sample(.25f)),
+            Sample(replay, 2.1, curve.Sample(.75f)) && Sample(replay, 1.1, curve.Sample(.25f)) && Suppressed(replay, 4.1),
             "Per-event curve bytecode survives bake and out-of-order seeks");
         curve.SetPointValue(1, .8f);
         Check(!ParticleCueGraph.HasCurrentBake(graph) &&
@@ -678,8 +684,12 @@ public partial class ParticleVfxRegressionTest : Node
             "In-place curve changes invalidate the event bake signature");
         using var map = nodes["map"].AsGodotDictionary();
         map["c"] = 2.0;
-        Check(!ParticleCueGraph.Compile(graph).TryWindow("sparks", 1.1, 0, Query, out _, out _, out _, out _),
+        Check(Suppressed(ParticleCueGraph.Compile(graph), 1.1),
             "A degenerate event remap fails closed");
+        using var invalidBake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = invalidBake;
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Suppressed(ParticleCueGraph.Compile(graph), 1.1),
+            "A baked degenerate remap stays suppressed after seeking");
     }
 
     private void VerifyLinkedRandomStreams()
