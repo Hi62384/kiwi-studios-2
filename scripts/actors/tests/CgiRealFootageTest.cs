@@ -214,10 +214,27 @@ public partial class CgiRealFootageTest : Node
                 Check(staleDepth.image!.GetPixelv(nearPoint).R == 0,
                     "Aligned depth never claims the first-frame geometry at a later recorded camera frame");
 
-            // A synthetic second observation tests time-varying occlusion
-            // mechanics independently of the measured first RGB-D frame.
-            using var secondImage = (Image)measuredImage.Duplicate();
-            secondImage.SetPixelv(nearPoint, new Color(nearZ*.5f,0,0));
+            // Use another independently recorded RGB-D observation, not a
+            // fabricated depth edit. Pick a changed, valid measured pixel so
+            // stale frame reuse cannot accidentally satisfy the assertions.
+            byte[] secondMeasured = File.ReadAllBytes(Path.Combine(fixture, "depth2.raw"));
+            if (secondMeasured.Length != measured.Length)
+                throw new InvalidDataException("Expected another aligned 640x480 uint16 depth map.");
+            byte[] secondBytes = new byte[depthBytes.Length];
+            var secondValues = new float[values.Length];
+            int witnessIndex = -1;
+            for (int i = 0; i < values.Length; i++)
+            {
+                float z = BinaryPrimitives.ReadUInt16LittleEndian(secondMeasured.AsSpan(i * 2, 2)) * .001f;
+                secondValues[i] = z;
+                if (witnessIndex < 0 && z > 0 && values[i] > 0 && Math.Abs(z - values[i]) > .02f)
+                    witnessIndex = i;
+            }
+            if (witnessIndex < 0) throw new InvalidDataException("The recorded depth frames have no changed valid witness.");
+            var witness = new Vector2I(witnessIndex % size.X, witnessIndex / size.X);
+            float firstWitness = values[witnessIndex], secondWitness = secondValues[witnessIndex];
+            System.Buffer.BlockCopy(secondValues, 0, secondBytes, 0, secondBytes.Length);
+            using var secondImage = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, secondBytes);
             // Construct an independent scripted resource rather than duplicating
             // a live, already saved object with an embedded Image reference.
             using (var secondAsset = new KiwiFootageDepthMap
@@ -238,17 +255,17 @@ public partial class CgiRealFootageTest : Node
             using(var first=await Render(evaluator,document,graph,sequenceNode,0))
             using(var gap=await Render(evaluator,document,graph,sequenceNode,.21))
             using(var next=await Render(evaluator,document,graph,sequenceNode,.41))
-                Check(Math.Abs(first.image!.GetPixelv(nearPoint).R-values[nearPoint.Y*size.X+nearPoint.X])<.001 &&
-                    gap.image!.GetPixelv(nearPoint).R==0 &&
-                    Math.Abs(next.image!.GetPixelv(nearPoint).R-nearZ*.5f)<.001,
+                Check(Math.Abs(first.image!.GetPixelv(witness).R-firstWitness)<.001 &&
+                    gap.image!.GetPixelv(witness).R==0 &&
+                    Math.Abs(next.image!.GetPixelv(witness).R-secondWitness)<.001,
                     "Depth sequence selects changing source measurements and never holds depth across an unmeasured frame");
             plateLayer.playback_speed=2;
             using(var retimed=await Render(evaluator,document,graph,sequenceNode,.21))
-                Check(Math.Abs(retimed.image!.GetPixelv(nearPoint).R-nearZ*.5f)<.001,
+                Check(Math.Abs(retimed.image!.GetPixelv(witness).R-secondWitness)<.001,
                     "Depth sequence follows footage retiming rather than composition frame numbers");
             plateLayer.playback_speed=1;
             using(var rewind=await Render(evaluator,document,graph,sequenceNode,0))
-                Check(Math.Abs(rewind.image!.GetPixelv(nearPoint).R-values[nearPoint.Y*size.X+nearPoint.X])<.001,
+                Check(Math.Abs(rewind.image!.GetPixelv(witness).R-firstWitness)<.001,
                     "Depth sequence rewinds without stale cached foreground geometry");
 
             // Exercise the production preset with actual footage and native scene.
@@ -260,6 +277,17 @@ public partial class CgiRealFootageTest : Node
             };
             calibration.camera_samples.Add(new Settings { ["time"] = 0.0, ["pose"] = Transform3D.Identity });
             plateLayer.settings["tracking_document"] = calibration;
+            // A depth raster remains tied to its measured projection. Edit
+            // the solved focal length without touching the depth file and
+            // verify the cached aligned depth is not silently reused.
+            calibration.camera_fov += 6;
+            using (var mismatched = evaluator.evaluate_node_output(document, graph, aligned.id, 0))
+                Check(mismatched == null && evaluator.last_error.Contains("calibration does not match"),
+                    "Aligned measured depth rejects a changed camera projection");
+            calibration.camera_fov = depthAsset.VerticalFov;
+            using (var corrected = await Render(evaluator, document, graph, aligned, 0))
+                Check(Math.Abs(corrected.image!.GetPixelv(nearPoint).R - values[nearPoint.Y * size.X + nearPoint.X]) < .001,
+                    "Restoring the matching calibration restores the measured depth");
             // The scene's authored camera remains fixed. Only the tracked
             // camera changes; the render and its cached geometry must follow.
             beauty.settings[CompositeCgiShot.Plate] = plateLayer.id;

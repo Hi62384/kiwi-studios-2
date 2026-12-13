@@ -166,6 +166,16 @@ public partial class CompositingEvaluator
                         var footageStamp = TrackingFileStamp(path);
                         key.Add(footageStamp.Modified);
                         key.Add(footageStamp.Length);
+                        if (_evaluator.CgiShotCalibration(depthPlate) is { } depthSolve)
+                            key.Add(MotionTrackingWorkspace.Lens(depthSolve).GetHashCode());
+                        using var depthOptions = Options(depthPlate);
+                        string solvePath = ResolveTrackingPath(Value(depthOptions, "tracking_path", "").AsString());
+                        if (solvePath.Length > 0)
+                        {
+                            var solveStamp = TrackingFileStamp(solvePath);
+                            key.Add(solveStamp.Modified);
+                            key.Add(solveStamp.Length);
+                        }
                         var index = _evaluator.FootageReader?.ReadyIndex(path);
                         key.Add(index != null);
                         if (index != null) key.Add(index.At(_evaluator.source_time_for_layer(depthPlate, time)));

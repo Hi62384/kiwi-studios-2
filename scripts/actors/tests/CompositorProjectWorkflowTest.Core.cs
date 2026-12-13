@@ -389,8 +389,14 @@ public partial class CompositorProjectWorkflowTest
         using var graph = CompositeGraphPresets.Build(preset, new[] { scene.id, plate.id, matte.id });
         var nodes = graph.nodes.OfType<CompositeGraphNode>().ToArray();
         Check(graph.compile_errors().Length == 0 && nodes.Count(n => n.kind == "Lens Correction") == 4 &&
-            nodes.Count(n => n.kind == "Motion Blur") == 3 && nodes.Any(n => n.kind == "Roto Matte"),
+            nodes.Count(n => n.kind == "Motion Blur") == 4 && nodes.Any(n => n.kind == "Roto Matte"),
             "Calibrated shot routes beauty, shadows, reflections and light spill through the same plate lens and keeps the real foreground");
+        var lens = new FootageCameraCalibration.Intrinsics(50, 4.0 / 3, new Vector2(.5f, .5f));
+        Check(CompositeCgiShot.SameLens(lens, lens with { Aspect = (float)(4.0 / 3) }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { VerticalFov = 51 }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { Principal = new Vector2(.52f, .5f) }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { K1 = .02 }),
+            "Aligned depth permits serialization rounding but rejects changed focal length, principal point and distortion");
         using var gap = evaluator.evaluate_graph(document, graph, .5, false);
         Check(gap?.image?.GetPixel(4, 3).A == 0, "A shot outside the original plate interval never decodes an unrelated frame");
         var sceneDepth = nodes.Single(n => n.kind == "Scene Depth");

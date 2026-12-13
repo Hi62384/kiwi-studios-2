@@ -40,6 +40,12 @@ public partial class CompositingEvaluator
             string footage = Text(plate, "source_path");
             if (!CompositeFootageRelink.SameSource(asset.FootagePath, footage))
                 return Fail("Depth Map belongs to a different recorded footage source.");
+            // Depth is camera-Z in the raster's original projection. A lens
+            // edited after reconstruction cannot safely be compared pixelwise
+            // to a newly rendered CGI camera, even when the path is unchanged.
+            if (CgiShotCalibration(plate) is { } solve &&
+                !CompositeCgiShot.SameLens(asset.Lens, MotionTrackingWorkspace.Lens(solve)))
+                return Fail("Depth Map calibration does not match the current footage camera. Reconstruct or re-align the depth before compositing.");
             double at = timing.SourceTime(time), measured = asset.SourceTime;
             double tolerance = .0001;
             if (FootageReader?.ReadyIndex(footage) is { } index)
@@ -142,7 +148,15 @@ public partial class CompositingEvaluator
         var result = DepthBuffer((Image)frame.Frame.Duplicate(), time, (proxiesOnly ? "proxy_depth:" : "scene_depth:") + path,
             Value(settings, "camera_reference", "").AsString().Trim());
         result.pixel_aspect_ratio = composition.Get("pixel_aspect_ratio").AsSingle();
-        if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
+        if (calibrated is { } shot)
+        {
+            if (shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
+            // Explicit camera labels remain supported for independently
+            // authored graphs; the calibrated preset supplies source identity.
+            if (result.camera_reference.Length == 0 &&
+                _documents.layer_resource(composition, Value(settings, CompositeCgiShot.Plate, "").AsString()) is { } plate)
+                result.camera_reference = Text(plate, "source_path");
+        }
         if (frame.Overlay != null) result.InputInterpretation = frame.Overlay.Summary;
         return result;
     }

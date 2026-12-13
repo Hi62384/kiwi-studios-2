@@ -7,6 +7,17 @@ internal static class CompositeCgiShot
     internal const string Plate = "cgi_shot_plate_id";
     internal const string Scene = "cgi_shot_scene_id";
 
+    // A matching source filename does not imply a matching projection.
+    // Allow only rounding-level differences from serialized calibration.
+    internal static bool SameLens(FootageCameraCalibration.Intrinsics a, FootageCameraCalibration.Intrinsics b)
+    {
+        static bool Near(double x, double y) => Math.Abs(x - y) <= 1e-6 * Math.Max(1, Math.Max(Math.Abs(x), Math.Abs(y)));
+        return FootageCameraCalibration.Valid(a) && FootageCameraCalibration.Valid(b) &&
+            a.Model == b.Model && Near(a.Fx, b.Fx) && Near(a.Fy, b.Fy) &&
+            Near(a.Principal.X, b.Principal.X) && Near(a.Principal.Y, b.Principal.Y) &&
+            Near(a.K1, b.K1) && Near(a.K2, b.K2) && Near(a.P1, b.P1) && Near(a.P2, b.P2);
+    }
+
     internal static bool RequiresFullFrame(Settings settings) =>
         settings.ContainsKey(Plate) || CompositeDepthSequence.Enabled(settings) || settings.GetValueOrDefault("fit_mask", false).AsBool();
 }
@@ -59,9 +70,9 @@ public partial class CompositingEvaluator
         double fps = solve.source_frame_rate;
         if (!double.IsFinite(fps) || fps <= 0) fps = TrackingFrameRate(solve);
         var pose = MotionTrackingWorkspace.CameraAt(solve, at, 1.1 / Math.Max(1, fps));
-        if (pose == null)
+        if (pose == null || !FootageCameraCalibration.ValidCamera(pose.Value))
         {
-            Fail($"No solved camera at footage time {at:F3} s. Solve that interval before rendering CGI.");
+            Fail($"No valid rigid solved camera at footage time {at:F3} s. Solve that interval before rendering CGI.");
             return false;
         }
         camera = new CompositeSceneRenderHost.CalibratedCamera(pose.Value, MotionTrackingWorkspace.Lens(solve));

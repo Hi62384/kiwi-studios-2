@@ -225,7 +225,7 @@ internal static class CompositeGraphPresets
                 Wire(Distort(Shutter(Scene("Scene Reflections"))), reflected, "reflection");
                 var lit = Apply(reflected, CompositeSurfaceNodes.Spill, new Settings
                     { ["fit_pass"] = true, ["strength"] = 0.0, ["radius"] = 12 });
-                Wire(Distort(Scene("Scene Emission")), lit, "emission");
+                Wire(Distort(Shutter(Scene("Scene Emission"))), lit, "emission");
                 result = Over(beauty, lit);
                 if (preset.Kind == Kind.CalibratedShotMatte)
                 {
