@@ -1,7 +1,7 @@
 name: Footage manipulation and integrated compositing regressions
 on:
   push:
-    branches: [dev/footage-compositing-20261212]
+    branches: [dev/footage-compositing-20261212, dev/overhaul-acceptance-20261212]
   workflow_dispatch:
 permissions:
   contents: read

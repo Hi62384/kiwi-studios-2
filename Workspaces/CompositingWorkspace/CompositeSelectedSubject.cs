@@ -22,6 +22,7 @@ internal sealed class CompositeSelectedSubject
     private readonly float _threshold;
     private readonly double[] _cuts;
     private Component? _reference, _previous;
+    private Component[] _previousOthers = Array.Empty<Component>();
     private Vector2 _velocity;
     private double _initialTime, _previousTime;
     private int _lost;
@@ -54,6 +55,7 @@ internal sealed class CompositeSelectedSubject
         var labels = new int[count];
         var queue = new int[count];
         var candidates = new List<Component>();
+        int[]? partitionQueue = null;
         int nextId = 0, minimum = Math.Max(4, count / 10000);
         for (int start = 0; start < count; start++)
         {
@@ -61,15 +63,10 @@ internal sealed class CompositeSelectedSubject
             if (labels[start] != 0 || !Core(start)) continue;
             int id = ++nextId, head = 0, tail = 0;
             labels[start] = id; queue[tail++] = start;
-            double sumX = 0, sumY = 0;
-            int minX = width, minY = height, maxX = 0, maxY = 0;
             while (head < tail)
             {
                 if ((head & 4095) == 0) cancel.ThrowIfCancellationRequested();
                 int p = queue[head++], x = p % width, y = p / width;
-                sumX += x + .5; sumY += y + .5;
-                minX = Math.Min(minX, x); minY = Math.Min(minY, y);
-                maxX = Math.Max(maxX, x); maxY = Math.Max(maxY, y);
                 if (x > 0) Visit(p - 1);
                 if (x + 1 < width) Visit(p + 1);
                 if (y > 0) Visit(p - width);
@@ -79,26 +76,9 @@ internal sealed class CompositeSelectedSubject
             // Bounded even when noisy inference produces hundreds of regions.
             if (candidates.Count >= 256)
                 return _reference == null ? throw new InvalidOperationException("Too many foreground regions; raise the subject threshold.") : Lost();
-            var c = new Component
-            {
-                Id = id, Count = tail, Area = tail / (float)count,
-                Center = new Vector2((float)(sumX / tail / width), (float)(sumY / tail / height)),
-                Extent = new Vector2((maxX - minX + 1f) / width, (maxY - minY + 1f) / height)
-            };
-            float weight = 0;
-            for (int i = 0; i < tail; i++)
-            {
-                int p = queue[i], x = p % width, y = p / width;
-                int sx = Math.Min(raster.X - 1, (int)((x + .5) * raster.X / width));
-                int sy = Math.Min(raster.Y - 1, (int)((y + .5) * raster.Y / height));
-                int at = (sy * raster.X + sx) * 4;
-                int bin = (rgba[at] >> 6) * 16 + (rgba[at + 1] >> 6) * 4 + (rgba[at + 2] >> 6);
-                float w = Math.Clamp(result.Scores[p], 0, 1) * rgba[at + 3] / 255f;
-                c.Histogram[bin] += w; weight += w;
-            }
-            if (weight <= .0001f) continue;
-            for (int i = 0; i < c.Histogram.Length; i++) c.Histogram[i] /= weight;
-            candidates.Add(c);
+            var c = Describe(id, queue, tail);
+            if (c == null) continue;
+            if (!SeparateContact(c, tail)) candidates.Add(c);
 
             void Visit(int p)
             {
@@ -157,6 +137,7 @@ internal sealed class CompositeSelectedSubject
             }
             else _velocity = Vector2.Zero;
         }
+        _previousOthers = candidates.Where(c => c != chosen).ToArray();
         _previous = chosen;
         _previousTime = time;
         _lost = 0;
@@ -203,6 +184,141 @@ internal sealed class CompositeSelectedSubject
             peak = Math.Max(peak, scores[p]);
         }
         return new CompositeSubjectMatte.Result(scores, width, height, peak);
+
+        // Use the same bounded appearance representation for ordinary and split cores.
+        int ColorBin(int p, out int alpha)
+        {
+            int x = p % width, y = p / width;
+            int sx = Math.Min(raster.X - 1, (int)((x + .5) * raster.X / width));
+            int sy = Math.Min(raster.Y - 1, (int)((y + .5) * raster.Y / height));
+            int at = (sy * raster.X + sx) * 4;
+            alpha = rgba[at + 3];
+            return (rgba[at] >> 6) * 16 + (rgba[at + 1] >> 6) * 4 + (rgba[at + 2] >> 6);
+        }
+
+        Component? Describe(int id, int[] members, int length)
+        {
+            var c = new Component { Id = id, Count = length, Area = length / (float)count };
+            double sumX = 0, sumY = 0;
+            int minX = width, minY = height, maxX = 0, maxY = 0;
+            float weight = 0;
+            for (int i = 0; i < length; i++)
+            {
+                if ((i & 4095) == 0) cancel.ThrowIfCancellationRequested();
+                int p = members[i], x = p % width, y = p / width;
+                sumX += x + .5; sumY += y + .5;
+                minX = Math.Min(minX, x); minY = Math.Min(minY, y);
+                maxX = Math.Max(maxX, x); maxY = Math.Max(maxY, y);
+                int bin = ColorBin(p, out int alpha);
+                float w = Math.Clamp(result.Scores[p], 0, 1) * alpha / 255f;
+                c.Histogram[bin] += w; weight += w;
+            }
+            if (weight <= .0001f) return null;
+            c.Center = new Vector2((float)(sumX / length / width), (float)(sumY / length / height));
+            c.Extent = new Vector2((maxX - minX + 1f) / width, (maxY - minY + 1f) / height);
+            for (int i = 0; i < c.Histogram.Length; i++) c.Histogram[i] /= weight;
+            return c;
+        }
+
+        // A connected foreground core can contain two touching objects. A
+        // plausible color intersection alone is not evidence that all its
+        // pixels belong to the selected identity. Recover a coherent, similarly
+        // sized core only when both anchored and recent appearances agree.
+        bool SeparateContact(Component merged, int length)
+        {
+            var reference = _reference;
+            var previous = _previous;
+            if (reference == null || previous == null ||
+                length < 1.18f * Math.Max(reference.Count, previous.Count)) return false;
+
+            bool Foreign(int p)
+            {
+                int bin = ColorBin(p, out int alpha);
+                return alpha > 0 && reference.Histogram[bin] < .003f && previous.Histogram[bin] < .003f;
+            }
+
+            int foreign = 0, supported = 0;
+            for (int i = 0; i < length; i++)
+            {
+                if ((i & 4095) == 0) cancel.ThrowIfCancellationRequested();
+                int p = queue[i], bin = ColorBin(p, out int alpha);
+                if (alpha == 0) continue;
+                if (reference.Histogram[bin] < .003f && previous.Histogram[bin] < .003f) foreign++;
+                if (reference.Histogram[bin] >= .01f && previous.Histogram[bin] >= .01f) supported++;
+            }
+            if (foreign < Math.Max(4, length * .15f) || supported < previous.Count * .5f)
+            {
+                // Same-appearance objects cannot be split by color. If an
+                // independently observed competitor and the target plausibly
+                // account for this enlarged core, decline the ambiguous mask.
+                foreach (var other in _previousOthers)
+                {
+                    if (Intersection(reference, other) < .58f) continue;
+                    float combined = previous.Count + other.Count;
+                    if (length < combined * .8f || length > combined * 1.25f) continue;
+                    var margin = (merged.Extent + other.Extent) * .5f + new Vector2(.04f, .04f);
+                    var delta = merged.Center - other.Center;
+                    if (Math.Abs(delta.X) <= margin.X && Math.Abs(delta.Y) <= margin.Y) return true;
+                }
+                return false;
+            }
+
+            // Preserve foreign core labels so the existing multi-source soft
+            // edge expansion cannot grow selected alpha through a distractor.
+            // One additional queue, allocated only on contact, is bounded by
+            // the same 640x640 analysis raster and reused across components.
+            partitionQueue ??= new int[count];
+            int[] members = partitionQueue;
+            for (int i = 0; i < length; i++)
+            {
+                if ((i & 4095) == 0) cancel.ThrowIfCancellationRequested();
+                int p = queue[i];
+                if (!Foreign(p)) labels[p] = -2;
+            }
+
+            Component? recovered = null;
+            bool ambiguous = false;
+            for (int i = 0; i < length; i++)
+            {
+                if ((i & 4095) == 0) cancel.ThrowIfCancellationRequested();
+                int start = queue[i];
+                if (labels[start] != -2) continue;
+                int id = ++nextId, read = 0, write = 0;
+                labels[start] = id;
+                members[write++] = start;
+                while (read < write)
+                {
+                    if ((read & 4095) == 0) cancel.ThrowIfCancellationRequested();
+                    int p = members[read++], x = p % width, y = p / width;
+                    if (x > 0) VisitPart(p - 1);
+                    if (x + 1 < width) VisitPart(p + 1);
+                    if (y > 0) VisitPart(p - width);
+                    if (y + 1 < height) VisitPart(p + width);
+                }
+                if (write < Math.Max(minimum, supported * .65f) ||
+                    write < previous.Count * .65f || write > previous.Count * 1.45f ||
+                    write < reference.Count * .65f || write > reference.Count * 1.45f) continue;
+                var part = Describe(id, members, write);
+                if (part != null && Intersection(reference, part) >= .8f &&
+                    Intersection(previous, part) >= .8f)
+                {
+                    // Multiple credible pieces are uncertain, not an excuse
+                    // to silently choose a different subject or join pieces.
+                    if (recovered != null) ambiguous = true;
+                    else recovered = part;
+                }
+
+                void VisitPart(int p)
+                {
+                    if (labels[p] != -2) return;
+                    labels[p] = id;
+                    members[write++] = p;
+                }
+            }
+            if (!ambiguous && recovered != null) candidates.Add(recovered);
+            // Do not fall back to the contaminated connected core on failure.
+            return true;
+        }
 
         bool Core(int p) => float.IsFinite(result.Scores[p]) && result.Scores[p] >= _threshold;
         CompositeSubjectMatte.Result? Lost()
