@@ -1381,14 +1381,29 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace._video_selected(video);
                 string videoLayer = workspace.selected_id;
-                var repair = workspace.inspector.GetChildren().OfType<Button>().FirstOrDefault(button => button.Text == "Add Clean Plate Repair");
+                var repair = workspace.inspector.GetChildren().OfType<Button>()
+                    .FirstOrDefault(button => button.Text == "Object removal…" && !button.IsQueuedForDeletion());
                 repair?.EmitSignal(Button.SignalName.Pressed);
+                await Frame();
+                var removal = workspace.GetChildren().OfType<ConfirmationDialog>()
+                    .FirstOrDefault(dialog => dialog.Title == "Object removal" && !dialog.IsQueuedForDeletion());
+                Check(removal?.Visible == true, "The footage inspector opens the object removal dialog");
+                if (removal != null)
+                {
+                    removal.FindChildren("*", "OptionButton", true, false).OfType<OptionButton>().Single().Select(2);
+                    removal.Hide();
+                    removal.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
+                    await Frame();
+                }
+                var layerWithRepair = Current().layer(videoLayer) as CompositeLayer;
                 var videoGraph = Current().graphs.OfType<CompositeGraph>().FirstOrDefault(graph =>
-                    graph.id == ((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id);
-                Check(videoGraph?.compile_errors().Length == 0 && videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
+                    layerWithRepair != null && graph.id == layerWithRepair.processing_graph_id);
+                Check(videoGraph?.compile_errors().Length == 0 &&
+                    videoGraph.nodes.OfType<CompositeGraphNode>().Any(node => node.kind == "Roto Matte"),
                     "The video inspector assembles a connected repair graph and editable matte");
-                workspace.undo();
-                Check(((CompositeLayer)Current().layer(videoLayer)!).processing_graph_id.Length == 0,
+                if (videoGraph != null) workspace.undo();
+                Check(videoGraph != null && Current().layer(videoLayer) is CompositeLayer restoredVideo &&
+                    restoredVideo.processing_graph_id.Length == 0,
                     "Adding a clean plate restores the prior footage graph on undo");
             }
             using var unrelated = new Resource();
