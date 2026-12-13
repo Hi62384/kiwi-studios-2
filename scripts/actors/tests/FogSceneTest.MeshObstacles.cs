@@ -57,7 +57,7 @@ public partial class FogSceneTest
             int extended = Enumerable.Range(0, grid.Length).OrderBy(i => (grid[i]*size).DistanceSquaredTo(new Vector3(1.25f,.25f,.25f))).First();
             Check(initial[center] != 0 && initial[extended] == 0,
                 "A closed non-physics mesh occupies only its current interior");
-            Check(FogMotionDefinition.dependencies(fog).Count(v => v.AsString() == actor.id) == 1,
+            Check(FogMotionDefinition.dependencies(fog).Count(v => v == actor.id) == 1,
                 "Repeated mesh links are deduplicated in scene dependencies");
             using var copy = fog.copy_actor();
             FogMotionDefinition.remap_actor(copy, new Settings { [actor.id] = "copied-obstacle" });
