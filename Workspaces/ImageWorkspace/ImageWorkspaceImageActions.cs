@@ -24,6 +24,59 @@ public partial class ImageWorkspaceOperations
     }
     public void import_paths(Control owner,string[] paths,Vector2 at)
     {
-        var document=Document(owner);var size=document.Get("canvas_size").AsVector2I();var extensions=new HashSet<string>{"png","jpg","jpeg","webp","bmp","tga","svg","hdr","exr"};var layers=new List<Resource>();foreach(string file in paths){if(!extensions.Contains(file.GetExtension().ToLowerInvariant()))continue;using var bitmap=Image.LoadFromFile(file);if(bitmap==null||bitmap.IsEmpty())continue;var layer=_layers.create("image",size);layer.Set("label",file.GetFile().GetBaseName());var texture=ImageTexture.CreateFromImage(bitmap);layer.Set("texture",texture);layer.Set("paint_base",texture);float fit=Math.Min(1,Math.Min((float)size.X/bitmap.GetWidth(),(float)size.Y/bitmap.GetHeight()));var dimensions=(Vector2)bitmap.GetSize()*fit;layer.Set("dimensions",dimensions);layer.Set("position",at-dimensions*.5f);layers.Add(layer);owner.Call("_remember_asset",file);}if(layers.Count==0)return;Action(owner,()=>{var selected=Canvas(owner).Get("selected").AsGodotArray();selected.Clear();foreach(var layer in layers){document.Get("layers").AsGodotArray().Add(layer);selected.Add(layer.Get("id"));}});owner.Call("_set_tool","move");
+        if (Document(owner) is not KiwiImageDocument document || !at.IsFinite()) return;
+        var size = document.canvas_size;
+        var imports = new List<ImageDocumentImport.Prepared>();
+        var remembered = new List<string>();
+        var errors = new List<string>();
+        foreach (string file in paths)
+        {
+            if (ImageDocumentImport.IsDocumentPath(file))
+            {
+                using var source = ResourceLoader.Load<KiwiImageDocument>(file, cacheMode: ResourceLoader.CacheMode.Ignore);
+                if (source == null) { errors.Add(file.GetFile() + ": cannot read the editable image."); continue; }
+                if (!ImageDocumentImport.TryPrepare(document, source, file.GetFile().GetBaseName(),
+                    at, out var prepared, out string error))
+                {
+                    errors.Add(file.GetFile() + ": " + error);
+                    continue;
+                }
+                imports.Add(prepared!);
+                remembered.Add(file);
+                continue;
+            }
+            if (!ImageDocumentImport.IsRasterPath(file)) continue;
+            using var bitmap = Image.LoadFromFile(file);
+            if (bitmap == null || bitmap.IsEmpty()) { errors.Add(file.GetFile() + ": cannot read image."); continue; }
+            var layer = KiwiImageLayer.create("image", size);
+            layer.label = file.GetFile().GetBaseName();
+            layer.texture = ImageTexture.CreateFromImage(bitmap);
+            layer.paint_base = layer.texture;
+            float fit = Math.Min(1, Math.Min((float)size.X / bitmap.GetWidth(), (float)size.Y / bitmap.GetHeight()));
+            layer.dimensions = (Vector2)bitmap.GetSize() * fit;
+            layer.position = at - layer.dimensions * .5f;
+            imports.Add(new ImageDocumentImport.Prepared(layer, new[] { layer }, Array.Empty<KiwiLiveMaterialTemplate>(), document.version));
+            remembered.Add(file);
+        }
+        if (imports.Count == 0)
+        {
+            if (errors.Count > 0) owner.Get("status").As<Label>().Text = string.Join(" · ", errors);
+            return;
+        }
+        Action(owner, () =>
+        {
+            var selected = Canvas(owner).Get("selected").AsGodotArray();
+            selected.Clear();
+            foreach (var import in imports)
+            {
+                foreach (var template in import.Materials) document.live_materials.Add(template);
+                foreach (var layer in import.Layers) document.layers.Add(layer);
+                document.version = Math.Max(document.version, import.Version);
+                selected.Add(import.Root.id);
+            }
+        });
+        foreach (string file in remembered) owner.Call("_remember_asset", file);
+        owner.Call("_set_tool", "move");
+        if (errors.Count > 0) owner.Get("status").As<Label>().Text = string.Join(" · ", errors);
     }
 }

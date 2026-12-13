@@ -174,6 +174,7 @@ public partial class ClipboardWorkspaceTest : Node
                 Check(latest != previous && snapshot != null && verify(snapshot) && tabs._active_index == active,
                     "Save active captures the editable " + tabs.documents[active]["type"].AsString() + " document");
             }
+            await VerifyEditableImageDrop(service, tabs);
             await VerifyLargeFileCopy(service);
         }
         catch (Exception error)
@@ -192,6 +193,83 @@ public partial class ClipboardWorkspaceTest : Node
             GD.Print($"CLIPBOARD_WORKSPACE checks={_checks} failures={_failures}");
             GetTree().Quit(_failures);
         }
+    }
+
+    private async Task VerifyEditableImageDrop(KiwiSuperClipboardService service, ActorSceneTabs tabs)
+    {
+        tabs.new_image();
+        await Settle();
+        var workspace = (KiwiImageWorkspace)tabs.image_workspace!;
+        var destination = workspace.document!;
+        int beforeCount = destination.layers.Count, beforeMaterials = destination.live_materials.Count;
+        using var source = new KiwiImageDocument { canvas_size = new Vector2I(64, 48) };
+        var group = KiwiImageLayer.create("group", source.canvas_size);
+        var child = KiwiImageLayer.create("shape", source.canvas_size);
+        child.label = "Editable child";
+        child.parent_id = group.id;
+        child.position = new Vector2(6, 4);
+        child.dimensions = new Vector2(18, 12);
+        child.isolated = true;
+        using var pixels = Image.CreateEmpty(8, 8, false, Image.Format.Rgba8);
+        pixels.Fill(Colors.White);
+        child.mask = ImageTexture.CreateFromImage(pixels);
+        child.properties["values_selection"] = child.mask;
+        child.properties["values_selection_local"] = false;
+        var live = source.create_live_material(new KiwiTextureMaterial(), "Portable paint");
+        child.live_paint.Add(new KiwiLivePaintRegion
+        {
+            id = ActorData.new_id(), template_id = live.id, coverage = child.mask
+        });
+        source.layers.Add(group);
+        source.layers.Add(child);
+        string id = service.store!.save(source, "Editable image drop");
+        Check(id.Length > 0, "A layered editable image with material references saves to Super Clipboard");
+        var drag = service.drag_payload(new[] { id });
+        Check(workspace.canvas._CanDropData(Vector2.Zero, drag),
+            "Image canvas accepts the native editable clipboard document without flattening");
+        workspace.canvas._DropData(workspace.canvas.Size * .5f, drag);
+        await Settle();
+        destination = workspace.document!;
+        if (destination.layers.Count != beforeCount + 3 || destination.live_materials.Count != beforeMaterials + 1)
+        {
+            Check(false, "Editable image drop adds a wrapper, both source layers and a material");
+            return;
+        }
+        Check(true, "Editable image drop adds a wrapper, both source layers and a material");
+        var wrapper = destination.layers[beforeCount];
+        var importedGroup = destination.layers[beforeCount + 1];
+        var importedChild = destination.layers[beforeCount + 2];
+        var importedMaterial = destination.live_materials[beforeMaterials];
+        Check(wrapper.kind == "group" && importedGroup.parent_id == wrapper.id &&
+            importedChild.parent_id == importedGroup.id && importedChild.id != child.id &&
+            importedGroup.id != group.id && importedChild.kind == child.kind,
+            "Imported layers retain editable hierarchy with independent IDs");
+        Check(importedChild.position == child.position && importedChild.dimensions == child.dimensions &&
+            importedChild.mask != null && !importedChild.isolated &&
+            importedChild.properties["values_selection_document_size"].AsVector2() == (Vector2)source.canvas_size,
+            "Imported geometry, masks and original selection coordinates survive without changing destination solo state");
+        Check(importedMaterial.id != live.id && importedChild.live_paint.Count == 1 &&
+            importedChild.live_paint[0].template_id == importedMaterial.id,
+            "Live material references remap to independent copied templates");
+        string importedId = importedChild.id;
+        workspace.undo();
+        await Settle();
+        Check(workspace.document!.layers.Count == beforeCount && workspace.document.live_materials.Count == beforeMaterials,
+            "One undo removes the entire editable import and its live materials");
+        workspace.redo();
+        await Settle();
+        Check(workspace.document!.layer_for_id(importedId) != null &&
+            workspace.document.live_materials.Count == beforeMaterials + 1,
+            "Redo restores the same editable image identities");
+        var second = workspace.document!;
+        Check(ImageDocumentImport.TryPrepare(second, source, "Again", new Vector2(100, 80), out var plan, out _) &&
+            plan!.Layers[2].id != importedId && plan.Materials[0].id != importedMaterial.id &&
+            (plan.Root.local_transform() * ((Vector2)source.canvas_size * .5f)).DistanceTo(new Vector2(100, 80)) < .01f,
+            "Repeated imports have unique identities and preserve the requested placement");
+        child.parent_id = child.id;
+        Check(!ImageDocumentImport.TryPrepare(second, source, "Invalid", Vector2.Zero, out _, out _) &&
+            second.layers.Count == beforeCount + 3,
+            "Malformed parent cycles are rejected before mutating the destination");
     }
 
     private async Task VerifyLargeFileCopy(KiwiSuperClipboardService service)

@@ -76,13 +76,14 @@ public partial class ImageCanvasSelectionOperations
     {
         if(data.VariantType!=Variant.Type.Dictionary)return false;
         var payload=data.AsGodotDictionary();var values=Get(payload,"files",Get(payload,"paths"));
-        bool ImagePath(string path)=>Godot.FileAccess.FileExists(path)&&Array.IndexOf(new[]{"png","jpg","jpeg","webp","bmp","tga","svg","hdr","exr"},path.GetExtension().ToLowerInvariant())>=0;
+        bool ImagePath(string path)=>ImageDocumentImport.IsRasterPath(path)||ImageDocumentImport.IsDocumentPath(path);
         if(values.VariantType==Variant.Type.PackedStringArray){var paths=values.AsStringArray();if(paths.Length==0)return false;foreach(string path in paths)if(!ImagePath(path))return false;return true;}
         if(values.VariantType==Variant.Type.Array){var paths=values.AsGodotArray();if(paths.Count==0)return false;foreach(var path in paths)if(path.VariantType!=Variant.Type.String||!ImagePath(path.AsString()))return false;return true;}
         return false;
     }
     public void drop_data(Control canvas,Vector2 at,Godot.Collections.Dictionary data)
     {
+        if(!can_drop_data(data))return;
         var payload=Get(data,"files",Get(data,"paths",new GArray()));string[] paths;if(payload.VariantType==Variant.Type.PackedStringArray)paths=payload.AsStringArray();else{var values=payload.AsGodotArray();paths=new string[values.Count];for(int i=0;i<paths.Length;i++)paths[i]=values[i].AsString();}canvas.EmitSignal("files_dropped",paths,to_document(canvas,at));
     }
     public bool selected_pixel(Control canvas,Vector2 point,bool warped)=>selection_coverage(canvas,point,warped)>0;
