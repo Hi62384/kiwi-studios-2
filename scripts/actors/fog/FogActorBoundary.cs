@@ -69,8 +69,50 @@ public partial class FogActorOperations
             pose = actorPose.Value * current.AffineInverse() * pose;
         }
         if (actorPose.HasValue && snapshots[mesh].RigPose is Transform3D sampledRigPose) pose = sampledRigPose;
+        return PrepareSingleBoundary(snapshots[mesh].Mesh, pose);
+    }
+
+    internal static Settings PrepareHistoricalActorBoundary(ActorData actor, ActorRuntime? runtime,
+        Transform3D pose, KiwiTimelinePhysics controller, double time)
+    {
+        // For a native mesh asset, use the authored source and the exact
+        // clip-local animation sample, not the mesh of the display runtime.
+        // Rigged/model-document and imported scene actors still use their
+        // component hierarchy and historical bone transforms below.
+        if (actor.type_id.ToString() == "basic_mesh" &&
+            actor.get_value("model_component_id", "").AsString().Length == 0 &&
+            actor.get_value("model_skeleton_actor", "").AsString().Length == 0)
+        {
+            using var sampled = ActorAnimation.sampled_values(actor, controller._local(actor, time));
+            var raw = sampled.GetValueOrDefault("mesh_path", "");
+            Mesh? source = raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
+            if (source == null && raw.VariantType == Variant.Type.String)
+            {
+                string path = raw.AsString();
+                if (path.Length > 0)
+                {
+                    if (!path.StartsWith("res://", StringComparison.Ordinal) &&
+                        !path.StartsWith("user://", StringComparison.Ordinal))
+                        path = ProjectSettings.LocalizePath(path);
+                    if (ResourceLoader.Exists(path, "Mesh"))
+                        source = ResourceLoader.Load(path, "Mesh") as Mesh;
+                }
+            }
+            if (source != null)
+            {
+                if (!FogDeformedMesh.TryPrepareStandalone(source, sampled, out var snapshot, out string error) ||
+                    snapshot == null) return new Settings { ["error"] = error };
+                return PrepareSingleBoundary(snapshot, pose);
+            }
+        }
+        return PrepareActorBoundary(runtime, pose, controller, time);
+    }
+
+    private static Settings PrepareSingleBoundary(Mesh mesh, Transform3D pose)
+    {
+        Settings Error(string message) => new() { ["error"] = message };
         if (!UsableBoundaryTransform(pose)) return Error("The boundary mesh actor has an invalid transform.");
-        using var prepared = FogMesh.prepare_mesh(snapshots[mesh].Mesh);
+        using var prepared = FogMesh.prepare_mesh(mesh);
         string error = prepared.GetValueOrDefault("error", "").AsString();
         var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
         if (error.Length > 0 || texture == null)

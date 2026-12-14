@@ -35,8 +35,8 @@ public partial class FogMotionBridgeOperations
                     (body.GetValueOrDefault("type", -1).AsInt32() is 0 or 2))
                     pose = body.GetValueOrDefault("pose", pose).AsTransform3D();
             }
-            using var prepared = FogActorOperations.PrepareActorBoundary(
-                controller._runtime(id) as ActorRuntime, pose, controller, time);
+            using var prepared = FogActorOperations.PrepareHistoricalActorBoundary(
+                actor, controller._runtime(id) as ActorRuntime, pose, controller, time);
             string error = prepared.GetValueOrDefault("error", "").AsString();
             var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
             if (error.Length > 0 || texture == null)
@@ -49,8 +49,9 @@ public partial class FogMotionBridgeOperations
             var map = prepared["world_to_unit"].AsTransform3D();
             if (!FogUsableTransform(map)) { controller._warn("Invalid posed fog obstacle transform."); continue; }
             using var slices = prepared["slices"].AsGodotArray();
-            if (slices.Count != texture.GetDepth() || texture.GetWidth() != texture.GetHeight() ||
-                texture.GetWidth() != texture.GetDepth())
+            // CPU simulation must not query GPU texture dimensions: some
+            // render backends cannot create native fog textures.
+            if (!FogExclusionVoxels.ValidSlices(slices))
             { controller._warn("Invalid posed fog obstacle voxel data."); continue; }
             var voxels = FogExclusionVoxels.Read(texture, slices);
             string historyKey = "mesh-obstacle:" + id;

@@ -25,3 +25,8 @@ Development branch: `dev/fog-cloud-reliability`.
 - Native volumetric fog requires Forward+. OpenGL can still evaluate physical states and bakes. Godot composites all fog volumes into a shared froxel buffer; actor-level haze sky influence controls the sky blend only in haze-only scenes. In mixed scenes, the authored world or camera environment's volumetric sky blend takes priority. Independent per-volume sky blending is not available in the native renderer. The built-in lighting uses Godot froxel scattering, bounded internal cloud-shadow samples and optional local ground-projection decals, not a replacement physically exact multi-scattering/path-traced atmosphere.
 - Terrain following requires a suitable collider and upright local volume. Native appearance and scene-video tests use software Vulkan on CI; performance and visual quality on real production hardware and arbitrary very large scenes need independent evaluation.
 - No application export/package was performed. Do not claim every requirement fully verified until the current branch passes its regression workflow.
+
+## Follow-up after posed mesh obstacle integration
+
+- PR #25 was merged into main at 27a9459 although run 49164923490 failed three assertions in the linked morphing obstacle fixture. The other 22 scene executions passed.
+- The follow-up evaluates standalone native obstacle assets from their authored source and historical morph values without needing an active display runtime. CPU occupancy dimensions come from the actual image slices rather than the renderer's texture handle. Added historical no-runtime coverage and diagnostic counts; the existing occupancy, displacement, wake, replay and inactive-clip assertions remain mandatory. Pending a new exact-head regression run.

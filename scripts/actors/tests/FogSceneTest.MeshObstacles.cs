@@ -30,7 +30,13 @@ public partial class FogSceneTest
         ActorData? actor = null;
         try
         {
-            var clip = Create(editor, "basic_mesh", new Settings());
+            var clip = Create(editor, "basic_mesh", new Settings
+            {
+                [new StringName("position")] = Vector3.Zero,
+                [new StringName("rotation")] = Vector3.Zero,
+                [new StringName("scale")] = Vector3.One,
+                [new StringName("mesh_path")] = path
+            });
             clip.start_time = 0; clip.duration = .5; clip.layer = editor.model.clips.Count - 1;
             actor = editor.model.actor_for_id(clip.actor_id)!;
             actor.set_value("mesh_path", path);
@@ -56,7 +62,7 @@ public partial class FogSceneTest
             int center = Enumerable.Range(0, grid.Length).OrderBy(i => (grid[i]*size).DistanceSquaredTo(new Vector3(.25f,.25f,.25f))).First();
             int extended = Enumerable.Range(0, grid.Length).OrderBy(i => (grid[i]*size).DistanceSquaredTo(new Vector3(1.25f,.25f,.25f))).First();
             Check(initial[center] != 0 && initial[extended] == 0,
-                "A closed non-physics mesh occupies only its current interior");
+                $"A closed non-physics mesh occupies only its current interior (cells={initial.Count(v => v != 0)}, center={grid[center] * size}, extended={grid[extended] * size}, status={physics.status})");
             Check(FogMotionDefinition.dependencies(fog).Count(v => v == actor.id) == 1,
                 "Repeated mesh links are deduplicated in scene dependencies");
             using var copy = fog.copy_actor();
@@ -73,8 +79,8 @@ public partial class FogSceneTest
             var density = State()["fog_density"].AsFloat32Array();
             Check(posed[extended] != 0 && !posed.SequenceEqual(initial) &&
                 density.Where((_, i) => posed[i] != 0).All(value => value == 0),
-                "Historical blend-shape animation changes fog occupancy and displaces concentration");
-            Check(speed.Any(v => v.X > .1f), "Expanding posed mesh contributes an outward boundary wake");
+                $"Historical blend-shape animation changes fog occupancy and displaces concentration (cells={posed.Count(v => v != 0)}, status={physics.status})");
+            Check(speed.Any(v => v.X > .1f), $"Expanding posed mesh contributes an outward boundary wake (peak_x={speed.Max(v => v.X):F3})");
             await Seek(editor, 0);
             await Seek(editor, .2);
             Check(State()["fog_solid"].AsByteArray().SequenceEqual(posed) &&
@@ -99,6 +105,16 @@ public partial class FogSceneTest
                 "Disabling wake influence preserves deformed occupancy");
             await Seek(editor, .6);
             Check(State()["fog_solid"].AsByteArray().All(v=>v==0), "An inactive linked mesh no longer blocks fog");
+            // Evaluate the historical source without a display runtime.
+            using var past = FogActorOperations.PrepareHistoricalActorBoundary(actor, null, Transform3D.Identity, physics, 0);
+            using var stretched = FogActorOperations.PrepareHistoricalActorBoundary(actor, null, Transform3D.Identity, physics, .2);
+            string pastError = past.GetValueOrDefault("error", "").AsString();
+            string stretchedError = stretched.GetValueOrDefault("error", "").AsString();
+            Check(pastError.Length == 0 && stretchedError.Length == 0 &&
+                past.ContainsKey("world_to_unit") && stretched.ContainsKey("world_to_unit") &&
+                (past["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X > 1 &&
+                (stretched["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X < 1,
+                $"Historical mesh occupancy is available without an active visual runtime ({pastError}; {stretchedError})");
         }
         finally
         {
