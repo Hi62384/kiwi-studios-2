@@ -157,7 +157,7 @@ public partial class CompositeWorkspaceHistory : RefCounted
             return copy;
         }
 
-        Godot.Collections.Array<T> CopyItems<T>(Godot.Collections.Array<T> items) where T : Resource
+        Godot.Collections.Array<T> CopyItems<[MustBeVariant] T>(Godot.Collections.Array<T> items) where T : Resource
         {
             var result = new Godot.Collections.Array<T>();
             foreach (var entry in items)
