@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-14T03:18:00Z",
+  "updated_at": "2026-12-14T03:31:00Z",
   "branch": "dev/cgi-integration-20261212",
   "latest_commit": "f5f531f116e7faf5a6e0f42386d059beead9f0bb",
-  "notes": "Exact-head CGI integration regressions passed (49193209497). Latest checkpoint is 15 commits ahead of main at review; not merged. Manually test camera alignment, tracked objects, lighting/shadows, reflection, depth holdouts, motion blur and timeline on varied footage/materials. Combined-main and production-shot acceptance remain open."
+  "notes": "Exact-head CGI integration regressions passed (49193209497). Merged into main via PR #27 (5a62832b7f9544bd2aa231dca1955988fa7a1cf4). Manually test camera alignment, tracked objects, lighting/shadows, reflection, depth holdouts, motion blur and timeline on varied footage/materials. Combined-main and production-shot acceptance remain open."
 }
