@@ -34,6 +34,7 @@ public partial class SceneReconstructionTest : Node
             CheckAxialShotRange();
             CheckDepthSampling();
             CheckStereoRecoveryConsensus();
+            CheckSubjectExclusion();
             CheckLensGeometry();
             CheckUnknownBoardIntrinsics();
             CheckSweepPresentation();
@@ -507,6 +508,31 @@ public partial class SceneReconstructionTest : Node
             recovered.Depth[2] == 0 && recovered.Depth[3] is > 3.99f and < 4.06f &&
             recovered.Depth[4] == 0 && recovered.Depth[5] == 0 && primary.Depth[1] == 0,
             "Stereo recovery preserves original measured depth and accepts only textured independent consensus");
+    }
+
+    private void CheckSubjectExclusion()
+    {
+        var size = new Vector2I(12, 9);
+        var scores = new float[size.X * size.Y];
+        scores[4 * size.X + 5] = 1;
+        scores[7 * size.X + 10] = float.NaN;
+        var authored = Enumerable.Repeat((byte)255, scores.Length).ToArray();
+        authored[0] = 0;
+        var prediction = new CompositeSubjectMatte.Result(scores, size.X, size.Y, 1);
+        var mask = FootageSubjectExclusion.Apply(prediction, size, authored, .65f, 1, default);
+        Check(mask != null && mask[0] == 0 && mask[4 * size.X + 5] == 0 &&
+            mask[3 * size.X + 4] == 0 && mask[6 * size.X + 9] == 0 &&
+            mask[1 * size.X + 1] == 255 && authored[4 * size.X + 5] == 255,
+            "Subject exclusion combines authored masks, protects silhouette edges and never mutates shared inputs");
+        var first = new float[6]; first[0] = 1;
+        var second = new float[6]; second[5] = 1;
+        var a = FootageSubjectExclusion.Apply(new CompositeSubjectMatte.Result(first, 3, 2, 1), size, null, .65f, 0, default);
+        var b = FootageSubjectExclusion.Apply(new CompositeSubjectMatte.Result(second, 3, 2, 1), size, null, .65f, 0, default);
+        Check(a != null && b != null && a[0] == 0 && b[0] == 255 && a[^1] == 255 && b[^1] == 0,
+            "Per-frame subject masks move with their prediction in the original analysis raster");
+        var empty = FootageSubjectExclusion.Apply(new CompositeSubjectMatte.Result(new float[6], 3, 2, 0), size,
+            authored, .65f, 1, default);
+        Check(ReferenceEquals(empty, authored), "No subject detection preserves the authored exclusion mask");
     }
 
     private void CheckLensGeometry()

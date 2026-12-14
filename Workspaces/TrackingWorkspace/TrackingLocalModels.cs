@@ -14,6 +14,7 @@ internal static class TrackingLocalModels
         "face" => "facial_landmarks_35.onnx",
         "head" => "head_pose.onnx",
         "depth" => "depth_anything.onnx",
+        "subject" => "u2netp.onnx",
         _ => ""
     };
 

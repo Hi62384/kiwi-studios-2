@@ -138,6 +138,7 @@ public partial class MotionTrackingWorkspace
         form.AddChild(confidence);
         form.AddChild(excludeMoving);
         form.AddChild(recovery);
+        var subjectOptions = AddSubjectExclusionControls(dialog, form);
         string maskPath = "";
         var maskControls = new HBoxContainer();
         var chooseMask = new Button { Text = "Choose Fixed Frame Mask…" };
@@ -175,6 +176,7 @@ public partial class MotionTrackingWorkspace
                 bool verifyMatches = crossCheck.ButtonPressed;
                 bool maskMotion = excludeMoving.ButtonPressed;
                 bool recoverStereo = recovery.ButtonPressed;
+                var subject = subjectOptions();
                 string fixedMask = maskPath;
                 var kind = (SweepOutput)output.Selected;
                 var matching = (FootageTextureAtlas.Balance)balance.Selected;
@@ -189,7 +191,7 @@ public partial class MotionTrackingWorkspace
                     if (GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
                         sourceSignature == ReconstructionSource(project))
                         _ = EstimateDepthSweep(project, frames, reference, minimum, maximum, longest, levels, window,
-                            includeConfidence, verifyMatches, voxelSize, kind, matching, fillTextureGaps, frameInset, maskMotion, fixedMask, rangeDuration, regionCount, simplifyError, recoverStereo);
+                            includeConfidence, verifyMatches, voxelSize, kind, matching, fillTextureGaps, frameInset, maskMotion, fixedMask, rangeDuration, regionCount, simplifyError, recoverStereo, subject);
                 }).CallDeferred();
             }
             dialog.QueueFree();
@@ -289,7 +291,7 @@ public partial class MotionTrackingWorkspace
         float near, float far, int longest, int levels, double window, bool includeConfidence, bool verifyMatches,
         float voxelSize, SweepOutput output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
         bool excludeMoving, string fixedMask, double rangeDuration = 0, int regionCount = 4, float simplifyError = 0,
-        bool recoverStereo = false)
+        bool recoverStereo = false, FootageSubjectExclusion.Options subject = default)
     {
         if (_work != null) { _status.Text = "Another tracking or reconstruction operation is still active."; return; }
         long sourceSignature = ReconstructionSource(project);
@@ -323,7 +325,9 @@ public partial class MotionTrackingWorkspace
             string file = ProjectSettings.GlobalizePath(project.footage);
             var footageStamp = AlignedSourceStamp.Capture(file);
             var maskStamp = fixedMask.Length == 0 ? (AlignedSourceStamp?)null : AlignedSourceStamp.Capture(fixedMask);
-            bool CurrentSources() => footageStamp.Current() && (!maskStamp.HasValue || maskStamp.Value.Current());
+            var subjectStamp = subject.Enabled ? (AlignedSourceStamp?)AlignedSourceStamp.Capture(subject.Model) : null;
+            bool CurrentSources() => footageStamp.Current() && (!maskStamp.HasValue || maskStamp.Value.Current()) &&
+                (!subjectStamp.HasValue || subjectStamp.Value.Current());
             string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
             var lens = Lens(project);
             double tolerance = 1.1 / FrameRate();
@@ -347,6 +351,7 @@ public partial class MotionTrackingWorkspace
                 var baseMask = fixedMask.Length == 0 ? null : ReadProjectionMask(fixedMask, size, decode.Token);
                 if (baseMask != null)
                     for (int i = 0; i < baseMask.Length; i++) baseMask[i] = baseMask[i] >= 128 ? byte.MaxValue : (byte)0;
+                using var subjectSession = subject.Open();
                 var used = new HashSet<double>();
                 var cache = new Dictionary<double, FootageDepthSweep.View>();
                 async Task<FootageDepthSweep.View?> Load(SweepFrame frame)
@@ -368,6 +373,7 @@ public partial class MotionTrackingWorkspace
                     if (mask == null) mask = baseMask;
                     else if (baseMask != null)
                         for (int i = 0; i < mask.Length; i++) mask[i] = Math.Min(mask[i], baseMask[i]);
+                    mask = FootageSubjectExclusion.Predict(subjectSession, subject, rgba, size, mask, operation.Token);
                     var view = new FootageDepthSweep.View(frame.Camera, pixels, voxelSize > 0 ? rgba : null, mask);
                     cache.Add(frame.Time, view);
                     decodedTimes.Add(frame.Time, time);
@@ -459,7 +465,8 @@ public partial class MotionTrackingWorkspace
                 var decoded = needed.Where(frame => decodedTimes.ContainsKey(frame.Time)).ToArray();
                 var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(decoded.Select(frame =>
                     new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = decodedTimes[frame.Time],
-                        ["pose"] = frame.Camera, ["verified_depth"] = verifiedCameras.Contains(frame.Camera) }));
+                        ["pose"] = frame.Camera, ["verified_depth"] = verifiedCameras.Contains(frame.Camera),
+                        ["subject_model"] = subject.Enabled ? subject.Model.GetFile() : "", ["subject_threshold"] = subject.Enabled ? subject.Threshold : 0f }));
                 // Preview from an actually measured camera near the playhead,
                 // not a failed or skipped planned region.
                 double previewTime = decoded.Where(frame => verifiedCameras.Contains(frame.Camera))

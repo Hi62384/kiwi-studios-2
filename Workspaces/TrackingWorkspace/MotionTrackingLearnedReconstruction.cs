@@ -54,6 +54,7 @@ public partial class MotionTrackingWorkspace
         Setting(form, "Voxel spacing", spacing);
         form.AddChild(surface);
         form.AddChild(mask);
+        var subjectOptions = AddSubjectExclusionControls(dialog, form);
         form.AddChild(new Label { Text = "Only depth supported by a valid per-view scale fit and another camera is kept. Results remain approximate.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart });
         dialog.Canceled += dialog.QueueFree;
@@ -64,7 +65,7 @@ public partial class MotionTrackingWorkspace
             {
                 TrackingLocalModels.Remember("depth", modelPath);
                 _ = AnalyzeLearnedReconstruction(project, modelPath, project.cursor, span.Value,
-                    (int)count.Value, (int)side.Value, (float)spacing.Value, surface.ButtonPressed, mask.ButtonPressed);
+                    (int)count.Value, (int)side.Value, (float)spacing.Value, surface.ButtonPressed, mask.ButtonPressed, subjectOptions());
             }
             dialog.QueueFree();
         };
@@ -72,7 +73,8 @@ public partial class MotionTrackingWorkspace
     }
 
     private async Task AnalyzeLearnedReconstruction(MotionTrackingDocument project, string model, double center,
-        double duration, int maxViews, int side, float spacing, bool surface, bool excludeMoving)
+        double duration, int maxViews, int side, float spacing, bool surface, bool excludeMoving,
+        FootageSubjectExclusion.Options subject = default)
     {
         if (_work != null || document != project) return;
         long signature = ReconstructionSource(project);
@@ -92,7 +94,9 @@ public partial class MotionTrackingWorkspace
             string path = ProjectSettings.GlobalizePath(project.footage);
             var footageStamp = AlignedSourceStamp.Capture(path);
             var modelStamp = AlignedSourceStamp.Capture(model);
-            bool CurrentSources() => footageStamp.Current() && modelStamp.Current();
+            var subjectStamp = subject.Enabled ? (AlignedSourceStamp?)AlignedSourceStamp.Capture(subject.Model) : null;
+            bool CurrentSources() => footageStamp.Current() && modelStamp.Current() &&
+                (!subjectStamp.HasValue || subjectStamp.Value.Current());
             _status.Text = "Reading source presentation times…";
             var index = await Task.Run(async () =>
             {
@@ -142,20 +146,41 @@ public partial class MotionTrackingWorkspace
             {
                 var views = new List<FootageLearnedReconstruction.CalibratedView>();
                 var accepted = new List<(LearnedPlan Plan, FootageMonocularDepthCalibration.Fit Fit)>();
+                // Do not keep both model sessions alive. For optional
+                // segmentation retain only the bounded analysis RGBA rasters,
+                // then release its session before depth inference.
+                var frames = subject.Enabled ? new byte[plans.Count][] : null;
+                var masks = subject.Enabled ? new byte[]?[plans.Count] : null;
+                async Task<byte[]> Read(LearnedPlan plan)
+                {
+                    using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+                    decode.CancelAfter(TimeSpan.FromSeconds(30));
+                    var bytes = await CompositeFootageDecoder.Decode(decoder, path, plan.Time, size.X, size.Y,
+                        decode.Token, index.Color).ConfigureAwait(false);
+                    return index.Color.LinearDecode ? LinearProjectionBytes(bytes, size.X, size.Y, operation.Token) : bytes;
+                }
+                if (frames != null && masks != null)
+                {
+                    using var subjectSession = subject.Open();
+                    for (int i = 0; i < plans.Count; i++)
+                    {
+                        operation.Token.ThrowIfCancellationRequested();
+                        ((IProgress<string>)progress).Report($"Masking subjects in view {i + 1}/{plans.Count}…");
+                        frames[i] = await Read(plans[i]).ConfigureAwait(false);
+                        masks[i] = FootageSubjectExclusion.Predict(subjectSession, subject, frames[i], size, plans[i].Mask, operation.Token);
+                    }
+                }
                 using var session = new LocalOnnxSession(model);
                 for (int i = 0; i < plans.Count; i++)
                 {
                     operation.Token.ThrowIfCancellationRequested();
                     var plan = plans[i];
                     ((IProgress<string>)progress).Report($"Estimating and calibrating view {i + 1}/{plans.Count}…");
-                    using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
-                    decode.CancelAfter(TimeSpan.FromSeconds(30));
-                    byte[] rgba = await CompositeFootageDecoder.Decode(decoder, path, plan.Time, size.X, size.Y,
-                        decode.Token, index.Color).ConfigureAwait(false);
-                    if (index.Color.LinearDecode) rgba = LinearProjectionBytes(rgba, size.X, size.Y, operation.Token);
+                    byte[] rgba = frames != null ? frames[i] : await Read(plan).ConfigureAwait(false);
+                    var viewMask = masks != null ? masks[i] : plan.Mask;
                     var inverse = FootageMonocularDepth.Estimate(rgba, size, session, operation.Token);
                     var view = FootageLearnedReconstruction.Calibrate(inverse, rgba, size, lens, plan.Camera,
-                        plan.Anchors, plan.Mask, operation.Token);
+                        plan.Anchors, viewMask, operation.Token);
                     if (view != null) { views.Add(view); accepted.Add((plan, view.Fit)); }
                 }
                 ((IProgress<string>)progress).Report("Cross-checking approximate depth and fusing geometry…");
@@ -170,7 +195,8 @@ public partial class MotionTrackingWorkspace
                 sources.Add(new Settings { ["footage"] = project.footage, ["time"] = plan.Time, ["pose"] = plan.Camera,
                     ["depth_units"] = 3, ["method"] = "learned_multiview", ["model"] = model.GetFile(),
                     ["anchors"] = fit.Anchors, ["fit_rms"] = fit.RelativeRms,
-                    ["verified_depth"] = result.Verified.Contains(plan.Camera) });
+                    ["verified_depth"] = result.Verified.Contains(plan.Camera),
+                    ["subject_model"] = subject.Enabled ? subject.Model.GetFile() : "", ["subject_threshold"] = subject.Enabled ? subject.Threshold : 0f });
             double previewTime = result.Accepted.Where(view => result.Verified.Contains(view.Plan.Camera))
                 .OrderBy(view => Math.Abs(view.Plan.Time - center)).Select(view => view.Plan.Time).First();
             await SaveReconstructedMesh(project, result.Cloud.Geometry, "Approximate Learned Reconstruction", false,

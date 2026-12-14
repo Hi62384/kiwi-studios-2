@@ -49,7 +49,9 @@ public partial class MotionTrackingWorkspace
         Setting(fields, "Longest analysis side", side);
         Setting(fields, "Maximum disparity", disparity);
         Setting(fields, "Match uniqueness", uniqueness);
-        fields.AddChild(mask); fields.AddChild(status);
+        fields.AddChild(mask);
+        var subjectOptions = AddSubjectExclusionControls(dialog, fields);
+        fields.AddChild(status);
         void Update()
         {
             float baseline = frames[reference.Selected].Camera.Origin.DistanceTo(frames[peer.Selected].Camera.Origin);
@@ -63,7 +65,7 @@ public partial class MotionTrackingWorkspace
         {
             if (document == project && !dialog.GetOkButton().Disabled)
                 _ = EstimateCalibratedStereo(project, frames[reference.Selected], frames[peer.Selected],
-                    (int)side.Value, (int)disparity.Value, (float)uniqueness.Value, mask.ButtonPressed);
+                    (int)side.Value, (int)disparity.Value, (float)uniqueness.Value, mask.ButtonPressed, subjectOptions());
             dialog.QueueFree();
         };
         dialog.Canceled += dialog.QueueFree;
@@ -72,7 +74,8 @@ public partial class MotionTrackingWorkspace
     }
 
     private async Task EstimateCalibratedStereo(MotionTrackingDocument project, SweepFrame first, SweepFrame second,
-        int longest, int disparity, float uniqueness, bool excludeMoving)
+        int longest, int disparity, float uniqueness, bool excludeMoving,
+        FootageSubjectExclusion.Options subject = default)
     {
         if (_work != null || project != document) return;
         var native = DecodeDimensions();
@@ -96,6 +99,8 @@ public partial class MotionTrackingWorkspace
             _playing = false; _play.Text = "Play"; Refresh();
             _status.Text = "Rectifying calibrated source views and matching disparity…";
             var stamp = AlignedSourceStamp.Capture(file);
+            var subjectStamp = subject.Enabled ? (AlignedSourceStamp?)AlignedSourceStamp.Capture(subject.Model) : null;
+            bool CurrentSources() => stamp.Current() && (!subjectStamp.HasValue || subjectStamp.Value.Current());
             var decoder = ActorVideo.executable("ffmpeg");
             var probe = ActorVideo.executable("ffprobe");
             var (depth, timeA, timeB) = await Task.Run(async () =>
@@ -108,6 +113,7 @@ public partial class MotionTrackingWorkspace
                 if (!AcceptSweepPresentation(first.Time, a, tolerance, cuts) ||
                     !AcceptSweepPresentation(second.Time, b, tolerance, cuts) || a == b)
                     throw new InvalidOperationException("Choose two distinct calibrated source presentation frames.");
+                using var subjectSession = subject.Open();
                 async Task<FootageDepthSweep.View> Read(SweepFrame frame, double time, byte[]? mask)
                 {
                     var raw = await CompositeFootageDecoder.Decode(decoder, file, time, size.X, size.Y,
@@ -116,6 +122,7 @@ public partial class MotionTrackingWorkspace
                     var luma = new byte[size.X * size.Y];
                     for (int i = 0; i < luma.Length; i++)
                         luma[i] = (byte)((54 * rgba[i * 4] + 183 * rgba[i * 4 + 1] + 19 * rgba[i * 4 + 2] + 128) >> 8);
+                    mask = FootageSubjectExclusion.Predict(subjectSession, subject, rgba, size, mask, operation.Token);
                     return new FootageDepthSweep.View(frame.Camera, luma, AnalysisMask: mask);
                 }
                 var left = await Read(first, a, firstMask).ConfigureAwait(false);
@@ -123,7 +130,7 @@ public partial class MotionTrackingWorkspace
                 return (FootageStereoRectification.Estimate(left, right, size, lens, lens, disparity, uniqueness, operation.Token), a, b);
             }, operation.Token);
             if (_work != operation || project != document || !IsInsideTree() || operation.IsCancellationRequested) return;
-            if (signature != ReconstructionSource(project) || !stamp.Current())
+            if (signature != ReconstructionSource(project) || !CurrentSources())
             { _status.Text = "The stereo inputs changed. Estimate depth again."; return; }
             if (depth == null || depth.ValidPixels == 0)
             { _status.Text = "No reliable stereo depth. Choose overlapping views with lateral camera movement and sufficient texture."; return; }
@@ -137,7 +144,7 @@ public partial class MotionTrackingWorkspace
             await SaveDepthMap(project, operation, image, "Calibrated Stereo Depth", depth.ValidPixels / (double)depth.Depth.Length,
                 KiwiFootageDepthMap.Method.Stereo, timeA, first.Camera, lens, source, confidence: true,
                 secondaryImage: source, expectedSource: signature, depthUnitsOverride: units, secondaryTime: timeB,
-                secondaryCamera: second.Camera, externalSourcesCurrent: stamp.Current);
+                secondaryCamera: second.Camera, externalSourcesCurrent: CurrentSources);
         }
         catch (OperationCanceledException)
         {

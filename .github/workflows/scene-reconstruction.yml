@@ -90,6 +90,11 @@ jobs:
           runtime="$(python -c 'from pathlib import Path; import onnxruntime; print(next((Path(onnxruntime.__file__).parent / "capi").glob("libonnxruntime.so*")))')"
           test -f "$runtime"
           echo "KIWI_ONNX_RUNTIME=$runtime" >> "$GITHUB_ENV"
+          matte="$RUNNER_TEMP/reconstruction-u2netp.onnx"
+          curl -fL --retry 2 --connect-timeout 20 --max-time 120 --max-filesize 8388608 \
+            https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx -o "$matte"
+          echo "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8  $matte" | sha256sum -c -
+          echo "KIWI_RECONSTRUCTION_SUBJECT_MODEL=$matte" >> "$GITHUB_ENV"
       - name: Measured reconstruction accuracy on captured sequences
         if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         env:
@@ -103,9 +108,9 @@ jobs:
           root="$RUNNER_TEMP/reconstruction-tum"
           mkdir -p "$root"
           failures=0
-          for scene in freiburg3_nostructure_texture_far freiburg3_nostructure_notexture_far; do
+          for scene in freiburg3_nostructure_texture_far freiburg3_nostructure_notexture_far freiburg3_walking_xyz; do
             name="rgbd_dataset_$scene"
-            if curl -fL --retry 1 --connect-timeout 20 --max-time 240 --max-filesize 350000000 \
+            if curl -fL --retry 1 --connect-timeout 20 --max-time 360 --max-filesize 650000000 \
                 "https://cvg.cit.tum.de/rgbd/dataset/freiburg3/$name.tgz" -o "$root/$name.tgz" &&
                 tar -xzf "$root/$name.tgz" -C "$root" &&
                 test -f "$root/$name/rgb.txt"; then

@@ -99,6 +99,11 @@ public partial class SceneReconstructionTest
         var inverse = reference.Camera.Pose.AffineInverse();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var views = new List<FootageDepthSweep.View>();
+        bool dynamicScene = name.Contains("walking_xyz", StringComparison.OrdinalIgnoreCase);
+        string? matteModel = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_SUBJECT_MODEL");
+        var subject = new FootageSubjectExclusion.Options(dynamicScene ? matteModel ?? "" : "", .65f, 3);
+        if (dynamicScene && !subject.Enabled) throw new InvalidDataException("The dynamic fixture requires the local subject model.");
+        using var subjectSession = subject.Open();
         foreach (var frame in peers.Prepend(reference))
         {
             var bytes = await CompositeFootageDecoder.Decode(ActorVideo.executable("ffmpeg"), Path.Combine(folder, frame.Color.Path),
@@ -106,7 +111,25 @@ public partial class SceneReconstructionTest
             var luma = new byte[count];
             for (int i = 0; i < count; i++)
                 luma[i] = (byte)((54 * bytes[i * 4] + 183 * bytes[i * 4 + 1] + 19 * bytes[i * 4 + 2] + 128) >> 8);
-            views.Add(new FootageDepthSweep.View(inverse * frame.Camera.Pose, luma, bytes));
+            var mask = FootageSubjectExclusion.Predict(subjectSession, subject, bytes, size, null, limit.Token);
+            views.Add(new FootageDepthSweep.View(inverse * frame.Camera.Pose, luma, bytes, mask));
+        }
+
+        if (dynamicScene)
+        {
+            int[] excluded = views.Select(view => view.AnalysisMask?.Count(value => value == 0) ?? 0).ToArray();
+            Check(excluded.Count(pixels => pixels > count / 100 && pixels < count * .9f) >= 2,
+                $"{name}: actual local subject model produces nontrivial independent frame masks ({string.Join(",", excluded)})");
+            string report = ProjectSettings.GlobalizePath("res://.godot/verification/reconstruction_visual");
+            Directory.CreateDirectory(report);
+            for (int i = 0; i < views.Count; i++)
+            {
+                using var sourceImage = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgba8, views[i].Rgba!);
+                sourceImage.SavePng(Path.Combine(report, $"{name}_source_{i}.png"));
+                using var maskImage = Image.CreateFromData(size.X, size.Y, false, Image.Format.L8,
+                    views[i].AnalysisMask ?? Enumerable.Repeat((byte)255, count).ToArray());
+                maskImage.SavePng(Path.Combine(report, $"{name}_mask_{i}.png"));
+            }
         }
 
         // Retain the independent depth sensor's full 16 bits. Never feed
@@ -146,6 +169,18 @@ public partial class SceneReconstructionTest
         var verified = FootageDepthFusion.VerifyViews(witnesses.Prepend(new FootageDepthConsistency.DepthView(first,
             initial, (1 / near - 1 / far) / 95)).ToArray(), size, lens, limit.Token);
         var measured = verified[0].Result;
+        if (dynamicScene)
+        {
+            Check(verified.All(view => view.View.AnalysisMask == null ||
+                Enumerable.Range(0, count).All(i => view.View.AnalysisMask[i] >= 128 ||
+                    view.Result.Depth[i] == 0 && view.Result.Confidence[i] == 0)),
+                $"{name}: subject exclusions remain unknown in all independently verified depth maps");
+            // The independent RGB-D sensor includes moving people. Evaluate
+            // only pixels outside the authored/model exclusion, not the
+            // apparent depth of a moving subject that was intentionally removed.
+            known = Enumerable.Range(0, count).Count(i => gt[i] > 0 &&
+                (first.AnalysisMask == null || first.AnalysisMask[i] >= 128));
+        }
         var errors = Enumerable.Range(0, count).Where(i => gt[i] > 0 && measured.Confidence[i] > 0 && measured.Depth[i] > 0)
             .Select(i => Math.Abs(measured.Depth[i] - gt[i]) / gt[i]).Order().ToArray();
         double coverage = errors.Length / (double)known;
@@ -153,6 +188,7 @@ public partial class SceneReconstructionTest
         float p80 = errors.Length == 0 ? float.PositiveInfinity : errors[(errors.Length - 1) * 4 / 5];
         bool textureless = name.Contains("notexture", StringComparison.OrdinalIgnoreCase);
         Check(textureless ? coverage < .12 || median < .20f && p80 < .40f
+            : dynamicScene ? known > count / 10 && coverage > .015 && median < .20f && p80 < .40f
             : coverage > .04 && median < .15f && p80 < .35f,
             $"{name}: synchronized moving-camera metric depth coverage {coverage:P1}, median relative error {median:P1}, p80 {p80:P1}");
         if (!textureless)
