@@ -87,6 +87,12 @@ internal sealed partial class ParticleEmitterStack
             double tail = layers[id].EventRetention;
             foreach (var route in routes)
                 if (route.Source == id) tail = Math.Max(tail, layers[id].EventRetention + layers[route.Target].Start + Horizon(route.Target));
+            // A terminal GPU burst can outlive the intermediate CPU layer.
+            // Retain upstream births long enough to reconstruct mixed routes
+            // when seeking directly into the GPU tail.
+            foreach (var (link, _) in _cpuGpuRoutes)
+                if (link.Source == id && _emitters.TryGetValue(link.Target, out var gpu) && gpu.AuthoredEnabled)
+                    tail = Math.Max(tail, layers[id].EventRetention + gpu.Start + GpuBurstRetention(gpu));
             return horizons[id] = Math.Min(MaximumChainHistory, tail);
         }
         foreach (string id in layers.Keys) Horizon(id);

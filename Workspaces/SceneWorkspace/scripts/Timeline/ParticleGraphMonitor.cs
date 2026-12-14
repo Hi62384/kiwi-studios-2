@@ -187,6 +187,12 @@ internal sealed partial class ParticleCueGraphEditor
                 using var emitter = value.AsGodotDictionary();
                 var item = draw ? table.CreateItem(root) : null;
                 item?.SetText(0, emitter.GetValueOrDefault("title", "Emitter").AsString());
+                string replay = runtime?.ParticleEmitters?.ReplayStatus(id) ?? "";
+                if (item != null && replay.Length > 0)
+                {
+                    item.SetText(0, item.GetText(0) + " · bounded replay");
+                    item.SetTooltipText(0, replay);
+                }
                 double end = emitter.GetValueOrDefault("end", -1.0).AsDouble();
                 if (!emitter.GetValueOrDefault("enabled", true).AsBool() || end >= 0 && local >= end)
                 {
@@ -247,6 +253,13 @@ internal sealed partial class ParticleCueGraphEditor
                             details.Add($"Source actor  {_model.actor_for_id(info.Actor)?.display_name ?? info.Actor}");
                         if (info.Fragment.Length > 0) details.Add($"Fragment  {info.Fragment}");
                         if (info.Seed.HasValue) details.Add($"Seed  {info.Seed.Value}");
+                        if (info.Material is { } material)
+                        {
+                            if (material.Name.Length > 0) details.Add($"Material  {material.Name}");
+                            if (material.Id.Length > 0) details.Add($"Material ID  {material.Id}");
+                            if (material.Family is > 0 and < 5) details.Add($"VFX family  {ParticleCueGraph.MaterialFamilies[material.Family]}");
+                            if (material.Surface >= 0) details.Add($"Source surface  {material.Surface}");
+                        }
                     }
                 }
                 if (cue.Direction is { } direction) details.Add($"Emission direction  {FormatVector(direction)}");

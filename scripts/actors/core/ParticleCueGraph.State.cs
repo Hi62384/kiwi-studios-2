@@ -116,7 +116,7 @@ internal sealed partial class ParticleCueGraph
                 foreach (var entry in records)
                 {
                     if (!double.IsFinite(entry.Time) || entry.Time < earliest || entry.Time > latest ||
-                        !trigger.Accepts(entry.Energy) || trigger.Speed is { } speed && !speed.Accepts(entry.ImpactSpeed)) continue;
+                        !trigger.Accepts(entry)) continue;
                     Include(cue, route, entry.Time, entry);
                     if (exceeded) break;
                 }

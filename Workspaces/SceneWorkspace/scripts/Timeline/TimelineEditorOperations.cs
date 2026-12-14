@@ -138,10 +138,12 @@ public partial class TimelineEditorOperations:RefCounted
             var info = new ParticleCueGraph.SceneEventInfo(entry.GetValueOrDefault("id", "").AsString(),
                 entry.GetValueOrDefault("source_actor", source.Actor).AsString(),
                 entry.GetValueOrDefault("fragment", "").AsString(), entry.GetValueOrDefault("type", "").AsString(),
-                entry.TryGetValue("seed", out var seed) && seed.VariantType == Variant.Type.Int ? seed.AsInt64() : null);
+                entry.TryGetValue("seed", out var seed) && seed.VariantType == Variant.Type.Int ? seed.AsInt64() : null,
+                ParticleCueGraph.SceneMaterial.FromRecord(entry));
             var cue = new ParticleCueGraph.SceneCue(local, point, energy,
                 Direction(entry.GetValueOrDefault("normal", default(Variant))),
                 Direction(recordedVelocity), speed, velocity, info);
+            if (!source.Accepts(cue)) continue;
             if (query is not { LatestOnly: true } || cues.Count == 0) cues.Add(cue);
             else if (local > cues[0].Time) cues[0] = cue;
         }

@@ -13,7 +13,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private readonly ParticleCpuAppearance _appearance = new();
-    private ShaderMaterial? _styled;
+    private ShaderMaterial? _styled, _blendHead;
+    private readonly ParticleCustomMaterial _customHead = new(), _customTrail = new();
+    private Material? _headFallback, _trailFallback;
     private ParticleCpuMotion? _motion;
     private ParticleCpuMotion.Query? _eventQuery;
     private Transform3D _eventPose;
@@ -40,7 +42,15 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private Vector3 _authoredGravity, _worldWind;
     private float _windInfluence;
     internal bool UsesWind => _enabled && _windInfluence > 0;
-    private int _collisionMask, _geometry, _trailKind, _trailProfile;
+    private int _collisionMask, _geometry, _trailKind, _trailProfile, _sortMode;
+    private readonly record struct DrawEntry(ParticleRenderOrder.Key Key, int Slot);
+    private readonly record struct TrailEntry(ParticleRenderOrder.Key Key, Transform3D Pose, Color Data, Color Tint);
+    private static readonly Comparison<DrawEntry> CompareDraw = (a, b) => a.Key.CompareTo(b.Key);
+    private static readonly Comparison<TrailEntry> CompareTrail = (a, b) => a.Key.CompareTo(b.Key);
+    private List<DrawEntry>? _drawOrder;
+    private List<TrailEntry>? _trailOrder;
+    private Vector3 _depthAxis;
+    private bool _sortTrails;
     private bool _enabled, _gradient, _fade, _sprite, _streak, _worldSpace, _wasBaked;
     private ParticleCpuBake? _bake;
     private long _poseRevision = long.MinValue;
@@ -138,7 +148,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         Start = N(row, "start", 0, 0, 86400);
         _end = N(row, "end", -1, -1, 86400);
         long signature = unchecked((uint)GD.Hash(row)) * 257L + capacity;
-        if (_signature == signature) return;
+        if (_signature == signature) { ApplyCustomAppearance(row); return; }
         _signature = signature;
         _offset = V(row, "offset", Vector3.Zero);
         string linkedActor = row.GetValueOrDefault("emission_actor", "").AsString();
@@ -169,10 +179,16 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _gradient = row.GetValueOrDefault("gradient", false).AsBool();
         _fade = row.GetValueOrDefault("fade", true).AsBool();
         _sprite = row.GetValueOrDefault("sprite", false).AsBool();
-        bool additive = row.GetValueOrDefault("additive", false).AsBool();
+        var blend = ParticleBlend.Resolve(row);
+        bool additive = blend == ParticleBlend.Mode.Add;
+        int coverage = ParticleBlend.Coverage(row);
+        float cutoff = ParticleBlend.Cutoff(row);
         bool lighting = row.GetValueOrDefault("lighting", false).AsBool();
         float depth = N(row, "depth_fade", 0, 0, 1000);
-        _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth);
+        _sortMode = ParticleRenderOrder.Mode(row, _canvas);
+        bool prepass = ParticleRenderOrder.Prepass(row, _canvas);
+        int priority = ParticleRenderOrder.Priority(row);
+        _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth, prepass, priority, blend, coverage, cutoff);
         int style = _appearance.HasSheet ? 0 : ParticleRenderStyle.Mode(row);
         _styled = _appearance.HasSheet ? null : ParticleRenderStyle.Configure(row, _canvas, false, _styled);
         if (!_canvas && (_appearance.HasSheet || style != 0)) _geometry = style == 5 ? 4 : 1;
@@ -221,18 +237,17 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         var simulation = _motion!.Config;
         _appearance.ConfigureTrail(_trailKind, _canvas, additive, lighting, depth,
             row.GetValueOrDefault("trail_texture", "").AsString(), N(row, "trail_repeat", 1, .1f, 64),
-            _tailWidth, _taper, _trailHead, _trailTail, row.GetValueOrDefault("trail_material", "").AsString());
+            _tailWidth, _taper, _trailHead, _trailTail, row.GetValueOrDefault("trail_material", "").AsString(), prepass, priority, blend, coverage, cutoff);
         if (_canvas)
         {
             _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
             _trails.Mesh ??= new QuadMesh { Size = Vector2.One };
             var main = (MultiMeshInstance2D)_node;
+            main.ZIndex = priority;
             main.Texture = _appearance.HasSheet || _styled != null ? null : _sprite ? ParticleEmitterStack.SoftSprite() : null;
             if (_appearance.HasSheet) main.Material = _appearance.SheetMaterial;
             else if (_styled != null) main.Material = _styled;
-            else if (additive && main.Material is not CanvasItemMaterial)
-                main.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
-            else if (!additive && main.Material != null) main.Material = null;
+            else main.Material = ParticleBlend.CanvasHead(row, main.Material);
             ((MultiMeshInstance2D)_trailNode).Material = _appearance.TrailMaterial;
         }
         else
@@ -250,18 +265,25 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 _trails.Mesh = _trailKind == 2 ? new CylinderMesh { TopRadius = .5f, BottomRadius = .5f, Height = 1, RadialSegments = 6 } :
                     _trailProfile == 2 ? CrossedRibbon() : new QuadMesh { Size = Vector2.One };
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
-            _material.BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix;
-            _trailMaterial!.BlendMode = _material.BlendMode;
+            _material.RenderPriority = priority;
+            ParticleBlend.ApplyStandard(_material, row, prepass);
+            _trailMaterial!.RenderPriority = priority;
+            ParticleBlend.ApplyStandard(_trailMaterial, row, prepass);
             _material.ShadingMode = lighting || style == 5 ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
             float emission = style == 5 ? N(row, "style_emission", 0, 0, 8) : 0;
             _material.EmissionEnabled = emission > 0;
             _material.Emission = Colors.White;
             _material.EmissionEnergyMultiplier = emission;
-            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : (Material?)_styled ?? _material;
+            _blendHead = !_appearance.HasSheet && _styled == null && ParticleBlend.RequiresSpatialShader(row)
+                ? ParticleBlend.SpatialHead(row, false, _material.AlbedoTexture, _blendHead) : null;
+            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : (Material?)_styled ?? (Material?)_blendHead ?? _material;
             ((MultiMeshInstance3D)_trailNode).MaterialOverride = _appearance.TrailMaterial ?? (Material)_trailMaterial;
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;
         }
+        _headFallback = _canvas ? ((MultiMeshInstance2D)_node).Material : ((MultiMeshInstance3D)_node).MaterialOverride;
+        _trailFallback = _canvas ? ((MultiMeshInstance2D)_trailNode).Material : ((MultiMeshInstance3D)_trailNode).MaterialOverride;
+        ApplyCustomAppearance(row);
         if (_mesh.InstanceCount != capacity)
         {
             _mesh.VisibleInstanceCount = 0;
@@ -347,6 +369,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         double sampleTime = external == null ? _time : effectTime;
         double sampleStart = external == null ? _start : Start;
         float sampleAmount = external == null ? _amount : 1;
+        SampleShaderClocks(sampleTime, sampleStart);
         if (!_enabled || _motion == null || !double.IsFinite(sampleTime) || !double.IsFinite(sampleStart) || sampleTime < sampleStart ||
             sampleAmount <= 0 || external != null && !CanReceiveEvents)
         { Hide(); return; }
@@ -556,8 +579,30 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         var camera = !_canvas ? _owner.GetViewport().GetCamera3D() : null;
         Basis cameraBasis = camera == null ? Basis.Identity :
             _worldSpace ? camera.GlobalBasis : _owner.GlobalBasis.Inverse() * camera.GlobalBasis;
-        foreach (var p in _motion.Particles)
+        var slots = _motion.Particles;
+        bool depthSort = _sortMode == ParticleRenderOrder.ViewDepth && camera != null && _node is Node3D;
+        _depthAxis = depthSort ? ParticleRenderOrder.DepthAxis(((Node3D)_node).GlobalTransform * _renderInverse,
+            -camera!.GlobalBasis.Z.Normalized()) : Vector3.Zero;
+        bool sort = _sortMode is ParticleRenderOrder.Lifetime or ParticleRenderOrder.ReverseLifetime || depthSort;
+        _sortTrails = depthSort && _trailKind != 0;
+        _trailOrder?.Clear();
+        if (sort)
         {
+            _drawOrder ??= new List<DrawEntry>(ParticleCpuMotion.MaximumParticles);
+            _drawOrder.Clear();
+            for (int slot = 0; slot < slots.Length; slot++)
+            {
+                var p = slots[slot];
+                if (p.Generation == long.MinValue) continue;
+                _drawOrder.Add(new DrawEntry(ParticleRenderOrder.SortKey(_sortMode, p.Position, _depthAxis,
+                    p.Life - p.Age, slot), slot));
+            }
+            _drawOrder.Sort(CompareDraw);
+        }
+        int count = sort ? _drawOrder!.Count : slots.Length;
+        for (int index = 0; index < count; index++)
+        {
+            var p = slots[sort ? _drawOrder![index].Slot : index];
             if (p.Generation == long.MinValue) continue;
             if (p.Visible)
             {
@@ -585,6 +630,19 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                 Segment(p, p.History(i - 1), p.History(i), cameraBasis.Z, ref trails);
             if (p.Visible)
                 Segment(p, p.History(p.TrailCount - 1), new ParticleCpuMotion.TrailPoint(p.Position, p.Age), cameraBasis.Z, ref trails);
+        }
+        // Sort each depth-varying trail segment independently; sorting only
+        // the particle heads would leave long crossing ribbons in slot order.
+        if (_sortTrails && _trailOrder != null)
+        {
+            _trailOrder.Sort(CompareTrail);
+            for (int i = 0; i < _trailOrder.Count; i++)
+            {
+                var entry = _trailOrder[i];
+                _trails.SetInstanceTransform(i, entry.Pose);
+                _trails.SetInstanceCustomData(i, entry.Data);
+                _trails.SetInstanceColor(i, entry.Tint);
+            }
         }
         _mesh.VisibleInstanceCount = particles;
         _trails.VisibleInstanceCount = trails;
@@ -633,30 +691,72 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         float weightB = Math.Clamp(1 - (p.Age - b.Age) / Math.Max(.001f, duration), 0, 1);
         float width = p.Size * _trailWidth;
         Vector3 mid = (a.Position + b.Position) * .5f;
+        var data = new Color(weightA, weightB, 0, 1);
+        var tint = _startColor * _tint;
         if (_canvas)
         {
             Vector2 x = new(delta.X, delta.Y);
             Vector2 y = new Vector2(-x.Y, x.X).Normalized() * width;
             _trails.SetInstanceTransform2D(count, new Transform2D(x, y, new Vector2(mid.X, mid.Y)));
         }
-        else if (_trailKind == 2)
+        else
         {
-            Basis axes = AxisBasis(delta / length);
-            _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(axes.X * width, delta, axes.Z * width), mid));
+            Basis basis;
+            if (_trailKind == 2)
+            {
+                Basis axes = AxisBasis(delta / length);
+                basis = new Basis(axes.X * width, delta, axes.Z * width);
+            }
+            else
+            {
+                Vector3 x = delta / length;
+                Vector3 y = (_trailProfile == 1 ? Vector3.Up : cameraNormal).Cross(x).Normalized();
+                if (y.IsZeroApprox()) y = AxisBasis(x).X;
+                basis = new Basis(delta, y * width, x.Cross(y));
+            }
+            Transform3D pose = _renderInverse * new Transform3D(basis, mid);
+            if (_sortTrails)
+            {
+                _trailOrder ??= new List<TrailEntry>();
+                _trailOrder.Add(new TrailEntry(ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth, mid, _depthAxis, 0, count++),
+                    pose, data, tint));
+                return;
+            }
+            _trails.SetInstanceTransform(count, pose);
+        }
+        _trails.SetInstanceCustomData(count, data);
+        _trails.SetInstanceColor(count++, tint);
+    }
+
+    private void ApplyCustomAppearance(Settings row)
+    {
+        int priority = ParticleRenderOrder.Priority(row);
+        Material? head = _customHead.Resolve(row.GetValueOrDefault(ParticleCustomMaterial.HeadField, "").AsString(), _canvas, false, priority) ?? _headFallback;
+        Material? trail = _trailKind == 0 ? _trailFallback :
+            _customTrail.Resolve(row.GetValueOrDefault(ParticleCustomMaterial.TrailField, "").AsString(), _canvas, false, priority) ?? _trailFallback;
+        if (_canvas)
+        {
+            var main = (MultiMeshInstance2D)_node; var tail = (MultiMeshInstance2D)_trailNode;
+            if (main.Material != head) main.Material = head;
+            if (tail.Material != trail) tail.Material = trail;
         }
         else
         {
-            Vector3 x = delta / length;
-            Vector3 y = (_trailProfile == 1 ? Vector3.Up : cameraNormal).Cross(x).Normalized();
-            if (y.IsZeroApprox()) y = AxisBasis(x).X;
-            _trails.SetInstanceTransform(count, _renderInverse * new Transform3D(new Basis(delta, y * width, x.Cross(y)), mid));
+            var main = (MultiMeshInstance3D)_node; var tail = (MultiMeshInstance3D)_trailNode;
+            if (main.MaterialOverride != head) main.MaterialOverride = head;
+            if (tail.MaterialOverride != trail) tail.MaterialOverride = trail;
         }
-        _trails.SetInstanceCustomData(count, new Color(weightA, weightB, 0, 1));
-        _trails.SetInstanceColor(count++, _startColor * _tint);
+    }
+
+    private void SampleShaderClocks(double time, double start)
+    {
+        _customHead.Clock.Sample(time, time - start);
+        if (_trailKind != 0) _customTrail.Clock.Sample(time, time - start);
     }
 
     internal void RenderHistorical(byte[] frame)
     {
+        SampleShaderClocks(_time, _start);
         _eventQuery = null;
         _dissolve.Restore();
         if (_motion == null || frame.Length < sizeof(int)) { Hide(); return; }

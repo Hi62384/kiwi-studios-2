@@ -71,6 +71,18 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
                 input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
             }
+            // CPU and historical motion caches depend on lifecycle route
+            // semantics as well as the event schedule itself. These fields
+            // were previously omitted from the shared authored signature.
+            if (kind == NativeSubEmitterKind)
+            {
+                input.Write(node.GetValueOrDefault("source_emitter", "").AsString());
+                // Native routes default to one particle, whereas the generic
+                // repeat-node count in the signature defaults to eight.
+                input.Write(Math.Clamp(node.GetValueOrDefault("count", 1).AsInt32(), 1, 32));
+                input.Write(Math.Clamp(node.GetValueOrDefault("trigger", 4).AsInt32(), 1, 4));
+                input.Write(node.GetValueOrDefault("inherit_velocity", false).AsBool());
+            }
             if (kind == EventValueKind)
             {
                 input.Write(node.GetValueOrDefault("event_metric", 0).AsInt32());
@@ -111,6 +123,12 @@ internal sealed partial class ParticleCueGraph
             {
                 input.Write(node.GetValueOrDefault("is_direction", false).AsBool());
                 input.Write(node.GetValueOrDefault("inverse", false).AsBool());
+            }
+            if (kind == MaterialGateKind)
+            {
+                var filter = MaterialFilter.FromNode(node);
+                input.Write(filter.Id); input.Write(filter.Name);
+                input.Write(filter.Family); input.Write(filter.Surface);
             }
             if (kind == ImpactSpeedGateKind)
             {
@@ -203,7 +221,7 @@ internal sealed partial class ParticleCueGraph
                     input.Write(node.GetValueOrDefault("clamp_range", true).AsBool());
                 }
             }
-            if (kind == GradientSampleKind)
+            if (kind is GradientSampleKind or EventGradientKind)
             {
                 input.Write(node.GetValueOrDefault("gradient_position", .5).AsDouble());
                 var gradient = ReadGradient(node);
@@ -218,6 +236,59 @@ internal sealed partial class ParticleCueGraph
                         var point = gradient.GetColor(index);
                         input.Write(point.R); input.Write(point.G); input.Write(point.B); input.Write(point.A);
                     }
+                }
+            }
+            if (kind is EventSelectNumberKind or EventSelectVectorKind or EventSelectColorKind)
+            {
+                input.Write(node.GetValueOrDefault("condition", 0.0).AsDouble());
+                if (kind == EventSelectNumberKind)
+                {
+                    input.Write(node.GetValueOrDefault("a", 1.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("b", 0.0).AsDouble());
+                }
+            }
+            if (kind is EventVectorMathKind or EventVectorMeasureKind or EventColorMathKind)
+            {
+                int operation = node.GetValueOrDefault("operation", 0).AsInt32();
+                input.Write(operation);
+                if (kind != EventVectorMeasureKind)
+                    input.Write(node.GetValueOrDefault("factor", kind == EventColorMathKind || operation == 7 ? .5 : 1.0).AsDouble());
+            }
+            if (kind == EventWeightedChoiceKind)
+            {
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+                for (int index = 0; index < 4; index++)
+                {
+                    input.Write(node.GetValueOrDefault("choice_" + index, (index + 1) / 4.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("weight_" + index, 1.0).AsDouble());
+                }
+            }
+            if (kind is EventRandomNumberKind or EventRandomVectorKind or EventRandomColorKind)
+            {
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+                input.Write(node.GetValueOrDefault("levels", 0).AsInt32());
+                if (kind == EventRandomNumberKind)
+                {
+                    input.Write(node.GetValueOrDefault("random_min", 0.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("random_max", 1.0).AsDouble());
+                }
+                else
+                {
+                    bool color = kind == EventRandomColorKind;
+                    input.Write(node.GetValueOrDefault("independent_channels", !color).AsBool());
+                    if (color)
+                    {
+                        var first = node.GetValueOrDefault("color_a", Colors.Black).AsColor();
+                        var last = node.GetValueOrDefault("color_b", Colors.White).AsColor();
+                        foreach (var value in new[] { first, last })
+                        { input.Write(value.R); input.Write(value.G); input.Write(value.B); input.Write(value.A); }
+                    }
+                    else
+                        foreach (char axis in "xyz")
+                        {
+                            input.Write(node.GetValueOrDefault("first_" + axis, 0.0).AsDouble());
+                            input.Write(node.GetValueOrDefault("last_" + axis, 1.0).AsDouble());
+                        }
                 }
             }
             if (kind == RandomAmountKind)
@@ -400,6 +471,12 @@ internal sealed partial class ParticleCueGraph
             entry["minimum_energy"] = trigger.MinimumEnergy;
             if (trigger.MaximumEnergy >= 0) entry["maximum_energy"] = trigger.MaximumEnergy;
             if (trigger.Speed is { } speed) entry["speed_range"] = new[] { speed.Minimum, speed.Maximum };
+            if (trigger.Material is { } material)
+            {
+                using var filter = new Settings { ["material_id"] = material.Id, ["material_name"] = material.Name,
+                    ["material_family"] = material.Family, ["material_surface"] = material.Surface };
+                entry["material_filter"] = filter;
+            }
             if (!string.IsNullOrEmpty(trigger.PropertyPath)) entry["keyframe_path"] = trigger.PropertyPath;
             entry["use_position"] = trigger.UsePosition;
         }
@@ -580,9 +657,24 @@ internal sealed partial class ParticleCueGraph
                 speed = new SpeedRange(lower, upper);
                 if (!speed.Value.Valid) return null;
             }
+            MaterialFilter? material = null;
+            if (cue.TryGetValue("material_filter", out var rawMaterial))
+            {
+                if (rawMaterial.VariantType != Variant.Type.Dictionary) return null;
+                using var filter = rawMaterial.AsGodotDictionary();
+                if (filter.GetValueOrDefault("material_id", "").VariantType != Variant.Type.String ||
+                    filter.GetValueOrDefault("material_name", "").VariantType != Variant.Type.String ||
+                    filter.GetValueOrDefault("material_family", 0).VariantType != Variant.Type.Int ||
+                    filter.GetValueOrDefault("material_surface", -1).VariantType != Variant.Type.Int) return null;
+                long family = filter.GetValueOrDefault("material_family", 0).AsInt64();
+                long surface = filter.GetValueOrDefault("material_surface", -1).AsInt64();
+                if (family is < 0 or > 4 || surface is < -1 or > int.MaxValue) return null;
+                material = MaterialFilter.FromNode(filter);
+                if (!material.Value.Valid) return null;
+            }
             trigger = new Source(cue["source_actor"].AsString(), cue.GetValueOrDefault("event_kind", "").AsString(),
                 energy, cue.GetValueOrDefault("use_position", true).AsBool(), ceiling, speed,
-                cue.GetValueOrDefault("keyframe_path", "").AsString());
+                cue.GetValueOrDefault("keyframe_path", "").AsString(), material);
         }
         Vector3? localOffset = null;
         if (cue.TryGetValue("local_offset", out var authored))
