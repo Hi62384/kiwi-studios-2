@@ -670,7 +670,7 @@ public partial class SceneReconstructionTest : Node
             "Projection-only masks preserve depth but exclude masked color from an aligned point cloud");
         var inputs = views.Select((view, i) => new MotionTrackingWorkspace.AlignedDepthInput(
             $"map-{i}.exr", $"shot-{i}.mkv", i, view.Camera, lens, DepthUnits: 1)).ToArray();
-        using var sources = MotionTrackingWorkspace.AlignedFusionSources(inputs, new[] { 0d, 1d, 2d }, fused.Verified);
+        var sources = MotionTrackingWorkspace.AlignedFusionSources(inputs, new[] { 0d, 1d, 2d }, fused.Verified);
         using var project = new MotionTrackingDocument { footage = "unrelated.mkv", camera_fov = 90 };
         project.RecordReconstructionAsset("aligned", "user://aligned.res", "Aligned", "point_cloud", 1, 42,
             MotionTrackingWorkspace.AlignedFusionUnits(inputs), sources);

@@ -164,7 +164,7 @@ public partial class PhysicsCollisionWorldOperations:RefCounted
             return new Settings { ["travel"] = motion, ["hits"] = new GArray() };
         using var retainedBody = bodyValue;
         using var body = retainedBody.AsGodotDictionary();
-        using var excluded = new Godot.Collections.Array<Rid>();
+        var excluded = new Godot.Collections.Array<Rid>();
         foreach (var other in exclude)
         {
             if (!bodies.TryGetValue(other, out var otherValue)) continue;
