@@ -1,0 +1,84 @@
+name: Audio, shader and project integration review
+on:
+  push:
+    branches: [dev/project-final-review-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: project-review-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      LP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Godot 4.6.1 .NET and software rendering dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 libasound2t64 libvulkan1 mesa-vulkan-drivers ffmpeg
+          archive="$RUNNER_TEMP/godot.zip"
+          curl -fL --retry 2 https://github.com/godotengine/godot-builds/releases/download/4.6.1-stable/Godot_v4.6.1-stable_mono_linux_x86_64.zip -o "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+          godot="$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*mono_linux*' | head -n 1)"
+          nupkgs="$(find "$RUNNER_TEMP/godot" -type d -path '*/GodotSharp/Tools/nupkgs' | head -n 1)"
+          test -f "$godot" && test -d "$nupkgs"
+          chmod +x "$godot"
+          # Match the repository's bundled NuGet source on this Linux runner.
+          packages=".godot/tools/godot-dotnet-4.6.1/Godot_v4.6.1-stable_mono_win64/GodotSharp/Tools"
+          mkdir -p "$packages"
+          ln -s "$nupkgs" "$packages/nupkgs"
+          echo "GODOT_BIN=$godot" >> "$GITHUB_ENV"
+          "$godot" --version
+      - name: Compile C# with one MSBuild worker
+        run: |
+          dotnet restore
+          dotnet build --no-restore -m:1 -p:UseSharedCompilation=false -p:RunAnalyzers=false
+      - name: Import project resources without exporting
+        run: |
+          mkdir -p .godot/verification
+          "$GODOT_BIN" --headless --editor --import --path . --log-file .godot/verification/project_review_import.log
+      - name: Audio core, documents and processing
+        id: audio_core
+        shell: bash
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report audio_core audio_capture_budget_test audio_completion_safety_test audio_disk_take_test audio_document_test audio_effect_automation_test audio_effect_boundaries_test audio_examples_test audio_history_budget_test audio_impulse_test audio_loudness_test audio_media_repair_test audio_midi_test audio_music_test audio_noise_profile_test audio_optional_tools_test audio_pattern_geometry_test audio_pitch_automation_test audio_processed_analysis_test audio_sample_value_test audio_sources_test audio_synthesis_test audio_timeline_midi_test audio_wave_transform_test
+      - name: Audio workspace editing and scene handoff
+        if: always() && steps.audio_core.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report audio_workspace audio_async_preview_test audio_file_preview_test audio_handoff_workflows_test audio_native_workflow_test audio_scene_links_test audio_test audio_workspace_extended_test audio_workspace_layout_test audio_workspace_modules_test audio_workspace_ui_test
+      - name: Shader and natural material editing in Compatibility
+        if: always() && steps.audio_core.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report shader_compat shader_material_test shader_time_test shader_uniform_groups_test shader_library_browser_test natural_material_test
+      - name: Shader and natural material native rendering in Forward Plus
+        if: always() && steps.audio_core.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer forward_plus --timeout 240 --report shader_forward model_source_shader_time_test natural_material_browser_test natural_material_scene_render_test natural_material_test shader_library_browser_test shader_library_render_test shader_library_ui_test shader_material_test shader_time_test shader_uniform_groups_test
+      - name: Representative integrated project workflows
+        if: always() && steps.audio_core.outcome != 'skipped' && !cancelled()
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 240 --report project_integration actor_keyframes_test scene_data_test super_clipboard_resources_test super_clipboard_restart_test model_workspace_test model_workspace_operations_test transformation_workspace_test physics_workspace_test fluid_workspace_test environment_save_workflow_test environment_workspace_test architecture_workspace_test compositing_workspace_test
+      - name: Print failure evidence
+        if: always() && !cancelled()
+        run: |
+          grep -E '^(FAIL |ERROR: |SCRIPT ERROR:|SHADER ERROR:)' .godot/verification/*.log | head -n 150 || true
+      - name: Retain verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-final-review-logs
+          path: .godot/verification/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
