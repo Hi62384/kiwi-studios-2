@@ -101,14 +101,19 @@ internal sealed partial class ParticleEmitterStack
             window.ProjectionPoint, window.Tint, FormattableString.Invariant($"{window.Route}/{window.EventId}"), true, canvasWorld);
     }
 
+    private static double GpuBurstRetention(Emitter emitter)
+    {
+        double life = Math.Max(.05, emitter.Node.Get("lifetime").AsDouble());
+        double trail = emitter.Node.Get("trail_enabled").AsBool() ? Math.Max(0, emitter.Node.Get("trail_lifetime").AsDouble()) : 0;
+        return life * 2 + trail;
+    }
+
     private bool ApplyOverlappingBursts(Emitter emitter, string id, double time,
         Func<ParticleCueGraph.SceneQuery, IReadOnlyList<ParticleCueGraph.SceneCue>>? source)
     {
         if (!emitter.OverlapBursts || emitter.IsSecondary || emitter.Secondary != null || emitter.Route != null ||
             _graph == null || !double.IsFinite(time)) return false;
-        double life = Math.Max(.05, emitter.Node.Get("lifetime").AsDouble());
-        double trail = emitter.Node.Get("trail_enabled").AsBool() ? Math.Max(0, emitter.Node.Get("trail_lifetime").AsDouble()) : 0;
-        double retention = life * 2 + trail;
+        double retention = GpuBurstRetention(emitter);
         if (!_graph.TryWaveWindows(id, time - retention, time, emitter.Start, retention, source, _burstWindows)) return false;
         var windows = _burstWindows.Where(window => time >= window.Start && time - window.Start < retention &&
             (emitter.End < 0 || window.Start < emitter.End)).Reverse().Take(MaximumBurstInstances).ToArray();

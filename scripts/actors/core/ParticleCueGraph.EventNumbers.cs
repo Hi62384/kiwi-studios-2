@@ -62,7 +62,8 @@ internal sealed partial class ParticleCueGraph
                 else if (op >= 32 && op < 32 + EventMathOperations.Length)
                 {
                     int count = index / Stride;
-                    if (a < 0 || a >= count || b < 0 || b >= count) return null;
+                    if (a < 0 || a >= count || b < 0 || b >= count ||
+                        code[(int)a * Stride] == CurveData || code[(int)b * Stride] == CurveData) return null;
                 }
                 else if (op == 5)
                 {
@@ -437,9 +438,9 @@ internal sealed partial class ParticleCueGraph
     ];
 
     // The original static math operation indices are preserved. The last seven
-    // operations provide numeric predicates and an explicit missing-data fallback.
+    // operations provide numeric predicates, an explicit missing-data fallback, and coherent seeded noise.
     private static readonly Lazy<string[]> EventOperationNames = new(() =>
-        [.. MathOperations, .. CompareOperations, "Use B if A is missing"]);
+        [.. MathOperations, .. CompareOperations, "Use B if A is missing", "Seeded noise A (coordinate), B (seed)"]);
     internal static string[] EventMathOperations => EventOperationNames.Value;
 
     private static double EventMath(int op, double a, double b)
@@ -468,8 +469,34 @@ internal sealed partial class ParticleCueGraph
             23 => a >= b ? 1 : 0, 24 => Smooth(a), 25 => a * (Math.PI / 180), 26 => a * (180 / Math.PI),
             27 => a < b ? 1 : 0, 28 => a <= b ? 1 : 0, 29 => a > b ? 1 : 0, 30 => a >= b ? 1 : 0,
             31 => a == b ? 1 : 0, 32 => a != b ? 1 : 0,
+            34 => SeededValueNoise(a, b),
             _ => double.NaN
         };
+    }
+
+    // Coherent one-dimensional value noise: the coordinate and signed integer seed
+    // determine the sample independently of playback order and event identity.
+    private static double SeededValueNoise(double coordinate, double seed)
+    {
+        if (Math.Abs(coordinate) > 4503599627370495d || seed < int.MinValue || seed > int.MaxValue)
+            return double.NaN;
+        long cell = (long)Math.Floor(coordinate);
+        long integerSeed = (long)Math.Truncate(seed);
+        static double Lattice(long cell, long seed)
+        {
+            unchecked
+            {
+                ulong hash = ((ulong)cell + 0x9e3779b97f4a7c15UL) ^ ((ulong)seed * 0xbf58476d1ce4e5b9UL);
+                hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9UL;
+                hash = (hash ^ (hash >> 27)) * 0x94d049bb133111ebUL;
+                hash ^= hash >> 31;
+                return (hash >> 11) * (1.0 / 9007199254740992.0);
+            }
+        }
+        double t = coordinate - cell;
+        t = t * t * (3 - 2 * t);
+        double first = Lattice(cell, integerSeed);
+        return first + (Lattice(cell + 1, integerSeed) - first) * t;
     }
 
     internal sealed class EventTupleProgram

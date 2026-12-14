@@ -42,9 +42,7 @@ internal sealed partial class ParticleEmitterStack
             if (!_emitters.TryGetValue(id, out var target)) continue;
             if (!target.AuthoredEnabled || !double.IsFinite(localTime))
             { ApplyBurstWindows(target, id, localTime, []); continue; }
-            double lifetime = Math.Max(.05, target.Node.Get("lifetime").AsDouble());
-            double trail = target.Node.Get("trail_enabled").AsBool() ? Math.Max(0, target.Node.Get("trail_lifetime").AsDouble()) : 0;
-            double retention = lifetime * 2 + trail;
+            double retention = GpuBurstRetention(target);
             int capacity = Math.Max(1, target.Node.Get("amount").AsInt32());
             var windows = new List<ParticleCueGraph.WaveWindow>(MaximumBurstInstances);
             static int Order(ParticleCueGraph.WaveWindow a, ParticleCueGraph.WaveWindow b)

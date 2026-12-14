@@ -951,6 +951,50 @@ public partial class ParticleVfxRegressionTest : Node
             Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
     }
 
+    private void VerifySeededEventNoise()
+    {
+        const int operation = 34;
+        var program = ParticleCueGraph.EventNumberProgram.Read(new double[] { 1, 0, 0, 0, 0, 0, 0, 73, 32 + operation, 0, 1, 0 });
+        double Sample(double x, double at = 1) => program?.Evaluate(at, 0, new ParticleCueGraph.SceneCue(at, Vector3.Zero, x)) ?? double.NaN;
+        Check(program != null && Sample(-.25) >= 0 && Sample(-.25) <= 1 && Sample(-.25) == Sample(-.25, 9) &&
+            Math.Abs(Sample(-1.00001) - Sample(-.99999)) < .00001 && Math.Abs(Sample(.25) - Sample(1.25)) > .000001,
+            "Seeded per-event noise is coherent across lattice boundaries, negative coordinates and arbitrary seeks");
+        Check(double.IsNaN(Sample(1e30)) && double.IsNaN(program?.Evaluate(1, 0, null) ?? 0),
+            "Seeded noise rejects missing or unrepresentable coordinates");
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[] { 16, .2, .4, .6, 0, 0, 0, 1, 66, 0, 1, 0 }) == null,
+            "Arithmetic bytecode cannot read curve table rows as scalar registers");
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["noise"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = operation, ["b"] = 73 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"noise",0), new("noise",0,"emit",10)
+        });
+        var events = new ParticleCueGraph.SceneCue[] { new(1, Vector3.Zero, .25), new(2, Vector3.Zero, .25), new(3, Vector3.Zero, 1.25) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(e => e.Time >= q.Earliest && e.Time <= q.Latest).ToArray();
+        float Amount(ParticleCueGraph plan, int index) => plan.TryWindow("effect", index + 1.1, 0, Query,
+            out _, out _, out _, out var amount) ? amount : -1;
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0, 3).Select(i => Amount(live, i)).ToArray();
+        Check(samples[0] >= 0 && samples[0] == samples[1] && samples[0] != samples[2] &&
+            Math.Abs(samples[0] - Sample(.25)) < .000001, "Graph noise evaluates real event data with coordinate-stable variation");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0, 3).Reverse().All(i => Amount(replay,i) == samples[i]),
+            "Seeded noise survives serialized graph bake and reverse seek");
+        using var noise = nodes["noise"].AsGodotDictionary();
+        noise["b"] = 74;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Amount(ParticleCueGraph.Compile(graph),0) != samples[0],
+            "Editing the noise seed changes the pattern and invalidates the bake");
+    }
+
     private void VerifyEventPayloads()
     {
         var scalar = ParticleCueGraph.SceneEventPayload.From(.37);
@@ -1712,6 +1756,7 @@ public partial class ParticleVfxRegressionTest : Node
         try
         {
             VerifyEventNumbers();
+            VerifySeededEventNoise();
             VerifyEventPayloads();
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
@@ -1967,6 +2012,29 @@ public partial class ParticleVfxRegressionTest : Node
                 Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 1 &&
                     ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 0,
                     $"{canvas}: explicit graph conversion uses authoritative CPU backend and is idempotent");
+
+                // The intermediate CPU layer expires before its GPU child.
+                // Direct seeking must still reconstruct the original births.
+                secondary["backend"] = 1; secondary["lifetime"] = .25; secondary["start"] = .1;
+                descendant["backend"] = 0; descendant["burst"] = true; descendant["start"] = .2;
+                descendant["amount"] = 8; descendant["lifetime"] = 2.0; descendant["seed"] = 17;
+                rows["descendant"] = descendant;
+                arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                graphNodes["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind,
+                    ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 2, ["count"] = 1 };
+                stack.Update(values, 1.4); stack.Seek(1.4, false);
+                var gpuTail = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == "descendant");
+                int TailInstances() => parent.GetChildren().Count(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "descendant");
+                uint tailSeed = gpuTail.Get("seed").AsUInt32();
+                Check(Batch("secondary").VisibleInstanceCount == 0 && gpuTail.Get("visible").AsBool() && TailInstances() == 3 &&
+                    Math.Abs(GpuX(gpuTail) - 3) < .001f,
+                    $"{canvas}: direct seek reconstructs a long-lived GPU tail after its intermediate CPU source expires");
+                stack.Update(values, .1); stack.Seek(.1, false);
+                Check(!gpuTail.Get("visible").AsBool() && TailInstances() == 0,
+                    $"{canvas}: rewind removes mixed multi-stage GPU tails");
+                stack.Update(values, 1.4); stack.Seek(1.4, false);
+                Check(gpuTail.Get("visible").AsBool() && TailInstances() == 3 && gpuTail.Get("seed").AsUInt32() == tailSeed,
+                    $"{canvas}: mixed multi-stage GPU tails reconstruct with stable seeds after rewind");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
