@@ -14,7 +14,9 @@ public partial class EnvironmentSessionOperations
     public Resource? environment(RefCounted session) => ScriptType(Doc(session), "res://Workspaces/EnvironmentWorkspace/environment_document.gd") ? Doc(session) : null;
     public void commit(RefCounted session, string label)
     {
-        if (Dict(session, "_gesture").Count > 0) GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/BuildingFoundation.cs").Call("refresh_links", session); _history.commit(session, label);
+        if (Dict(session, "_gesture").Count > 0 && session is KiwiEnvironmentSession environment)
+            BuildingFoundation.refresh_links(environment);
+        _history.commit(session, label);
     }
     public long signature(Resource source)
     {

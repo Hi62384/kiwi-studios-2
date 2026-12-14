@@ -83,7 +83,7 @@ internal static class ModelRetopologyFit
         }
         string[] errors = binding.validate(rig);
         if (errors.Length > 0) { error = "Invalid live-fit binding: " + errors[0]; return null; }
-        using var poses = KiwiRigMath.globals(bones, true);
+        var poses = KiwiRigMath.globals(bones, true);
         foreach (var pose in poses)
             if (!RigBindingGeometry.ValidTransform(pose))
             { error = "The live-fit reference contains an invalid bone pose."; return null; }
@@ -92,8 +92,8 @@ internal static class ModelRetopologyFit
         for (int i = 0; i < weights.Length; i++)
             weights[i] = (float)ModelBlendShapeValues.Read(reference, source.GetBlendShapeName(i).ToString());
         var points = new List<Vector3>((int)vertices);
-        using var faces = new Godot.Collections.Array<int[]>();
-        using var uv = new Godot.Collections.Array<Vector2[]>();
+        var faces = new List<int[]>((int)triangles);
+        var uv = new List<Vector2[]>((int)triangles);
         using var geometry = new RigBindingGeometry();
         for (int s = 0; s < surfaces; s++)
         {

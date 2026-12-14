@@ -1,13 +1,13 @@
 name: Environment and terrain regressions
 on:
   push:
-    branches: [dev/environment-terrain-20261209]
+    branches: [dev/environment-terrain-20261209, dev/final-integrated-acceptance-20261214]
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: environment-terrain-verification-${{ github.ref }}
+  group: environment-terrain-verification-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: false
 jobs:
   compatibility-regressions:

@@ -42,7 +42,8 @@ public partial class EnvironmentSessionOperations
                 if (authored?.GetScript().As<Script>()?.ResourcePath == "res://Workspaces/EnvironmentWorkspace/world/WorldSource.cs" && authored.Get("owned_terrain_id").AsString().Length > 0) removed[authored.Get("owned_terrain_id")] = true;
             }
             foreach (var value in components) { var item = value.As<Resource>(); var parameters = Dict(item, "parameters"); if (Get(parameters, "world_generated", false).AsBool() && removed.ContainsKey(Get(parameters, "world_owner", ""))) removed[item.Get("id")] = true; }
-            GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/architecture/BuildingFoundation.cs").Call("remove_for_owners", session, removed);
+            if (session is KiwiEnvironmentSession environment)
+                BuildingFoundation.remove_for_owners(environment, removed);
             foreach (var value in components)
             {
                 var item = value.As<Resource>(); if (removed.ContainsKey(item.Get("parent_id")) && !removed.ContainsKey(item.Get("id"))) { item.Set("transform", _documents.world_transform(document, item)); item.Set("parent_id", ""); }
