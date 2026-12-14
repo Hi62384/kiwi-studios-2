@@ -161,7 +161,15 @@ public partial class SceneTabsOperations
             OnTimeline(sourceTime) < clip.start_time + clip.duration + .0001;
         if (expressionTrack != null)
         {
-            OpenTrackedExpressionMapping(editor, expressionTrack, (double[])tracking.shot_cuts.Clone(), fps, OnTimeline, Inside);
+            // Capture the source clip time transform before opening a modal scene dialog.
+            double sourceStart=clip?.source_offset??double.NegativeInfinity;
+            double sourceSpeed=clip==null?1:Math.Max(.00001,clip.playback_speed);
+            double sourceTimelineStart=clip?.start_time??0;
+            double sourceEnd=clip==null?double.PositiveInfinity:sourceStart+clip.duration*sourceSpeed;
+            double ExpressionTimeline(double at)=>double.IsNegativeInfinity(sourceStart)?at:
+                sourceTimelineStart+(at-sourceStart)/sourceSpeed;
+            OpenTrackedExpressionMapping(editor, expressionTrack.Duplicate(true), (double[])tracking.shot_cuts.Clone(),
+                fps, ExpressionTimeline, at=>at>=sourceStart-1e-6&&at<sourceEnd, sourceEnd);
             return;
         }
         if (headPose != null)

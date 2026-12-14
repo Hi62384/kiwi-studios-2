@@ -6,7 +6,7 @@ using Settings = Godot.Collections.Dictionary;
 public partial class SceneTabsOperations
 {
     private static void OpenTrackedExpressionMapping(ActorTimelineEditor editor,Settings anchor,double[] cuts,double fps,
-        Func<double,double> onTimeline,Func<double,bool> inside)
+        Func<double,double> onTimeline,Func<double,bool> inside,double sourceEnd)
     {
         var model=editor.model;
         var targets=model.actors.Where(actor=>model.clip_for_actor_id(actor.id)!=null&&
@@ -57,31 +57,52 @@ public partial class SceneTabsOperations
                     .Where(m=>weights.ContainsKey(m.Shape)).ToArray():
                 shape.Selected>=0&&shape.Selected<shapes.Length?new[]{(Channel:source.Selected,Shape:shapes[shape.Selected])}:
                     Array.Empty<(int Channel,string Shape)>();
-            var before=model.animation_snapshot(actor);var after=model.animation_snapshot(actor);int added=0,protectedCount=0;
-            double? Map(double time)
-            {
-                if(!inside(time))return null;
-                double t=onTimeline(time);
-                return double.IsFinite(t)&&clip.contains_time(t)?clip.local_time(t):null;
-            }
-            foreach(var mapping in mappings)
-            {
-                string[] path={"model_shape_weights",mapping.Shape};
-                if(after.Any(t=>t.path.SequenceEqual(path)&&t.keys.Count>0)){protectedCount++;continue;}
-                if(!weights.TryGetValue(mapping.Shape,out var value))continue;
-                var track=FaceExpressionCurves.Bake(anchor,mapping.Channel,mapping.Shape,fps,cuts,Map,
-                    clip.local_time(clip.start_time),clip.local_time(clip.start_time+clip.duration),
-                    value.AsDouble(),gain.Value,offset.Value,tolerance.Value);
-                if(track==null)continue;
-                for(int i=after.Count-1;i>=0;i--)if(after[i].path.SequenceEqual(path))after.RemoveAt(i);
-                after.Add(track);added++;
-            }
-            if(added>0)model.commit_animation_edit(actor,before,after,"Bake tracked facial expressions");
+            var (added,protectedCount)=BakeTrackedExpressionChannels(model,actor,anchor,cuts,fps,onTimeline,inside,
+                sourceEnd,mappings,gain.Value,offset.Value,tolerance.Value);
             var message=new AcceptDialog{Title="Facial expression mapping",DialogText=$"Baked {added} shape-key curves. Protected {protectedCount} existing animated channels. "+
                 (added==0?"Choose an overlapping clip and an unanimated compatible shape key.":"Use the scene timeline to edit or undo the new keys.")};
             editor.AddChild(message);message.Confirmed+=message.QueueFree;message.CloseRequested+=message.QueueFree;message.PopupCentered();
             dialog.QueueFree();
         };
         dialog.Canceled+=dialog.QueueFree;dialog.CloseRequested+=dialog.QueueFree;dialog.PopupCentered();
+    }
+
+    internal static (int Added,int Protected) BakeTrackedExpressionChannels(ActorTimeline model,ActorData actor,
+        Settings anchor,double[] cuts,double fps,Func<double,double> onTimeline,Func<double,bool> inside,double sourceEnd,
+        (int Channel,string Shape)[] mappings,double gain,double offset,double tolerance)
+    {
+        if(model.actor_for_id(actor.id)!=actor||model.clip_for_actor_id(actor.id) is not { } clip||
+            !double.IsFinite(clip.playback_speed)||clip.playback_speed<=0)return(0,0);
+        var weights=ActorInspectorOperations.model_shape_values(actor);
+        var before=model.animation_snapshot(actor);var after=model.animation_snapshot(actor);
+        int added=0,protectedCount=0;
+        // One filtered array shared by every channel, rather than repeating
+        // 52-channel filtering for each individual destination shape key.
+        var prepared=FaceExpressionCurves.Prepare(anchor,fps,cuts);
+        double? Map(double time)
+        {
+            if(!inside(time))return null;
+            double t=onTimeline(time);
+            return double.IsFinite(t)&&clip.contains_time(t)?clip.local_time(t):null;
+        }
+        double? FallbackMap(double time)
+        {
+            double t=onTimeline(time);
+            return double.IsFinite(t)&&clip.contains_time(t)?clip.local_time(t):null;
+        }
+        foreach(var mapping in mappings)
+        {
+            string[] path={"model_shape_weights",mapping.Shape};
+            if(after.Any(t=>t.path.SequenceEqual(path)&&t.keys.Count>0)){protectedCount++;continue;}
+            if(!weights.TryGetValue(mapping.Shape,out var value))continue;
+            var track=FaceExpressionCurves.Bake(anchor,mapping.Channel,mapping.Shape,fps,cuts,Map,
+                clip.local_time(clip.start_time),clip.local_time(clip.start_time+clip.duration),
+                value.AsDouble(),gain,offset,tolerance,prepared,FallbackMap,sourceEnd);
+            if(track==null)continue;
+            for(int i=after.Count-1;i>=0;i--)if(after[i].path.SequenceEqual(path))after.RemoveAt(i);
+            after.Add(track);added++;
+        }
+        if(added>0)model.commit_animation_edit(actor,before,after,"Bake tracked facial expressions");
+        return(added,protectedCount);
     }
 }

@@ -76,7 +76,15 @@ internal static class FaceExpressionCurves
             })
         };
     }
-    internal readonly record struct Scalar(double Time,double Value,bool Valid);
+    internal readonly record struct Prepared(double Time,float[]? Scores);
+    internal static Prepared[] Prepare(Settings anchor,double fps,double[] cuts)
+    {
+        var rows=anchor["face_expressions"].AsGodotArray<Settings>();
+        int radius=Radius(anchor);float strength=Strength(anchor);
+        return Enumerable.Range(0,rows.Count).Select(i=>new Prepared(Time(rows[i]),
+            Filter(rows,i,radius,strength,fps,cuts))).ToArray();
+    }
+    internal readonly record struct Scalar(double Time,double Value,bool Valid,bool BreakBefore=false);
     private static Scalar[] Reduce(List<Scalar> run,double tolerance)
     {
         if(run.Count<=2||tolerance<=0)return run.ToArray();
@@ -102,46 +110,56 @@ internal static class FaceExpressionCurves
     // Missing footage does not get an invented measured score: an authored
     // fallback key restores the destination's default until a valid run.
     internal static ActorAnimationTrack? Bake(Settings anchor,int channel,string shape,double fps,double[] cuts,
-        Func<double,double?> map,double start,double end,double fallback,double gain,double offset,double tolerance)
+        Func<double,double?> map,double start,double end,double fallback,double gain,double offset,double tolerance,
+        Prepared[]? prepared=null,Func<double,double?>? fallbackMap=null,double sourceEnd=double.PositiveInfinity)
     {
         if(channel<1||channel>=FootageFaceExpressions.Names.Length||string.IsNullOrWhiteSpace(shape)||
             !double.IsFinite(start)||!double.IsFinite(end)||end<=start||!double.IsFinite(fallback)||
             !double.IsFinite(gain)||!double.IsFinite(offset)||!double.IsFinite(tolerance))return null;
-        var rows=anchor["face_expressions"].AsGodotArray<Settings>();
+        var observations=prepared??Prepare(anchor,fps,cuts);
+        fallbackMap??=map;
         var raw=new List<Scalar>();double? previous=null;double interval=Interval(fps);double maxGap=2.5*interval;
-        int radius=Radius(anchor);float strength=Strength(anchor);
-        for(int i=0;i<rows.Count;i++)
+        foreach(var observation in observations)
         {
-            double time=Time(rows[i]);if(!double.IsFinite(time)||map(time) is not { } local||
-                !double.IsFinite(local)||local<start-1e-6||local>=end)continue;
-            var scores=Filter(rows,i,radius,strength,fps,cuts);
+            double time=observation.Time;if(!double.IsFinite(time)||map(time) is not { } local||
+                !double.IsFinite(local)||local<start-1e-6||local>=end||
+                raw.Count>0&&local<=raw[^1].Time+1e-9)continue;
+            local=Math.Max(start,local);
+            var scores=observation.Scores;
+            bool discontinuous=false;
             if(previous is { } earlier)
             {
-                bool discontinuous=time-earlier>maxGap||!FootageShotCuts.SameShot(cuts,earlier,time);
+                discontinuous=time-earlier>maxGap||!FootageShotCuts.SameShot(cuts,earlier,time);
                 if(discontinuous&&raw.Count>0&&raw[^1].Valid)
                 {
-                    double cut=FootageShotCuts.Bounds(cuts,time).Start;
+                    // An implicit gap begins after the previous held frame,
+                    // or at the first intervening shot cut, whichever comes first.
+                    double cut=FootageShotCuts.Bounds(cuts,earlier).End;
                     double gap=Math.Min(earlier+interval,cut);
-                    if(gap>earlier+1e-6&&gap<time-1e-6&&map(gap) is { } missing&&missing>raw[^1].Time&&missing<local)
-                        raw.Add(new(missing,fallback,false));
-                    else if(local-raw[^1].Time>1e-6)
-                        raw.Add(new(Math.Max(raw[^1].Time,local-1e-6),fallback,false));
+                    if(gap>earlier+1e-6&&gap<time-1e-6&&fallbackMap(gap) is { } missing&&
+                        double.IsFinite(missing)&&missing>raw[^1].Time&&missing<local)
+                        raw.Add(new(missing,fallback,false,true));
                 }
             }
-            if(raw.Count>0&&local<=raw[^1].Time+1e-9)continue;
-            raw.Add(new(local,scores==null?fallback:Math.Clamp(scores[channel]*gain+offset,0,1),scores!=null));
+            // A cut exactly on the next observed frame uses a step, not a
+            // fabricated neutral frame immediately before a real observation.
+            raw.Add(new(local,scores==null?fallback:Math.Clamp(scores[channel]*gain+offset,0,1),scores!=null,discontinuous));
             previous=time;
         }
         if(!raw.Any(row=>row.Valid))return null;
         if(raw[0].Time>start+1e-6)raw.Insert(0,new(start,fallback,false));
-        if(previous is { } last&&raw[^1].Valid&&map(last+interval) is { } tail&&tail>raw[^1].Time&&tail<end)
-            raw.Add(new(tail,fallback,false));
+        if(previous is { } last&&raw[^1].Valid)
+        {
+            double stop=Math.Min(Math.Min(last+interval,sourceEnd),FootageShotCuts.Bounds(cuts,last).End);
+            if(fallbackMap(stop) is { } tail&&double.IsFinite(tail)&&tail>raw[^1].Time&&tail<end)
+                raw.Add(new(tail,fallback,false,true));
+        }
         var reduced=new List<Scalar>();var run=new List<Scalar>();
         foreach(var item in raw)
         {
-            if(item.Valid){run.Add(item);continue;}
-            reduced.AddRange(Reduce(run,Math.Clamp(tolerance,0,.1)));run.Clear();
-            reduced.Add(item);
+            if(item.BreakBefore||!item.Valid)
+            {reduced.AddRange(Reduce(run,Math.Clamp(tolerance,0,.1)));run.Clear();}
+            if(item.Valid)run.Add(item);else reduced.Add(item);
         }
         reduced.AddRange(Reduce(run,Math.Clamp(tolerance,0,.1)));
         var track=new ActorAnimationTrack{path=new[]{"model_shape_weights",shape},label="Face tracking / "+shape};
@@ -149,7 +167,7 @@ internal static class FaceExpressionCurves
         {
             var item=reduced[i];
             track.keys.Add(new ActorKeyframe{id=ActorData.new_id(),time=item.Time,value=item.Value,
-                interpolation=!item.Valid||i+1<reduced.Count&&!reduced[i+1].Valid?
+                interpolation=!item.Valid||i+1<reduced.Count&&(!reduced[i+1].Valid||reduced[i+1].BreakBefore)?
                     ActorKeyframe.Interpolation.STEP:ActorKeyframe.Interpolation.LINEAR});
         }
         return track;

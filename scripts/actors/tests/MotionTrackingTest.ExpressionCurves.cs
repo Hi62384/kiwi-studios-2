@@ -38,6 +38,35 @@ public partial class MotionTrackingTest
         using var reduced=FaceExpressionCurves.Bake(linear,25,"Jaw",10,Array.Empty<double>(),t=>t,0,1.2,0,1,0,.01);
         Check(reduced!=null&&reduced.keys.Count<=3&&Enumerable.Range(0,11).All(i=>Math.Abs(reduced.sample(i*.1).AsDouble()-i/10d)<=.01001),
             "Linear key reduction preserves facial coefficient error at every original observation");
+        using var gap=new Settings();
+        MotionTrackingWorkspace.MergeFaceExpressions(gap,0,1.1,new[]{
+            new FootageFaceExpressions.Observation(0,.9f,Scores(.8f)),new FootageFaceExpressions.Observation(1,.9f,Scores(.2f)),
+            new FootageFaceExpressions.Observation(1.1,.9f,Scores(.3f))});
+        using var gapBaked=FaceExpressionCurves.Bake(gap,25,"Jaw",10,new[]{1.1},t=>t,0,2,.4,1,0,0,
+            fallbackMap:t=>t,sourceEnd:1.15);
+        Check(gapBaked!=null&&Math.Abs(gapBaked.sample(.6).AsDouble()-.4)<1e-6&&
+            Math.Abs(gapBaked.sample(1.099).AsDouble()-.2)<1e-5&&
+            Math.Abs(gapBaked.sample(1.15).AsDouble()-.4)<1e-6,
+            "Expression baking restores defaults through implicit gaps and trimmed tails and steps across a cut without a fictitious frame");
+        using var timeline=new ActorTimeline();
+        using var target=new ActorData{id="tracked-character",display_name="Character",
+            values=new Settings{["model_shape_weights"]=new Settings{["Jaw"]=.15,["Other"]=.37}}};
+        var existing=new ActorAnimationTrack{path=new[]{"model_shape_weights","Other"},label="Authored"};
+        existing.keys.Add(new ActorKeyframe{id="original",time=.2,value=.37});
+        target.animation_tracks.Add(existing);timeline.actors.Add(target);
+        timeline.clips.Add(new ActorClip{id="target-clip",actor_id=target.id,start_time=2,duration=3,source_offset=.5,playback_speed=2});
+        var mapped=SceneTabsOperations.BakeTrackedExpressionChannels(timeline,target,anchor,cuts,10,t=>2+t,
+            t=>t>=0&&t<.65,.65,new[]{(25,"Jaw"),(9,"Other")},1,0,.01);
+        Check(mapped.Added==1&&mapped.Protected==1&&target.animation_tracks.Count==2&&
+            target.animation_track(new[]{"model_shape_weights","Other"})?.keys[0].id=="original"&&
+            Math.Abs(target.animation_track(new[]{"model_shape_weights","Jaw"})!.sample(.5+2*.3).AsDouble()-.15)<1e-5,
+            "Scene handoff applies retimed expression keys while protecting a preexisting animation channel");
+        timeline.history.Undo();
+        Check(target.animation_tracks.Count==1&&target.animation_tracks[0].keys[0].id=="original",
+            "Undo removes only the expression bake");
+        timeline.history.Redo();
+        Check(target.animation_tracks.Count==2&&target.animation_track(new[]{"model_shape_weights","Jaw"})!=null,
+            "Redo restores the baked expression curve in one transaction");
         using var doc=new MotionTrackingDocument();
         anchor["title"]="Face";anchor["face_joint"]=4;anchor["times"]=Array.Empty<double>();anchor["points"]=Array.Empty<Vector2>();doc.tracks.Add(anchor);
         using var body=new Settings{["id"]="nose-id",["title"]="Nose",["body_group"]="body",["body_joint"]=0,["times"]=Array.Empty<double>(),["points"]=Array.Empty<Vector2>()};

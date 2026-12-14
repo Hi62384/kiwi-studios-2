@@ -15,6 +15,7 @@ public partial class MotionTrackingWorkspace
         string group=Current()?.GetValueOrDefault("face_group","").AsString()??"";
         var project=document;var anchor=FindExpressionTrack(project,group);
         if(anchor==null){_status.Text="Select a face with captured expression channels first.";return;}
+        string anchorId=anchor.GetValueOrDefault("id","").AsString();
         var samples=anchor["face_expressions"].AsGodotArray<Settings>();
         if(samples.Count==0){_status.Text="No expression observations.";return;}
         var dialog=new ConfirmationDialog{Title="Facial expression curves",OkButtonText="Save smoothing"};
@@ -56,12 +57,13 @@ public partial class MotionTrackingWorkspace
         radius.ValueChanged+=_=>RefreshCurve();strength.ValueChanged+=_=>RefreshCurve();
         bool Save()
         {
-            if(document!=project||_work!=null||FindExpressionTrack(project,group)!=anchor)return false;
-            if(editable&&!TrackLocked(anchor)&&
-                (FaceExpressionCurves.Radius(anchor)!=(int)radius.Value||Math.Abs(FaceExpressionCurves.Strength(anchor)-strength.Value)>1e-6))
+            if(document!=project||_work!=null||FindExpressionTrack(project,group) is not { } current||
+                current.GetValueOrDefault("id","").AsString()!=anchorId)return false;
+            if(editable&&!TrackLocked(current)&&
+                (FaceExpressionCurves.Radius(current)!=(int)radius.Value||Math.Abs(FaceExpressionCurves.Strength(current)-strength.Value)>1e-6))
             {
                 var before=project.Snapshot();
-                anchor["face_expression_radius"]=(int)radius.Value;anchor["face_expression_strength"]=strength.Value;
+                current["face_expression_radius"]=(int)radius.Value;current["face_expression_strength"]=strength.Value;
                 Commit(before,true);
             }
             return true;
