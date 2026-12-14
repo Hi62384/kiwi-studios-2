@@ -5,6 +5,8 @@ using System.IO;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
+using System.Collections.Generic;
 using Godot;
 using Settings = Godot.Collections.Dictionary;
 
@@ -53,6 +55,99 @@ public partial class CgiRealFootageTest : Node
         {
             from_node = from.id, from_port = port, to_node = to.id, to_port = input
         });
+    }
+
+    // Reuse the actual point tracker, measured-anchor importer and metric
+    // resection solver on recorded RGB pixels. Odometry is used only as an
+    // independent comparison, never as a search prediction or solver seed.
+    private async Task VerifyRecoveredMetricCamera(string footage, KiwiFootageDepthMap asset, Transform3D[] reference)
+    {
+        const int width = 320, height = 240;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        var frames = await FootageTrackingDecode.Read(ActorVideo.executable("ffmpeg"),
+            footage, width, height, 0, .61, timeout.Token, lowResource: true);
+        Check(frames.Count >= 3, "Recorded RGB stream supplies independent camera-tracking observations");
+        if (frames.Count < 3) return;
+        var dimensions = new Vector2(width, height);
+        using var tracked = new MotionTrackingDocument
+        {
+            footage = footage, source_frame_rate = 5, source_duration = 1,
+            source_frame_size = new Vector2I(640, 480)
+        };
+        // Limit the computation to at most 72 anchors and three decoded
+        // luma frames. No neural model or large reconstruction allocation.
+        var seeds = FootagePointTracker.Detect(frames[0].Image, 100, accept: p =>
+            p.X > 12 && p.Y > 12 && p.X < width - 13 && p.Y < height - 13 &&
+            MotionTrackingWorkspace.MetricDepthAnchor(asset, (p + Vector2.One * .5f) / dimensions, out _))
+            .Take(72).ToArray();
+        var first = frames[0].Image;
+        for (int i = 0; i < seeds.Length; i++)
+        {
+            var initial = seeds[i];
+            var times = new List<double> { frames[0].Seconds };
+            var points = new List<Vector2> { (initial + Vector2.One * .5f) / dimensions };
+            var quality = new List<float> { 1 };
+            var flags = new List<int> { 1 };
+            var previous = initial;
+            for (int ordinal = 1; ordinal <= 2; ordinal++)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var match = FootagePointTracker.Track(frames[ordinal - 1].Image, frames[ordinal].Image,
+                    previous, previous, 9, 34, .75, timeout.Token);
+                if (!match.Found) break;
+                // Check the original reference too, rather than relying on
+                // accumulated adjacent-frame matching alone.
+                var cycle = FootagePointTracker.Track(frames[ordinal].Image, first,
+                    match.Position, initial, 9, 20, .75, timeout.Token);
+                if (!cycle.Found || cycle.Position.DistanceTo(initial) > 2) break;
+                times.Add(frames[ordinal].Seconds);
+                points.Add((match.Position + Vector2.One * .5f) / dimensions);
+                quality.Add((float)match.Quality);
+                flags.Add(0);
+                previous = match.Position;
+            }
+            if (times.Count < 2) continue;
+            tracked.tracks.Add(new Settings
+            {
+                ["id"] = $"recorded-{i}", ["title"] = $"Recorded feature {i}",
+                ["times"] = times.ToArray(), ["points"] = points.ToArray(),
+                ["quality"] = quality.ToArray(), ["flags"] = flags.ToArray()
+            });
+        }
+        bool seeded = MotionTrackingWorkspace.SeedMetricDepthCamera(tracked, asset, .0001, out string error);
+        Check(seeded && tracked.metric_scale_known && tracked.camera_samples.Count == 1,
+            $"Measured depth creates a metric camera reference from the tracked RGB features ({tracked.reconstructed_points.Count}) · {error}");
+        if (!seeded) return;
+        var world = tracked.reconstructed_points.ToDictionary(row => row["track_id"].AsString(), row => row["position"].AsVector3());
+        var pose = asset.CameraPose;
+        for (int ordinal = 1; ordinal <= 2; ordinal++)
+        {
+            double time = frames[ordinal].Seconds;
+            var observations = new List<FootageCameraResection.Observation>();
+            foreach (var track in tracked.tracks)
+            {
+                if (!world.TryGetValue(track["id"].AsString(), out var point)) continue;
+                foreach (var sample in MotionTrackingWorkspace.ReadSamples(track))
+                    if (sample.Observed && Math.Abs(sample.Time - time) < .0001)
+                        observations.Add(new FootageCameraResection.Observation(point, sample.Point));
+            }
+            var solved = FootageCameraResection.Solve(asset.Lens, observations.ToArray(),
+                pose, .0125, timeout.Token);
+            if (solved is not { } solution)
+            {
+                Check(false, $"Measured depth and RGB tracking recover camera frame {ordinal} from {observations.Count} observations");
+                continue;
+            }
+            pose = solution.Camera;
+            float translation = pose.Origin.DistanceTo(reference[ordinal].Origin);
+            float rotation = Mathf.RadToDeg(MathF.Acos(Math.Clamp(
+                (pose.Basis.X.Dot(reference[ordinal].Basis.X) + pose.Basis.Y.Dot(reference[ordinal].Basis.Y) +
+                    pose.Basis.Z.Dot(reference[ordinal].Basis.Z) - 1) / 2, -1, 1)));
+            Check(solution.Inliers >= 8 && solution.Error * height < 3 &&
+                translation < .12f && rotation < 5,
+                $"Recovered metric camera frame {ordinal} agrees with independent odometry: {solution.Inliers} inliers, " +
+                $"reprojection {solution.Error * height:F2}px at tracking size, translation {translation:F3}m, rotation {rotation:F2}deg");
+        }
     }
 
     private static float Difference(Color a, Color b) =>
@@ -298,6 +393,7 @@ public partial class CgiRealFootageTest : Node
             };
             if (ResourceSaver.Save(depthAsset, depthPath) != Error.Ok)
                 throw new IOException("Could not store the measured aligned depth fixture.");
+            await VerifyRecoveredMetricCamera(plateLayer.source_path, depthAsset, poses);
             var aligned = NodeFor(graph, "Depth Map", new Settings
                 { ["path"] = depthPath, ["layer_id"] = plateLayer.id });
             using (var firstDepth = await Render(evaluator, document, graph, aligned, 0))

@@ -38,6 +38,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyCgiVectorShutter();
         VerifySharedCgiShutter();
         VerifyCgiSubframeDepth();
+        VerifyMetricDepthCameraAnchor();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -1061,6 +1062,48 @@ public partial class CompositorProjectWorkflowTest
         Check(CompositeCgiShot.ReprojectDepth(source, projected, size, distorted, Transform3D.Identity, Transform3D.Identity) &&
             Math.Abs(projected[2 * 9 + 6] - 3) < .00001f && projected.Count(z => z > 0) == 1,
             "Reprojection respects the measured distorted lens rather than interpreting its pixels as rectified rays");
+    }
+
+    private void VerifyMetricDepthCameraAnchor()
+    {
+        using var depth = Image.CreateEmpty(32, 24, false, Image.Format.Rf);
+        depth.Fill(new Color(3, 0, 0));
+        using var asset = new KiwiFootageDepthMap
+        {
+            Samples = depth, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
+            FootagePath = "user://metric_anchor_fixture.mp4", SourceTime = .4,
+            DepthUnits = 1, HasAlignedCamera = true, LensAspect = 4.0 / 3,
+            CameraPose = new Transform3D(Basis.Identity, new Vector3(1, 2, 3))
+        };
+        Check(MotionTrackingWorkspace.MetricDepthAnchor(asset, Vector2.One * .5f, out var center) &&
+            center.DistanceTo(new Vector3(1, 2, 0)) < .0001f,
+            "Metric depth anchor unprojects camera-Z in the asset's calibrated world frame");
+        depth.SetPixel(16, 12, new Color(1, 0, 0));
+        Check(!MotionTrackingWorkspace.MetricDepthAnchor(asset, Vector2.One * .5f, out _),
+            "A depth discontinuity cannot seed a camera anchor");
+        depth.SetPixel(16, 12, new Color(3, 0, 0));
+        using var project = new MotionTrackingDocument { footage = asset.FootagePath, source_frame_rate = 5 };
+        int index = 0;
+        foreach (float y in new[] { .2f, .5f, .8f })
+        foreach (float x in new[] { .2f, .5f, .8f })
+            project.tracks.Add(new Settings
+            {
+                ["id"] = $"anchor-{index++}", ["times"] = new[] { .4 },
+                ["points"] = new[] { new Vector2(x, y) }, ["flags"] = new[] { 1 }
+            });
+        project.tracks[0]["exclude_camera"] = true;
+        project.tracks[1]["flags"] = new[] { 2 };
+        bool seeded = MotionTrackingWorkspace.SeedMetricDepthCamera(project, asset, .0001, out string error);
+        Check(seeded && project.metric_scale_known && project.camera_samples.Count == 1 &&
+            project.reconstructed_points.Count == 7 && project.tracks.Count == 9 &&
+            project.camera_samples[0]["pose"].AsTransform3D() == asset.CameraPose,
+            "Measured-depth camera seeding preserves authored tracks and excludes lost or non-static observations: " + error);
+        string original = asset.FootagePath;
+        asset.FootagePath = "user://different_recording.mp4";
+        Check(!MotionTrackingWorkspace.SeedMetricDepthCamera(project, asset, .0001, out _) &&
+            project.reconstructed_points.Count == 7 && project.camera_samples.Count == 1,
+            "A mismatched depth observation cannot replace the current camera solve");
+        asset.FootagePath = original;
     }
 
     private void VerifyCgiMissingTracking()
