@@ -10,7 +10,7 @@ using Settings = Godot.Collections.Dictionary;
 internal static class ParticlePresetDependencies
 {
     internal const int MaximumReferences = 256;
-    internal enum Kind { Texture, SpriteSheet, TrailMaterial, Graph, Appearance, Mesh, SceneActor }
+    internal enum Kind { Texture, SpriteSheet, TrailMaterial, Graph, Appearance, Mesh, SceneActor, ShaderMaterial }
     internal enum State { Available, Embedded, External, Missing, SceneUnbound }
     internal readonly record struct Reference(Kind Type, string Path, string Location, State Status)
     {
@@ -25,6 +25,7 @@ internal static class ParticlePresetDependencies
     {
         ("sprite_sheet", Kind.SpriteSheet), ("trail_texture", Kind.Texture),
         ("trail_material", Kind.TrailMaterial), ("dissolve_mask", Kind.Texture),
+        (ParticleCustomMaterial.HeadField, Kind.ShaderMaterial), (ParticleCustomMaterial.TrailField, Kind.ShaderMaterial),
         (ParticleAppearanceLinks.PathField, Kind.Appearance), ("emission_mesh", Kind.Mesh),
         ("emission_actor", Kind.SceneActor), ("bolt_start_actor", Kind.SceneActor),
         ("bolt_end_actor", Kind.SceneActor), ("cpu_fog_actor", Kind.SceneActor),
@@ -35,7 +36,7 @@ internal static class ParticlePresetDependencies
     internal static string NativeType(Kind type) => type switch
     {
         Kind.Texture => nameof(Texture2D), Kind.SpriteSheet => nameof(KiwiSpriteSheet),
-        Kind.TrailMaterial => nameof(StandardMaterial3D), Kind.Graph => nameof(ParticleEventGraphAsset),
+        Kind.TrailMaterial => nameof(StandardMaterial3D), Kind.ShaderMaterial => nameof(ShaderMaterial), Kind.Graph => nameof(ParticleEventGraphAsset),
         Kind.Appearance => nameof(ParticleEmitterPreset), Kind.Mesh => nameof(Mesh), _ => ""
     };
 
@@ -203,6 +204,7 @@ internal static class ParticlePresetDependencies
                 Kind.Texture => loaded is Texture2D,
                 Kind.SpriteSheet => loaded is KiwiSpriteSheet sheet && sheet.IsUsable,
                 Kind.TrailMaterial => loaded is StandardMaterial3D,
+                Kind.ShaderMaterial => loaded is ShaderMaterial { Shader: not null },
                 Kind.Graph => loaded is ParticleEventGraphAsset asset && (asset.inherits_graph || asset.IsValid()),
                 Kind.Appearance => loaded is ParticleEmitterPreset preset && preset.appearance_only,
                 Kind.Mesh => loaded is Mesh,

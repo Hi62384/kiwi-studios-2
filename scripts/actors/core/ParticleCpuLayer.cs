@@ -14,6 +14,8 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private readonly ParticleCpuAppearance _appearance = new();
     private ShaderMaterial? _styled, _blendHead;
+    private readonly ParticleCustomMaterial _customHead = new(), _customTrail = new();
+    private Material? _headFallback, _trailFallback;
     private ParticleCpuMotion? _motion;
     private ParticleCpuMotion.Query? _eventQuery;
     private Transform3D _eventPose;
@@ -146,7 +148,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         Start = N(row, "start", 0, 0, 86400);
         _end = N(row, "end", -1, -1, 86400);
         long signature = unchecked((uint)GD.Hash(row)) * 257L + capacity;
-        if (_signature == signature) return;
+        if (_signature == signature) { ApplyCustomAppearance(row); return; }
         _signature = signature;
         _offset = V(row, "offset", Vector3.Zero);
         string linkedActor = row.GetValueOrDefault("emission_actor", "").AsString();
@@ -279,6 +281,9 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;
         }
+        _headFallback = _canvas ? ((MultiMeshInstance2D)_node).Material : ((MultiMeshInstance3D)_node).MaterialOverride;
+        _trailFallback = _canvas ? ((MultiMeshInstance2D)_trailNode).Material : ((MultiMeshInstance3D)_trailNode).MaterialOverride;
+        ApplyCustomAppearance(row);
         if (_mesh.InstanceCount != capacity)
         {
             _mesh.VisibleInstanceCount = 0;
@@ -720,6 +725,26 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
         _trails.SetInstanceCustomData(count, data);
         _trails.SetInstanceColor(count++, tint);
+    }
+
+    private void ApplyCustomAppearance(Settings row)
+    {
+        int priority = ParticleRenderOrder.Priority(row);
+        Material? head = _customHead.Resolve(row.GetValueOrDefault(ParticleCustomMaterial.HeadField, "").AsString(), _canvas, false, priority) ?? _headFallback;
+        Material? trail = _trailKind == 0 ? _trailFallback :
+            _customTrail.Resolve(row.GetValueOrDefault(ParticleCustomMaterial.TrailField, "").AsString(), _canvas, false, priority) ?? _trailFallback;
+        if (_canvas)
+        {
+            var main = (MultiMeshInstance2D)_node; var tail = (MultiMeshInstance2D)_trailNode;
+            if (main.Material != head) main.Material = head;
+            if (tail.Material != trail) tail.Material = trail;
+        }
+        else
+        {
+            var main = (MultiMeshInstance3D)_node; var tail = (MultiMeshInstance3D)_trailNode;
+            if (main.MaterialOverride != head) main.MaterialOverride = head;
+            if (tail.MaterialOverride != trail) tail.MaterialOverride = trail;
+        }
     }
 
     internal void RenderHistorical(byte[] frame)

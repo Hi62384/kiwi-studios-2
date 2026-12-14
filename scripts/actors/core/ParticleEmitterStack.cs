@@ -62,6 +62,9 @@ internal sealed partial class ParticleEmitterStack
         public string SpriteSheetPath = "";
         public KiwiSpriteSheet? SpriteSheet;
         public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial, BlendHead;
+        public readonly ParticleCustomMaterial CustomHead = new(), CustomTrail = new();
+        public Material? DefaultDrawOverride;
+        public long CustomAppearanceRevision;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
         public Curve? TrailCurve;
@@ -176,6 +179,7 @@ internal sealed partial class ParticleEmitterStack
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
         [ParticleBlend.BlendField] = 0, [ParticleBlend.CoverageField] = 0, [ParticleBlend.CutoffField] = .5,
+        [ParticleCustomMaterial.HeadField] = "", [ParticleCustomMaterial.TrailField] = "",
         [ParticleRenderOrder.SortField] = 0, [ParticleRenderOrder.PriorityField] = 0, [ParticleRenderOrder.PrepassField] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
         ["trail_tail_width"] = .02, ["trail_taper"] = 1.0, ["trail_ribbon_shape"] = 0,
@@ -336,6 +340,8 @@ internal sealed partial class ParticleEmitterStack
                 simulation.Remove(ParticleBlend.BlendField);
                 simulation.Remove(ParticleBlend.CoverageField);
                 simulation.Remove(ParticleBlend.CutoffField);
+                simulation.Remove(ParticleCustomMaterial.HeadField);
+                simulation.Remove(ParticleCustomMaterial.TrailField);
                 foreach (string key in ParticleRenderStyle.Fields) simulation.Remove(key);
                 long simulationSignature = unchecked((uint)GD.Hash(simulation)) * 4097L + amount;
                 using var appearance = new Godot.Collections.Array
@@ -372,6 +378,7 @@ internal sealed partial class ParticleEmitterStack
                     }
                     else canvas.Material = ParticleBlend.CanvasHead(row, canvas.Material);
                 }
+                emitter.DefaultDrawOverride = emitter.Node is GpuParticles2D canvasNode ? canvasNode.Material : ((GpuParticles3D)emitter.Node).MaterialOverride;
                 ParticleRenderOrder.ApplyNative(emitter.Node, row);
                 emitter.Signature = signature;
             }
@@ -381,7 +388,9 @@ internal sealed partial class ParticleEmitterStack
             {
                 // Refresh edited project assets without resetting simulation.
                 ApplyParticleAppearance(emitter, row, trailMaterial);
+                emitter.DefaultDrawOverride = ((GpuParticles3D)emitter.Node).MaterialOverride;
             }
+            ApplyCustomAppearance(emitter, row);
             emitter.AuthoredEnabled = globalEnabled && Value(row, "enabled", true).AsBool();
         }
 
@@ -1112,6 +1121,25 @@ internal sealed partial class ParticleEmitterStack
             }
             else basis.EmissionEnabled = false;
         }
+    }
+
+    private static void ApplyCustomAppearance(Emitter emitter, Settings row)
+    {
+        bool canvas = emitter.Node is GpuParticles2D;
+        bool nativeTrail = emitter.Node.Get("trail_enabled").AsBool();
+        int priority = ParticleRenderOrder.Priority(row);
+        // A native trail is one draw mesh. Its shader must explicitly support
+        // the renderer's trail vertex path; otherwise retain the builtin material.
+        Material? custom = nativeTrail
+            ? emitter.CustomTrail.Resolve(Value(row, ParticleCustomMaterial.TrailField, "").AsString(), canvas, true, priority)
+            : emitter.CustomHead.Resolve(Value(row, ParticleCustomMaterial.HeadField, "").AsString(), canvas, false, priority);
+        Material? desired = custom ?? emitter.DefaultDrawOverride;
+        if (emitter.Node is GpuParticles2D item)
+        {
+            if (item.Material != desired) { item.Material = desired; emitter.CustomAppearanceRevision++; }
+        }
+        else if (emitter.Node is GpuParticles3D spatial && spatial.MaterialOverride != desired)
+        { spatial.MaterialOverride = desired; emitter.CustomAppearanceRevision++; }
     }
 
     private static StandardMaterial3D ApplyTrailAppearance(Emitter emitter, Settings row, StandardMaterial3D material)

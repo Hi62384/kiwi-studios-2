@@ -17,7 +17,8 @@ internal static class ParticleCpuBakeDependencies
         "trail_texture", "trail_material", "trail_repeat", "trail_ribbon_shape", "dissolve_edge_width", "dissolve_edge_color",
         "appearance_style", "style_outline", "style_outline_width", "style_detail", "style_bands", "style_pixel_grid", "style_emission",
         ParticleRenderOrder.SortField, ParticleRenderOrder.PriorityField, ParticleRenderOrder.PrepassField,
-        ParticleBlend.BlendField, ParticleBlend.CoverageField, ParticleBlend.CutoffField
+        ParticleBlend.BlendField, ParticleBlend.CoverageField, ParticleBlend.CutoffField,
+        ParticleCustomMaterial.HeadField, ParticleCustomMaterial.TrailField
     };
 
     internal static bool IsAppearanceField(string key) => Appearance.Contains(key);

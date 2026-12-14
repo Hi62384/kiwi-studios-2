@@ -183,7 +183,7 @@ internal static class ParticleSpriteBakeJob
         return Image.CreateFromData(outWidth, outHeight, false, Image.Format.Rgbaf, output);
     }
 
-    private static string ValidateStack(Settings values, bool canvas)
+    private static string ValidateStack(Settings values, bool canvas, System.Collections.Generic.Dictionary<string,string> shaderErrors)
     {
         using var stack = values.GetValueOrDefault(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
         using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
@@ -199,6 +199,14 @@ internal static class ParticleSpriteBakeJob
             if (row.GetValueOrDefault("enabled", true).AsBool() && row.GetValueOrDefault("render_mode", 0).AsInt32() == 0 &&
                 ParticleBlend.BackgroundDependent(ParticleBlend.Resolve(row)))
                 return "Subtract and multiply require the scene background; transparent sprite baking cannot preserve that blend. Render the scene instead.";
+            foreach (string field in new[] { ParticleCustomMaterial.HeadField, ParticleCustomMaterial.TrailField })
+            {
+                string path = row.GetValueOrDefault(field, "").AsString();
+                if (path.Length == 0) continue;
+                if (!shaderErrors.TryGetValue(path, out var error))
+                    shaderErrors[path] = error = ParticleCustomMaterial.BakeError(path, canvas);
+                if (error.Length > 0) return error;
+            }
             if (row.GetValueOrDefault("backend", 0).AsInt32() == 2 ||
                 row.GetValueOrDefault("emission_actor", "").AsString().Length > 0 ||
                 row.GetValueOrDefault("bolt_start_actor", "").AsString().Length > 0 ||
@@ -277,12 +285,13 @@ internal static class ParticleSpriteBakeJob
                 SourceRegion = new Rect2I(Vector2I.Zero, frameSize), PlaybackMode = options.Playback,
                 Pivot = options.Pivot ?? Vector2.One * .5f
             };
+            var shaderErrors = new System.Collections.Generic.Dictionary<string,string>(StringComparer.Ordinal);
             for (int index = 0; index < frames; index++)
             {
                 if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() || !current()) return "Bake cancelled; previous file preserved.";
                 double at = options.From + index / (double)options.Rate;
                 using var values = ActorAnimation.sampled_values(actor, at);
-                invalid = ValidateStack(values, canvas);
+                invalid = ValidateStack(values, canvas, shaderErrors);
                 if (invalid.Length > 0) return invalid;
                 particles.Update(values, at);
                 particles.Seek(at, false, true);

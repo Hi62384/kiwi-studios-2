@@ -887,6 +887,70 @@ public partial class ParticleVfxRegressionTest : Node
         finally { view.QueueFree(); }
     }
 
+    private async Task VerifyCustomParticleMaterials()
+    {
+        const string canvasPath = "user://kiwi_custom_particle_canvas.res", spatialPath = "user://kiwi_custom_particle_spatial.res";
+        const string output = "user://kiwi_custom_particle_baked.res", timePath = "user://kiwi_custom_particle_time.res";
+        try
+        {
+            using var canvasShader = new Shader { Code = "shader_type canvas_item; uniform float strength=0.8; void fragment(){ COLOR=vec4(0.0,strength,0.0,COLOR.a); }" };
+            using var spatialShader = new Shader { Code = "shader_type spatial; render_mode unshaded,cull_disabled; uniform float strength=0.8; void fragment(){ ALBEDO=vec3(0.0,strength,0.0); ALPHA=COLOR.a; }" };
+            using var canvasSource = new ShaderMaterial { Shader = canvasShader };
+            using var spatialSource = new ShaderMaterial { Shader = spatialShader, RenderPriority = 3 };
+            canvasSource.SetShaderParameter("strength", .85f); spatialSource.SetShaderParameter("strength", .85f);
+            Check(ResourceSaver.Save(canvasSource,canvasPath)==Error.Ok && ResourceSaver.Save(spatialSource,spatialPath)==Error.Ok,
+                "Custom canvas and spatial particle materials save as native resources");
+            var resolver = new ParticleCustomMaterial();
+            var resolved = resolver.Resolve(spatialPath,false,false,4);
+            Check(resolved != null && resolved.RenderPriority==7 && spatialSource.RenderPriority==3 &&
+                Math.Abs(resolved.GetShaderParameter("strength").AsSingle()-.85f)<.001f &&
+                resolver.Resolve(spatialPath,false,false,4)==resolved,
+                "Custom material resolves to a cached independent copy with authored parameters");
+            Check(resolver.Resolve(canvasPath,false,false,0)==null && resolver.Resolve(spatialPath,false,true,0)==null,
+                "Wrong-dimensional and unsupported native trail shaders fall back safely");
+            using var timed = new ShaderMaterial { Shader = new Shader { Code = "shader_type canvas_item; void fragment(){ COLOR.r=sin(TIME); }" } };
+            Check(ResourceSaver.Save(timed,timePath)==Error.Ok && ParticleCustomMaterial.BakeError(timePath,true).Length>0 &&
+                ParticleCustomMaterial.BakeError(canvasPath,true).Length==0,
+                "Deterministic isolated baking rejects wall-clock shader evaluation but accepts static shaders");
+            using var row = ParticleEmitterStack.NewEmitter(true,"Custom shader");
+            row[ParticleCustomMaterial.HeadField] = canvasPath;
+            using var rows = new Settings { ["custom"] = row };
+            using var stack = new Settings { ["order"] = new[] { "custom" }, ["rows"] = rows, ["base_enabled"] = false };
+            using var preset = new ParticleEmitterPreset { stack = stack, single_emitter = true, canvas_space = true };
+            Check(ParticleEmitterPreset.IsStyleField(ParticleCustomMaterial.HeadField) &&
+                ParticlePresetDependencies.Audit(preset).References.Any(r=>r.Type==ParticlePresetDependencies.Kind.ShaderMaterial && r.Path==canvasPath),
+                "Custom shaders are appearance-only and included in preset dependency review");
+            if (DisplayServer.GetName()=="headless") return;
+            foreach (bool canvas in new[] { true,false })
+            foreach (int backend in new[] { 1,0 })
+            {
+                using var data = new ActorData { id="custom_shader_fixture", type_id=canvas?"particles_2d":"particles_3d" };
+                using var emitter = ParticleEmitterStack.NewEmitter(canvas,"Custom shader");
+                emitter["backend"]=backend; emitter["amount"]=1; emitter["burst"]=true; emitter["lifetime"]=2.0;
+                emitter["velocity"]=0.0; emitter["gravity"]=Vector3.Zero; emitter["fade"]=false;
+                emitter["size"]=canvas?18.0:.55; emitter[ParticleCustomMaterial.HeadField]=canvas?canvasPath:spatialPath;
+                using var fixtureRows = new Settings { ["custom"]=emitter };
+                using var fixtureStack = new Settings { ["order"]=new[] { "custom" }, ["rows"]=fixtureRows, ["base_enabled"]=false };
+                data.set_value(ParticleEmitterStack.Property,fixtureStack);
+                var options=new ParticleSpriteBakeJob.Options(.15,.25,10,64,canvas?.8f:2f,KiwiSpriteSheet.Playback.Once);
+                string error=await ParticleSpriteBakeJob.Run(this,data,options,output,()=>true,_=>{});
+                Check(error.Length==0,$"{canvas}/{backend}: custom particle shader renders ({error})");
+                if (error.Length!=0) continue;
+                using var sheet=ResourceLoader.Load<KiwiSpriteSheet>(output,cacheMode:ResourceLoader.CacheMode.Ignore);
+                using var image=sheet?.Atlas?.GetImage();
+                bool green=false;
+                if (image!=null)
+                    for(int y=0;y<image.GetHeight()&&!green;y++)
+                    for(int x=0;x<image.GetWidth()&&!green;x++)
+                    {
+                        var c=image.GetPixel(x,y); green=c.A>.2f&&c.G>c.R+.2f&&c.G>c.B+.2f;
+                    }
+                Check(green,$"{canvas}/{backend}: actual baked pixels use the authored custom shader");
+            }
+        }
+        finally { foreach(string path in new[]{canvasPath,spatialPath,output,timePath}) DirAccess.RemoveAbsolute(path); }
+    }
+
     private async Task VerifyRenderingStyles()
     {
         Check(ParticleRenderStyle.FacetedMesh().GetFaces().Length == 24 &&
@@ -1915,6 +1979,7 @@ public partial class ParticleVfxRegressionTest : Node
             await VerifyCpuAppearance();
             VerifyParticleRenderOrder();
             await VerifyParticleBlending();
+            await VerifyCustomParticleMaterials();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
             {

@@ -54,7 +54,7 @@ internal sealed partial class ParticleEmitterStack
         var hash = new HashCode();
         for (Emitter? item = emitter; item != null; item = item.Secondary)
         {
-            hash.Add(item.Signature); hash.Add(item.Route); hash.Add(item.Node.GetInstanceId());
+            hash.Add(item.Signature); hash.Add(item.Route); hash.Add(item.Node.GetInstanceId()); hash.Add(item.CustomAppearanceRevision);
         }
         return hash.ToHashCode();
     }

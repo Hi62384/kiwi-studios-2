@@ -1199,7 +1199,7 @@ internal sealed class ParticleEmitterStackEditor
                 }
             }
         }
-        void TrailAsset(string field, string label, bool image)
+        void TrailAsset(string field, string label, bool image, bool shader = false)
         {
             string emitter = _selected;
             string texture = Get(field).AsString();
@@ -1219,7 +1219,7 @@ internal sealed class ParticleEmitterStackEditor
                 property.options["extensions"] = image
                     ? new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga", "tres", "res" } : new[] { "tres", "res" };
                 if (image) property.options["raw_extensions"] = new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga" };
-                property.options["native_resource_types"] = new[] { image ? nameof(Texture2D) : nameof(StandardMaterial3D) };
+                property.options["native_resource_types"] = new[] { image ? nameof(Texture2D) : shader ? nameof(ShaderMaterial) : nameof(StandardMaterial3D) };
                 var picker = ActorProjectFilePicker.open(_dialog, property, prompt, false);
                 picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
                 {
@@ -1262,6 +1262,10 @@ internal sealed class ParticleEmitterStackEditor
             if (!_is2D) Number("style_emission", "Emissive strength", 0, 8, .05);
             _fields.AddChild(new Label { Text = "An assigned sprite sheet takes precedence. Native GPU styles replace native trail geometry; CPU styles retain motion history trails.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         }
+        TrailAsset(ParticleCustomMaterial.HeadField, "Custom particle shader material", image: false, shader: true);
+        TrailAsset(ParticleCustomMaterial.TrailField, "Custom trail shader material", image: false, shader: true);
+        _fields.AddChild(new Label { Text = "Custom shaders replace built-in appearance and own their UVs, blending, billboard and taper logic. Use a canvas shader for 2D or spatial shader for 3D. Native GPU spatial trail shaders require particle_trails; incompatible assets fall back to built-in rendering.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart });
         Toggle("sprite", "Soft sprite");
         {
             string emitter = _selected;
