@@ -6,8 +6,8 @@
   "order": "1797217453651775304",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775304Z",
-  "updated_at": "2026-12-14T03:04:13.651775304Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/grooming-reliability",
+  "latest_commit": "3189f0cd13a3339f7aa20d30b2d2de76ce7a1da4",
+  "notes": "Exact-head Grooming and surface growth regression passed 20 executions across Compatibility and Forward+ (48439584555); merged PR #5. Manually test posed-skin attachment, brushes, symmetry/guides, layered coats, feather geometry, collision, materials, undo and baking. Guide collision/fiber shading use bounded approximations; production assets need manual acceptance."
 }

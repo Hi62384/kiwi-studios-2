@@ -6,8 +6,8 @@
   "order": "1797217453651775319",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775319Z",
-  "updated_at": "2026-12-14T03:04:13.651775319Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/vfx-graph-rendering-20261212",
+  "latest_commit": "a1c241e823de73278214ed9e224be49d2f2410ba",
+  "notes": "Exact integrated-head Particle and VFX regression passed (49056267731), merged PR #16 including earlier particle overhaul. Newer graph/rendering checkpoint is tracked separately. Manually test 2D/3D emission, collision/forces, trails, recipes, interaction, seeking and deterministic baking. Exhaustive material/backend and production scene matrix remains open."
 }

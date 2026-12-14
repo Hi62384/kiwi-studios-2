@@ -6,8 +6,8 @@
   "order": "1797217453651775302",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775302Z",
-  "updated_at": "2026-12-14T03:04:13.651775302Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/rig-armature-reliability",
+  "latest_commit": "f081b4149c26418fa6bbb554f6f0972f4297f61b",
+  "notes": "Exact-head Rig and armature regression passed all nine suites (48427852775); merged PR #2. Manually test armature creation, mechanical/automatic weighting, template fitting, pose transfer, posed topology changes, animation and save/reload on varied imported assets. Full requirement and production asset acceptance remain open."
 }

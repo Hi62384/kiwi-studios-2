@@ -6,8 +6,8 @@
   "order": "1797217453651775314",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775314Z",
-  "updated_at": "2026-12-14T03:04:13.651775314Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/vegetation-20261210",
+  "latest_commit": "9095208b26692d4fe067979eede017ac93f56852",
+  "notes": "Exact-head Vegetation and natural object regressions passed (48921255590); vegetation integrated into main through architecture/environment history. Manually test trees, foliage, custom leaf meshes, species/LOD, scatter, layers, undo and save/reload in larger scenes. Full ecological simulation and broad production foliage acceptance remain open."
 }

@@ -6,8 +6,8 @@
   "order": "1797217453651775308",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775308Z",
-  "updated_at": "2026-12-14T03:04:13.651775308Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/granular-physics-20261209",
+  "latest_commit": "660a469f40d43861a74565818268e8fc20b6f988",
+  "notes": "Verified granular checkpoint passed all 19 suites (48447431877); PR #4 merged. Later integration head 648e3c5 included grooming/shared physics changes and its granular run (48449817772) was canceled; full combined-checkout rerun remains open. Manually test sources, settling, material properties, deposition, abrasion, fluid coupling, seek/bake and large scenes."
 }
