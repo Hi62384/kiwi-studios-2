@@ -242,6 +242,15 @@ internal sealed partial class ParticleCueGraph
                 if (kind != EventVectorMeasureKind)
                     input.Write(node.GetValueOrDefault("factor", kind == EventColorMathKind || operation == 7 ? .5 : 1.0).AsDouble());
             }
+            if (kind == EventWeightedChoiceKind)
+            {
+                input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());
+                for (int index = 0; index < 4; index++)
+                {
+                    input.Write(node.GetValueOrDefault("choice_" + index, (index + 1) / 4.0).AsDouble());
+                    input.Write(node.GetValueOrDefault("weight_" + index, 1.0).AsDouble());
+                }
+            }
             if (kind is EventRandomNumberKind or EventRandomVectorKind or EventRandomColorKind)
             {
                 input.Write(node.GetValueOrDefault("seed", 1L).AsInt64());

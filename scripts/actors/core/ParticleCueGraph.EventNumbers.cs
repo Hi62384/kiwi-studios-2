@@ -394,6 +394,42 @@ internal sealed partial class ParticleCueGraph
                     }
                     result = Op(0, first, Op(2, Op(1, last, first), fraction));
                 }
+                else if (kind == EventWeightedChoiceKind)
+                {
+                    int Operand(int port, string field, double fallback) => input(id, port) is { } wire
+                        ? Visit(wire) : Literal(Finite(node.GetValueOrDefault(field, fallback).AsDouble(), fallback));
+                    int zero = Literal(0), largest = zero;
+                    var values = new int[4];
+                    var weights = new int[4];
+                    var cumulative = new int[4];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        values[i] = Operand(i * 2, "choice_" + i, (i + 1) / 4.0);
+                        weights[i] = Op(5, Operand(i * 2 + 1, "weight_" + i, 1), zero);
+                        largest = Op(5, largest, weights[i]);
+                    }
+                    // Normalize first to avoid overflowing when large dynamic
+                    // weights are added. All-zero or missing weights remain
+                    // missing, and zero-weight choices can never be selected.
+                    int total = zero;
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        weights[i] = Op(3, weights[i], largest);
+                        total = cumulative[i] = Op(0, total, weights[i]);
+                    }
+                    ulong seed = SeedFor(scope.Length == 0 ? id : scope + "/" + id,
+                        node.GetValueOrDefault("seed", 1L).AsInt64());
+                    int random = Append(5, (uint)seed, (uint)(seed >> 32));
+                    int chosen = Op(3, zero, zero); // missing fallback
+                    for (int i = values.Length - 1; i >= 0; i--)
+                    {
+                        int eligible = Op(2, Op(29, weights[i], zero),
+                            Op(27, random, Op(3, cumulative[i], total)));
+                        chosen = eligible < 0 || values[i] < 0 || chosen < 0 ? -1 :
+                            Append(SelectValue, eligible, values[i], chosen);
+                    }
+                    result = chosen;
+                }
                 else if (kind == EventMathKind)
                 {
                     int Operand(int port, string key, double fallback) => input(id, port) is { } wire

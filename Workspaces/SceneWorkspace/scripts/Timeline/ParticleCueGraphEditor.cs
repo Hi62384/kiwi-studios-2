@@ -1385,6 +1385,19 @@ internal sealed partial class ParticleCueGraphEditor
                 Number(Row("Factor · scale or mix", 13), "factor", color || operation == 7 ? .5 : 1, -100000, 100000, .001);
             return;
         }
+        if (kind == ParticleCueGraph.EventWeightedChoiceKind)
+        {
+            Row("Weighted choice per event", 0, 13).TooltipText =
+                "Select one of four values using relative nonnegative weights. Zero or negative weights disable a choice; missing or all-zero weights suppress the result.";
+            for (int i = 0; i < 4; i++)
+            {
+                string label = ((char)('A' + i)).ToString();
+                Number(Row(label + " · value", 13), "choice_" + i, (i + 1) / 4.0, -100000, 100000, .001);
+                Number(Row(label + " · weight", 13), "weight_" + i, 1, 0, 100000, .001);
+            }
+            Number(Row("Seed"), "seed", 1, -2147483648, 2147483647, 1);
+            return;
+        }
         if (kind is ParticleCueGraph.EventRandomNumberKind or ParticleCueGraph.EventRandomVectorKind or ParticleCueGraph.EventRandomColorKind)
         {
             bool scalar = kind == ParticleCueGraph.EventRandomNumberKind;

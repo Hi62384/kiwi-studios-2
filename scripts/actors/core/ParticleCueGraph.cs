@@ -43,7 +43,7 @@ internal sealed partial class ParticleCueGraph
         EventVectorMathKind = 120, EventVectorMeasureKind = 121, EventColorMathKind = 122,
         EventSelectNumberKind = 123, EventSelectVectorKind = 124, EventSelectColorKind = 125,
         StaticToEventVectorKind = 126, StaticToEventColorKind = 127, EventGradientKind = 128,
-        MaterialGateKind = 129,
+        MaterialGateKind = 129, EventWeightedChoiceKind = 130,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -58,7 +58,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient", "Material Event Gate" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient", "Material Event Gate", "Weighted Event Number Choice" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -450,6 +450,7 @@ internal sealed partial class ParticleCueGraph
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
         (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
+        (EventWeightedChoiceKind, >= 0 and <= 7) => 13,
         (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) or (EventRandomNumberKind, 0 or 1) => 13,
         (EventRandomVectorKind, 0 or 1) => 14,
         (EventRandomColorKind or EventColorMathKind, 0 or 1) => 15,
@@ -528,7 +529,7 @@ internal sealed partial class ParticleCueGraph
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
         (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
-        (EventCurveKind or EventRemapKind or EventRandomNumberKind, 0) => 13,
+        (EventCurveKind or EventRemapKind or EventRandomNumberKind or EventWeightedChoiceKind, 0) => 13,
         (EventRandomVectorKind, 0) => 14,
         (EventRandomColorKind or EventColorMathKind, 0) => 15,
         (EventVectorMathKind, 0) => 14,
@@ -538,7 +539,7 @@ internal sealed partial class ParticleCueGraph
         (EventSelectColorKind or StaticToEventColorKind or EventGradientKind, 0) => 15,
         (>= EventCurveKind and <= EventGradientKind, _) => 0,
         (MaterialGateKind, 0) => 1,
-        (MaterialGateKind, _) => 0,
+        (MaterialGateKind or EventWeightedChoiceKind, _) => 0,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,

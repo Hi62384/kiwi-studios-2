@@ -747,14 +747,24 @@ public partial class ParticleVfxRegressionTest : Node
             ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Forward,Vector3.Forward,0,1)
                 .CompareTo(ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Zero,Vector3.Forward,0,0))<0,
             "Depth sorting handles mirrored transforms and orders the farthest particle first");
-        using var native = new GpuParticles3D();
-        ParticleRenderOrder.ApplyNative(native,row);
-        Check(native.Get("draw_order").AsInt32()==3, "Native GPU 3D exposes view-depth sorting");
-        using var canvas = new GpuParticles2D();
-        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ReverseLifetime;
-        ParticleRenderOrder.ApplyNative(canvas,row);
-        Check(canvas.Get("draw_order").AsInt32()==2 && canvas.ZIndex==8,
-            "Native canvas particles expose lifetime ordering and canvas layer offset");
+        // Nodes are not reference-counted resources. Disposing their managed
+        // wrappers does not free detached render-server objects.
+        var native = new GpuParticles3D();
+        try
+        {
+            ParticleRenderOrder.ApplyNative(native,row);
+            Check(native.Get("draw_order").AsInt32()==3, "Native GPU 3D exposes view-depth sorting");
+        }
+        finally { native.Free(); }
+        var canvas = new GpuParticles2D();
+        try
+        {
+            row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ReverseLifetime;
+            ParticleRenderOrder.ApplyNative(canvas,row);
+            Check(canvas.Get("draw_order").AsInt32()==2 && canvas.ZIndex==8,
+                "Native canvas particles expose lifetime ordering and canvas layer offset");
+        }
+        finally { canvas.Free(); }
         row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ViewDepth;
         row["appearance_style"] = 1;
         using var style = ParticleRenderStyle.Configure(row,false,false,null);
@@ -993,6 +1003,69 @@ public partial class ParticleVfxRegressionTest : Node
         noise["b"] = 74;
         Check(!ParticleCueGraph.HasCurrentBake(graph) && Amount(ParticleCueGraph.Compile(graph),0) != samples[0],
             "Editing the noise seed changes the pattern and invalidates the bake");
+    }
+
+    private void VerifyWeightedEventChoice()
+    {
+        int kind = ParticleCueGraph.EventWeightedChoiceKind;
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["choice"] = new Settings { ["kind"] = kind, ["choice_0"] = .2, ["choice_1"] = .8,
+                ["choice_2"] = .6, ["choice_3"] = 1.0, ["weight_1"] = 1.0, ["weight_2"] = 0.0,
+                ["weight_3"] = 0.0, ["seed"] = 27 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"choice",1), new("choice",0,"emit",10)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool typed = true;
+        foreach (var edge in edges) { typed &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(typed && ParticleCueGraph.InputType(kind,7)==13 && ParticleCueGraph.InputType(kind,8)==0 &&
+            ParticleCueGraph.OutputType(kind,1)==0 &&
+            !ParticleCueGraph.CanConnect(nodes,accepted,new("event",0,"choice",0)),
+            "Weighted choice validates all eight typed value/weight inputs");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = Enumerable.Range(0, 64).Select(i => new ParticleCueGraph.SceneCue(i + 1, Vector3.Zero, i == 0 ? 0 : 1)).ToArray();
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(e => e.Time >= q.Earliest && e.Time <= q.Latest).ToArray();
+        float Amount(ParticleCueGraph plan, int i) => plan.TryWindow("effect", i + 1.1, 0, Query,
+            out _,out _,out _,out var amount) ? amount : 0;
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0, events.Length).Select(i => Amount(live,i)).ToArray();
+        bool A(float value) => Math.Abs(value-.2f)<.00001;
+        bool B(float value) => Math.Abs(value-.8f)<.00001;
+        bool C(float value) => Math.Abs(value-.6f)<.00001;
+        Check(B(samples[0]) && samples.All(value => A(value)||B(value)) &&
+            samples.Count(A) is > 12 and < 52,
+            "Dynamic weights disable zero-weight choices and sample both equal-weight outcomes");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) &&
+            Enumerable.Range(0,events.Length).Reverse().All(i=>Amount(replay,i)==samples[i]),
+            "Weighted choices preserve exact baked reverse replay");
+        using var choice = nodes["choice"].AsGodotDictionary();
+        choice["seed"] = 28;
+        var reseeded = ParticleCueGraph.Compile(graph);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) &&
+            Enumerable.Range(1,events.Length-1).Any(i=>Amount(reseeded,i)!=samples[i]),
+            "Changing a weighted choice seed invalidates its bake and changes its stream");
+        choice["weight_1"] = -1.0;
+        Check(Amount(ParticleCueGraph.Compile(graph),0)==0 &&
+            A(Amount(ParticleCueGraph.Compile(graph),1)), "Negative weights disable a choice and all-zero weights suppress emission");
+        choice["weight_1"] = 1e300;
+        choice["weight_2"] = 1e300;
+        var large = ParticleCueGraph.Compile(graph);
+        Check(Enumerable.Range(0,events.Length).All(i=>B(Amount(large,i))||C(Amount(large,i))),
+            "Very large relative weights are normalized without overflowing");
+        using var energy = nodes["energy"].AsGodotDictionary();
+        energy["event_metric"] = 2; // no impact speed in these events
+        Check(Amount(ParticleCueGraph.Compile(graph),1)==0, "Missing dynamic weights fail closed");
     }
 
     private void VerifyEventPayloads()
@@ -1757,6 +1830,7 @@ public partial class ParticleVfxRegressionTest : Node
         {
             VerifyEventNumbers();
             VerifySeededEventNoise();
+            VerifyWeightedEventChoice();
             VerifyEventPayloads();
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
