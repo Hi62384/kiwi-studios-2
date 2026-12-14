@@ -1,7 +1,7 @@
 name: Editable image and Super Clipboard regressions
 on:
   push:
-    branches: [dev/overhaul-clipboard-20261212]
+    branches: [dev/overhaul-clipboard-20261212, dev/final-integrated-acceptance-20261214]
   workflow_dispatch:
 permissions:
   contents: read

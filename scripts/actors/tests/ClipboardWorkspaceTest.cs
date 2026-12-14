@@ -271,6 +271,45 @@ public partial class ClipboardWorkspaceTest : Node
             plan!.Layers[2].id != importedId && plan.Materials[0].id != importedMaterial.id &&
             (plan.Root.local_transform() * ((Vector2)source.canvas_size * .5f)).DistanceTo(new Vector2(100, 80)) < .01f,
             "Repeated imports have unique identities and preserve the requested placement");
+        string binaryPath = $"user://clipboard_image_{ActorData.new_id()}.res";
+        string unrelatedPath = $"user://clipboard_material_{ActorData.new_id()}.res";
+        try
+        {
+            Check(ResourceSaver.Save(source, binaryPath) == Error.Ok, "Save a native binary image document fixture");
+            using var unrelated = new StandardMaterial3D();
+            Check(ResourceSaver.Save(unrelated, unrelatedPath) == Error.Ok, "Save an unrelated binary resource");
+            using var binaryDrag = new Settings { ["paths"] = new[] { binaryPath } };
+            using var unrelatedDrag = new Settings { ["paths"] = new[] { unrelatedPath } };
+            Check(workspace.canvas._CanDropData(Vector2.Zero, binaryDrag),
+                "Binary editable image is recognized from metadata");
+            Check(!workspace.canvas._CanDropData(Vector2.Zero, unrelatedDrag),
+                "Binary material is not accepted as editable artwork");
+            int binaryStart = second.layers.Count, binaryMaterials = second.live_materials.Count;
+            workspace.canvas._DropData(workspace.canvas.Size * .5f, binaryDrag);
+            await Settle();
+            var afterBinary = workspace.document!;
+            Check(afterBinary.layers.Count == binaryStart + 3 && afterBinary.live_materials.Count == binaryMaterials + 1,
+                "Binary drop keeps the wrapper, source layers and live material");
+            if (afterBinary.layers.Count == binaryStart + 3 && afterBinary.live_materials.Count == binaryMaterials + 1)
+            {
+                var binaryChild = afterBinary.layers[binaryStart + 2];
+                Check(binaryChild.mask != null && binaryChild.id != importedId &&
+                    binaryChild.parent_id == afterBinary.layers[binaryStart + 1].id &&
+                    binaryChild.live_paint.Count == 1 &&
+                    binaryChild.live_paint[0].template_id == afterBinary.live_materials[binaryMaterials].id,
+                    "Binary import remaps hierarchy, mask and material identities");
+            }
+            workspace.undo();
+            await Settle();
+            second = workspace.document!;
+            Check(second.layers.Count == binaryStart && second.live_materials.Count == binaryMaterials,
+                "Binary editable import is one undo transaction");
+        }
+        finally
+        {
+            DirAccess.RemoveAbsolute(binaryPath);
+            DirAccess.RemoveAbsolute(unrelatedPath);
+        }
         child.parent_id = child.id;
         Check(!ImageDocumentImport.TryPrepare(second, source, "Invalid", Vector2.Zero, out _, out _) &&
             second.layers.Count == beforeCount + 3,

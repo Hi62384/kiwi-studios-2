@@ -23,3 +23,5 @@ Successful results at this baseline cannot certify unmerged candidate branches. 
 - Scene reconstruction exact-head run 49207121163 passed all stages, including captured and continuous moving-camera evidence; PR #29 merged at 54b1c96.
 - Audio, shaders and representative integration exact-head run 49207341079 passed all stages; PR #30 merged at 367c544. Real audio devices, listening quality and manual workflows remain outside this run.
 - Fog run 49208020889 passed 22/23 suites, with four failed assertions in the linked mesh fixture. PR #28 remains separate until the corrected hierarchy/standalone regression passes.
+
+- Fog exact-head run 49218810413 passed; PR #28 merged at `0534ee5`. The combined final revision still requires subsystem and manual acceptance. The final integration branch retains the original test assertions and does not export the application.
