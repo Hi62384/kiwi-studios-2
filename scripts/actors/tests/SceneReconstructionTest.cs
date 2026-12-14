@@ -277,6 +277,27 @@ public partial class SceneReconstructionTest : Node
         Check(solved is { Inliers: >= 40 } fit && fit.RightCamera.Origin.DistanceTo(camera.Origin) < .025f &&
             fit.RightCamera.Basis.Z.Dot(camera.Basis.Z) > .995f && fit.ReprojectionRms < 1,
             "Independent stereo camera pose preserves distinct calibrated lenses and known baseline");
+        // Near-parallel cameras with short baseline, different lenses and
+        // a few mismatches: a plausible epipolar fit must not trade actual
+        // translation direction for an invented large rotation.
+        var parallelPose = new Transform3D(Basis.Identity, new Vector3(.18f, .016f, .007f));
+        var noisy = new List<FootageRelativePose.Pair>();
+        for (int i = 0; i < 70; i++)
+        {
+            var p = new Vector3(((i % 10) - 4.5f) * .24f, ((i / 10) - 3) * .25f,
+                -2.5f - (float)random.NextDouble() * 3);
+            var first = FootageCameraCalibration.Project(lens, Transform3D.Identity, p);
+            var second = FootageCameraCalibration.Project(other, parallelPose, p);
+            second += new Vector2((float)(random.NextDouble() - .5) / size.X,
+                (float)(random.NextDouble() - .5) / size.Y);
+            if (i % 13 == 0) second += new Vector2(.08f, -.05f);
+            noisy.Add(new FootageRelativePose.Pair(i.ToString(), first, second));
+        }
+        var weak = FootageStereoPairCalibration.Solve(lens, other, noisy.ToArray(), size, parallelPose.Origin.Length(), default);
+        Check(weak is { Inliers: >= 50 } weakFit &&
+            weakFit.RightCamera.Origin.Normalized().Dot(parallelPose.Origin.Normalized()) > .96f &&
+            weakFit.RightCamera.Basis.Z.Dot(Vector3.Back) > .995f && weakFit.ReprojectionRms < 1,
+            "Short-baseline pose refinement rejects mismatches and preserves observed translation");
         var clustered = points.Select((p, i) => p with { First = new Vector2(.5f + i * .0001f, .5f) }).ToArray();
         Check(FootageStereoPairCalibration.Solve(lens, other, clustered, size, .4, default) == null &&
             FootageStereoPairCalibration.Estimate(new byte[size.X * size.Y], new byte[size.X * size.Y], size, lens, lens, .4, default) == null,
@@ -768,9 +789,10 @@ public partial class SceneReconstructionTest : Node
             $"{name}: automatic calibrated stereo remapped {remapErrors.Length}/{known.Length} measured pixels, median disparity error {remapMedian:F3}px");
         var pairFit = await Task.Run(() => FootageStereoPairCalibration.Estimate(reference.Pixels, views[2].Pixels, size,
             lens, lens, baseline * .5, limit.Token), limit.Token);
-        Check(pairFit is { Inliers: >= 12 } solvedPair && solvedPair.RightCamera.Origin.Normalized().Dot(Vector3.Right) > .8f &&
-            solvedPair.RightCamera.Basis.Z.Dot(Vector3.Back) > .97f,
-            $"{name}: independent image-pair pose estimated {pairFit?.Inliers ?? 0} static matches from calibrated image pixels");
+        float pairDirection = pairFit?.RightCamera.Origin.Normalized().Dot(Vector3.Right) ?? float.NaN;
+        float pairOrientation = pairFit?.RightCamera.Basis.Z.Dot(Vector3.Back) ?? float.NaN;
+        Check(pairFit is { Inliers: >= 12 } && pairDirection > .8f && pairOrientation > .97f,
+            $"{name}: independent image-pair pose estimated {pairFit?.Inliers ?? 0} static matches, direction {pairDirection:F3}, orientation {pairOrientation:F3}, RMS {pairFit?.ReprojectionRms:F3}px");
         var solved = await Task.Run(() => FootageDepthSweep.Estimate(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
         if (solved == null) { Check(false, name + " captured sweep failed"); return; }
         var errors = Enumerable.Range(0, count)
