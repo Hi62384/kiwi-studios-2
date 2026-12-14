@@ -890,6 +890,21 @@ public partial class SceneDataWorkflowTest
                 "The emitter editor saves a typed spatial preset with its nested animation tracks");
             var originalTrack = actor.animation_track(forcePath)!;
             string originalKey = originalTrack.keys[0].id;
+            // A healthy embedded mesh should not block normal loading; the
+            // explicit review workflow must still list it and allow cancellation.
+            Press("Review preset…");
+            dialog.GetChildren().OfType<ActorProjectFilePicker>().Single()._resolve(path);
+            await Frames();
+            var review = dialog.GetNodeOrNull<ConfirmationDialog>("ParticlePresetReview");
+            Check(review != null && actor.animation_track(forcePath)?.keys[0].id == originalKey &&
+                review.FindChildren("*", "ItemList", true, false).OfType<ItemList>()
+                    .Any(items => Enumerable.Range(0, items.ItemCount).Any(i => items.GetItemText(i).Contains("Embedded"))),
+                "Explicit preset review lists embedded assets without editing the scene");
+            if (review != null) review.GetCancelButton().EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
+            Check(dialog.GetNodeOrNull<ConfirmationDialog>("ParticlePresetReview") == null &&
+                actor.animation_track(forcePath)?.keys[0].id == originalKey && currentBake(),
+                "Cancelling dependency review preserves the emitter, animation and bake");
             Press("Load preset…");
             var picker = dialog.GetChildren().OfType<ActorProjectFilePicker>().Single();
             Check(picker.allowed_native_types.SequenceEqual(new[] { nameof(ParticleEmitterPreset) }),
@@ -897,7 +912,8 @@ public partial class SceneDataWorkflowTest
             picker._resolve(path);
             await Frames();
             var importedTrack = actor.animation_track(forcePath);
-            Check(importedTrack?.keys[0].id != originalKey && importedTrack?.keys.Count == originalTrack.keys.Count &&
+            Check(dialog.GetNodeOrNull<ConfirmationDialog>("ParticlePresetReview") == null &&
+                importedTrack?.keys[0].id != originalKey && importedTrack?.keys.Count == originalTrack.keys.Count &&
                 currentBake() && inWindow(.65) && !inWindow(.8),
                 "Loading an emitter preset restores animation and the compiled event schedule with independent key IDs");
             Model.undo();

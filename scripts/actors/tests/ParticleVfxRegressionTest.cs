@@ -298,7 +298,47 @@ public partial class ParticleVfxRegressionTest : Node
         Check(ParticleSpriteBakeJob.Validate(custom with { CameraAngles = new Vector2(0, 90) }).Length > 0 &&
             ParticleSpriteBakeJob.Validate(custom with { Pivot = new Vector2(float.NaN, .5f) }).Length > 0,
             "Invalid camera elevation and pivot are rejected before allocation");
-        options = options with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
+        var rectangular = options with { Height = 96, Columns = 3, Padding = 3, ColumnMajor = true, Supersampling = 2 };
+        Check(ParticleSpriteBakeJob.Validate(rectangular).Length == 0 &&
+            ParticleSpriteBakeJob.Grid(rectangular) == new Vector2I(3, 2) &&
+            ParticleSpriteBakeJob.Validate(rectangular with { Columns = 5 }).Length > 0 &&
+            ParticleSpriteBakeJob.Validate(rectangular with { Supersampling = 3 }).Length > 0,
+            "Rectangular sprite atlas controls validate before any render allocation");
+        var perspective = custom with { PerspectiveFov = 50, CameraDistance = 12 };
+        Check(ParticleSpriteBakeJob.Validate(perspective).Length == 0 &&
+            Math.Abs((ParticleSpriteBakeJob.CameraPosition(perspective) - perspective.Center!.Value).Length() - 12) < .0001 &&
+            ParticleSpriteBakeJob.Validate(perspective with { PerspectiveFov = 180 }).Length > 0,
+            "Perspective framing validates field of view and explicit camera distance");
+        using var edge = Image.CreateFromData(2, 2, false, Image.Format.Rgba8,
+            new byte[] { 255,0,0,128, 0,0,0,0, 0,0,0,0, 0,0,0,0 });
+        using var downsample = ParticleSpriteBakeJob.Resample(edge, 2, false);
+        using var premultiplied = Image.CreateFromData(1, 1, false, Image.Format.Rgba8, new byte[] { 128,0,0,128 });
+        using var straight = ParticleSpriteBakeJob.Resample(premultiplied, 1, true);
+        Check(downsample.GetData().SequenceEqual(new byte[] { 255,0,0,32 }) &&
+            straight.GetData().SequenceEqual(new byte[] { 255,0,0,128 }),
+            "Alpha-aware supersampling preserves edge color and optional unpremultiplication");
+        using var hdrInput = Image.CreateEmpty(2, 2, false, Image.Format.Rgbah);
+        hdrInput.SetPixel(0, 0, new Color(4, .5f, .25f, .5f));
+        hdrInput.SetPixel(1, 0, new Color(100, 100, 100, 0));
+        using var hdrFiltered = ParticleSpriteBakeJob.ResampleHdr(hdrInput, 2, false);
+        var hdrPixel = hdrFiltered.GetPixel(0, 0);
+        using var hdrPremul = Image.CreateEmpty(1, 1, false, Image.Format.Rgbaf);
+        hdrPremul.SetPixel(0, 0, new Color(2, .25f, .125f, .5f));
+        using var hdrStraight = ParticleSpriteBakeJob.ResampleHdr(hdrPremul, 1, true);
+        Check(hdrFiltered.GetFormat() == Image.Format.Rgbaf && Math.Abs(hdrPixel.R-4)<.001 &&
+            Math.Abs(hdrPixel.A-.125)<.001 && Math.Abs(hdrStraight.GetPixel(0,0).R-4)<.001,
+            "Float/half HDR filtering retains radiance above one and ignores fully transparent texels");
+        string hdrFixture = "user://vfx_hdr_filter_" + Guid.NewGuid().ToString("N") + ".exr";
+        try
+        {
+            Check(hdrFiltered.SaveExr(hdrFixture) == Error.Ok, "HDR filter result saves as EXR");
+            using var reopenedHdr = Image.LoadFromFile(hdrFixture);
+            var savedPixel = reopenedHdr.GetPixel(0, 0);
+            Check(ParticleSpriteBakeJob.FloatingRgba(reopenedHdr) && Math.Abs(savedPixel.R-4)<.01 &&
+                Math.Abs(savedPixel.A-.125)<.001, "EXR roundtrip retains HDR radiance and alpha");
+        }
+        finally { DirAccess.RemoveAbsolute(hdrFixture); }
+        options = rectangular with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
         if (DisplayServer.GetName() == "headless") return;
         using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
         using var row = ParticleEmitterStack.NewEmitter(true, "Moving sprite");
@@ -312,7 +352,9 @@ public partial class ParticleVfxRegressionTest : Node
         string error = await ParticleSpriteBakeJob.Run(this, data, options, path, () => true, _ => { });
         Check(error.Length == 0, $"Particle sprite sheet bake saves without exporting the application ({error})");
         using var sheet = ResourceLoader.Load<KiwiSpriteSheet>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
-        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 64);
+        bool valid = sheet != null && sheet.IsUsable && sheet.FrameCount == 4 && sheet.FrameSize == new Vector2I(64, 96) &&
+            sheet.Grid == new Vector2I(3,2) && sheet.Padding == 3 && sheet.ColumnMajor &&
+            sheet.Region(1).Position == new Vector2I(3,102) && sheet.Region(2).Position == new Vector2I(70,3);
         Check(valid, "Baked GPU sprites reload as a reusable native sprite-sheet resource");
         Check(valid && sheet!.Pivot.IsEqualApprox(options.Pivot!.Value) && Math.Abs(sheet.SourceStart - options.From) < 1e-9,
             "Sprite bake preserves the authored pivot and nonzero source start");
@@ -327,6 +369,286 @@ public partial class ParticleVfxRegressionTest : Node
                 "Particle sprite bake captures transparent, changing rendered frames");
         }
         DirAccess.RemoveAbsolute(path);
+
+        // Use a dedicated temporary output folder; the second attempt must
+        // refuse to replace an existing valid sequence.
+        var sequence = options with { To = .3, Output = ParticleSpriteBakeJob.OutputMode.PngSequence, Supersampling = 1 };
+        string png = "user://vfx_sequence_" + Guid.NewGuid().ToString("N") + ".png";
+        string folder = ParticleSpriteBakeJob.SequenceDirectory(png);
+        try
+        {
+            string result = await ParticleSpriteBakeJob.Run(this, data, sequence, png, () => true, _ => { });
+            string manifestPath = System.IO.Path.Combine(folder, "manifest.json");
+            string firstPath = System.IO.Path.Combine(folder, "frame_0000.png");
+            bool saved = result.Length == 0 && System.IO.File.Exists(manifestPath) && System.IO.File.Exists(firstPath) &&
+                System.IO.Directory.GetFiles(folder, "*.png").Length == 2;
+            Check(saved, $"Transparent PNG sequence publishes all frames and its manifest ({result})");
+            if (saved)
+            {
+                using var pngFrame = Image.LoadFromFile(firstPath);
+                using var manifest = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(manifestPath));
+                var bytes = pngFrame.GetData();
+                Check(pngFrame.GetSize() == new Vector2I(64,96) && pngFrame.GetFormat() == Image.Format.Rgba8 &&
+                    Enumerable.Range(0,bytes.Length/4).Any(i=>bytes[i*4+3]>0) &&
+                    Enumerable.Range(0,bytes.Length/4).Any(i=>bytes[i*4+3]==0) &&
+                    manifest.RootElement.GetProperty("frame_count").GetInt32()==2,
+                    "Saved sequence preserves rectangular alpha frames and timing metadata");
+                string existing = await ParticleSpriteBakeJob.Run(this, data, sequence, png, () => true, _ => { });
+                Check(existing.Length > 0 && System.IO.File.Exists(firstPath), "Existing PNG sequences cannot be overwritten");
+            }
+            bool cancelled = false;
+            string cancelPath = png.Replace(".png", "_cancel.png");
+            string cancelFolder = ParticleSpriteBakeJob.SequenceDirectory(cancelPath);
+            string cancel = await ParticleSpriteBakeJob.Run(this, data, sequence, cancelPath, () => !cancelled, _ => cancelled = true);
+            Check(cancelled && cancel.Length > 0 && !System.IO.Directory.Exists(cancelFolder),
+                "Cancelled sequence never publishes incomplete output");
+        }
+        finally { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
+
+        // Real floating-point readback on the supported renderer. Verify that
+        // an unsupported backend refuses to publish rather than writing LDR.
+        var exr = options with { To = .2, Output = ParticleSpriteBakeJob.OutputMode.ExrSequence, Supersampling = 1 };
+        string exrPath = "user://vfx_capture_" + Guid.NewGuid().ToString("N") + ".exr";
+        string exrFolder = ParticleSpriteBakeJob.SequenceDirectory(exrPath);
+        try
+        {
+            string result = await ParticleSpriteBakeJob.Run(this, data, exr, exrPath, () => true, _ => { });
+            if (!ParticleSpriteBakeJob.SupportsHdrCapture)
+                Check(result.Length > 0 && !System.IO.Directory.Exists(exrFolder), "Compatibility refuses unsupported HDR capture");
+            else
+            {
+                string framePath = System.IO.Path.Combine(exrFolder, "frame_0000.exr");
+                bool written = result.Length == 0 && System.IO.File.Exists(framePath);
+                Check(written, $"Forward+ produces a true floating-point EXR particle frame ({result})");
+                if (written)
+                {
+                    using var frame = Image.LoadFromFile(framePath);
+                    bool visible = false, transparent = false;
+                    for (int y=0;y<frame.GetHeight();y++)
+                    for (int x=0;x<frame.GetWidth();x++)
+                    {
+                        float alpha = frame.GetPixel(x,y).A;
+                        visible |= alpha>.01f;
+                        transparent |= alpha<.001f;
+                    }
+                    Check(ParticleSpriteBakeJob.FloatingRgba(frame) && frame.GetSize()==new Vector2I(64,96) &&
+                        visible && transparent, "HDR capture preserves rendered particles and transparent background");
+                    using var info = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(
+                        System.IO.Path.Combine(exrFolder,"manifest.json")));
+                    Check(info.RootElement.GetProperty("encoding").GetString()=="linear_hdr_viewport",
+                        "EXR manifest identifies linear HDR viewport encoding");
+                }
+            }
+        }
+        finally { if (System.IO.Directory.Exists(exrFolder)) System.IO.Directory.Delete(exrFolder,true); }
+    }
+
+    private void VerifyStackBakeManifest()
+    {
+        const double end = 1.0 / ParticleCpuBake.SampleRate;
+        ParticleCpuBake Capture(float speed, out Vector3 last)
+        {
+            var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options
+            { Capacity = 1, Burst = true, Lifetime = 2, Direction = Vector3.Right, Speed = speed, Spread = 0, SpeedVariation = 0 });
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            motion.Sample(0, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+            motion.WriteFrame(writer);
+            int middle = (int)stream.Position;
+            motion.Sample(end, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+            motion.WriteFrame(writer);
+            last = motion.Particles[0].Position;
+            return new ParticleCpuBake { dependency = "fixture", from = 0, to = end,
+                payload = stream.ToArray(), offsets = new[] { 0, middle, (int)stream.Position } };
+        }
+        using var a = Capture(1, out var expectedA);
+        using var b = Capture(3, out var expectedB);
+        using var first = new Settings { ["title"] = "A", ["backend"] = 1 };
+        using var second = new Settings { ["title"] = "B", ["backend"] = 1 };
+        using var gpu = new Settings { ["title"] = "GPU", ["backend"] = 0 };
+        using var historical = new Settings { ["title"] = "Physics", ["backend"] = 2 };
+        using var wave = new Settings { ["title"] = "Ring", ["render_mode"] = 1 };
+        using var rows = new Settings { ["a"] = first, ["b"] = second, ["gpu"] = gpu, ["physics"] = historical, ["wave"] = wave };
+        using var stack = new Settings { ["order"] = new[] { "a", "b", "gpu", "physics", "wave" }, ["rows"] = rows };
+        using var manifest = ParticleStackBakeManifest.Create("actor", stack, false, "fixture", 0, end,
+            new Dictionary<string, ParticleCpuBake> { ["a"] = a, ["b"] = b });
+        Check(manifest.layers.Count == 5 && manifest.bakes.Count == 2 &&
+            ParticleStackBakeManifest.Mode(gpu, false).Contains("replay") &&
+            ParticleStackBakeManifest.Mode(historical, false).Contains("physics") &&
+            ParticleStackBakeManifest.Mode(wave, false).Contains("Procedural"),
+            "Stack manifest distinguishes actual CPU caches from native, historical and procedural modes");
+        Check(!manifest.TryAttach(stack, "actor", "stale") && !first.ContainsKey(ParticleCpuBake.Field) &&
+            !manifest.TryAttach(stack, "other", "fixture"), "Stale and different-actor manifests cannot partially attach");
+        string path = "user://particle_stack_bake_" + Guid.NewGuid().ToString("N") + ".res";
+        try
+        {
+            Check(ResourceSaver.Save(manifest, path, ResourceSaver.SaverFlags.Compress) == Error.Ok, "CPU stack manifest saves as a native resource");
+            using var loaded = ResourceLoader.Load<ParticleStackBakeManifest>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            bool attached = loaded != null && loaded.TryAttach(stack, "actor", "fixture");
+            Check(attached && !gpu.ContainsKey(ParticleCpuBake.Field) && !historical.ContainsKey(ParticleCpuBake.Field) &&
+                !wave.ContainsKey(ParticleCpuBake.Field), "Reloaded stack manifest attaches only fixed-step CPU caches");
+            if (attached)
+            {
+                var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 1 });
+                var ba = first[ParticleCpuBake.Field].AsGodotObject() as ParticleCpuBake;
+                var bb = second[ParticleCpuBake.Field].AsGodotObject() as ParticleCpuBake;
+                bool valid = ba != null && bb != null && ba.TryApply(motion, end) &&
+                    motion.Particles[0].Position.IsEqualApprox(expectedA) && bb.TryApply(motion, end) &&
+                    motion.Particles[0].Position.IsEqualApprox(expectedB) &&
+                    ba.TryApply(motion, 0) && motion.Particles[0].Position.IsZeroApprox();
+                Check(valid, "Independent CPU layers restore matching poses and rewind from a shared manifest");
+            }
+            b.offsets = new[] { 0, int.MaxValue, b.payload.Length };
+            Check(!b.ValidLayout() && !manifest.TryAttach(stack, "actor", "fixture"), "A malformed layer rejects the complete stack manifest");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+    private async Task VerifyGpuReplayBudget()
+    {
+        var preview=ParticleTimelineReplay.Schedule(24,true,30,0,60,4);
+        var capture=ParticleTimelineReplay.Schedule(24,true,30,0,60,4,true);
+        Check(preview.Limited&&preview.Processed==15&&!capture.Limited&&capture.Processed==24,
+            "Offline GPU capture supports long low-capacity effects beyond the interactive time budget");
+        var chain=ParticleTimelineReplay.Schedule(12,true,30,0,60,4096,true);
+        Check(chain.Limited&&chain.Budget*60*4096<=1000000.00001,
+            "GPU replay accounts for complete chain capacity under the fixed work budget");
+        var loop=ParticleTimelineReplay.Schedule(100,false,3,1,60,8);
+        Check(loop.Limited&&loop.Processed<=loop.Budget&&Math.Abs(loop.Processed%3-100%3)<.00001,
+            "Interactive long-loop fallback preserves emission phase and reports truncation");
+        if(DisplayServer.GetName()=="headless") return;
+        const string path="user://kiwi_replay_budget_fixture.res";
+        try
+        {
+            using var data=new ActorData { id="replay_budget",type_id="particles_2d" };
+            using var row=ParticleEmitterStack.NewEmitter(true,"High capacity");
+            row["backend"]=0;row["burst"]=true;row["amount"]=4096;row["lifetime"]=30.0;
+            using var rows=new Settings { ["root"]=row };
+            using var stack=new Settings { ["rows"]=rows,["order"]=new[]{"root"},["base_enabled"]=false };
+            data.set_value(ParticleEmitterStack.Property,stack);
+            string destination=ProjectSettings.GlobalizePath(path);
+            System.IO.File.WriteAllText(destination,"existing bake");
+            var options=new ParticleSpriteBakeJob.Options(20,20.1,10,64,1,KiwiSpriteSheet.Playback.Once);
+            string error=await ParticleSpriteBakeJob.Run(this,data,options,path,()=>true,_=>{});
+            Check(error.Contains("GPU replay budget exceeded")&&System.IO.File.ReadAllText(destination)=="existing bake",
+                "Over-budget native GPU sprite capture rejects stale frames and preserves existing output");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+    private void VerifySecondaryRouteRepair()
+    {
+        using var snapshot = ParticleEmitterStack.NewEmitter(false,"CPU parent"); snapshot["backend"]=1;
+        using var random = ParticleEmitterStack.NewEmitter(false,"Random child"); random["burst"]=true;
+        using var gpuA=ParticleEmitterStack.NewEmitter(false,"Healthy native parent");
+        using var gpuB=ParticleEmitterStack.NewEmitter(false,"Healthy native child");
+        using var unrelated=ParticleEmitterStack.NewEmitter(false,"Independent");
+        using var rows=new Settings { ["cpu"]=snapshot, ["random"]=random, ["a"]=gpuA, ["b"]=gpuB, ["unrelated"]=unrelated };
+        using var mixed=new Settings { ["kind"]=ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"]="cpu",
+            ["emitter"]="random", ["trigger"]=2, ["inherit_velocity"]=true };
+        using var native=new Settings { ["kind"]=ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"]="a", ["emitter"]="b", ["trigger"]=4 };
+        using var nodes=new Settings { ["mixed"]=mixed, ["native"]=native };
+        using var graph=new Settings { ["nodes"]=nodes };
+        using var stack=new Settings { ["rows"]=rows, ["graph"]=graph, ["order"]=new[]{"cpu","random","a","b","unrelated"} };
+        string signature=ParticleCueGraph.AuthoredSignature(graph);
+        using var bake=ParticleCueGraph.Bake(graph); graph[ParticleCueGraph.BakeProperty]=bake;
+        mixed["inherit_velocity"]=false;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature&&!ParticleCueGraph.HasCurrentBake(graph),
+            "Changing native-route velocity inheritance invalidates the shared event/motion signature");
+        mixed["inherit_velocity"]=true; mixed["trigger"]=3;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route trigger changes invalidate motion signatures");
+        mixed["trigger"]=2; mixed["source_emitter"]="unrelated";
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route source edits invalidate motion signatures");
+        mixed["source_emitter"]="cpu"; mixed["count"]=8;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route default count cannot collide with eight explicit particles");
+        mixed.Remove("count");
+        Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,true)==1 && random["backend"].AsInt32()==1 &&
+            gpuA["backend"].AsInt32()==0 && gpuB["backend"].AsInt32()==0 && unrelated["backend"].AsInt32()==0,
+            "Targeted repair converts random inherited velocity to CPU but preserves unrelated supported native effects");
+        Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,true)==0 &&
+            ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,false)==2 && unrelated["backend"].AsInt32()==0,
+            "Route repair is idempotent and converts native-only chains when the renderer cannot execute them");
+    }
+
+    private void VerifyUnifiedEventStackBake()
+    {
+        using var nodes = new Settings { ["start"] = new Settings { ["kind"]=0 },
+            ["emit"] = new Settings { ["kind"]=3, ["emitter"]="gpu", ["seconds"]=2.0 } };
+        using var graph = new Settings { ["nodes"]=nodes };
+        ParticleEventGraphAsset.WriteEdges(graph,new List<ParticleCueGraph.Edge> { new("start",0,"emit",0) });
+        using var row = ParticleEmitterStack.NewEmitter(false,"GPU");
+        using var rows = new Settings { ["gpu"]=row };
+        using var stack = new Settings { ["rows"]=rows, ["order"]=new[]{"gpu"}, ["graph"]=graph };
+        using var manifest=ParticleStackBakeManifest.Create("graph-only",stack,false,"fixture",0,1,
+            new Dictionary<string,ParticleCpuBake>());
+        Check(ParticleStackBakeManifest.CanCapture(stack) && manifest.version==2 && manifest.bakes.Count==0 &&
+            manifest.graph_bake.Count>0 && manifest.graph_mode.Contains("Baked"),
+            "Graph-only GPU stacks can save a real compiled event schedule without inventing GPU state");
+        const string path="user://kiwi_unified_vfx_manifest.res";
+        try
+        {
+            Check(ResourceSaver.Save(manifest,path,ResourceSaver.SaverFlags.Compress)==Error.Ok,"Unified event manifest saves");
+            using var loaded=ResourceLoader.Load<ParticleStackBakeManifest>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(loaded!=null&&loaded.TryAttach(stack,"graph-only","fixture")&&ParticleCueGraph.HasCurrentBake(graph)&&
+                ParticleCueGraph.Compile(graph).TryWindow("gpu",.5,0,null,out var start,out _,out _,out var ratio)&&start==0&&ratio==1,
+                "Reloaded graph-only stack attaches and evaluates the compiled schedule");
+            graph.Remove(ParticleCueGraph.BakeProperty);
+            using var emit=nodes["emit"].AsGodotDictionary();
+            emit["seconds"]=3.0;
+            Check(loaded!=null&&!loaded.TryAttach(stack,"graph-only","fixture")&&!graph.ContainsKey(ParticleCueGraph.BakeProperty),
+                "A changed event graph rejects its saved schedule without modifying the authored graph");
+            emit["seconds"]=2.0;
+            manifest.graph_bake["version"]=-1;
+            Check(!manifest.TryAttach(stack,"graph-only","fixture")&&!graph.ContainsKey(ParticleCueGraph.BakeProperty),
+                "Malformed event schedules fail atomically");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+    private void VerifyPresetDependencies()
+    {
+        string source = "user://vfx_dependency_" + Guid.NewGuid().ToString("N") + ".res";
+        string missing = "user://missing_vfx_" + Guid.NewGuid().ToString("N") + ".res";
+        using var material = new StandardMaterial3D { AlbedoColor = Colors.Orange };
+        Check(ResourceSaver.Save(material, source) == Error.Ok, "Dependency fixture saves a trail material");
+        try
+        {
+            using var row = ParticleEmitterStack.NewEmitter(false, "Sparks");
+            row["trail_material"] = missing;
+            row["trail_texture"] = missing; // same path, different expected resource
+            row["emission_actor"] = "missing-actor";
+            row["emission_mesh"] = new BoxMesh();
+            using var rows = new Settings { ["spark"] = row };
+            using var stack = new Settings { ["rows"] = rows, ["order"] = new[] { "spark" } };
+            using var key = new ActorKeyframe { time = 1, value = missing };
+            using var track = new ActorAnimationTrack
+            {
+                path = new[] { ParticleEmitterStack.Property, "rows", "spark", "trail_material" },
+                keys = new Godot.Collections.Array<ActorKeyframe> { key }
+            };
+            using var preset = new ParticleEmitterPreset { single_emitter = true, stack = stack,
+                tracks = new Godot.Collections.Array<ActorAnimationTrack> { track } };
+            var report = ParticlePresetDependencies.Audit(preset, _ => false);
+            Check(!report.Truncated && report.References.Length == 5 && report.Warnings == 4 &&
+                report.References.Any(item => item.Type == ParticlePresetDependencies.Kind.Mesh &&
+                    item.Status == ParticlePresetDependencies.State.Embedded) &&
+                report.References.Any(item => item.Status == ParticlePresetDependencies.State.SceneUnbound),
+                "Preset audit lists authored and animated missing assets, embedded mesh and unbound actor");
+            using var copy = preset.EditableCopy();
+            var target = report.References.First(item => item.Type == ParticlePresetDependencies.Kind.TrailMaterial);
+            Check(ParticlePresetDependencies.Relink(copy, target, missing) == 0 &&
+                ParticlePresetDependencies.Relink(copy, target, source) == 2,
+                "Preset relink validates replacement and updates matching keyframes");
+            using var copyRows = copy.stack["rows"].AsGodotDictionary();
+            using var changed = copyRows["spark"].AsGodotDictionary();
+            Check(changed["trail_material"].AsString() != missing && changed["trail_texture"].AsString() == missing &&
+                copy.tracks[0].keys[0].value.AsString() != missing && row["trail_material"].AsString() == missing &&
+                key.value.AsString() == missing, "Dependency relink preserves source preset and unrelated reference types");
+            var texture = report.References.First(item => item.Type == ParticlePresetDependencies.Kind.Texture);
+            Check(ParticlePresetDependencies.Relink(copy, texture, source) == 0 && changed["trail_texture"].AsString() == missing,
+                "Wrong-type replacement never destroys an authored reference");
+        }
+        finally { DirAccess.RemoveAbsolute(source); }
     }
 
     private void VerifyAppearanceLinks()
@@ -509,6 +831,249 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(outputPath); }
     }
 
+    private void VerifyParticleRenderOrder()
+    {
+        using var row = ParticleEmitterStack.NewEmitter(false, "Transparent sorting");
+        using var before = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(before);
+        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ViewDepth;
+        row[ParticleRenderOrder.PriorityField] = 8;
+        row[ParticleRenderOrder.PrepassField] = true;
+        using var after = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(after);
+        Check(GD.Hash(before)==GD.Hash(after) && ParticleEmitterPreset.IsStyleField(ParticleRenderOrder.SortField),
+            "Transparent draw controls are appearance-only and preserve CPU cache dependencies");
+        var axis = ParticleRenderOrder.DepthAxis(new Transform3D(Basis.Identity.Scaled(new Vector3(2,1,-3)), Vector3.One), Vector3.Forward);
+        Check(axis.IsEqualApprox(new Vector3(0,0,3)) &&
+            ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Forward,Vector3.Forward,0,1)
+                .CompareTo(ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Zero,Vector3.Forward,0,0))<0,
+            "Depth sorting handles mirrored transforms and orders the farthest particle first");
+        // Nodes are not reference-counted resources. Disposing their managed
+        // wrappers does not free detached render-server objects.
+        var native = new GpuParticles3D();
+        try
+        {
+            ParticleRenderOrder.ApplyNative(native,row);
+            Check(native.Get("draw_order").AsInt32()==3, "Native GPU 3D exposes view-depth sorting");
+        }
+        finally { native.Free(); }
+        var canvas = new GpuParticles2D();
+        try
+        {
+            row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ReverseLifetime;
+            ParticleRenderOrder.ApplyNative(canvas,row);
+            Check(canvas.Get("draw_order").AsInt32()==2 && canvas.ZIndex==8,
+                "Native canvas particles expose lifetime ordering and canvas layer offset");
+        }
+        finally { canvas.Free(); }
+        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ViewDepth;
+        row["appearance_style"] = 1;
+        using var style = ParticleRenderStyle.Configure(row,false,false,null);
+        Check(style != null && style.RenderPriority==8 && style.Shader!.Code.Contains("depth_prepass_alpha"),
+            "Stylized spatial shaders use the explicit priority and alpha-prepass variant");
+        row["depth_fade"] = .2;
+        using var soft = ParticleRenderStyle.Configure(row,false,false,null);
+        Check(soft != null && !soft.Shader!.Code.Contains("depth_prepass_alpha"), "Soft depth fade does not sample a self-occluding prepass");
+        row["depth_fade"] = 0.0; row["additive"] = true;
+        Check(!ParticleRenderOrder.Prepass(row,false), "Additive effects never enable the alpha prepass");
+
+        var view = new SubViewport { Size = new Vector2I(64,64), OwnWorld3D = true };
+        AddChild(view);
+        using var actor = new ActorData { id = "sort_fixture", type_id = "particles_3d" };
+        var runtime = new ActorRuntime { actor = actor };
+        view.AddChild(runtime);
+        var camera = new Camera3D { Current = true };
+        view.AddChild(camera);
+        camera.LookAtFromPosition(new Vector3(0,0,5),Vector3.Zero);
+        var layer = new ParticleCpuLayer(runtime,"sorted");
+        try
+        {
+            row["backend"] = 2; row["amount"] = 2; row["trail"] = 1; row["trail_sections"] = 2;
+            row["trail_time"] = 1.0; row["appearance_style"] = 0; row["additive"] = false;
+            layer.Configure(row,true,2);
+            var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 2, TrailSections = 2, TrailDuration = 1 });
+            for (int i=0;i<2;i++)
+            {
+                var p=motion.Particles[i];
+                p.Generation=0; p.Visible=true; p.Life=p.Death=2; p.Age=.5f; p.Size=.3f;
+                p.Position=new Vector3(0,0,i==0?1:-1);
+                p.Trail[0]=new ParticleCpuMotion.TrailPoint(p.Position+Vector3.Left,.1f);
+                p.Trail[1]=new ParticleCpuMotion.TrailPoint(p.Position,.5f);
+                p.TrailCount=p.TrailHead=2;
+            }
+            using var stream=new System.IO.MemoryStream();
+            using var writer=new System.IO.BinaryWriter(stream);
+            motion.WriteFrame(writer);
+            byte[] frame=stream.ToArray();
+            layer.RenderHistorical(frame);
+            var instance=runtime.FindChildren("*","MultiMeshInstance3D",true,false).OfType<MultiMeshInstance3D>()
+                .Single(n=>n.GetMeta("kiwi_particle_emitter_id","").AsString()=="sorted");
+            var heads=instance.Multimesh!;
+            var trails=instance.GetChildren().OfType<MultiMeshInstance3D>().Single().Multimesh!;
+            Check(heads.VisibleInstanceCount==2 && trails.VisibleInstanceCount==2 &&
+                heads.GetInstanceTransform(0).Origin.Z<-.9f && trails.GetInstanceTransform(0).Origin.Z<-.9f &&
+                instance.MaterialOverride is StandardMaterial3D { RenderPriority:8, Transparency:BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass },
+                "CPU particle and trail batches sort back-to-front and apply spatial depth controls");
+            camera.LookAtFromPosition(new Vector3(0,0,-5),Vector3.Zero);
+            layer.RenderHistorical(frame);
+            Check(heads.GetInstanceTransform(0).Origin.Z>.9f && trails.GetInstanceTransform(0).Origin.Z>.9f,
+                "Rotating the camera reverses CPU particle and independent trail depth order");
+            stream.SetLength(0); stream.Position=0; layer.Capture(writer);
+            Check(stream.ToArray().SequenceEqual(frame),"Camera ordering never mutates baked simulation state");
+        }
+        finally { layer.Remove(); view.QueueFree(); }
+    }
+
+    private async Task VerifyParticleBlending()
+    {
+        using var row = ParticleEmitterStack.NewEmitter(true, "Blend fixture");
+        using var before = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(before);
+        row["additive"] = true;
+        Check(ParticleBlend.Resolve(row) == ParticleBlend.Mode.Add, "Legacy additive effects keep their authored appearance");
+        row[ParticleBlend.BlendField] = (int)ParticleBlend.Mode.Alpha;
+        row[ParticleBlend.CoverageField] = 1;
+        row[ParticleBlend.CutoffField] = .4;
+        using var after = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(after);
+        Check(GD.Hash(before) == GD.Hash(after) && ParticleEmitterPreset.IsStyleField(ParticleBlend.BlendField),
+            "Blend and alpha coverage are appearance-only preset fields");
+        using var standard = new StandardMaterial3D();
+        ParticleBlend.ApplyStandard(standard, row, false);
+        Check(standard.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor && Math.Abs(standard.Get("alpha_scissor_threshold").AsSingle() - .4f) < .001f,
+            "Standard spatial particles expose alpha clip threshold");
+        row[ParticleBlend.CoverageField] = 2;
+        ParticleBlend.ApplyStandard(standard, row, false);
+        Check(standard.Transparency == BaseMaterial3D.TransparencyEnum.AlphaHash, "Standard spatial particles expose alpha hash dithering");
+        row[ParticleBlend.CoverageField] = 0;
+        row[ParticleBlend.BlendField] = (int)ParticleBlend.Mode.Premultiplied;
+        using var spatial = ParticleBlend.SpatialHead(row, true, null, null);
+        Check(spatial.Shader!.Code.Contains("PREMUL_ALPHA_FACTOR = ALPHA") && spatial.Shader.Code.Contains("blend_premul_alpha"),
+            "Spatial particle shader premultiplies the final shaded color after depth fade");
+        if (DisplayServer.GetName() == "headless") return;
+        var view = new SubViewport { Size = new Vector2I(32,32), World2D = new World2D(), TransparentBg = false,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
+        AddChild(view);
+        var background = new ColorRect { Size = new Vector2(32,32), Color = new Color(.5f,.5f,.5f,1) };
+        var foreground = new ColorRect { Size = new Vector2(32,32), Color = new Color(.2f,.8f,.4f,.5f) };
+        view.AddChild(background); view.AddChild(foreground);
+        try
+        {
+            async Task<Image> Render(ParticleBlend.Mode mode, int coverage)
+            {
+                row[ParticleBlend.BlendField] = (int)mode; row[ParticleBlend.CoverageField] = coverage;
+                foreground.Material = ParticleBlend.CanvasHead(row, foreground.Material);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                return view.GetTexture().GetImage();
+            }
+            using var alpha = await Render(ParticleBlend.Mode.Alpha, 0);
+            using var premul = await Render(ParticleBlend.Mode.Premultiplied, 0);
+            using var multiply = await Render(ParticleBlend.Mode.Multiply, 0);
+            using var subtract = await Render(ParticleBlend.Mode.Subtract, 0);
+            var a = alpha.GetPixel(16,16); var p = premul.GetPixel(16,16);
+            Check(Math.Abs(a.R-p.R)<.025f && Math.Abs(a.G-p.G)<.025f && Math.Abs(a.B-p.B)<.025f,
+                "Rendered straight and premultiplied alpha agree on an opaque plate");
+            var m = multiply.GetPixel(16,16); var sub = subtract.GetPixel(16,16);
+            Check(m.R < .49f && m.G < .49f && m.G > m.R && sub.G < sub.R,
+                "Rendered multiply and subtract use the existing background");
+            row[ParticleBlend.CutoffField] = .75;
+            using var clip = await Render(ParticleBlend.Mode.Alpha, 1);
+            Check(Math.Abs(clip.GetPixel(16,16).R-.5f)<.025f, "Alpha clip removes pixels below the threshold");
+            using var dither = await Render(ParticleBlend.Mode.Alpha, 2);
+            int colored = 0;
+            for (int y=8;y<24;y++) for (int x=8;x<24;x++) if (dither.GetPixel(x,y).G>.65f) colored++;
+            Check(colored == 128, $"Half-opacity ordered dither covers exactly half the pixels ({colored}/256)");
+        }
+        finally { view.QueueFree(); }
+    }
+
+    private async Task VerifyCustomParticleMaterials()
+    {
+        const string canvasPath = "user://kiwi_custom_particle_canvas.res", spatialPath = "user://kiwi_custom_particle_spatial.res";
+        const string output = "user://kiwi_custom_particle_baked.res", timePath = "user://kiwi_custom_particle_time.res";
+        try
+        {
+            using var canvasShader = new Shader { Code = "shader_type canvas_item; uniform float strength=0.8; uniform float kiwi_clip_time=0.0; uniform float kiwi_effect_time=0.0; void fragment(){ COLOR=vec4(0.0,strength*(0.5+0.5*clamp(kiwi_effect_time,0.0,1.0)),0.0,COLOR.a); }" };
+            using var spatialShader = new Shader { Code = "shader_type spatial; render_mode unshaded,cull_disabled; uniform float strength=0.8; uniform float kiwi_clip_time=0.0; uniform float kiwi_effect_time=0.0; void fragment(){ ALBEDO=vec3(0.0,strength*(0.5+0.5*clamp(kiwi_effect_time,0.0,1.0)),0.0); ALPHA=COLOR.a; }" };
+            using var canvasSource = new ShaderMaterial { Shader = canvasShader };
+            using var spatialSource = new ShaderMaterial { Shader = spatialShader, RenderPriority = 3 };
+            canvasSource.SetShaderParameter("strength", .85f); spatialSource.SetShaderParameter("strength", .85f);
+            Check(ResourceSaver.Save(canvasSource,canvasPath)==Error.Ok && ResourceSaver.Save(spatialSource,spatialPath)==Error.Ok,
+                "Custom canvas and spatial particle materials save as native resources");
+            var resolver = new ParticleCustomMaterial();
+            var resolved = resolver.Resolve(spatialPath,false,false,4);
+            Check(resolved != null && resolved.RenderPriority==7 && spatialSource.RenderPriority==3 &&
+                Math.Abs(resolved.GetShaderParameter("strength").AsSingle()-.85f)<.001f &&
+                resolver.Resolve(spatialPath,false,false,4)==resolved,
+                "Custom material resolves to a cached independent copy with authored parameters");
+            var clock=resolver.Clock;
+            clock.Sample(3.5,1.25);
+            var independent=clock.IndependentCopy(); independent.Sample(.5,.25);
+            Check(clock.Active&&independent.Active&&clock.Material!=independent.Material&&
+                Math.Abs(clock.Material!.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()-1.25f)<.001f&&
+                Math.Abs(independent.Material!.GetShaderParameter(ParticleCustomMaterial.ClipClock).AsSingle()-.5f)<.001f&&
+                spatialSource.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()==0,
+                "Timeline shader clocks are independent per burst and never mutate authored materials");
+            clock.Sample(.1,.05);
+            Check(Math.Abs(clock.Material!.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()-.05f)<.001f,
+                "Timeline shader clock rewinds without accumulating elapsed wall time");
+            Check(resolver.Resolve(canvasPath,false,false,0)==null && resolver.Resolve(spatialPath,false,true,0)==null,
+                "Wrong-dimensional and unsupported native trail shaders fall back safely");
+            using var timed = new ShaderMaterial { Shader = new Shader { Code = "shader_type canvas_item; void fragment(){ COLOR.r=sin(TIME); }" } };
+            Check(ResourceSaver.Save(timed,timePath)==Error.Ok && ParticleCustomMaterial.BakeError(timePath,true).Length>0 &&
+                ParticleCustomMaterial.BakeError(canvasPath,true).Length==0,
+                "Deterministic isolated baking rejects wall-clock shader evaluation but accepts static shaders");
+            using var row = ParticleEmitterStack.NewEmitter(true,"Custom shader");
+            row[ParticleCustomMaterial.HeadField] = canvasPath;
+            using var rows = new Settings { ["custom"] = row };
+            using var stack = new Settings { ["order"] = new[] { "custom" }, ["rows"] = rows, ["base_enabled"] = false };
+            using var preset = new ParticleEmitterPreset { stack = stack, single_emitter = true, canvas_space = true };
+            Check(ParticleEmitterPreset.IsStyleField(ParticleCustomMaterial.HeadField) &&
+                ParticlePresetDependencies.Audit(preset).References.Any(r=>r.Type==ParticlePresetDependencies.Kind.ShaderMaterial && r.Path==canvasPath),
+                "Custom shaders are appearance-only and included in preset dependency review");
+            if (DisplayServer.GetName()=="headless") return;
+            foreach (bool canvas in new[] { true,false })
+            foreach (int backend in new[] { 1,0 })
+            {
+                using var data = new ActorData { id="custom_shader_fixture", type_id=canvas?"particles_2d":"particles_3d" };
+                using var emitter = ParticleEmitterStack.NewEmitter(canvas,"Custom shader");
+                emitter["backend"]=backend; emitter["amount"]=1; emitter["burst"]=true; emitter["lifetime"]=2.0;
+                emitter["velocity"]=0.0; emitter["gravity"]=Vector3.Zero; emitter["fade"]=false;
+                emitter["size"]=canvas?18.0:.55; emitter[ParticleCustomMaterial.HeadField]=canvas?canvasPath:spatialPath;
+                using var fixtureRows = new Settings { ["custom"]=emitter };
+                using var fixtureStack = new Settings { ["order"]=new[] { "custom" }, ["rows"]=fixtureRows, ["base_enabled"]=false };
+                data.set_value(ParticleEmitterStack.Property,fixtureStack);
+                var options=new ParticleSpriteBakeJob.Options(.15,.55,10,64,canvas?.8f:2f,KiwiSpriteSheet.Playback.Once);
+                string error=await ParticleSpriteBakeJob.Run(this,data,options,output,()=>true,_=>{});
+                Check(error.Length==0,$"{canvas}/{backend}: custom particle shader renders ({error})");
+                if (error.Length!=0) continue;
+                using var sheet=ResourceLoader.Load<KiwiSpriteSheet>(output,cacheMode:ResourceLoader.CacheMode.Ignore);
+                using var image=sheet?.Atlas?.GetImage();
+                bool green=false;
+                if (image!=null)
+                    for(int y=0;y<image.GetHeight()&&!green;y++)
+                    for(int x=0;x<image.GetWidth()&&!green;x++)
+                    {
+                        var c=image.GetPixel(x,y); green=c.A>.2f&&c.G>c.R+.2f&&c.G>c.B+.2f;
+                    }
+                Check(green,$"{canvas}/{backend}: actual baked pixels use the authored custom shader");
+                float GreenAt(int frame)
+                {
+                    if (sheet==null||image==null||frame>=sheet.FrameCount) return -1;
+                    var rect=sheet.Region(frame); float max=0;
+                    for(int y=rect.Position.Y;y<rect.End.Y;y++)
+                    for(int x=rect.Position.X;x<rect.End.X;x++)
+                    { var pixel=image.GetPixel(x,y); if(pixel.A>.2f) max=Math.Max(max,pixel.G); }
+                    return max;
+                }
+                Check(sheet!=null&&sheet.FrameCount>=3&&GreenAt(sheet.FrameCount-1)>GreenAt(0)+.015f,
+                    $"{canvas}/{backend}: shader time follows isolated capture frames instead of wall time");
+            }
+        }
+        finally { foreach(string path in new[]{canvasPath,spatialPath,output,timePath}) DirAccess.RemoveAbsolute(path); }
+    }
+
     private async Task VerifyRenderingStyles()
     {
         Check(ParticleRenderStyle.FacetedMesh().GetFaces().Length == 24 &&
@@ -645,6 +1210,113 @@ public partial class ParticleVfxRegressionTest : Node
         var repeat = ParticleCueGraph.Compile(repeatGraph);
         Check(repeat.TryWindow("repeat", 2.1, 0, null, out var prior, out _, out _, out float ratio) &&
             Math.Abs(prior - 1) < .000001 && ratio == 1, "A zero-amount repetition retains the previous active repetition");
+    }
+
+    private void VerifySeededEventNoise()
+    {
+        const int operation = 34;
+        var program = ParticleCueGraph.EventNumberProgram.Read(new double[] { 1, 0, 0, 0, 0, 0, 0, 73, 32 + operation, 0, 1, 0 });
+        double Sample(double x, double at = 1) => program?.Evaluate(at, 0, new ParticleCueGraph.SceneCue(at, Vector3.Zero, x)) ?? double.NaN;
+        Check(program != null && Sample(-.25) >= 0 && Sample(-.25) <= 1 && Sample(-.25) == Sample(-.25, 9) &&
+            Math.Abs(Sample(-1.00001) - Sample(-.99999)) < .00001 && Math.Abs(Sample(.25) - Sample(1.25)) > .000001,
+            "Seeded per-event noise is coherent across lattice boundaries, negative coordinates and arbitrary seeks");
+        Check(double.IsNaN(Sample(1e30)) && double.IsNaN(program?.Evaluate(1, 0, null) ?? 0),
+            "Seeded noise rejects missing or unrepresentable coordinates");
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[] { 16, .2, .4, .6, 0, 0, 0, 1, 66, 0, 1, 0 }) == null,
+            "Arithmetic bytecode cannot read curve table rows as scalar registers");
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["noise"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = operation, ["b"] = 73 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"noise",0), new("noise",0,"emit",10)
+        });
+        var events = new ParticleCueGraph.SceneCue[] { new(1, Vector3.Zero, .25), new(2, Vector3.Zero, .25), new(3, Vector3.Zero, 1.25) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(e => e.Time >= q.Earliest && e.Time <= q.Latest).ToArray();
+        float Amount(ParticleCueGraph plan, int index) => plan.TryWindow("effect", index + 1.1, 0, Query,
+            out _, out _, out _, out var amount) ? amount : -1;
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0, 3).Select(i => Amount(live, i)).ToArray();
+        Check(samples[0] >= 0 && samples[0] == samples[1] && samples[0] != samples[2] &&
+            Math.Abs(samples[0] - Sample(.25)) < .000001, "Graph noise evaluates real event data with coordinate-stable variation");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0, 3).Reverse().All(i => Amount(replay,i) == samples[i]),
+            "Seeded noise survives serialized graph bake and reverse seek");
+        using var noise = nodes["noise"].AsGodotDictionary();
+        noise["b"] = 74;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Amount(ParticleCueGraph.Compile(graph),0) != samples[0],
+            "Editing the noise seed changes the pattern and invalidates the bake");
+    }
+
+    private void VerifyWeightedEventChoice()
+    {
+        int kind = ParticleCueGraph.EventWeightedChoiceKind;
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["choice"] = new Settings { ["kind"] = kind, ["choice_0"] = .2, ["choice_1"] = .8,
+                ["choice_2"] = .6, ["choice_3"] = 1.0, ["weight_1"] = 1.0, ["weight_2"] = 0.0,
+                ["weight_3"] = 0.0, ["seed"] = 27 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"choice",1), new("choice",0,"emit",10)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool typed = true;
+        foreach (var edge in edges) { typed &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(typed && ParticleCueGraph.InputType(kind,7)==13 && ParticleCueGraph.InputType(kind,8)==0 &&
+            ParticleCueGraph.OutputType(kind,1)==0 &&
+            !ParticleCueGraph.CanConnect(nodes,accepted,new("event",0,"choice",0)),
+            "Weighted choice validates all eight typed value/weight inputs");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = Enumerable.Range(0, 64).Select(i => new ParticleCueGraph.SceneCue(i + 1, Vector3.Zero, i == 0 ? 0 : 1)).ToArray();
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(e => e.Time >= q.Earliest && e.Time <= q.Latest).ToArray();
+        float Amount(ParticleCueGraph plan, int i) => plan.TryWindow("effect", i + 1.1, 0, Query,
+            out _,out _,out _,out var amount) ? amount : 0;
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0, events.Length).Select(i => Amount(live,i)).ToArray();
+        bool A(float value) => Math.Abs(value-.2f)<.00001;
+        bool B(float value) => Math.Abs(value-.8f)<.00001;
+        bool C(float value) => Math.Abs(value-.6f)<.00001;
+        Check(B(samples[0]) && samples.All(value => A(value)||B(value)) &&
+            samples.Count(A) is > 12 and < 52,
+            "Dynamic weights disable zero-weight choices and sample both equal-weight outcomes");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) &&
+            Enumerable.Range(0,events.Length).Reverse().All(i=>Amount(replay,i)==samples[i]),
+            "Weighted choices preserve exact baked reverse replay");
+        using var choice = nodes["choice"].AsGodotDictionary();
+        choice["seed"] = 28;
+        var reseeded = ParticleCueGraph.Compile(graph);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) &&
+            Enumerable.Range(1,events.Length-1).Any(i=>Amount(reseeded,i)!=samples[i]),
+            "Changing a weighted choice seed invalidates its bake and changes its stream");
+        choice["weight_1"] = -1.0;
+        Check(Amount(ParticleCueGraph.Compile(graph),0)==0 &&
+            A(Amount(ParticleCueGraph.Compile(graph),1)), "Negative weights disable a choice and all-zero weights suppress emission");
+        choice["weight_1"] = 1e300;
+        choice["weight_2"] = 1e300;
+        var large = ParticleCueGraph.Compile(graph);
+        Check(Enumerable.Range(0,events.Length).All(i=>B(Amount(large,i))||C(Amount(large,i))),
+            "Very large relative weights are normalized without overflowing");
+        using var energy = nodes["energy"].AsGodotDictionary();
+        energy["event_metric"] = 2; // no impact speed in these events
+        Check(Amount(ParticleCueGraph.Compile(graph),1)==0, "Missing dynamic weights fail closed");
     }
 
     private void VerifyEventPayloads()
@@ -925,6 +1597,323 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyEventTupleArithmetic()
+    {
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["a"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = .4, ["c"] = .1 },
+            ["b"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 1.0 },
+            ["cross"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMathKind, ["operation"] = 4 },
+            ["scale"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMathKind, ["operation"] = 6 },
+            ["length"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorMeasureKind },
+            ["cold"] = new Settings { ["kind"] = ParticleCueGraph.EventColorKind, ["a"] = 0.0, ["b"] = 0.0, ["c"] = 1.0, ["d"] = .5 },
+            ["hot"] = new Settings { ["kind"] = ParticleCueGraph.EventColorKind, ["a"] = 2.0, ["b"] = 1.0, ["c"] = 0.0, ["d"] = 1.0 },
+            ["mix"] = new Settings { ["kind"] = ParticleCueGraph.EventColorMathKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"a",0), new("a",0,"cross",0), new("b",0,"cross",1),
+            new("cross",0,"scale",0), new("energy",0,"scale",2), new("scale",0,"length",0),
+            new("length",0,"emit",10), new("scale",0,"emit",11),
+            new("cold",0,"mix",0), new("hot",0,"mix",1), new("energy",0,"mix",2), new("mix",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && !ParticleCueGraph.CanConnect(nodes, accepted, new("mix",0,"length",1)) &&
+            ParticleCueGraph.OutputType(ParticleCueGraph.EventVectorMathKind, 1) == 0 &&
+            ParticleCueGraph.OutputType(ParticleCueGraph.EventRandomNumberKind, 1) == 0,
+            "Per-event tuple arithmetic exposes only matching typed ports");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = new[] { new ParticleCueGraph.SceneCue(1,Vector3.Zero,.25), new ParticleCueGraph.SceneCue(2,Vector3.Zero,.75) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x=>x.Time>=q.Earliest && x.Time<=q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i+1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = new[] { Sample(live,0), Sample(live,1) };
+        bool correct = true;
+        for (int i=0;i<samples.Length;i++)
+        {
+            float f = (float)events[i].Energy;
+            var expected = new Vector3(-.1f*f,0,f*f);
+            correct &= samples[i] is { } s && s.Offset.IsEqualApprox(expected) &&
+                Math.Abs(s.Amount-expected.Length())<.0001f && Math.Abs(s.Tint.R-2*f)<.0001f &&
+                Math.Abs(s.Tint.G-f)<.0001f && Math.Abs(s.Tint.B-(1-f))<.0001f &&
+                Math.Abs(s.Tint.A-(.5f+.5f*f))<.0001f;
+        }
+        Check(correct, "Cross product, event-driven scale, length, and HDR RGBA mix use each impact's data");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && samples[0].HasValue && samples[1].HasValue &&
+            samples[1]==Sample(replay,1) && samples[0]==Sample(replay,0), "Typed tuple arithmetic survives baked reverse seeking");
+        using var mix = nodes["mix"].AsGodotDictionary();
+        mix["operation"] = 1;
+        var changed = Sample(ParticleCueGraph.Compile(graph),0);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && changed.HasValue && changed.Value.Tint.R==0 &&
+            changed.Value.Tint.G==0 && changed.Value.Tint.B==0 && Math.Abs(changed.Value.Tint.A-.5f)<.0001f,
+            "Editing a color operation invalidates the bake");
+        ParticleCueGraph.EventTupleProgram Tuple(float x,float y,float z) =>
+            ParticleCueGraph.EventTupleProgram.Create(new[] { ParticleCueGraph.EventNumberProgram.Constant(x),
+                ParticleCueGraph.EventNumberProgram.Constant(y), ParticleCueGraph.EventNumberProgram.Constant(z) })!;
+        var right = Tuple(1,0,0);
+        var up = Tuple(0,1,0);
+        var zero = Tuple(0,0,0);
+        var angle = ParticleCueGraph.EventTupleProgram.MeasureVector(right,up,5);
+        var invalidAngle = ParticleCueGraph.EventTupleProgram.MeasureVector(right,zero,5);
+        var normal = ParticleCueGraph.EventTupleProgram.VectorMath(zero,null,null,5);
+        var reflection = ParticleCueGraph.EventTupleProgram.VectorMath(Tuple(1,-2,3),up,null,10);
+        Check(angle != null && Math.Abs(angle.Evaluate(0,0,null)-90)<.0001 &&
+            invalidAngle != null && double.IsNaN(invalidAngle.Evaluate(0,0,null)) &&
+            normal != null && normal.VectorAt(0,0,null)==null &&
+            reflection?.VectorAt(0,0,null) is { } reflected && reflected.IsEqualApprox(new Vector3(1,2,3)),
+            "Vector measurement and reflection handle perpendicular, zero-length and signed inputs safely");
+    }
+
+    private void VerifyMaterialEventRouting()
+    {
+        using var clip = new ActorClip { start_time = 0, duration = 6, playback_speed = 1 };
+        using var events = new Godot.Collections.Array();
+        void Add(double time, string id, string name, int family, int surface, bool includeMetadata = true)
+        {
+            using var record = new Settings { ["time"] = time, ["point"] = Vector3.Right * (float)time,
+                ["energy"] = 3.0, ["type"] = "impact", ["source_actor"] = "target", ["id"] = time.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+            if (includeMetadata)
+            {
+                record["material_id"] = id;
+                record["material_name"] = name;
+                record["material_family"] = family;
+                record["material_surface"] = surface;
+            }
+            events.Add(record);
+        }
+        Add(1, "steel", "Steel", 2, 3);
+        Add(2, "wood", "Wood", 3, 3);
+        Add(2.5, "", "", 0, -1, false);
+        Add(3, "steel", "Steel", 2, 1);
+        Add(4, "steel", "Steel", 2, 3);
+        using var sourceState = new Settings { ["destruction_events"] = events };
+        using var states = new Settings { ["target"] = sourceState };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            TimelineEditorOperations.DestructionCues(states, clip, 5, q.Source, q);
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["source_actor"] = "target", ["event_kind"] = "impact" },
+            ["metal"] = new Settings { ["kind"] = ParticleCueGraph.MaterialGateKind, ["material_family"] = 2 },
+            ["surface"] = new Settings { ["kind"] = ParticleCueGraph.MaterialGateKind, ["material_surface"] = 3, ["material_name"] = "steel" },
+            ["first"] = new Settings { ["kind"] = ParticleCueGraph.OnceKind },
+            ["family"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 21 },
+            ["amount"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2, ["b"] = .25 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "all", ["seconds"] = 3.0 },
+            ["once"] = new Settings { ["kind"] = 3, ["emitter"] = "first", ["seconds"] = 5.0 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"metal",0), new("metal",0,"surface",0), new("surface",0,"emit",0),
+            new("surface",0,"first",0), new("first",0,"once",0),
+            new("family",0,"amount",0), new("amount",0,"emit",10)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && ParticleCueGraph.OutputType(ParticleCueGraph.MaterialGateKind, 1)==0,
+            "Material event gate has event-only typed ports");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        bool At(ParticleCueGraph plan, string id, double time, double start, float amount) =>
+            plan.TryWindow(id,time,0,Query,out var actual,out _,out _,out var level) &&
+            Math.Abs(actual-start)<1e-7 && Math.Abs(level-amount)<1e-6;
+        bool Windows(ParticleCueGraph plan)
+        {
+            var waves = new List<ParticleCueGraph.WaveWindow>();
+            return plan.TryWaveWindows("all",0,4.5,0,3,Query,waves) && waves.Count==2 &&
+                Math.Abs(waves[0].Start-1)<1e-7 && Math.Abs(waves[1].Start-4)<1e-7 &&
+                waves.All(w=>Math.Abs(w.Amount-.5f)<1e-6);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        Check(At(live,"all",3.2,1,.5f) && At(live,"all",4.2,4,.5f) && Windows(live),
+            "Material family/name and surface filters preserve an earlier accepted impact, exclude missing data and drive event math");
+        Check(At(live,"first",4.2,1,1), "Stateful Once counts matching material events");
+        var filter = new ParticleCueGraph.MaterialFilter("steel","",2,3);
+        var latest = Query(new ParticleCueGraph.SceneQuery(new ParticleCueGraph.Source("target","impact",0,true,Material:filter),0,3.5,true));
+        Check(latest.Count==1 && latest[0].Time==1 && latest[0].Info?.Material?.Name=="Steel",
+            "Scene event provider filters recorded material metadata before latest-only selection");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = baked;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && At(replay,"all",4.2,4,.5f) &&
+            At(replay,"all",3.2,1,.5f) && At(replay,"first",4.2,1,1) && Windows(replay),
+            "Material gates, metadata calculations and stateful routing survive baked reverse seeks");
+        using var surface = nodes["surface"].AsGodotDictionary();
+        surface["material_family"] = 3;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && ParticleCueGraph.Compile(graph).TryWindow("all",4.2,0,Query,out _,out _,out _,out var suppressed) && suppressed==0,
+            "Contradictory chained material filters suppress the route and invalidate its bake");
+        using var metadata = new Settings { ["material_name"] = "Steel", ["vfx_family"] = 0 };
+        Check(DestructionVfxOperations.MaterialFamily(metadata)==2 &&
+            ParticleCueGraph.SceneMaterial.FromRecord(new Settings())==null,
+            "Recorded metadata uses the debris recipe family and does not invent a missing material");
+    }
+
+    private void VerifyEventSelection()
+    {
+        var yes = ParticleCueGraph.EventNumberProgram.Constant(1);
+        var no = ParticleCueGraph.EventNumberProgram.Constant(0);
+        var missing = ParticleCueGraph.EventNumberProgram.Missing;
+        var selected = ParticleCueGraph.EventNumberProgram.Choose(yes, ParticleCueGraph.EventNumberProgram.Constant(.75), missing);
+        var reverse = ParticleCueGraph.EventNumberProgram.Choose(no, missing, ParticleCueGraph.EventNumberProgram.Constant(.25));
+        var invalid = ParticleCueGraph.EventNumberProgram.Choose(missing, yes, no);
+        Check(selected?.Evaluate(0,0,null)==.75 && reverse?.Evaluate(0,0,null)==.25 &&
+            invalid != null && double.IsNaN(invalid.Evaluate(0,0,null)),
+            "Event selection ignores a missing unselected branch but preserves a missing condition");
+        var code = selected!.ToData();
+        code[^1] = 9999;
+        Check(ParticleCueGraph.EventNumberProgram.Read(code)==null, "Baked select rejects invalid third register");
+
+        using var gradient = new Gradient();
+        gradient.SetColor(0, new Color(0,0,0,.5f));
+        gradient.SetColor(1, new Color(2,1,0,1));
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["test"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 29, ["b"] = .5 },
+            ["amount"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectNumberKind, ["a"] = .75, ["b"] = .25 },
+            ["offset"] = new Settings { ["kind"] = ParticleCueGraph.CombineVectorKind, ["a"] = 2.0 },
+            ["convert"] = new Settings { ["kind"] = ParticleCueGraph.StaticToEventVectorKind },
+            ["origin"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectVectorKind },
+            ["gradient"] = new Settings { ["kind"] = ParticleCueGraph.EventGradientKind, ["gradient"] = gradient },
+            ["static"] = new Settings { ["kind"] = ParticleCueGraph.ColorKind, ["color"] = new Color(0,0,1,1) },
+            ["color"] = new Settings { ["kind"] = ParticleCueGraph.StaticToEventColorKind },
+            ["tint"] = new Settings { ["kind"] = ParticleCueGraph.EventSelectColorKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"test",0), new("test",0,"amount",0),
+            new("offset",0,"convert",0), new("test",0,"vector",0), new("convert",0,"vector",1),
+            new("origin",0,"vector",2), new("amount",0,"gradient",0), new("static",0,"color",0),
+            new("test",0,"tint",0), new("gradient",0,"tint",1), new("color",0,"tint",2),
+            new("amount",0,"emit",10), new("vector",0,"emit",11), new("tint",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && ParticleCueGraph.OutputType(ParticleCueGraph.EventSelectColorKind,1)==0,
+            "Event selects, conversions and gradient ports connect with their declared types");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = new[] { new ParticleCueGraph.SceneCue(1,Vector3.Zero,.25), new ParticleCueGraph.SceneCue(2,Vector3.Zero,.75) };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x=>x.Time>=q.Earliest && x.Time<=q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i+1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var low = Sample(live,0);
+        var high = Sample(live,1);
+        Check(low is { } l && high is { } h && Math.Abs(l.Amount-.25)<.0001 &&
+            l.Offset.IsEqualApprox(Vector3.Zero) && l.Tint.B>.99f && Math.Abs(h.Amount-.75)<.0001 &&
+            h.Offset.IsEqualApprox(new Vector3(2,0,0)) && Math.Abs(h.Tint.R-1.5)<.001 &&
+            Math.Abs(h.Tint.G-.75)<.001 && Math.Abs(h.Tint.A-.875)<.001,
+            "Distinct impacts choose numbers, converted vectors, static colors and HDR event gradients");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && low.HasValue && high.HasValue &&
+            high==Sample(replay,1) && low==Sample(replay,0), "Nested select registers and gradient tables survive baked reverse seeking");
+        gradient.SetColor(1, new Color(0,1,1,1));
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Sample(ParticleCueGraph.Compile(graph),1) is { } edited &&
+            edited.Tint.R<.001 && Math.Abs(edited.Tint.B-.75)<.001, "Editing an event gradient invalidates the bake");
+    }
+
+    private void VerifyDynamicRandomRanges()
+    {
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "impact" },
+            ["energy"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 1 },
+            ["number"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomNumberKind, ["random_max"] = .8, ["levels"] = 2, ["seed"] = 73 },
+            ["first"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["b"] = 2.0, ["c"] = 4.0 },
+            ["last"] = new Settings { ["kind"] = ParticleCueGraph.EventVectorKind, ["a"] = 1.0, ["b"] = 3.0, ["c"] = 5.0 },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomVectorKind, ["independent_channels"] = false, ["seed"] = 21 },
+            ["color"] = new Settings { ["kind"] = ParticleCueGraph.EventRandomColorKind,
+                ["color_a"] = new Color(0,0,0,.5f), ["color_b"] = new Color(1,1,1,1), ["levels"] = 4, ["seed"] = 9 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .2 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"emit",0), new("energy",0,"number",0), new("number",0,"emit",10),
+            new("energy",0,"first",0), new("first",0,"vector",0), new("last",0,"vector",1),
+            new("vector",0,"emit",11), new("color",0,"emit",12)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && !ParticleCueGraph.CanConnect(nodes,accepted,new("color",0,"vector",0)),
+            "Dynamic random range ports accept matching per-event data and reject incompatible types");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        var events = Enumerable.Range(0, 24).Select(i => new ParticleCueGraph.SceneCue(i + 1, Vector3.Zero, .2 + i * .01)).ToArray();
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            events.Where(x => x.Time >= q.Earliest && x.Time <= q.Latest).ToArray();
+        (float Amount, Vector3 Offset, Color Tint)? Sample(ParticleCueGraph plan, int i)
+        {
+            if (!plan.TryWindow("effect", i + 1.1, 0, Query, out _, out _, out _, out var amount,
+                out var offset, out var tint, out _) || offset is not { } o || tint is not { } c) return null;
+            return (amount,o,c);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        var samples = Enumerable.Range(0,events.Length).Select(i=>Sample(live,i)).ToArray();
+        bool ranges = true, low = false, high = false;
+        for (int i=0;i<samples.Length;i++)
+        {
+            if (samples[i] is not { } s) { ranges=false; continue; }
+            float first = (float)events[i].Energy;
+            bool a = Math.Abs(s.Amount-first)<.0001f, b = Math.Abs(s.Amount-.8f)<.0001f;
+            low |= a; high |= b; ranges &= a || b;
+            float fraction = s.Offset.Y-2;
+            ranges &= fraction>=0 && fraction<=1 && Math.Abs(s.Offset.Z-4-fraction)<.0001f &&
+                Math.Abs(s.Offset.X-(first+(1-first)*fraction))<.0001f;
+            float channel = s.Tint.R*3;
+            ranges &= Math.Abs(channel-MathF.Round(channel))<.0001f && s.Tint.R==s.Tint.G && s.Tint.G==s.Tint.B &&
+                Math.Abs(s.Tint.A-(.5f+.5f*s.Tint.R))<.0001f;
+        }
+        Check(ranges && low && high, "Random number and tuple endpoints follow event payloads, quantization and shared factors");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0,events.Length).Reverse()
+            .All(i=>samples[i].HasValue && samples[i]==Sample(replay,i)), "Dynamic ranges replay exactly after baked reverse seeks");
+        using var vector = nodes["vector"].AsGodotDictionary();
+        vector["independent_channels"] = true;
+        var independent = ParticleCueGraph.Compile(graph);
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Enumerable.Range(0,events.Length).Any(i=>
+            Sample(independent,i) is { } s && Math.Abs(s.Offset.Y-2-(s.Offset.Z-4))>.001f),
+            "Independent vector components use distinct streams and invalidate the old bake");
+        using var color = nodes["color"].AsGodotDictionary();
+        color["seed"] = 101;
+        var reseeded = ParticleCueGraph.Compile(graph);
+        Check(Enumerable.Range(0,events.Length).Any(i=>Sample(independent,i)?.Tint != Sample(reseeded,i)?.Tint),
+            "Changing a color seed changes its own per-event stream");
+        var absent = ParticleCueGraph.EventNumberProgram.RandomBetween(ParticleCueGraph.EventNumberProgram.Missing,
+            ParticleCueGraph.EventNumberProgram.Constant(1), 10, 4);
+        Check(absent != null && double.IsNaN(absent.Evaluate(1,0,null)),
+            "Random ranges preserve missing endpoint data instead of inventing a value");
+    }
+
     private void VerifyGraphResources()
     {
         const string path = "user://vfx_resource_reference.res";
@@ -1091,10 +2080,16 @@ public partial class ParticleVfxRegressionTest : Node
         try
         {
             VerifyEventNumbers();
+            VerifySeededEventNoise();
+            VerifyWeightedEventChoice();
             VerifyEventPayloads();
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
             VerifyEventTuples();
+            VerifyDynamicRandomRanges();
+            VerifyEventTupleArithmetic();
+            VerifyEventSelection();
+            VerifyMaterialEventRouting();
             VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();
@@ -1102,7 +2097,15 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyLinkedSurface();
             await VerifySpriteBake();
             VerifyAppearanceLinks();
+            VerifyPresetDependencies();
+            VerifyStackBakeManifest();
+            VerifyUnifiedEventStackBake();
+            VerifySecondaryRouteRepair();
+            await VerifyGpuReplayBudget();
             await VerifyCpuAppearance();
+            VerifyParticleRenderOrder();
+            await VerifyParticleBlending();
+            await VerifyCustomParticleMaterials();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
             {
@@ -1339,6 +2342,77 @@ public partial class ParticleVfxRegressionTest : Node
                 Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 1 &&
                     ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 0,
                     $"{canvas}: explicit graph conversion uses authoritative CPU backend and is idempotent");
+
+                // Fixed-vector inheritance uses measured CPU event velocity
+                // rather than multiplying the child's authored speed.
+                using var route = graphNodes["a"].AsGodotDictionary();
+                route["inherit_velocity"] = true;
+                row["velocity"] = 2.0; row["speed_randomness"] = 0.0; row["direction"] = Vector3.Right;
+                secondary["velocity"] = 1.0; secondary["speed_randomness"] = 0.0;
+                secondary["direction"] = Vector3.Up; secondary["spread"] = 0.0;
+                stack.Update(values, .65); stack.Seek(.65, false);
+                Vector3 Initial(Node node)
+                {
+                    var process = (ParticleProcessMaterial)node.Get("process_material").AsGodotObject();
+                    return process.Direction * process.InitialVelocityMax;
+                }
+                Check(gpu.Get("visible").AsBool() && MixedInstances().Length == 1 &&
+                    Initial(gpu).IsEqualApprox(new Vector3(2,1,0)) &&
+                    Initial(MixedInstances()[0]).IsEqualApprox(new Vector3(2,1,0)),
+                    $"{canvas}: CPU event velocity adds to the fixed child GPU velocity on each independent burst");
+                route["inherit_velocity"] = false; row["velocity"] = 0.0; secondary["velocity"] = 0.0;
+                stack.Update(values, .65); stack.Seek(.65, false);
+                Check(Initial(gpu).IsZeroApprox(), $"{canvas}: disabling inheritance restores the authored child velocity");
+
+                if (ParticleCueGraph.SupportsSubEmitters)
+                {
+                    descendant["backend"] = 0; descendant["burst"] = true; descendant["amount"] = 8;
+                    rows["descendant"] = descendant;
+                    arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                    graphNodes["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind,
+                        ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 4, ["count"] = 1 };
+                    stack.Update(values, .65); stack.Seek(.65, false);
+                    var nativeChild = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == "descendant");
+                    var copies = MixedInstances();
+                    var clonedChildren = parent.GetChildren().Where(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "descendant").ToArray();
+                    Check(gpu.GetNodeOrNull(gpu.Get("sub_emitter").AsNodePath()) == nativeChild &&
+                        copies.Length == 1 && clonedChildren.Length == 1 &&
+                        copies[0].GetNodeOrNull(copies[0].Get("sub_emitter").AsNodePath()) == clonedChildren[0],
+                        $"{canvas}: independent mixed CPU-to-GPU bursts own their entire native secondary chain");
+                    uint childSeed = nativeChild.Get("seed").AsUInt32();
+                    stack.Update(values, .1); stack.Seek(.1, false);
+                    Check(!nativeChild.Get("visible").AsBool() && MixedInstances().Length == 0 &&
+                        !parent.GetChildren().Any(n=>n.GetMeta("kiwi_particle_burst_instance", "").AsString()=="descendant"),
+                        $"{canvas}: rewind releases every node in a pooled native chain");
+                    stack.Update(values, .65); stack.Seek(.65, false);
+                    Check(nativeChild.Get("visible").AsBool() && nativeChild.Get("seed").AsUInt32()==childSeed,
+                        $"{canvas}: mixed native chain restores deterministic descendant seed");
+                    graphNodes.Remove("b"); rows.Remove("descendant");
+                    arrangement["order"] = new[] { "test", "secondary" };
+                }
+
+                // The intermediate CPU layer expires before its GPU child.
+                // Direct seeking must still reconstruct the original births.
+                secondary["backend"] = 1; secondary["lifetime"] = .25; secondary["start"] = .1;
+                descendant["backend"] = 0; descendant["burst"] = true; descendant["start"] = .2;
+                descendant["amount"] = 8; descendant["lifetime"] = 2.0; descendant["seed"] = 17;
+                rows["descendant"] = descendant;
+                arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                graphNodes["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind,
+                    ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 2, ["count"] = 1 };
+                stack.Update(values, 1.4); stack.Seek(1.4, false);
+                var gpuTail = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == "descendant");
+                int TailInstances() => parent.GetChildren().Count(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "descendant");
+                uint tailSeed = gpuTail.Get("seed").AsUInt32();
+                Check(Batch("secondary").VisibleInstanceCount == 0 && gpuTail.Get("visible").AsBool() && TailInstances() == 3 &&
+                    Math.Abs(GpuX(gpuTail) - 3) < .001f,
+                    $"{canvas}: direct seek reconstructs a long-lived GPU tail after its intermediate CPU source expires");
+                stack.Update(values, .1); stack.Seek(.1, false);
+                Check(!gpuTail.Get("visible").AsBool() && TailInstances() == 0,
+                    $"{canvas}: rewind removes mixed multi-stage GPU tails");
+                stack.Update(values, 1.4); stack.Seek(1.4, false);
+                Check(gpuTail.Get("visible").AsBool() && TailInstances() == 3 && gpuTail.Get("seed").AsUInt32() == tailSeed,
+                    $"{canvas}: mixed multi-stage GPU tails reconstruct with stable seeds after rewind");
                 stack.Hide();
                 view.QueueFree();
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

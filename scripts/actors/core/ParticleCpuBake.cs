@@ -25,12 +25,24 @@ public partial class ParticleCpuBake : Resource
         FrameCount <= MaximumDuration * SampleRate + 1 && payload.Length <= MaximumBytes &&
         offsets[0] == 0 && offsets[^1] == payload.Length;
 
+    // Check the entire layout at import/attachment, not at every playback
+    // sample. Individual frame reads still guard the selected offsets.
+    internal bool ValidLayout()
+    {
+        if (!Contains(from)) return false;
+        for (int i = 1; i < offsets.Length; i++)
+            if (offsets[i] < 0 || offsets[i] > payload.Length || offsets[i] - offsets[i - 1] < sizeof(int))
+                return false;
+        return true;
+    }
+
     internal bool TryApply(ParticleCpuMotion motion, double time)
     {
         if (!Contains(time)) return false;
         int index = time >= to ? FrameCount - 1 : Math.Clamp((int)Math.Floor((time - from) * SampleRate + 1e-8), 0, FrameCount - 2);
         int begin = offsets[index], end = offsets[index + 1];
-        if (begin < 0 || end > payload.Length || end - begin < sizeof(int)) return false;
+        if (begin < 0 || begin > payload.Length || end < begin || end > payload.Length ||
+            end - begin < sizeof(int)) return false;
         using var stream = new MemoryStream(payload, begin, end - begin, false);
         using var reader = new BinaryReader(stream);
         return motion.ReadFrame(reader, stream.Length);

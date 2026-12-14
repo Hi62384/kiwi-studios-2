@@ -72,10 +72,14 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
         Button(sidebar, "Save appearance preset…", "Save selected emitter styling without its motion or graph", () => SavePreset(true, true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
-        Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", () => LoadStackPreset());
+        Button(sidebar, "Load preset…", "Add an emitter or replace the stack; review missing or external dependencies", () => LoadStackPreset());
+        Button(sidebar, "Review preset…", "Inspect or relink references before applying a preset copy", () => LoadStackPreset(reviewAll: true));
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
-        Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
-        Button(sidebar, "Bake sprite sheet…", "Render this isolated particle stack to a reusable sprite-sheet resource", OpenSpriteBake);
+        Button(sidebar, "Repair unsupported routes", "Convert only unsupported connected chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(true));
+        Button(sidebar, "Use CPU graph routes", "Convert GPU members of all secondary-effect chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(false));
+        Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence; budget-truncated GPU frames are rejected", OpenSpriteBake);
+        Button(sidebar, "Bake VFX stack…", "Capture the event schedule and all fixed-step CPU layers within a shared memory budget", () => OpenCpuBake(""));
+        Button(sidebar, "Load stack bake…", "Attach a compatible saved event and motion stack manifest", LoadStackBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -140,12 +144,16 @@ internal sealed class ParticleEmitterStackEditor
             }
             Error error = ResourceSaver.Save(preset, destination);
             if (error == Error.Ok) ParticleAppearanceLinks.Invalidate(destination);
-            _presetStatus.Text = error == Error.Ok ? "Preset saved." : $"Preset could not be saved ({error}).";
+            var dependencies = ParticlePresetDependencies.Audit(preset, id => _model.actor_for_id(id) != null);
+            _presetStatus.Text = error == Error.Ok
+                ? $"Preset saved. {dependencies.References.Length} direct references; {dependencies.Warnings} missing, external or unbound." +
+                    (dependencies.Truncated ? " Dependency review exceeded its budget." : "")
+                : $"Preset could not be saved ({error}).";
             if (error == Error.Ok) LocalProjectFilesystem.update_root_folder();
         }), (uint)GodotObject.ConnectFlags.OneShot);
     }
 
-    private void LoadStackPreset(bool link = false)
+    private void LoadStackPreset(bool link = false, bool reviewAll = false)
     {
         using var property = ActorProperty.create("emitter_preset", "Particle preset", "");
         property.options["extensions"] = new[] { "tres", "res" };
@@ -158,8 +166,95 @@ internal sealed class ParticleEmitterStackEditor
             if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D) || link && (!preset.appearance_only || preset.tracks.Count > 0))
                 _presetStatus.Text = link ? "Choose a compatible static appearance preset (copy animated presets instead)." : $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
             else
-                _presetStatus.Text = preset.Apply(_model, _actor, _selected, link ? picker._godot_resource_path(path) : "") ? "Preset loaded." : "Select an emitter, check preset dependencies, or make room in the stack.";
+                ReviewPreset(preset, link ? picker._godot_resource_path(path) : "", reviewAll);
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+    }
+
+    private void ReviewPreset(ParticleEmitterPreset preset, string linkedPath, bool reviewAll)
+    {
+        string emitter = _selected;
+        bool Current() => ProjectFileThumbnailRequest.Current(_dialog) && _model.actor_for_id(_actor.id) == _actor;
+        bool ActorExists(string id) => _model.actor_for_id(id) != null;
+        var working = preset.EditableCopy();
+        var report = ParticlePresetDependencies.Audit(working, ActorExists);
+        void Apply()
+        {
+            if (!Current()) return;
+            _presetStatus.Text = working.Apply(_model, _actor, emitter, linkedPath) ? "Preset loaded." :
+                "Select an emitter, check preset dependencies, or make room in the stack.";
+        }
+        // Embedded meshes and resolved local assets do not require a modal
+        // confirmation on every load. Explicit Review remains available even
+        // for healthy presets; warnings must always be acknowledged.
+        if (!reviewAll && report.Warnings == 0 && !report.Truncated)
+        {
+            using (working) Apply();
+            return;
+        }
+        var review = new ConfirmationDialog { Name = "ParticlePresetReview", Title = "Review preset dependencies", OkButtonText = "Apply preset",
+            DialogHideOnOk = false };
+        _dialog.AddChild(review);
+        var body = new VBoxContainer { CustomMinimumSize = new Vector2(650, 330) };
+        review.AddChild(body);
+        var hint = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        body.AddChild(hint);
+        var list = new ItemList { SizeFlagsVertical = Control.SizeFlags.ExpandFill, AllowReselect = true };
+        body.AddChild(list);
+        var details = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, CustomMinimumSize = new Vector2(0, 52) };
+        body.AddChild(details);
+        var relink = new Button { Text = "Relink selected reference…", Disabled = true };
+        body.AddChild(relink);
+        void RefreshReport()
+        {
+            report = ParticlePresetDependencies.Audit(working, ActorExists);
+            hint.Text = $"{report.References.Length} direct references · {report.Warnings} warnings. " +
+                (linkedPath.Length > 0 ? "Linked sources are read-only here; load a copy to relink." :
+                    "Relinking changes the copy, including matching keyframes, not the saved preset.") +
+                (report.Truncated ? " Audit limit reached; relink is disabled." : "") +
+                " Scene actor bindings can be corrected in the emitter or graph editor after applying.";
+            list.Clear();
+            foreach (var item in report.References)
+            {
+                int index = list.AddItem($"{item.Status} · {item.Location} · {item.Path.GetFile()}");
+                list.SetItemTooltip(index, item.Path);
+                if (item.Status is ParticlePresetDependencies.State.Missing or ParticlePresetDependencies.State.SceneUnbound)
+                    list.SetItemCustomFgColor(index, new Color("#e6a47c"));
+            }
+            details.Text = "Select a dependency to see the original reference.";
+            relink.Disabled = true;
+        }
+        list.ItemSelected += index =>
+        {
+            var item = report.References[(int)index];
+            details.Text = $"{item.Type} · {item.Status}\n{item.Path}";
+            relink.Disabled = linkedPath.Length > 0 || report.Truncated || !item.Relinkable;
+        };
+        relink.Pressed += () =>
+        {
+            var selected = list.GetSelectedItems();
+            if (selected.Length != 1 || linkedPath.Length > 0 || report.Truncated) return;
+            var item = report.References[selected[0]];
+            if (!item.Relinkable) return;
+            var property = ActorProperty.create("preset_dependency", item.Type.ToString(), "");
+            property.options["extensions"] = ParticlePresetDependencies.Extensions(item.Type);
+            property.options["native_resource_types"] = new[] { ParticlePresetDependencies.NativeType(item.Type) };
+            if (item.Type == ParticlePresetDependencies.Kind.Texture)
+                property.options["raw_extensions"] = new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga" };
+            var picker = ActorProjectFilePicker.open(review, property, "Relink preset dependency", false);
+            picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+            {
+                if (!GodotObject.IsInstanceValid(review) || review.IsQueuedForDeletion() || !Current() ||
+                    path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
+                int count = ParticlePresetDependencies.Relink(working, item, picker._godot_resource_path(path));
+                if (count == 0) details.Text = "Replacement is unavailable or incompatible; original reference preserved.";
+                else { RefreshReport(); details.Text = $"Relinked {count} reference(s) in this copy."; }
+            }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+        };
+        review.Confirmed += () => { Apply(); review.QueueFree(); };
+        review.Canceled += review.QueueFree;
+        review.TreeExiting += working.Dispose;
+        RefreshReport();
+        review.PopupCentered();
     }
 
     private void Change(Action<Settings> change, bool rebuild = false)
@@ -174,14 +269,16 @@ internal sealed class ParticleEmitterStackEditor
         if (rebuild) Refresh();
     }
 
-    private void ConvertRoutes()
+    private void ConvertRoutes(bool unsupportedOnly)
     {
-        if (_actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend"]))
-        { _presetStatus.Text = "Remove animated backend switches before converting graph routes."; return; }
+        if (_actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend" or "render_mode"] ||
+            unsupportedOnly && track.path is ["emitter_stack", "rows", _, "burst" or "spread" or "velocity" or "speed_randomness" or "shape" or "surface_normals"]))
+        { _presetStatus.Text = "Remove animated backend/type switches (and mixed-route eligibility settings for repair), or convert all graph routes."; return; }
         int changedCount = 0;
-        Change(stack => changedCount = ParticleEmitterStack.ConvertGraphRoutesToCpu(stack, _is2D), true);
+        Change(stack => changedCount = ParticleEmitterStack.ConvertGraphRoutesToCpu(stack, _is2D, unsupportedOnly), true);
         _presetStatus.Text = changedCount > 0 ? $"Converted {changedCount} GPU emitter(s). CPU capacity and lifetime limits apply." :
-            "No compatible GPU routes to convert. Snapshot and historical CPU components must use one backend.";
+            unsupportedOnly ? "No repairable unsupported GPU routes found. Cycles and incompatible CPU backend combinations still require manual edits." :
+                "No compatible GPU routes to convert. Snapshot and historical CPU components must use one backend.";
     }
 
     private void Add(bool duplicate)
@@ -333,10 +430,12 @@ internal sealed class ParticleEmitterStackEditor
         var clip = _model.clip_for_actor_id(_actor.id);
         double duration = clip == null ? 4 : Math.Max(.1, Math.Abs(clip.duration * clip.playback_speed));
         if (!double.IsFinite(duration)) duration = 4;
-        var dialog = new AcceptDialog { Title = "Bake particle sprite sheet", OkButtonText = "Choose save location…" };
+        var dialog = new AcceptDialog { Title = "Bake particle visuals", OkButtonText = "Choose save location…" };
         _dialog.AddChild(dialog);
-        var grid = new GridContainer { Columns = 2, CustomMinimumSize = new Vector2(420, 0) };
-        dialog.AddChild(grid);
+        var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(520, 455) };
+        dialog.AddChild(scroll);
+        var grid = new GridContainer { Columns = 2, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(grid);
         SpinBox Field(string label, double initial, double min, double max, double step)
         {
             grid.AddChild(new Label { Text = label });
@@ -348,16 +447,46 @@ internal sealed class ParticleEmitterStackEditor
         var from = Field("Effect time from (s)", 0, 0, 60, .01);
         var to = Field("Effect time to (s)", Math.Min(3, duration), .01, 60, .01);
         var rate = Field("Frames per second", 24, 1, 30, 1);
-        var size = Field("Square frame size (px)", 256, 64, 512, 32);
-        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view width", _is2D ? 1 : 6, .1, 100, .1);
+        var size = Field("Frame width (px)", 256, 64, 512, 1);
+        var height = Field("Frame height (px)", 256, 64, 512, 1);
+        grid.AddChild(new Label { Text = "Output" });
+        var output = new OptionButton();
+        output.AddItem("Reusable sprite sheet"); output.AddItem("Transparent PNG sequence");
+        output.AddItem("Linear HDR EXR sequence");
+        output.SetItemDisabled(2, !ParticleSpriteBakeJob.SupportsHdrCapture);
+        output.TooltipText = "HDR EXR requires Forward+ and floating-point viewport readback. PNG and sprite sheets work in both renderers.";
+        output.Select(0); grid.AddChild(output);
+        var columns = Field("Atlas columns (0 = auto)", 0, 0, 120, 1);
+        var padding = Field("Atlas padding (px)", 1, 0, 16, 1);
+        grid.AddChild(new Label { Text = "Atlas frame order" });
+        var columnMajor = new CheckButton { Text = "Column-major" }; grid.AddChild(columnMajor);
+        grid.AddChild(new Label { Text = "Render quality" });
+        var supersample = new CheckButton { Text = "2× supersampling" }; grid.AddChild(supersample);
+        grid.AddChild(new Label { Text = "Alpha encoding" });
+        var unpremultiply = new CheckButton { Text = "Unpremultiply captured RGB",
+            TooltipText = "Enable only when the renderer or custom shader produced premultiplied alpha." };
+        grid.AddChild(unpremultiply);
+        output.ItemSelected += index =>
+        {
+            columns.Editable = padding.Editable = index == 0;
+            columnMajor.Disabled = index != 0;
+        };
+        var view = Field(_is2D ? "Canvas zoom" : "Orthographic view height", _is2D ? 1 : 6, .1, 100, .1);
         var centerX = Field("Capture center X", 0, -10000, 10000, .05);
         var centerY = Field("Capture center Y", _is2D ? 0 : .4, -10000, 10000, .05);
-        SpinBox? centerZ = null, yaw = null, elevation = null;
+        SpinBox? centerZ = null, yaw = null, elevation = null, fov = null, distance = null;
+        CheckButton? perspective = null;
         if (!_is2D)
         {
             centerZ = Field("Capture center Z", 0, -10000, 10000, .05);
             yaw = Field("Camera yaw (degrees)", 28.18, -360, 360, .01);
             elevation = Field("Camera elevation (degrees)", 15.82, -89, 89, .01);
+            grid.AddChild(new Label { Text = "Projection" });
+            perspective = new CheckButton { Text = "Perspective" }; grid.AddChild(perspective);
+            fov = Field("Perspective FOV (degrees)", 50, 10, 120, .1);
+            distance = Field("Camera distance", 6.6, .1, 1000, .1);
+            fov.Editable = distance.Editable = false;
+            perspective.Toggled += value => { fov.Editable = distance.Editable = value; view.Editable = !value; };
         }
         var pivotX = Field("Sprite pivot X (0–1)", .5, 0, 1, .01);
         var pivotY = Field("Sprite pivot Y (0–1)", .5, 0, 1, .01);
@@ -368,7 +497,7 @@ internal sealed class ParticleEmitterStackEditor
         grid.AddChild(playback);
         var explanation = new Label
         {
-            Text = "Isolated preview: transparent frames, up to 120 samples and 32 MiB atlas. No scene-dependent colliders, linked actors or historical physics. Native GPU replay is bounded; this is a visual bake, not a physical state cache.",
+            Text = "Isolated transparent preview, up to 120 samples. Atlas: 32 MiB limit. PNG/EXR sequences write one frame at a time to a new <name>_frames folder with timing metadata. EXR uses floating-point linear viewport values, not raw lighting passes. Scene-dependent colliders, linked actors and historical physics are not supported in this preview. Native GPU replay remains bounded.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             CustomMinimumSize = new Vector2(0, 76)
         };
@@ -381,16 +510,23 @@ internal sealed class ParticleEmitterStackEditor
                 (int)size.Value, (float)view.Value, (KiwiSpriteSheet.Playback)playback.Selected,
                 new Vector3((float)centerX.Value, (float)centerY.Value, (float)(centerZ?.Value ?? 0)),
                 yaw != null && elevation != null ? new Vector2((float)yaw.Value, (float)elevation.Value) : null,
-                new Vector2((float)pivotX.Value, (float)pivotY.Value));
+                new Vector2((float)pivotX.Value, (float)pivotY.Value), (int)height.Value, (int)columns.Value,
+                (int)padding.Value, columnMajor.ButtonPressed, supersample.ButtonPressed ? 2 : 1,
+                perspective?.ButtonPressed == true ? (float?)fov!.Value : null,
+                perspective?.ButtonPressed == true ? (float?)distance!.Value : null,
+                (ParticleSpriteBakeJob.OutputMode)output.Selected, unpremultiply.ButtonPressed);
             dialog.QueueFree();
             string problem = ParticleSpriteBakeJob.Validate(options);
             if (problem.Length > 0) { _presetStatus.Text = problem; return; }
-            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save particle sprite sheet", _actor.display_name + " sprites",
-                "res", false, Array.Empty<string>(), default);
+            bool sequence = ParticleSpriteBakeJob.IsSequence(options.Output);
+            string extension = ParticleSpriteBakeJob.Extension(options.Output);
+            var save = ActorProjectResourceSaveDialog.open(_dialog,
+                sequence ? "Choose " + extension.ToUpperInvariant() + " sequence base name" : "Save particle sprite sheet", _actor.display_name + " sprites",
+                extension, false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
                 if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
-                var progress = new AcceptDialog { Title = "Baking particle sprites", OkButtonText = "Cancel" };
+                var progress = new AcceptDialog { Title = "Baking particle visuals", OkButtonText = "Cancel" };
                 var message = new Label { Text = "Preparing preview…", CustomMinimumSize = new Vector2(340, 0) };
                 progress.AddChild(message); _dialog.AddChild(progress);
                 bool cancelled = false;
@@ -404,25 +540,80 @@ internal sealed class ParticleEmitterStackEditor
                     text => { if (GodotObject.IsInstanceValid(message)) message.Text = text; });
                 if (GodotObject.IsInstanceValid(progress)) progress.QueueFree();
                 if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
-                _presetStatus.Text = error.Length == 0 ? "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook." : error;
+                _presetStatus.Text = error.Length == 0
+                    ? sequence ? extension.ToUpperInvariant() + " frames and manifest saved to " + ParticleSpriteBakeJob.SequenceDirectory(result["path"].AsString())
+                        : "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook."
+                    : error;
                 if (error.Length == 0) LocalProjectFilesystem.update_root_folder();
             }), (uint)GodotObject.ConnectFlags.OneShot);
         };
         dialog.PopupCentered();
     }
 
+    private bool AttachStackBake(ParticleStackBakeManifest manifest, ActorTimelineEditor editor)
+    {
+        if (_editing || _model.actor_for_id(_actor.id) != _actor || !GodotObject.IsInstanceValid(editor)) return false;
+        using var original = Read();
+        using var changed = original.Duplicate(true);
+        if (!manifest.TryAttach(changed, _actor.id, ParticleCpuBakeDependencies.Signature(_model))) return false;
+        _editing = true;
+        try { _model.edit_property(_actor, _definition, ParticleEmitterStack.Property, changed); }
+        finally { _editing = false; }
+        Refresh();
+        return true;
+    }
+
+    private void LoadStackBake()
+    {
+        var editor = FindTimelineEditor();
+        if (editor == null) { _presetStatus.Text = "Select the scene timeline first."; return; }
+        var property = ActorProperty.create("stack_motion_bake", "VFX stack manifest", "");
+        property.options["extensions"] = new[] { "res", "tres" };
+        property.options["native_resource_types"] = new[] { nameof(ParticleStackBakeManifest) };
+        var picker = ActorProjectFilePicker.open(_dialog, property, "Load stack motion bake", false);
+        picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+        {
+            if (!ProjectFileThumbnailRequest.Current(_dialog) || path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
+            using var loaded = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            _presetStatus.Text = loaded is ParticleStackBakeManifest manifest && AttachStackBake(manifest, editor)
+                ? "Compatible event and CPU caches attached in one edit. Other layers retain their own evaluators."
+                : "Invalid, stale or different-actor stack bake; existing caches preserved.";
+        }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+    }
+
     private void OpenCpuBake(string emitterId)
     {
+        bool group = emitterId.Length == 0;
         var editor = FindTimelineEditor();
         var clip = _model.clip_for_actor_id(_actor.id);
         if (editor == null || clip == null || !double.IsFinite(clip.duration) || clip.duration <= 0 ||
             !double.IsFinite(clip.start_time) || clip.start_time < 0)
         { _presetStatus.Text = "Select an active scene clip before baking motion."; return; }
-        var interval = new AcceptDialog { Title = "Bake CPU motion", OkButtonText = "Choose save location…" };
+        if (group)
+        {
+            using var stack = Read();
+            if (!ParticleStackBakeManifest.CanCapture(stack))
+            { _presetStatus.Text = "Add a fixed-step CPU emitter or an event graph before baking the stack."; return; }
+        }
+        var interval = new AcceptDialog { Title = group ? "Bake VFX event and motion stack" : "Bake CPU motion", OkButtonText = "Choose save location…" };
         _dialog.AddChild(interval);
         var fields = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
         interval.AddChild(fields);
-        fields.AddChild(new Label { Text = "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        fields.AddChild(new Label { Text = group
+            ? "Bake the graph schedule and capture every fixed-step CPU layer from the same scene samples (30/s, up to 30 s and 8 MiB total). Scene event sources remain live. Other layers keep native replay, procedural or group-physics evaluation."
+            : "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        if (group)
+        {
+            using var stack = Read();
+            using var rows = Rows(stack);
+            foreach (string id in Order(stack).Distinct().Take(ParticleEmitterStack.MaximumEmitters))
+            {
+                if (!rows.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) continue;
+                using var row = raw.AsGodotDictionary();
+                fields.AddChild(new Label { Text = row.GetValueOrDefault("title", id).AsString() + " · " +
+                    ParticleStackBakeManifest.Mode(row, _is2D), AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            }
+        }
         SpinBox Bound(string label, double initial)
         {
             var row = new HBoxContainer();
@@ -441,15 +632,26 @@ internal sealed class ParticleEmitterStackEditor
             interval.QueueFree();
             if (end <= start || end - start > ParticleCpuBake.MaximumDuration)
             { _presetStatus.Text = "Choose a positive interval of at most 30 seconds."; return; }
-            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save CPU motion bake", _actor.display_name + " motion",
-                "res", false, Array.Empty<string>(), default);
+            var save = ActorProjectResourceSaveDialog.open(_dialog, group ? "Save VFX stack manifest" : "Save CPU motion bake",
+                _actor.display_name + (group ? " motion stack" : " motion"), "res", false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
                 if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
                 string path = result["path"].AsString();
                 _presetStatus.Text = "Baking CPU motion…";
-                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path,
-                    text => { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; });
+                void Progress(string text) { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; }
+                if (group)
+                {
+                    var batch = await ParticleCpuBakeJob.RunStack(_dialog, editor, _actor, start, end, path, Progress);
+                    if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                    if (batch.Manifest is not { } manifest) { _presetStatus.Text = batch.Error; return; }
+                    _presetStatus.Text = AttachStackBake(manifest, editor)
+                        ? $"Saved and attached {manifest.bakes.Count} CPU layer caches and {(manifest.graph_bake.Count > 0 ? "an event schedule" : "no event graph")}; other layers remain independent."
+                        : "Manifest saved, but scene changed before attachment.";
+                    LocalProjectFilesystem.update_root_folder();
+                    return;
+                }
+                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path, Progress);
                 if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
                 _presetStatus.Text = outcome.Error;
                 if (outcome.Bake is not { } bake) return;
@@ -530,7 +732,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask";
+            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask" or ParticleRenderOrder.PriorityField;
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };
@@ -1000,7 +1202,7 @@ internal sealed class ParticleEmitterStackEditor
                 }
             }
         }
-        void TrailAsset(string field, string label, bool image)
+        void TrailAsset(string field, string label, bool image, bool shader = false)
         {
             string emitter = _selected;
             string texture = Get(field).AsString();
@@ -1020,7 +1222,7 @@ internal sealed class ParticleEmitterStackEditor
                 property.options["extensions"] = image
                     ? new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga", "tres", "res" } : new[] { "tres", "res" };
                 if (image) property.options["raw_extensions"] = new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga" };
-                property.options["native_resource_types"] = new[] { image ? nameof(Texture2D) : nameof(StandardMaterial3D) };
+                property.options["native_resource_types"] = new[] { image ? nameof(Texture2D) : shader ? nameof(ShaderMaterial) : nameof(StandardMaterial3D) };
                 var picker = ActorProjectFilePicker.open(_dialog, property, prompt, false);
                 picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
                 {
@@ -1063,6 +1265,10 @@ internal sealed class ParticleEmitterStackEditor
             if (!_is2D) Number("style_emission", "Emissive strength", 0, 8, .05);
             _fields.AddChild(new Label { Text = "An assigned sprite sheet takes precedence. Native GPU styles replace native trail geometry; CPU styles retain motion history trails.", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         }
+        TrailAsset(ParticleCustomMaterial.HeadField, "Custom particle shader material", image: false, shader: true);
+        TrailAsset(ParticleCustomMaterial.TrailField, "Custom trail shader material", image: false, shader: true);
+        _fields.AddChild(new Label { Text = "Custom shaders replace built-in appearance and own their UVs, blending, billboard and taper logic. Use a canvas shader for 2D or spatial shader for 3D. Native GPU spatial trail shaders require particle_trails; incompatible assets fall back to built-in rendering. Declare uniform float kiwi_clip_time or kiwi_effect_time for seekable shader animation (seconds); avoid TIME for deterministic baking.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart });
         Toggle("sprite", "Soft sprite");
         {
             string emitter = _selected;
@@ -1087,13 +1293,25 @@ internal sealed class ParticleEmitterStackEditor
                 }), (uint)GodotObject.ConnectFlags.OneShot);
             };
         }
-        Toggle("additive", "Additive blend");
+        Toggle("additive", "Legacy additive blend");
+        Choice(ParticleBlend.BlendField, "Blend mode", ParticleBlend.Names);
+        Choice(ParticleBlend.CoverageField, "Alpha coverage", ParticleBlend.CoverageNames);
+        Number(ParticleBlend.CutoffField, "Alpha clip cutoff", .001, 1, .01);
+        _fields.AddChild(new Label { Text = "Subtract and multiply require a background; use scene rendering instead of transparent bake. Native GPU 3D trail meshes use alpha fallback for premultiply/multiply; choose CPU trails for those blend modes.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        Choice(ParticleRenderOrder.SortField, "Particle draw order", _is2D
+            ? new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front" }
+            : new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front", "Camera depth (back to front)" });
+        Number(ParticleRenderOrder.PriorityField, _is2D ? "Canvas layer offset" : "Transparent render priority offset", -128, 127, 1);
         Toggle("fade", "Fade out");
         Number("fade_start", "Fade start (lifetime fraction), −1 for automatic", -1, .99, .01);
         if (!_is2D)
         {
             Toggle("lighting", "Receive scene lighting");
             Number("depth_fade", "Surface fade distance", 0, 1000, .01);
+            Toggle(ParticleRenderOrder.PrepassField, "Near-opaque alpha depth prepass");
+            _fields.AddChild(new Label { Text = "Depth order is per emitter and CPU trail segment, not global transparency sorting. Stable slot order preserves native motion-vector support. Alpha prepass is disabled with non-alpha blend, clip/dither or soft surface fade.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
         }
     }
 }

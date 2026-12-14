@@ -61,7 +61,11 @@ internal sealed partial class ParticleEmitterStack
         public Texture2D? CanvasStreakTexture;
         public string SpriteSheetPath = "";
         public KiwiSpriteSheet? SpriteSheet;
-        public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial;
+        public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial, BlendHead;
+        public readonly ParticleCustomMaterial CustomHead = new(), CustomTrail = new();
+        public Material? DefaultDrawOverride;
+        public ParticleCustomMaterial.ClockBinding ShaderClock;
+        public long CustomAppearanceRevision;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
         public Curve? TrailCurve;
@@ -79,6 +83,9 @@ internal sealed partial class ParticleEmitterStack
         public ulong TrailMaterialRetryAt;
         public bool TrailMaterialExists;
         public StandardMaterial3D? TrailMaterial;
+        public int TrailMaterialPriority;
+        public BaseMaterial3D.TransparencyEnum TrailMaterialTransparency = BaseMaterial3D.TransparencyEnum.Alpha;
+        public BaseMaterial3D.BlendModeEnum TrailMaterialBlend = BaseMaterial3D.BlendModeEnum.Mix;
         public Texture2D? TrailMaterialTexture;
         public Vector3 TrailMaterialUvScale = Vector3.One;
         public Vector3 TrailMaterialUvOffset;
@@ -98,7 +105,7 @@ internal sealed partial class ParticleEmitterStack
         public Color AuthoredColor = Colors.White;
         public Vector3 AuthoredDirection = Vector3.Up;
         public float AuthoredSpeedMin;
-        public float AuthoredSpeedMax;
+        public float AuthoredSpeedMax, AuthoredSpread;
         public bool Enabled;
         public bool AuthoredEnabled;
         public bool AuthoredLocal;
@@ -107,11 +114,12 @@ internal sealed partial class ParticleEmitterStack
         public Vector3? GraphOffset;
         public Vector3? GraphPoint;
         public Vector3? GraphProjectionPoint;
-        public Vector3? GraphDirection;
+        public Vector3? GraphDirection, GraphInheritedVelocity;
         public string GraphEventId = "";
         public float WindInfluence;
         public Vector3 AuthoredAcceleration;
         public double LastSeek = double.NaN;
+        public ParticleTimelineReplay.Plan? LastReplay;
         public Emitter? Secondary;
         public bool IsSecondary;
         public ParticleCueGraph.NativeLink? Route;
@@ -172,6 +180,9 @@ internal sealed partial class ParticleEmitterStack
         ["style_bands"] = 3.0, ["style_pixel_grid"] = 12.0, ["style_emission"] = 0.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
+        [ParticleBlend.BlendField] = 0, [ParticleBlend.CoverageField] = 0, [ParticleBlend.CutoffField] = .5,
+        [ParticleCustomMaterial.HeadField] = "", [ParticleCustomMaterial.TrailField] = "",
+        [ParticleRenderOrder.SortField] = 0, [ParticleRenderOrder.PriorityField] = 0, [ParticleRenderOrder.PrepassField] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
         ["trail_tail_width"] = .02, ["trail_taper"] = 1.0, ["trail_ribbon_shape"] = 0,
         ["trail_texture"] = "", ["trail_repeat"] = 1.0, ["trail_subdivisions"] = 2,
@@ -325,6 +336,14 @@ internal sealed partial class ParticleEmitterStack
                 simulation.Remove("color_transition_speed");
                 simulation.Remove("fade_start");
                 simulation.Remove("streak_length");
+                simulation.Remove(ParticleRenderOrder.SortField);
+                simulation.Remove(ParticleRenderOrder.PriorityField);
+                simulation.Remove(ParticleRenderOrder.PrepassField);
+                simulation.Remove(ParticleBlend.BlendField);
+                simulation.Remove(ParticleBlend.CoverageField);
+                simulation.Remove(ParticleBlend.CutoffField);
+                simulation.Remove(ParticleCustomMaterial.HeadField);
+                simulation.Remove(ParticleCustomMaterial.TrailField);
                 foreach (string key in ParticleRenderStyle.Fields) simulation.Remove(key);
                 long simulationSignature = unchecked((uint)GD.Hash(simulation)) * 4097L + amount;
                 using var appearance = new Godot.Collections.Array
@@ -346,11 +365,23 @@ internal sealed partial class ParticleEmitterStack
                 }
                 if (emitter.DrawMaterial is { } defaultMaterial)
                     ApplyParticleAppearance(emitter, row, defaultMaterial);
-                else if (emitter.Node is GpuParticles2D canvas && emitter.SpriteSheet == null && ParticleRenderStyle.Mode(row) != 0)
+                else if (emitter.Node is GpuParticles2D canvas)
                 {
-                    emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
-                    canvas.Material = emitter.StylizedMaterial;
+                    if (emitter.SpriteSheet is { } sprite)
+                    {
+                        emitter.StylizedMaterial = null;
+                        canvas.Material = sprite.ParticleMaterial(false, canvas.Material as ShaderMaterial,
+                            ParticleBlend.Resolve(row), ParticleBlend.Coverage(row), ParticleBlend.Cutoff(row));
+                    }
+                    else if (ParticleRenderStyle.Mode(row) != 0)
+                    {
+                        emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
+                        canvas.Material = emitter.StylizedMaterial;
+                    }
+                    else canvas.Material = ParticleBlend.CanvasHead(row, canvas.Material);
                 }
+                emitter.DefaultDrawOverride = emitter.Node is GpuParticles2D canvasNode ? canvasNode.Material : ((GpuParticles3D)emitter.Node).MaterialOverride;
+                ParticleRenderOrder.ApplyNative(emitter.Node, row);
                 emitter.Signature = signature;
             }
             else if (emitter.DrawMaterial is { UseParticleTrails: true } trailMaterial &&
@@ -359,7 +390,9 @@ internal sealed partial class ParticleEmitterStack
             {
                 // Refresh edited project assets without resetting simulation.
                 ApplyParticleAppearance(emitter, row, trailMaterial);
+                emitter.DefaultDrawOverride = ((GpuParticles3D)emitter.Node).MaterialOverride;
             }
+            ApplyCustomAppearance(emitter, row);
             emitter.AuthoredEnabled = globalEnabled && Value(row, "enabled", true).AsBool();
         }
 
@@ -476,7 +509,8 @@ internal sealed partial class ParticleEmitterStack
     }
 
     private void ApplyCue(Emitter emitter, double localTime, double start, float amount, Vector3? point,
-        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail, bool canvasWorld = false)
+        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail,
+        bool canvasWorld = false, Vector3? inheritedVelocity = null)
     {
         SetAmount(emitter, amount);
         var color = emitter.AuthoredColor * (tint ?? Colors.White);
@@ -556,11 +590,36 @@ internal sealed partial class ParticleEmitterStack
             if (emitter.Material.InitialVelocityMin != minSpeed) emitter.Material.InitialVelocityMin = minSpeed;
             if (emitter.Material.InitialVelocityMax != maxSpeed) emitter.Material.InitialVelocityMax = maxSpeed;
         }
+        emitter.Material.Spread = emitter.AuthoredSpread;
+        if (inheritedVelocity is { } inherited && inherited.IsFinite() && CanInheritFixedVelocity(emitter))
+        {
+            Vector3 local = Vector3.Zero;
+            bool valid = false;
+            if (emitter.Node is GpuParticles3D spatialNode && Math.Abs(spatialNode.GlobalBasis.Determinant()) > 1e-8)
+            { local = spatialNode.GlobalBasis.Inverse() * inherited; valid = local.IsFinite(); }
+            else if (emitter.Node is GpuParticles2D canvasNode && Math.Abs(canvasNode.GlobalTransform.Determinant()) > 1e-8)
+            {
+                Vector2 v = canvasNode.ToLocal(canvasNode.GlobalPosition + new Vector2(inherited.X, inherited.Y));
+                local = new Vector3(v.X, v.Y, 0); valid = local.IsFinite();
+            }
+            if (valid)
+            {
+                var velocity = emitter.AuthoredDirection * emitter.AuthoredSpeedMax + local;
+                float speed = velocity.Length();
+                if (float.IsFinite(speed))
+                {
+                    emitter.Material.Direction = speed > .000001f ? velocity / speed : emitter.AuthoredDirection;
+                    emitter.Material.InitialVelocityMin = emitter.Material.InitialVelocityMax = Math.Min(5000, speed);
+                    emitter.Material.Spread = 0;
+                }
+            }
+        }
         emitter.PositionFromGraph = point.HasValue || offset.HasValue;
         bool enabled = emitter.AuthoredEnabled && amount > 0 && double.IsFinite(start) && localTime >= start &&
             (emitter.End < 0 || (retainTail ? start : localTime) < emitter.End);
         bool changed = emitter.CurrentStart != start || emitter.GraphOffset != offset ||
             emitter.GraphEventId != eventId || emitter.GraphPoint != point || emitter.GraphDirection != worldDirection ||
+            emitter.GraphInheritedVelocity != inheritedVelocity ||
             _is2D && emitter.GraphProjectionPoint != projectionPoint;
         if (retainTail && enabled && (changed || !emitter.Enabled)) emitter.BurstReplay = true;
         if (enabled && emitter.Enabled && changed)
@@ -573,6 +632,7 @@ internal sealed partial class ParticleEmitterStack
         emitter.GraphPoint = point;
         emitter.GraphProjectionPoint = projectionPoint;
         emitter.GraphDirection = worldDirection;
+        emitter.GraphInheritedVelocity = inheritedVelocity;
         emitter.GraphEventId = eventId;
         emitter.CurrentStart = start;
         SetEnabled(emitter, enabled);
@@ -700,7 +760,7 @@ internal sealed partial class ParticleEmitterStack
         if (_is2D) direction.Z = 0;
         emitter.AuthoredDirection = direction.IsZeroApprox() ? (_is2D ? Vector3.Down : Vector3.Up) : direction.Normalized();
         process.Direction = emitter.AuthoredDirection;
-        process.Spread = Number(row, "spread", 30, 0, 180);
+        process.Spread = emitter.AuthoredSpread = Number(row, "spread", 30, 0, 180);
         float velocity = Number(row, "velocity", _is2D ? 120 : 2, 0, 5000);
         process.InitialVelocityMin = velocity * (1 - Number(row, "speed_randomness", .15f, 0, 1));
         process.InitialVelocityMax = velocity;
@@ -897,7 +957,7 @@ internal sealed partial class ParticleEmitterStack
                 if (changedStyle)
                 {
                     canvas.Texture = spriteSheet.Atlas;
-                    canvas.Material = spriteSheet.ParticleMaterial(additive);
+                    // Appearance is configured from the full resolved row after simulation.
                 }
                 process.ScaleMax = size / Math.Max(spriteSheet.FrameSize.X, spriteSheet.FrameSize.Y);
                 process.ScaleMin = process.ScaleMax * scaleRatio;
@@ -937,10 +997,7 @@ internal sealed partial class ParticleEmitterStack
                     process.ScaleMin = process.ScaleMax * scaleRatio;
                 }
                 else canvas.Texture = soft ? SoftSprite() : null;
-                if (changedStyle)
-                {
-                    canvas.Material = additive ? new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add } : null;
-                }
+                // Appearance is configured from the full resolved row after simulation.
                 process.AnimSpeedMin = process.AnimSpeedMax = 0;
             }
             canvas.Position = new Vector2(offset.X, offset.Y);
@@ -1029,6 +1086,15 @@ internal sealed partial class ParticleEmitterStack
     private static void ApplyParticleAppearance(Emitter emitter, Settings row, StandardMaterial3D basis)
     {
         var material = ApplyTrailAppearance(emitter, row, basis);
+        bool prepass = ParticleRenderOrder.Prepass(row, false);
+        int priority = ParticleRenderOrder.Priority(row);
+        basis.RenderPriority = priority;
+        ParticleBlend.ApplyStandard(basis, row, prepass);
+        if (material != basis)
+        {
+            material.RenderPriority = ParticleRenderOrder.Priority(row, emitter.TrailMaterialPriority);
+            ParticleBlend.ApplyStandard(material, row, prepass, emitter.TrailMaterialBlend, emitter.TrailMaterialTransparency);
+        }
         float fade = Value(row, "depth_fade", 0.0).AsSingle();
         fade = float.IsFinite(fade) ? Math.Clamp(fade, 0, 1000) : 0;
         material.ProximityFadeEnabled = fade > 0;
@@ -1037,7 +1103,8 @@ internal sealed partial class ParticleEmitterStack
         material.ShadingMode = lit ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
         if (emitter.Node is GpuParticles3D spatial && emitter.SpriteSheet is { } sheet)
         {
-            emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade, emitter.SpatialSheetMaterial);
+            emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade,
+                emitter.SpatialSheetMaterial, prepass, priority, ParticleBlend.Resolve(row), ParticleBlend.Coverage(row), ParticleBlend.Cutoff(row));
             spatial.MaterialOverride = emitter.SpatialSheetMaterial;
             emitter.StylizedMaterial = null;
         }
@@ -1045,7 +1112,9 @@ internal sealed partial class ParticleEmitterStack
         {
             int style = ParticleRenderStyle.Mode(row);
             emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, false, true, emitter.StylizedMaterial);
-            styled.MaterialOverride = style == 5 ? basis : emitter.StylizedMaterial;
+            emitter.BlendHead = !basis.UseParticleTrails && emitter.StylizedMaterial == null && ParticleBlend.RequiresSpatialShader(row)
+                ? ParticleBlend.SpatialHead(row, emitter.MeshKind == 1, basis.AlbedoTexture, emitter.BlendHead) : null;
+            styled.MaterialOverride = (Material?)emitter.StylizedMaterial ?? (Material?)emitter.BlendHead ?? (style == 5 ? basis : null);
             if (style == 5)
             {
                 basis.ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel;
@@ -1054,6 +1123,26 @@ internal sealed partial class ParticleEmitterStack
             }
             else basis.EmissionEnabled = false;
         }
+    }
+
+    private static void ApplyCustomAppearance(Emitter emitter, Settings row)
+    {
+        bool canvas = emitter.Node is GpuParticles2D;
+        bool nativeTrail = emitter.Node.Get("trail_enabled").AsBool();
+        int priority = ParticleRenderOrder.Priority(row);
+        // A native trail is one draw mesh. Its shader must explicitly support
+        // the renderer's trail vertex path; otherwise retain the builtin material.
+        Material? custom = nativeTrail
+            ? emitter.CustomTrail.Resolve(Value(row, ParticleCustomMaterial.TrailField, "").AsString(), canvas, true, priority)
+            : emitter.CustomHead.Resolve(Value(row, ParticleCustomMaterial.HeadField, "").AsString(), canvas, false, priority);
+        emitter.ShaderClock = nativeTrail ? emitter.CustomTrail.Clock : emitter.CustomHead.Clock;
+        Material? desired = custom ?? emitter.DefaultDrawOverride;
+        if (emitter.Node is GpuParticles2D item)
+        {
+            if (item.Material != desired) { item.Material = desired; emitter.CustomAppearanceRevision++; }
+        }
+        else if (emitter.Node is GpuParticles3D spatial && spatial.MaterialOverride != desired)
+        { spatial.MaterialOverride = desired; emitter.CustomAppearanceRevision++; }
     }
 
     private static StandardMaterial3D ApplyTrailAppearance(Emitter emitter, Settings row, StandardMaterial3D material)
@@ -1098,6 +1187,9 @@ internal sealed partial class ParticleEmitterStack
                     authored.UseParticleTrails = true;
                     if (authored.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
                         authored.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                    emitter.TrailMaterialPriority = authored.RenderPriority;
+                    emitter.TrailMaterialTransparency = authored.Transparency;
+                    emitter.TrailMaterialBlend = authored.BlendMode;
                 }
             }
         }
@@ -1319,46 +1411,57 @@ internal sealed partial class ParticleEmitterStack
         return cpu.Capture(writer);
     }
 
+    internal string CaptureReplayError { get; private set; } = "";
+
+    internal string ReplayStatus(string id)
+    {
+        if (!_emitters.TryGetValue(id, out var emitter) || emitter.LastReplay is not { Limited: true } plan) return "";
+        return FormattableString.Invariant($"Native GPU preview replay budget: sampled {plan.Processed:F3} of {plan.Requested:F3} s. Convert to CPU or use a shorter/lower-capacity effect for authoritative motion.");
+    }
+
     internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
         Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
         Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null,
-        Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null)
+        Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null, bool captureReplay = false)
     {
+        CaptureReplayError = "";
         SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose, historical);
         ApplyCpuGpuRoutes(localTime);
-        foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force);
+        foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force, captureReplay);
         foreach (var pool in _burstPools.Values)
-            foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force);
+            foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force, captureReplay);
     }
 
-    private static void SeekEmitter(Emitter emitter, double localTime, bool playing, bool force)
+    private void SeekEmitter(Emitter emitter, double localTime, bool playing, bool force, bool captureReplay)
     {
-            if (!emitter.Enabled) return;
+            if (!emitter.Enabled) { emitter.LastReplay = null; return; }
             var node = emitter.Node;
             node.Set("speed_scale", playing ? 1.0 : 0.0);
-            if (emitter.IsSecondary) return;
+            if (emitter.IsSecondary) { emitter.LastReplay = null; return; }
+            int chainAmount = 0;
+            for (Emitter? item = emitter; item != null; item = item.Secondary)
+                chainAmount += Math.Max(1, item.Node.Get("amount").AsInt32());
             double elapsed = Math.Max(0, localTime - emitter.CurrentStart);
-            double lifetime = Math.Max(.05, node.Get("lifetime").AsDouble());
-            double trail = node.Get("trail_enabled").AsBool() ? Math.Max(0, node.Get("trail_lifetime").AsDouble()) : 0;
-            double completion = lifetime * 2 + trail;
-            for (var child = emitter.Secondary; child != null; child = child.Secondary)
+            // Clock values belong to the requested timeline sample, never to
+            // the bounded native simulation warm-up time.
+            for (Emitter? item = emitter; item != null; item = item.Secondary)
             {
-                completion += Math.Max(.05, child.Node.Get("lifetime").AsDouble()) * 2;
-                if (child.Node.Get("trail_enabled").AsBool())
-                    completion += Math.Max(0, child.Node.Get("trail_lifetime").AsDouble());
+                item.ShaderClock.Sample(localTime, elapsed);
+                if (item != emitter) item.Node.Set("speed_scale", playing ? 1.0 : 0.0);
             }
+            double completion = GpuBurstRetention(emitter);
             bool expired = node.Get("one_shot").AsBool() && elapsed >= completion;
             if (playing)
             {
                 node.Set("visible", !expired);
                 for (var child = emitter.Secondary; child != null; child = child.Secondary)
                     child.Node.Set("visible", !expired && child.Enabled);
-                if (emitter.BurstReplay && !expired) ParticleTimelineReplay.Seek(node, elapsed);
+                emitter.LastReplay = emitter.BurstReplay && !expired ? ParticleTimelineReplay.Seek(node, elapsed, chainAmount) : null;
                 emitter.BurstReplay = false;
                 emitter.LastSeek = double.NaN;
                 return;
             }
-            if (!force && !emitter.BurstReplay && Math.Abs(elapsed - emitter.LastSeek) < .000001) return;
+            if (!captureReplay && !force && !emitter.BurstReplay && Math.Abs(elapsed - emitter.LastSeek) < .000001) return;
             emitter.LastSeek = elapsed;
             emitter.BurstReplay = false;
             ResetSecondaryParticles(emitter);
@@ -1370,9 +1473,16 @@ internal sealed partial class ParticleEmitterStack
                 child.Node.Set("visible", !expired && child.Enabled && elapsed >= 1.0 / 60);
             if (expired)
             {
+                emitter.LastReplay = null;
                 node.Set("emitting", false);
                 return;
             }
-            ParticleTimelineReplay.Seek(node, elapsed);
+            var plan = ParticleTimelineReplay.Seek(node, elapsed, chainAmount, captureReplay);
+            emitter.LastReplay = plan;
+            if (captureReplay && plan.Limited && CaptureReplayError.Length == 0)
+            {
+                string id = node.GetMeta("kiwi_particle_emitter_id", node.GetMeta("kiwi_particle_burst_instance", "")).AsString();
+                CaptureReplayError = FormattableString.Invariant($"GPU replay budget exceeded for layer {id}: requested {plan.Requested:F3} s, supported {plan.Budget:F3} s at this chain capacity. Use CPU motion, lower capacity, or shorten the effect. Previous output preserved.");
+            }
     }
 }
