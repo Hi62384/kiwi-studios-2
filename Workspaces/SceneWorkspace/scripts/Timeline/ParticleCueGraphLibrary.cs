@@ -126,7 +126,7 @@ internal sealed partial class ParticleCueGraphEditor
 
     private static string NodeCategory(int kind) => kind switch
     {
-        0 or 3 or 6 or ParticleCueGraph.NativeSubEmitterKind or ParticleCueGraph.ImpactSpeedGateKind or ParticleCueGraph.ActorReferenceKind or ParticleCueGraph.EmitterReferenceKind => "Triggers and Emitters",
+        0 or 3 or 6 or ParticleCueGraph.NativeSubEmitterKind or ParticleCueGraph.ImpactSpeedGateKind or ParticleCueGraph.MaterialGateKind or ParticleCueGraph.ActorReferenceKind or ParticleCueGraph.EmitterReferenceKind => "Triggers and Emitters",
         1 or 2 or 4 or 5 or ParticleCueGraph.TimeScaleKind or ParticleCueGraph.BranchKind or ParticleCueGraph.MergeEventsKind
             or ParticleCueGraph.ProbabilityGateKind or ParticleCueGraph.TimeCurveKind or ParticleCueGraph.BooleanLogicKind
             or ParticleCueGraph.SelectNumberKind or ParticleCueGraph.SelectVectorKind or ParticleCueGraph.SelectColorKind

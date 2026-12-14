@@ -1228,6 +1228,90 @@ public partial class ParticleVfxRegressionTest : Node
             "Vector measurement and reflection handle perpendicular, zero-length and signed inputs safely");
     }
 
+    private void VerifyMaterialEventRouting()
+    {
+        using var clip = new ActorClip { start_time = 0, duration = 6, playback_speed = 1 };
+        using var events = new Godot.Collections.Array();
+        void Add(double time, string id, string name, int family, int surface, bool includeMetadata = true)
+        {
+            using var record = new Settings { ["time"] = time, ["point"] = Vector3.Right * (float)time,
+                ["energy"] = 3.0, ["type"] = "impact", ["source_actor"] = "target", ["id"] = time.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+            if (includeMetadata)
+            {
+                record["material_id"] = id;
+                record["material_name"] = name;
+                record["material_family"] = family;
+                record["material_surface"] = surface;
+            }
+            events.Add(record);
+        }
+        Add(1, "steel", "Steel", 2, 3);
+        Add(2, "wood", "Wood", 3, 3);
+        Add(2.5, "", "", 0, -1, false);
+        Add(3, "steel", "Steel", 2, 1);
+        Add(4, "steel", "Steel", 2, 3);
+        using var sourceState = new Settings { ["destruction_events"] = events };
+        using var states = new Settings { ["target"] = sourceState };
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            TimelineEditorOperations.DestructionCues(states, clip, 5, q.Source, q);
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["source_actor"] = "target", ["event_kind"] = "impact" },
+            ["metal"] = new Settings { ["kind"] = ParticleCueGraph.MaterialGateKind, ["material_family"] = 2 },
+            ["surface"] = new Settings { ["kind"] = ParticleCueGraph.MaterialGateKind, ["material_surface"] = 3, ["material_name"] = "steel" },
+            ["first"] = new Settings { ["kind"] = ParticleCueGraph.OnceKind },
+            ["family"] = new Settings { ["kind"] = ParticleCueGraph.EventValueKind, ["event_metric"] = 21 },
+            ["amount"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2, ["b"] = .25 },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "all", ["seconds"] = 3.0 },
+            ["once"] = new Settings { ["kind"] = 3, ["emitter"] = "first", ["seconds"] = 5.0 }
+        };
+        var edges = new List<ParticleCueGraph.Edge>
+        {
+            new("event",0,"metal",0), new("metal",0,"surface",0), new("surface",0,"emit",0),
+            new("surface",0,"first",0), new("first",0,"once",0),
+            new("family",0,"amount",0), new("amount",0,"emit",10)
+        };
+        var accepted = new List<ParticleCueGraph.Edge>();
+        bool valid = true;
+        foreach (var edge in edges) { valid &= ParticleCueGraph.CanConnect(nodes, accepted, edge); accepted.Add(edge); }
+        Check(valid && ParticleCueGraph.OutputType(ParticleCueGraph.MaterialGateKind, 1)==0,
+            "Material event gate has event-only typed ports");
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph, edges);
+        bool At(ParticleCueGraph plan, string id, double time, double start, float amount) =>
+            plan.TryWindow(id,time,0,Query,out var actual,out _,out _,out var level) &&
+            Math.Abs(actual-start)<1e-7 && Math.Abs(level-amount)<1e-6;
+        bool Windows(ParticleCueGraph plan)
+        {
+            var waves = new List<ParticleCueGraph.WaveWindow>();
+            return plan.TryWaveWindows("all",0,4.5,0,3,Query,waves) && waves.Count==2 &&
+                Math.Abs(waves[0].Start-1)<1e-7 && Math.Abs(waves[1].Start-4)<1e-7 &&
+                waves.All(w=>Math.Abs(w.Amount-.5f)<1e-6);
+        }
+        var live = ParticleCueGraph.Compile(graph);
+        Check(At(live,"all",3.2,1,.5f) && At(live,"all",4.2,4,.5f) && Windows(live),
+            "Material family/name and surface filters preserve an earlier accepted impact, exclude missing data and drive event math");
+        Check(At(live,"first",4.2,1,1), "Stateful Once counts matching material events");
+        var filter = new ParticleCueGraph.MaterialFilter("steel","",2,3);
+        var latest = Query(new ParticleCueGraph.SceneQuery(new ParticleCueGraph.Source("target","impact",0,true,Material:filter),0,3.5,true));
+        Check(latest.Count==1 && latest[0].Time==1 && latest[0].Info?.Material?.Name=="Steel",
+            "Scene event provider filters recorded material metadata before latest-only selection");
+        using var baked = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = baked;
+        var replay = ParticleCueGraph.Compile(graph);
+        Check(ParticleCueGraph.HasCurrentBake(graph) && At(replay,"all",4.2,4,.5f) &&
+            At(replay,"all",3.2,1,.5f) && At(replay,"first",4.2,1,1) && Windows(replay),
+            "Material gates, metadata calculations and stateful routing survive baked reverse seeks");
+        using var surface = nodes["surface"].AsGodotDictionary();
+        surface["material_family"] = 3;
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && !ParticleCueGraph.Compile(graph).TryWindow("all",4.2,0,Query,out _,out _,out _,out _),
+            "Contradictory chained material filters suppress the route and invalidate its bake");
+        using var metadata = new Settings { ["material_name"] = "Steel", ["vfx_family"] = 0 };
+        Check(DestructionVfxOperations.MaterialFamily(metadata)==2 &&
+            ParticleCueGraph.SceneMaterial.FromRecord(new Settings())==null,
+            "Recorded metadata uses the debris recipe family and does not invent a missing material");
+    }
+
     private void VerifyEventSelection()
     {
         var yes = ParticleCueGraph.EventNumberProgram.Constant(1);
@@ -1552,6 +1636,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyDynamicRandomRanges();
             VerifyEventTupleArithmetic();
             VerifyEventSelection();
+            VerifyMaterialEventRouting();
             VerifyGraphResources();
             VerifyReferenceTransforms();
             VerifyStateGates();

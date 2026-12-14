@@ -1073,6 +1073,29 @@ internal sealed partial class ParticleCueGraphEditor
             Row("Event B", 1);
             return;
         }
+        if (kind == ParticleCueGraph.MaterialGateKind)
+        {
+            Row("Recorded material event", 1, 1).TooltipText =
+                "Only events with matching recorded metadata pass. Missing values never match a requested family, ID, name or surface.";
+            var family = new OptionButton();
+            Row("Debris VFX family").AddChild(family);
+            foreach (string caption in ParticleCueGraph.MaterialFamilies) family.AddItem(caption);
+            family.Select(Math.Clamp(data.GetValueOrDefault("material_family", 0).AsInt32(), 0, 4));
+            family.ItemSelected += index => Set(id, "material_family", (int)index);
+            Number(Row("Surface index (-1 = any)"), "material_surface", -1, -1, 4096, 1);
+            void TextFilter(string label, string field)
+            {
+                var input = new LineEdit { Text = data.GetValueOrDefault(field, "").AsString(), MaxLength = 256,
+                    PlaceholderText = "Any", CustomMinimumSize = new Vector2(120, 0),
+                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+                Row(label).AddChild(input);
+                input.TextSubmitted += value => Set(id, field, value.Trim());
+                input.FocusExited += () => Set(id, field, input.Text.Trim());
+            }
+            TextFilter("Material name (exact)", "material_name");
+            TextFilter("Material ID (exact)", "material_id");
+            return;
+        }
         if (kind == ParticleCueGraph.ImpactSpeedGateKind)
         {
             Row("Collision event", 1, 1);

@@ -112,6 +112,12 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("is_direction", false).AsBool());
                 input.Write(node.GetValueOrDefault("inverse", false).AsBool());
             }
+            if (kind == MaterialGateKind)
+            {
+                var filter = MaterialFilter.FromNode(node);
+                input.Write(filter.Id); input.Write(filter.Name);
+                input.Write(filter.Family); input.Write(filter.Surface);
+            }
             if (kind == ImpactSpeedGateKind)
             {
                 input.Write(node.GetValueOrDefault("minimum_speed", .5).AsDouble());
@@ -444,6 +450,12 @@ internal sealed partial class ParticleCueGraph
             entry["minimum_energy"] = trigger.MinimumEnergy;
             if (trigger.MaximumEnergy >= 0) entry["maximum_energy"] = trigger.MaximumEnergy;
             if (trigger.Speed is { } speed) entry["speed_range"] = new[] { speed.Minimum, speed.Maximum };
+            if (trigger.Material is { } material)
+            {
+                using var filter = new Settings { ["material_id"] = material.Id, ["material_name"] = material.Name,
+                    ["material_family"] = material.Family, ["material_surface"] = material.Surface };
+                entry["material_filter"] = filter;
+            }
             if (!string.IsNullOrEmpty(trigger.PropertyPath)) entry["keyframe_path"] = trigger.PropertyPath;
             entry["use_position"] = trigger.UsePosition;
         }
@@ -624,9 +636,24 @@ internal sealed partial class ParticleCueGraph
                 speed = new SpeedRange(lower, upper);
                 if (!speed.Value.Valid) return null;
             }
+            MaterialFilter? material = null;
+            if (cue.TryGetValue("material_filter", out var rawMaterial))
+            {
+                if (rawMaterial.VariantType != Variant.Type.Dictionary) return null;
+                using var filter = rawMaterial.AsGodotDictionary();
+                if (filter.GetValueOrDefault("material_id", "").VariantType != Variant.Type.String ||
+                    filter.GetValueOrDefault("material_name", "").VariantType != Variant.Type.String ||
+                    filter.GetValueOrDefault("material_family", 0).VariantType != Variant.Type.Int ||
+                    filter.GetValueOrDefault("material_surface", -1).VariantType != Variant.Type.Int) return null;
+                long family = filter.GetValueOrDefault("material_family", 0).AsInt64();
+                long surface = filter.GetValueOrDefault("material_surface", -1).AsInt64();
+                if (family is < 0 or > 4 || surface is < -1 or > int.MaxValue) return null;
+                material = MaterialFilter.FromNode(filter);
+                if (!material.Value.Valid) return null;
+            }
             trigger = new Source(cue["source_actor"].AsString(), cue.GetValueOrDefault("event_kind", "").AsString(),
                 energy, cue.GetValueOrDefault("use_position", true).AsBool(), ceiling, speed,
-                cue.GetValueOrDefault("keyframe_path", "").AsString());
+                cue.GetValueOrDefault("keyframe_path", "").AsString(), material);
         }
         Vector3? localOffset = null;
         if (cue.TryGetValue("local_offset", out var authored))

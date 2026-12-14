@@ -43,6 +43,7 @@ internal sealed partial class ParticleCueGraph
         EventVectorMathKind = 120, EventVectorMeasureKind = 121, EventColorMathKind = 122,
         EventSelectNumberKind = 123, EventSelectVectorKind = 124, EventSelectColorKind = 125,
         StaticToEventVectorKind = 126, StaticToEventColorKind = 127, EventGradientKind = 128,
+        MaterialGateKind = 129,
         MaximumLinkedNodes = 512;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
@@ -57,7 +58,7 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient", "Material Event Gate" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -84,14 +85,18 @@ internal sealed partial class ParticleCueGraph
     }
 
     internal readonly record struct Source(string Actor, string Kind, double MinimumEnergy, bool UsePosition,
-        double MaximumEnergy = -1, SpeedRange? Speed = null, string PropertyPath = "")
+        double MaximumEnergy = -1, SpeedRange? Speed = null, string PropertyPath = "", MaterialFilter? Material = null)
     {
         internal bool Accepts(double energy) => double.IsFinite(energy) && energy >= MinimumEnergy &&
             (MaximumEnergy < 0 || energy <= MaximumEnergy);
+        internal bool Accepts(SceneCue cue) => Accepts(cue.Energy) &&
+            (Speed is not { } speed || speed.Accepts(cue.ImpactSpeed)) &&
+            (Material is not { } material || material.Accepts(cue.Info?.Material));
     }
     // Append new values so existing baked graphs retain their serialized meaning.
     internal enum DirectionSource { Authored, Normal, Velocity, Random, ReflectedVelocity, VelocityWithSpeed }
-    internal readonly record struct SceneEventInfo(string Id, string Actor, string Fragment, string Kind, long? Seed);
+    internal readonly record struct SceneEventInfo(string Id, string Actor, string Fragment, string Kind, long? Seed,
+        SceneMaterial? Material = null);
     internal readonly record struct SceneCue(double Time, Vector3 Point, double Energy = 0,
         Vector3? Normal = null, Vector3? Velocity = null, double? Speed = null, Vector3? ImpactVelocity = null,
         SceneEventInfo? Info = null, SceneEventPayload? Payload = null)
@@ -184,7 +189,7 @@ internal sealed partial class ParticleCueGraph
                 foreach (var entry in sceneEvents(new SceneQuery(source, earliest, latest, false)))
                 {
                     if (seen != null && !seen.Add(StateKey(route, entry.Time, 0, entry))) continue;
-                    if (!source.Accepts(entry.Energy) || source.Speed is { } speed && !speed.Accepts(entry.ImpactSpeed)) continue;
+                    if (!source.Accepts(entry)) continue;
                     Include(entry.Time, entry, source.UsePosition);
                 }
             }
@@ -497,7 +502,7 @@ internal sealed partial class ParticleCueGraph
         (SelectTintVariationKind, 1 or 2) => 11,
         (SelectOffsetVariationKind, 1 or 2) => 12,
         (MergeEventsKind, 0 or 1) => 1,
-        (ImpactSpeedGateKind, 0) => 1,
+        (ImpactSpeedGateKind or MaterialGateKind, 0) => 1,
         (ImpactSpeedGateKind, 1 or 2) => 3,
         (1 or 2 or 3 or 5 or LinkedGraphKind or GraphOutputKind or BranchKind or ProbabilityGateKind, 0) => 1,
         (1 or 2 or 3 or LinkedGraphKind, 1) or (SecondsOutputKind or TimeScaleKind or TimeCurveKind, 0) => 2,
@@ -532,6 +537,8 @@ internal sealed partial class ParticleCueGraph
         (EventSelectVectorKind or StaticToEventVectorKind, 0) => 14,
         (EventSelectColorKind or StaticToEventColorKind or EventGradientKind, 0) => 15,
         (>= EventCurveKind and <= EventGradientKind, _) => 0,
+        (MaterialGateKind, 0) => 1,
+        (MaterialGateKind, _) => 0,
         (ActorReferenceKind or ActorRerouteKind, 0) => 16,
         (EmitterReferenceKind or EmitterRerouteKind, 0) => 17,
         (TransformEventVectorKind, 0) => 14,
@@ -1499,6 +1506,20 @@ internal sealed partial class ParticleCueGraph
             return output.ToArray();
         }
 
+        Cue[] FilterMaterial(Settings node, Cue[] incoming)
+        {
+            var filter = MaterialFilter.FromNode(node);
+            if (!filter.Valid) return [];
+            var output = new List<Cue>();
+            foreach (var cue in incoming)
+            {
+                if (cue.Trigger is not { } source) continue;
+                MaterialFilter? combined = source.Material is { } prior ? prior.Intersect(filter) : filter;
+                if (combined.HasValue) output.Add(cue with { Trigger = source with { Material = combined } });
+            }
+            return output.ToArray();
+        }
+
         Cue[] CallGraph(string id, Settings node, Cue[] triggers)
         {
             double? supplied = ConnectedSeconds(id, 1);
@@ -1588,6 +1609,7 @@ internal sealed partial class ParticleCueGraph
                 OnceKind or CooldownKind or CounterKind or RateLimitKind => ApplyStateGate(id, node, prior, kind),
                 ProbabilityGateKind => ApplyProbability(prior, id, node),
                 ImpactSpeedGateKind => FilterImpactSpeed(id, node, prior),
+                MaterialGateKind => FilterMaterial(node, prior),
                 6 => [new Cue(0, Trigger: new Source(
                     node.GetValueOrDefault("event_kind", "").AsString() == "timeline_marker"
                         ? markerId(node.GetValueOrDefault("marker_id", "").AsString())
@@ -1861,10 +1883,11 @@ internal sealed partial class ParticleCueGraph
                 // still-active event, so inspect the available event range when
                 // an amount node is connected.
                 bool latestIsEnough = cue.Count == 1 && cue.Gates == null && cue.Variation == null &&
-                    cue.Energy?.Response == null && source.Speed == null && cue.EventAmount == null && cue.EventConditions == null && cue.StateChecks == null;
+                    cue.Energy?.Response == null && source.Speed == null && source.Material == null &&
+                    cue.EventAmount == null && cue.EventConditions == null && cue.StateChecks == null;
                 foreach (var entry in sceneEvents(new SceneQuery(source, earliest, latest, latestIsEnough)))
                 {
-                    if (source.Speed is { } filter && !filter.Accepts(entry.ImpactSpeed)) continue;
+                    if (!source.Accepts(entry)) continue;
                     Include(cue, entry.Time, source.UsePosition ? entry.Point : null, entry);
                 }
             }

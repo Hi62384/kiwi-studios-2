@@ -13,7 +13,7 @@ internal sealed partial class ParticleCueGraph
         private const int Stride = 4;
         // Reserved non-metric opcodes. Three samples per data row; the
         // evaluation instruction references the input and first data row.
-        private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18, SelectValue = 19;
+        private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18, SelectValue = 19, MaterialRead = 20;
         private const int OriginalMetrics = 16;
         private const int CurveSamples = 65;
         private static bool HasRegisterOperands(int op) => op >= 32 || op is CurveLookup or SelectValue;
@@ -54,9 +54,10 @@ internal sealed partial class ParticleCueGraph
                         code[(int)a * Stride] == CurveData || code[(int)b * Stride] == CurveData ||
                         code[(int)value * Stride] == CurveData) return null;
                 }
-                else if (op == PayloadRead)
+                else if (op is PayloadRead or MaterialRead)
                 {
-                    if (a != 0 || b != 0 || value != Math.Truncate(value) || value < 0 || value > 4) return null;
+                    if (a != 0 || b != 0 || value != Math.Truncate(value) || value < 0 ||
+                        value > (op == PayloadRead ? 4 : 1)) return null;
                 }
                 else if (op >= 32 && op < 32 + EventMathOperations.Length)
                 {
@@ -108,6 +109,8 @@ internal sealed partial class ParticleCueGraph
                 }
                 else if (op == PayloadRead)
                     value = scene?.Payload?.Read((int)_code[at + 3]) ?? double.NaN;
+                else if (op == MaterialRead)
+                    value = scene?.Info?.Material?.Read((int)_code[at + 3]) ?? double.NaN;
                 else if (op >= 32)
                     value = EventMath(op - 32, registers[(int)_code[at + 1]], registers[(int)_code[at + 2]]);
                 else value = op switch
@@ -367,7 +370,8 @@ internal sealed partial class ParticleCueGraph
                 {
                     int metric = Math.Clamp(node.GetValueOrDefault("event_metric", 0).AsInt32(), 0, EventMetrics.Length - 1);
                     ulong seed = SeedFor(scope.Length == 0 ? id : scope + "/" + id, node.GetValueOrDefault("seed", 1L).AsInt64());
-                    result = metric >= OriginalMetrics ? Append(PayloadRead, literal: metric - OriginalMetrics) :
+                    result = metric >= 21 ? Append(MaterialRead, literal: metric - 21) :
+                        metric >= OriginalMetrics ? Append(PayloadRead, literal: metric - OriginalMetrics) :
                         metric == 5 ? Append(metric, (uint)seed, (uint)(seed >> 32)) :
                         Append(metric, literal: Finite(node.GetValueOrDefault("event_value", 1.0).AsDouble(), 1));
                 }
@@ -428,7 +432,8 @@ internal sealed partial class ParticleCueGraph
         "Position X", "Position Y", "Position Z", "Normal X", "Normal Y", "Normal Z",
         "Velocity X", "Velocity Y", "Velocity Z", "Source event time (s)",
         "Event value / X / R", "Event value Y / G", "Event value Z / B", "Event value W / A",
-        "Event value type (1 number, 2 bool, 3 vec2, 4 vec3, 5 color, 6 vec4)"
+        "Event value type (1 number, 2 bool, 3 vec2, 4 vec3, 5 color, 6 vec4)",
+        "Recorded material VFX family", "Recorded material surface index"
     ];
 
     // The original static math operation indices are preserved. The last seven
