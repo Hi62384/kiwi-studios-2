@@ -234,6 +234,47 @@ public partial class MotionTrackingWorkspace
         dialog.PopupCentered();
     }
 
+    // A calibrated raster belongs to a presentation frame, not whichever
+    // frame happens to be visible after clamping a time to the clip.
+    internal static double? ResolveAlignedPresentation(double[] times, double requested)
+    {
+        if (times.Length == 0 || !double.IsFinite(requested)) return null;
+        int index = Array.BinarySearch(times, requested);
+        if (index >= 0) return requested;
+        int next = ~index;
+        int nearest = next == 0 ? 0 : next == times.Length ? times.Length - 1 :
+            requested - times[next - 1] <= times[next] - requested ? next - 1 : next;
+        double at = times[nearest];
+        if (!double.IsFinite(at)) return null;
+        double gap = Math.Min(nearest > 0 ? at - times[nearest - 1] : double.PositiveInfinity,
+            nearest + 1 < times.Length ? times[nearest + 1] - at : double.PositiveInfinity);
+        // Account for rounded tracking timestamps, but never borrow the
+        // adjacent source frame or accept a time far outside the recording.
+        double tolerance = Math.Min(.025, gap * .25);
+        if (times.Length == 1) tolerance = .001;
+        return tolerance >= 0 && Math.Abs(at - requested) <= tolerance ? at : null;
+    }
+
+    internal readonly record struct AlignedSourceStamp(string Path, long Length, long ModifiedTicks)
+    {
+        internal static AlignedSourceStamp Capture(string path)
+        {
+            var file = new FileInfo(ProjectSettings.GlobalizePath(path));
+            if (!file.Exists) throw new FileNotFoundException("A reconstruction source file is missing.", path);
+            return new AlignedSourceStamp(file.FullName, file.Length, file.LastWriteTimeUtc.Ticks);
+        }
+
+        internal bool Current()
+        {
+            try
+            {
+                var file = new FileInfo(Path);
+                return file.Exists && file.Length == Length && file.LastWriteTimeUtc.Ticks == ModifiedTicks;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
     private async Task FuseAlignedDepth(MotionTrackingDocument project, AlignedDepthInput[] inputs, int longest,
         float threshold, float voxel, int output, FootageTextureAtlas.Balance balance, bool fillGaps, float frameInset,
         bool maskDepth, bool preview, float simplifyError = 0)
@@ -259,16 +300,26 @@ public partial class MotionTrackingWorkspace
                 ? $"Checking {inputs.Length} aligned views at {longest}px (bounded memory)…"
                 : $"Checking overlapping depth in {inputs.Length} calibrated views…";
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
-            var (result, atlas) = await Task.Run(async () =>
+            var stamps = inputs.SelectMany(input => new[] { input.Map, input.Footage, input.ProjectionMask })
+                .Where(path => path.Length != 0).Distinct().Select(AlignedSourceStamp.Capture).ToArray();
+            bool SourcesCurrent() => stamps.All(stamp => stamp.Current());
+            var (result, atlas, presentationTimes, verified) = await Task.Run(async () =>
             {
                 var views = new List<FootageDepthConsistency.DepthView>();
+                var times = new List<double>(inputs.Length);
                 foreach (var input in inputs)
-                    views.Add(await ReadAlignedDepth(input, decoder, probe, longest, threshold, output == 0, operation.Token,
-                        maskDepth).ConfigureAwait(false));
-                return FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token, balance, fillGaps, frameInset, simplifyError);
+                {
+                    var loaded = await ReadAlignedDepth(input, decoder, probe, longest, threshold,
+                        operation.Token, maskDepth).ConfigureAwait(false);
+                    views.Add(loaded.View);
+                    times.Add(loaded.Time);
+                }
+                var fused = FuseAlignedViewsWithEvidence(views.ToArray(), voxel, output != 2, output == 0, operation.Token,
+                    balance, fillGaps, frameInset, simplifyError);
+                return (fused.Cloud, fused.Atlas, times.ToArray(), fused.Verified);
             }, operation.Token);
             if (!IsInsideTree() || document != project || _work != operation || operation.IsCancellationRequested) return;
-            if (sourceSignature != ReconstructionSource(project))
+            if (sourceSignature != ReconstructionSource(project) || !SourcesCurrent())
             {
                 _status.Text = "Reconstruction inputs changed during fusion. Rebuild the aligned depth maps.";
                 return;
@@ -279,14 +330,14 @@ public partial class MotionTrackingWorkspace
                 return;
             }
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
-            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select(input =>
-                new Godot.Collections.Dictionary { ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = input.Time,
-                    ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits, ["projection_mask"] = input.ProjectionMask }));
+            int primary = Array.FindIndex(verified, value => value);
+            if (primary < 0) { _status.Text = "No independently verified source frame."; return; }
+            var sources = AlignedFusionSources(inputs, presentationTimes, verified);
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
-                false, inputs[0].Time, atlas == null ? result.Colors : null, operation.Token, atlas, preview,
-                expectedSource: sourceSignature, depthUnits: inputs.All(input => input.DepthUnits == 1) ? 1 : 2,
-                sources: sources);
+                false, presentationTimes[primary], atlas == null ? result.Colors : null, operation.Token, atlas, preview,
+                expectedSource: sourceSignature, depthUnits: AlignedFusionUnits(inputs),
+                sources: sources, externalSourcesCurrent: SourcesCurrent, projectionSource: inputs[primary].Footage);
         }
         catch (OperationCanceledException)
         {
@@ -308,18 +359,55 @@ public partial class MotionTrackingWorkspace
         FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
         FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
     {
-        if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null);
+        var result = FuseAlignedViewsWithEvidence(views, voxel, surface, textured, cancellation, balance,
+            fillGaps, frameInset, simplifyError);
+        return (result.Cloud, result.Atlas);
+    }
+
+    internal static (FootageDepthFusion.Cloud? Cloud, FootageTextureAtlas.Atlas? Atlas, bool[] Verified) FuseAlignedViewsWithEvidence(
+        FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
+        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
+    {
+        var contributors = new bool[views.Length];
+        if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null, contributors);
         var dimensions = views[0].PixelSize!.Value;
         var lens = views[0].Calibration!.Value;
         var verified = FootageDepthFusion.VerifyViews(views, dimensions, lens, cancellation);
         var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation, balance: balance);
-        if (cloud == null || cloud.ViewsUsed < 2) return (null, null);
+        if (cloud == null || cloud.ViewsUsed < 2) return (null, null, contributors);
         if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, dimensions, lens, voxel, cancellation);
         if (surface && cloud != null && simplifyError > 0)
             cloud = FootageSurfaceSimplifier.Simplify(cloud, simplifyError, cancellation);
         var atlas = textured && cloud != null
             ? FootageTextureAtlas.Bake(cloud, verified, dimensions, lens, voxel, cancellation, balance, fillGaps, frameInset) : null;
-        return (cloud, atlas);
+        if (cloud != null)
+        {
+            for (int i = 0; i < views.Length; i++)
+                contributors[i] = verified.Any(view => ReferenceEquals(view.View, views[i].View) &&
+                    view.Result.ValidPixels > 0 && view.View.Rgba?.LongLength == (long)view.PixelSize!.Value.X * view.PixelSize.Value.Y * 4);
+        }
+        return (cloud, atlas, contributors);
+    }
+
+    internal static int AlignedFusionUnits(AlignedDepthInput[] inputs) =>
+        inputs.Any(input => input.DepthUnits == 3) ? 3 : inputs.All(input => input.DepthUnits == 1) ? 1 : 2;
+
+    internal static Godot.Collections.Array<Godot.Collections.Dictionary> AlignedFusionSources(
+        AlignedDepthInput[] inputs, double[] times, bool[] verified)
+    {
+        if (inputs.Length != times.Length || inputs.Length != verified.Length)
+            throw new ArgumentException("Aligned source evidence does not match its inputs.");
+        int primary = Array.FindIndex(verified, value => value);
+        return new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select((input, index) =>
+            new Godot.Collections.Dictionary
+            {
+                ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = times[index],
+                ["requested_time"] = input.Time, ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits,
+                ["projection_mask"] = input.ProjectionMask, ["verified_depth"] = verified[index], ["primary"] = index == primary,
+                ["fov"] = input.Lens.VerticalFov, ["aspect"] = input.Lens.Aspect, ["principal"] = input.Lens.Principal,
+                ["radial"] = new Vector2((float)input.Lens.K1, (float)input.Lens.K2),
+                ["tangential"] = new Vector2((float)input.Lens.P1, (float)input.Lens.P2), ["projection"] = (int)input.Lens.Model
+            }));
     }
 
     private static SpinBox SurfaceSimplificationControl() => new()
@@ -357,13 +445,15 @@ public partial class MotionTrackingWorkspace
         TooltipText = "Crop this percentage from each source frame edge. Overlapping views blend near the crop."
     };
 
-    private static async Task<FootageDepthConsistency.DepthView> ReadAlignedDepth(AlignedDepthInput input, string decoder,
-        string probe, int longest, float threshold, bool textured, CancellationToken cancellation, bool maskDepth = false)
+    private static async Task<(FootageDepthConsistency.DepthView View, double Time)> ReadAlignedDepth(AlignedDepthInput input, string decoder,
+        string probe, int longest, float threshold, CancellationToken cancellation, bool maskDepth = false)
     {
         cancellation.ThrowIfCancellationRequested();
         var (size, depth) = ReadInputDepth(input, longest, threshold);
         if (depth.ValidPixels == 0) throw new InvalidDataException($"{Path.GetFileName(input.Map)} has no valid depth.");
-        var projectionMask = (textured || maskDepth) && input.ProjectionMask.Length > 0
+        // All color outputs (including vertex colors and point clouds) use
+        // projection masks; applying them to measured geometry is optional.
+        var projectionMask = input.ProjectionMask.Length > 0
             ? ReadProjectionMask(input.ProjectionMask, size, cancellation) : null;
         if (maskDepth && projectionMask != null)
         {
@@ -382,11 +472,13 @@ public partial class MotionTrackingWorkspace
         using var decode = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         decode.CancelAfter(TimeSpan.FromSeconds(30));
         var index = await CompositeFootageDecoder.ReadIndex(probe, input.Footage, decode.Token).ConfigureAwait(false);
-        var raw = await CompositeFootageDecoder.Decode(decoder, input.Footage, index.At(input.Time),
+        if (ResolveAlignedPresentation(index.Times, input.Time) is not { } time)
+            throw new InvalidDataException($"The recorded camera time for {Path.GetFileName(input.Map)} no longer matches a source frame. Relink the original footage or select the correct frame.");
+        var raw = await CompositeFootageDecoder.Decode(decoder, input.Footage, time,
             size.X, size.Y, decode.Token, index.Color).ConfigureAwait(false);
         var pixels = index.Color.LinearDecode ? LinearProjectionBytes(raw, size.X, size.Y, decode.Token) : raw;
-        return new FootageDepthConsistency.DepthView(new FootageDepthSweep.View(input.Camera, Array.Empty<byte>(), pixels),
-            depth, 0, size, input.Lens, projectionMask);
+        return (new FootageDepthConsistency.DepthView(new FootageDepthSweep.View(input.Camera, Array.Empty<byte>(), pixels),
+            depth, 0, size, input.Lens, projectionMask), time);
     }
 
     private static byte[] ReadProjectionMask(string path, Vector2I size, CancellationToken cancellation)
@@ -417,7 +509,8 @@ public partial class MotionTrackingWorkspace
         if (!KiwiFootageDepthMap.IsResourcePath(path) || !ResourceLoader.Exists(path)) return null;
         var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.IgnoreDeep);
         if (resource is KiwiFootageDepthMap
-            { IsUsable: true, SourceMethod: KiwiFootageDepthMap.Method.Multiview, HasAlignedCamera: true } asset &&
+            { IsUsable: true, HasAlignedCamera: true, LocalPairFrame: false } asset &&
+            asset.SourceMethod is KiwiFootageDepthMap.Method.Multiview or KiwiFootageDepthMap.Method.Stereo &&
             asset.FootagePath.Length > 0)
             return asset;
         resource?.Dispose();

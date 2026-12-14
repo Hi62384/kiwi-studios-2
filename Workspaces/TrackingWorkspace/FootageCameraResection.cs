@@ -11,8 +11,8 @@ internal static class FootageCameraResection
     internal static Result? Solve(FootageCameraCalibration.Intrinsics lens, Observation[] points,
         Transform3D initial, double tolerance, CancellationToken cancellation)
     {
-        if (!FootageCameraCalibration.Valid(lens) || !initial.IsFinite() ||
-            Math.Abs(initial.Basis.Determinant()) < 1e-8f || !double.IsFinite(tolerance) || tolerance <= 0) return null;
+        if (!FootageCameraCalibration.Valid(lens) || !FootageCameraCalibration.ValidCamera(initial) ||
+            !double.IsFinite(tolerance) || tolerance <= 0) return null;
         points = points.Where(point => point.World.IsFinite() && point.Pixel.IsFinite()).ToArray();
         if (points.Length < 6) return null;
         var camera = initial;
@@ -112,7 +112,7 @@ internal static class FootageCameraResection
             xy += offset.X * offset.Y;
         }
         double minorVariance = (xx + yy - Math.Sqrt((xx - yy) * (xx - yy) + 4 * xy * xy)) / (2 * inliers);
-        return minorVariance >= 4 * tolerance * tolerance
+        return minorVariance >= 4 * tolerance * tolerance && FootageCameraCalibration.ValidCamera(camera)
             ? new Result(camera, inliers, Math.Sqrt(squaredError / inliers))
             : null;
 

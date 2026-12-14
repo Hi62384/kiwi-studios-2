@@ -5,6 +5,7 @@ using System.Threading;
 
 internal static class FootageMonocularDepth
 {
+    internal const int MaxRasterPixels = 4_194_304;
     private static readonly float[] Mean = { .485f, .456f, .406f };
     private static readonly float[] Deviation = { .229f, .224f, .225f };
 
@@ -17,6 +18,10 @@ internal static class FootageMonocularDepth
     // Reuse the model session across a shot instead of loading the network per view.
     internal static float[] Estimate(byte[] frame, Vector2I size, LocalOnnxSession session, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
+        long framePixels = (long)size.X * size.Y;
+        if (size.X <= 0 || size.Y <= 0 || framePixels > MaxRasterPixels || frame.LongLength != framePixels * 4)
+            throw new InvalidDataException("Choose a valid RGBA analysis frame with at most four million pixels.");
         var input = session.Input.Dimensions;
         if (session.Input.Type != LocalOnnxSession.Float32 || input.Length != 4 ||
             (input[0] > 0 && input[0] != 1) || (input[1] > 0 && input[1] != 3))
@@ -39,15 +44,18 @@ internal static class FootageMonocularDepth
         }
         var (depth, dimensions) = session.Predict(pixels, new long[] { 1, 3, height, width }, cancellation);
         if (dimensions.Length < 2 || dimensions.Length > 4 || (dimensions.Length > 2 && dimensions[0] != 1) ||
-            (dimensions.Length == 4 && dimensions[1] != 1))
+            (dimensions.Length == 4 && dimensions[1] != 1) ||
+            dimensions[^1] is < 1 or > MaxRasterPixels || dimensions[^2] is < 1 or > MaxRasterPixels)
             throw new InvalidDataException("The model must return one relative depth value per pixel.");
         return Normalize(depth, new Vector2I((int)dimensions[^1], (int)dimensions[^2]), size, cancellation);
     }
 
     internal static float[] Normalize(float[] inverseDepth, Vector2I source, Vector2I size, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (source.X < 1 || source.Y < 1 || size.X < 1 || size.Y < 1 ||
-            (long)source.X * source.Y != inverseDepth.LongLength || inverseDepth.Length > 4_194_304)
+            (long)source.X * source.Y != inverseDepth.LongLength || inverseDepth.Length > MaxRasterPixels ||
+            (long)size.X * size.Y > MaxRasterPixels)
             throw new InvalidDataException("The depth model returned an invalid or oversized output raster.");
         var sorted = Array.FindAll(inverseDepth, float.IsFinite);
         if (sorted.Length == 0) throw new InvalidDataException("The model returned no valid depth.");
@@ -64,12 +72,40 @@ internal static class FootageMonocularDepth
         }
         cancellation.ThrowIfCancellationRequested();
         if (size == source) return normalized;
-        using var image = Image.CreateFromData(source.X, source.Y, false, Image.Format.Rf, ToBytes(normalized));
-        image.Resize(size.X, size.Y, Image.Interpolation.Bilinear);
-        var bytes = image.GetData();
         var resized = new float[size.X * size.Y];
-        Buffer.BlockCopy(bytes, 0, resized, 0, bytes.Length);
+        for (int y = 0; y < size.Y; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int x = 0; x < size.X; x++)
+            {
+                var uv = new Vector2((x + .5f) / size.X, (y + .5f) / size.Y);
+                resized[y * size.X + x] = TrySamplePrediction(normalized, source, uv, out float value)
+                    ? value : float.NaN;
+            }
+        }
         return resized;
+    }
+
+    // Preserve unknown pixels and avoid interpolating across abrupt model
+    // depth changes. Use the same sampling convention for landmark fitting.
+    internal static bool TrySamplePrediction(float[] prediction, Vector2I size, Vector2 uv, out float value)
+    {
+        value = float.NaN;
+        if (size.X <= 0 || size.Y <= 0 || (long)size.X * size.Y != prediction.LongLength ||
+            !uv.IsFinite() || uv.X < 0 || uv.X >= 1 || uv.Y < 0 || uv.Y >= 1) return false;
+        int nearest = FootageDepthConsistency.PixelIndex(uv, size);
+        float center = prediction[nearest];
+        if (!float.IsFinite(center)) return false;
+        value = center;
+        float px = uv.X * size.X - .5f, py = uv.Y * size.Y - .5f;
+        int x = (int)Math.Floor(px), y = (int)Math.Floor(py);
+        if (x < 0 || y < 0 || x >= size.X - 1 || y >= size.Y - 1) return true;
+        int i = y * size.X + x, j = i + size.X;
+        float a = prediction[i], b = prediction[i + 1], c = prediction[j], d = prediction[j + 1];
+        if (!float.IsFinite(a) || !float.IsFinite(b) || !float.IsFinite(c) || !float.IsFinite(d)) return true;
+        if (Math.Max(Math.Max(a, b), Math.Max(c, d)) - Math.Min(Math.Min(a, b), Math.Min(c, d)) > .12f) return true;
+        value = Mathf.Lerp(Mathf.Lerp(a, b, px - x), Mathf.Lerp(c, d, px - x), py - y);
+        return true;
     }
 
     internal static byte[] ToBytes(float[] values)
@@ -79,6 +115,12 @@ internal static class FootageMonocularDepth
         return bytes;
     }
 
-    internal static float[] ToApproximateDepth(float[] inverse, float near, float far) =>
-        Array.ConvertAll(inverse, value => float.IsFinite(value) ? 1 / Mathf.Lerp(1 / far, 1 / near, Mathf.Clamp(value, 0, 1)) : 0);
+    internal static float[] ToApproximateDepth(float[] inverse, float near, float far)
+    {
+        if (!float.IsFinite(near) || !float.IsFinite(far) || near <= 0 || far <= near ||
+            !float.IsFinite(1 / near) || 1 / far <= 0)
+            throw new ArgumentException("Choose a finite positive near and far depth, with far greater than near.");
+        return Array.ConvertAll(inverse, value =>
+            float.IsFinite(value) ? 1 / Mathf.Lerp(1 / far, 1 / near, Mathf.Clamp(value, 0, 1)) : 0);
+    }
 }

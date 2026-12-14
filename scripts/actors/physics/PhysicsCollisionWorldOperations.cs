@@ -35,7 +35,14 @@ public partial class PhysicsCollisionWorldOperations:RefCounted
     internal static void ReleaseBody(Settings entry)
     {
         PhysicsServer3D.FreeRid(entry["rid"].AsRid());
-        if (!entry.TryGetValue("owned_shape", out var owned) || !owned.AsBool()) return;
+        if (!entry.TryGetValue("owned_shape", out var owned) || !owned.AsBool())
+        {
+            // The world only borrows these shapes. Drop our retained Variant
+            // without disposing the caller-owned resource, even when another
+            // temporary dictionary wrapper still references this entry.
+            entry.Clear();
+            return;
+        }
         if (entry.TryGetValue("compound", out var compound))
         {
             using var shapes = compound.AsGodotArray();
@@ -53,7 +60,7 @@ public partial class PhysicsCollisionWorldOperations:RefCounted
             using var shape = entry["shape"];
             shape.As<Shape3D>()?.Dispose();
         }
-        entry["shape"] = default;
+        entry.Clear();
     }
     public void create(RefCounted owner){reset(owner);var space=PhysicsServer3D.SpaceCreate();((KiwiPhysicsCollisionWorld)owner).space=space;PhysicsServer3D.SpaceSetActive(space,false);}
     public void add(RefCounted owner, string id, Shape3D shape, Transform3D offset, int layer, int mask)
@@ -149,7 +156,44 @@ public partial class PhysicsCollisionWorldOperations:RefCounted
         body["pose"] = transform;
         body["enabled"] = enabled;
     }
-    public Settings move(RefCounted owner,string id,Transform3D from,Vector3 motion,GArray exclude){var bodies=((KiwiPhysicsCollisionWorld)owner).bodies;if(!bodies.ContainsKey(id))return new Settings{["travel"]=motion,["hits"]=new GArray()};var excluded=new Godot.Collections.Array<Rid>();foreach(var other in exclude)if(bodies.ContainsKey(other))excluded.Add(bodies[other].AsGodotDictionary()["rid"].AsRid());using var parameters=new PhysicsTestMotionParameters3D{From=new Transform3D(from.Basis.Orthonormalized(),from.Origin),Motion=motion.IsZeroApprox()?Vector3.Down*.0001f:motion,Margin=.002f,MaxCollisions=4,RecoveryAsCollision=true,ExcludeBodies=excluded};using var result=new PhysicsTestMotionResult3D();((KiwiPhysicsCollisionWorld)owner).query_count++;if(!PhysicsServer3D.BodyTestMotion(bodies[id].AsGodotDictionary()["rid"].AsRid(),parameters,result))return new Settings{["travel"]=motion,["hits"]=new GArray()};var hits=new GArray();for(int i=0;i<result.GetCollisionCount();i++)hits.Add(new Settings{["normal"]=result.GetCollisionNormal(i),["point"]=result.GetCollisionPoint(i),["depth"]=result.GetCollisionDepth(i),["actor"]=Get(((KiwiPhysicsCollisionWorld)owner).owners,result.GetColliderRid(i),"")});return new Settings{["travel"]=result.GetTravel(),["hits"]=hits};}
+    public Settings move(RefCounted owner, string id, Transform3D from, Vector3 motion, GArray exclude)
+    {
+        var world = (KiwiPhysicsCollisionWorld)owner;
+        var bodies = world.bodies;
+        if (!bodies.TryGetValue(id, out var bodyValue))
+            return new Settings { ["travel"] = motion, ["hits"] = new GArray() };
+        using var retainedBody = bodyValue;
+        using var body = retainedBody.AsGodotDictionary();
+        var excluded = new Godot.Collections.Array<Rid>();
+        foreach (var other in exclude)
+        {
+            if (!bodies.TryGetValue(other, out var otherValue)) continue;
+            using var retainedOther = otherValue;
+            using var otherBody = retainedOther.AsGodotDictionary();
+            excluded.Add(otherBody["rid"].AsRid());
+        }
+        using var parameters = new PhysicsTestMotionParameters3D
+        {
+            From = new Transform3D(from.Basis.Orthonormalized(), from.Origin),
+            Motion = motion.IsZeroApprox() ? Vector3.Down * .0001f : motion,
+            Margin = .002f, MaxCollisions = 4, RecoveryAsCollision = true, ExcludeBodies = excluded
+        };
+        using var result = new PhysicsTestMotionResult3D();
+        world.query_count++;
+        if (!PhysicsServer3D.BodyTestMotion(body["rid"].AsRid(), parameters, result))
+            return new Settings { ["travel"] = motion, ["hits"] = new GArray() };
+        using var hits = new GArray();
+        for (int i = 0; i < result.GetCollisionCount(); i++)
+        {
+            using var hit = new Settings
+            {
+                ["normal"] = result.GetCollisionNormal(i), ["point"] = result.GetCollisionPoint(i),
+                ["depth"] = result.GetCollisionDepth(i), ["actor"] = Get(world.owners, result.GetColliderRid(i), "")
+            };
+            hits.Add(hit);
+        }
+        return new Settings { ["travel"] = result.GetTravel(), ["hits"] = hits };
+    }
     public Settings point_motion(RefCounted owner,string id,Vector3 from,Vector3 to,double radius,int layer,int mask,GArray exclude)
     {
         string probe="@probe:"+mask;var bodies=((KiwiPhysicsCollisionWorld)owner).bodies;if(!bodies.ContainsKey(probe))AddBody(owner,probe,new SphereShape3D{Radius=(float)Math.Max(.0001,radius)},Transform3D.Identity,0,mask,true);else{var shape=bodies[probe].AsGodotDictionary()["shape"].As<SphereShape3D>();if(!Mathf.IsEqualApprox(shape.Radius,radius))shape.Radius=(float)Math.Max(.0001,radius);}using var ignored=exclude.Duplicate();ignored.Add(id);var result=move(owner,probe,new Transform3D(Basis.Identity,from),to-from,ignored);var hits=result["hits"].AsGodotArray();if(from.IsEqualApprox(to)&&hits.Count==0){var body=bodies[probe].AsGodotDictionary();var excluded=new Godot.Collections.Array<Rid>{body["rid"].AsRid()};foreach(var other in ignored)if(bodies.ContainsKey(other))excluded.Add(bodies[other].AsGodotDictionary()["rid"].AsRid());using var query=new PhysicsShapeQueryParameters3D{Shape=body["shape"].As<Shape3D>(),Transform=new Transform3D(Basis.Identity,from),CollisionMask=unchecked((uint)mask),Margin=.001f,Exclude=excluded};using var info=PhysicsServer3D.SpaceGetDirectState(((KiwiPhysicsCollisionWorld)owner).space).GetRestInfo(query);((KiwiPhysicsCollisionWorld)owner).query_count++;if(info.Count>0){var normal=info["normal"].AsVector3();double depth=Math.Max(.001,radius-(from-info["point"].AsVector3()).Dot(normal));hits.Add(new Settings{["normal"]=normal,["point"]=info["point"],["depth"]=depth,["actor"]=Get(((KiwiPhysicsCollisionWorld)owner).owners,info["rid"],"")});result["travel"]=normal*(float)Math.Min(depth,radius*2);}}return new Settings{["position"]=from+result["travel"].AsVector3(),["hits"]=hits};

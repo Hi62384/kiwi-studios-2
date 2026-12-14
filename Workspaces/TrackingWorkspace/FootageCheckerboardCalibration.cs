@@ -117,13 +117,20 @@ internal static class FootageCheckerboardCalibration
         }
     }
 
-    internal static Fit? Estimate(Intrinsics initial, Grid grid, IReadOnlyList<View> views, Vector2I raster, CancellationToken token)
+    internal static Fit? Estimate(Intrinsics initial, Grid grid, IReadOnlyList<View> views, Vector2I raster, CancellationToken token, bool estimateAspect = false)
     {
         if (views.Count < 5) return null;
         var best = initial;
         double minimum = Score(initial);
-        if (FootageBoardLens.Fit(initial, grid.Size, views.Select(view => view.Anchors).ToArray(), token) is { } seed)
-            Try(seed);
+        if (estimateAspect && initial.Model == FootageCameraCalibration.ProjectionModel.Rectilinear)
+        {
+            var seed = FootagePlanarIntrinsicSeed.Fit(initial,
+                views.Select(view => new FootagePlanarIntrinsicSeed.Observation(view.Board, view.Pixels)).ToArray(), token);
+            if (seed is not { } recovered) return null;
+            Try(recovered);
+        }
+        if (FootageBoardLens.Fit(initial, grid.Size, views.Select(view => view.Anchors).ToArray(), token, estimateAspect) is { } cornerSeed)
+            Try(cornerSeed);
         for (int stage = 0; stage < 7; stage++)
         {
             double step = Math.Pow(.55, stage);
@@ -134,6 +141,8 @@ internal static class FootageCheckerboardCalibration
                 {
                     double delta = step * direction;
                     Try(lens with { VerticalFov = Math.Clamp(lens.VerticalFov + delta * 10, 5, 170) });
+                    if (estimateAspect)
+                        Try(lens with { Aspect = Math.Clamp(lens.Aspect * Math.Exp(delta * .12), .05, 20) });
                     Try(lens with { Principal = (lens.Principal + new Vector2((float)delta * .045f, 0)).Clamp(new Vector2(.1f, .1f), new Vector2(.9f, .9f)) });
                     Try(lens with { Principal = (lens.Principal + new Vector2(0, (float)delta * .045f)).Clamp(new Vector2(.1f, .1f), new Vector2(.9f, .9f)) });
                     Try(lens with { K1 = Math.Clamp(lens.K1 + delta * .12, -.9, .9) });

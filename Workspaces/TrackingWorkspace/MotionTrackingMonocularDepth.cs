@@ -71,6 +71,9 @@ public partial class MotionTrackingWorkspace
             _status.Text = "Estimating relative depth with the local model…";
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             string path = ProjectSettings.GlobalizePath(project.footage);
+            var footageStamp = AlignedSourceStamp.Capture(path);
+            var modelStamp = AlignedSourceStamp.Capture(model);
+            bool CurrentSources() => footageStamp.Current() && modelStamp.Current();
             var result = await Task.Run(async () =>
             {
                 using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
@@ -83,6 +86,7 @@ public partial class MotionTrackingWorkspace
                 return (Depth: FootageMonocularDepth.Estimate(bytes, size, model, operation.Token), Time: frame);
             }, operation.Token);
             if (!IsInsideTree() || document != project || _work != operation || signature != ReconstructionSource(project)) return;
+            if (!CurrentSources()) { _status.Text = "The source footage or local model changed. Estimate depth again."; return; }
             var camera = CameraAt(project, result.Time, 1.1 / FrameRate());
             var anchors = MonocularAnchors(project, result.Depth, size, result.Time, camera, .65 / FrameRate());
             var calibrated = await Task.Run(() => FootageMonocularDepthCalibration.Estimate(anchors, operation.Token), operation.Token);
@@ -98,7 +102,8 @@ public partial class MotionTrackingWorkspace
             using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, FootageMonocularDepth.ToBytes(depth));
             await SaveDepthMap(project, operation, image, fit.HasValue ? "Landmark Calibrated Approximate Depth" : "Approximate Relative Depth",
                 coverage, KiwiFootageDepthMap.Method.Monocular, result.Time, camera, Lens(project), project.footage,
-                approximateRange: range, expectedSource: signature, monocularCalibration: fit);
+                approximateRange: range, expectedSource: signature, monocularCalibration: fit,
+                externalSourcesCurrent: CurrentSources);
         }
         catch (OperationCanceledException)
         {
@@ -118,9 +123,8 @@ public partial class MotionTrackingWorkspace
 
     private static FootageMonocularDepthCalibration.Anchor[] MonocularAnchors(MotionTrackingDocument project,
         float[] inverseDepth, Vector2I size, double time, Transform3D? camera, double tolerance)
-        => MonocularObservationGeometry(project, size, time, camera, tolerance)
-            .Where(anchor => anchor.Slot < inverseDepth.Length && float.IsFinite(inverseDepth[anchor.Slot]))
-            .Select(anchor => new FootageMonocularDepthCalibration.Anchor(inverseDepth[anchor.Slot], anchor.Depth, anchor.Pixel)).ToArray();
+        => FootageLearnedReconstruction.CalibrationAnchors(inverseDepth, size,
+            MonocularObservationGeometry(project, size, time, camera, tolerance));
 
     // Snapshot only small, plain-data anchor observations on the editor thread.
     private static FootageLearnedReconstruction.Observation[] MonocularObservationGeometry(MotionTrackingDocument project,
@@ -139,6 +143,7 @@ public partial class MotionTrackingWorkspace
             if (point.IsFinite()) points[id] = point;
         }
         var anchors = new List<FootageLearnedReconstruction.Observation>(128);
+        var usedSlots = new HashSet<int>();
         foreach (var track in project.tracks.Where(IsStaticTrack))
         {
             if (!points.TryGetValue(track.GetValueOrDefault("id", "").AsString(), out var world)) continue;
@@ -146,12 +151,13 @@ public partial class MotionTrackingWorkspace
             int nearest = Nearest(samples, time, tolerance);
             if (nearest < 0) continue;
             var sample = samples[nearest];
-            if (sample.Lost || !sample.Point.IsFinite() || sample.Point.X is < 0 or >= 1 ||
+            if (!sample.Observed || sample.Point.X is < 0 or >= 1 ||
                 sample.Point.Y is < 0 or >= 1 || !FootageShotCuts.SameShot(project.shot_cuts, time, sample.Time)) continue;
             var local = inverseCamera * world;
             var projected = FootageCameraCalibration.ProjectCameraSpace(lens, local);
             if (!projected.IsFinite() || local.Z >= -.0001f || projected.DistanceTo(sample.Point) > .008f) continue;
             int slot = FootageDepthConsistency.PixelIndex(sample.Point, size);
+            if (!usedSlots.Add(slot)) continue;
             anchors.Add(new FootageLearnedReconstruction.Observation(slot, -local.Z, sample.Point));
             if (anchors.Count >= 128) break;
         }

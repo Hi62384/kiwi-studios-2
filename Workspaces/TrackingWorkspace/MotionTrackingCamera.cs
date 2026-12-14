@@ -83,17 +83,28 @@ public partial class MotionTrackingWorkspace
         projection.Select(Math.Clamp(document.camera_projection, 0, 1));
         Setting(geometry, "Lens projection", projection);
         var sourceGeometry = CompositeFootageGeometry.Read(_video);
-        double aspect = FootageAspect();
-        double Horizontal(double vertical) => Mathf.RadToDeg(2 * Math.Atan(Math.Tan(Mathf.DegToRad(vertical * .5)) * aspect));
-        double Vertical(double horizontal) => Mathf.RadToDeg(2 * Math.Atan(Math.Tan(Mathf.DegToRad(horizontal * .5)) / aspect));
+        double aspect = document.camera_samples.Count > 0 ? document.camera_aspect : FootageAspect();
+        var intrinsicAspect = new SpinBox
+        {
+            MinValue = .05, MaxValue = 20, Step = .0001, Value = Math.Clamp(aspect, .05, 20),
+            TooltipText = "Normalized vertical focal length divided by normalized horizontal focal length. A calibrated lens can differ from the source display aspect."
+        };
+        Setting(geometry, "Normalized focal aspect", intrinsicAspect);
+        double Horizontal(double vertical) => Mathf.RadToDeg(2 * Math.Atan(Math.Tan(Mathf.DegToRad(vertical * .5)) * intrinsicAspect.Value));
+        double Vertical(double horizontal) => Mathf.RadToDeg(2 * Math.Atan(Math.Tan(Mathf.DegToRad(horizontal * .5)) / intrinsicAspect.Value));
         var horizontal = new SpinBox
         {
-            MinValue = Horizontal(5), MaxValue = Horizontal(170), Step = .001, Suffix = "°",
+            MinValue = .01, MaxValue = 179.99, Step = .001, Suffix = "°",
             Value = Horizontal(lens.Value)
         };
         Setting(geometry, "Horizontal field of view", horizontal);
-        horizontal.ValueChanged += value => lens.Value = Vertical(value);
+        horizontal.ValueChanged += value =>
+        {
+            lens.Value = Vertical(value);
+            horizontal.SetValueNoSignal(Horizontal(lens.Value));
+        };
         lens.ValueChanged += value => horizontal.SetValueNoSignal(Horizontal(value));
+        intrinsicAspect.ValueChanged += _ => horizontal.SetValueNoSignal(Horizontal(lens.Value));
         if (sourceGeometry.Size.Y > 0 && sourceGeometry.Size.X > 0)
         {
             double Focal(double vertical) => sourceGeometry.Size.Y * .5 / Math.Tan(Mathf.DegToRad(vertical * .5));
@@ -120,7 +131,7 @@ public partial class MotionTrackingWorkspace
         compareLens.Pressed += () =>
         {
             bool rectilinear = projection.Selected == 0;
-            PreviewLens(new FootageCameraCalibration.Intrinsics(lens.Value, aspect,
+            PreviewLens(new FootageCameraCalibration.Intrinsics(lens.Value, intrinsicAspect.Value,
                 new Vector2((float)centerX.Value, (float)centerY.Value), radial1.Value, radial2.Value,
                 rectilinear ? tangential1.Value : 0, rectilinear ? tangential2.Value : 0,
                 (FootageCameraCalibration.ProjectionModel)projection.Selected), dialog);
@@ -128,10 +139,17 @@ public partial class MotionTrackingWorkspace
         var estimate = new CheckButton { Text = "Estimate field of view and lens center",
             TooltipText = "Uses the four tracked board corners in several frames with different camera angles." };
         fields.AddChild(estimate);
+        var estimateAspect = new CheckButton { Text = "Estimate both focal lengths (unknown focal aspect)", ButtonPressed = true,
+            TooltipText = "Requires several independent tilted board views. Turn off to lock the calibrated focal aspect." };
+        fields.AddChild(estimateAspect);
+        void UpdateLensFit() => estimateAspect.Visible = pattern.Selected == 1 || estimate.ButtonPressed;
+        estimate.Toggled += _ => { UpdateLensFit(); dialog.ResetSize(); };
+        UpdateLensFit();
         pattern.ItemSelected += index =>
         {
             gridFields.Visible = index == 1;
             rectangle.Visible = estimate.Visible = index == 0;
+            UpdateLensFit();
             dialog.ResetSize();
         };
         var load = new Button { Text = "Load lens preset…" };
@@ -141,6 +159,7 @@ public partial class MotionTrackingWorkspace
         load.Pressed += async () =>
         {
             if (await ChooseLensPreset(dialog, presetStatus) is not { } selected) return;
+            intrinsicAspect.Value = selected.Aspect;
             lens.Value = selected.VerticalFov;
             centerX.Value = selected.Principal.X;
             centerY.Value = selected.Principal.Y;
@@ -164,7 +183,8 @@ public partial class MotionTrackingWorkspace
             if (project == document) _ = SolveCameraAsync(ids, new Vector2((float)width.Value, (float)height.Value), lens.Value, floor.ButtonPressed,
                 new Vector2((float)centerX.Value, (float)centerY.Value), new Vector2((float)radial1.Value, (float)radial2.Value),
                 projection.Selected == 0 ? new Vector2((float)tangential1.Value, (float)tangential2.Value) : Vector2.Zero,
-                estimate.ButtonPressed, grid, (FootageCameraCalibration.ProjectionModel)projection.Selected, measured.ButtonPressed);
+                estimate.ButtonPressed, grid, (FootageCameraCalibration.ProjectionModel)projection.Selected, measured.ButtonPressed,
+                intrinsicAspect.Value, estimateAspect.ButtonPressed && (grid.HasValue || estimate.ButtonPressed));
             dialog.QueueFree();
         };
         dialog.PopupCentered();
@@ -186,10 +206,10 @@ public partial class MotionTrackingWorkspace
         }
         using (preset)
         {
-            double aspect = FootageAspect();
-            if (Math.Abs(preset.LensAspect - aspect) > .01 * aspect)
+            var frame = CompositeFootageGeometry.Read(_video);
+            if (!preset.MatchesFrame(frame.Size, frame.PixelAspect))
             {
-                status.Text = "This preset uses a different frame aspect ratio.";
+                status.Text = "This preset uses a different oriented frame geometry or pixel aspect.";
                 return null;
             }
             status.Text = path.GetFile().GetBaseName();
@@ -206,13 +226,14 @@ public partial class MotionTrackingWorkspace
             _status.Text = "Calibrate the camera or solve a camera track first.";
             return;
         }
+        var sourceGeometry = CompositeFootageGeometry.Read(_video);
         using var preset = new KiwiCameraCalibrationPreset
         {
             ResourceName = "Camera Calibration",
             VerticalFov = project.camera_fov, LensAspect = project.camera_aspect,
             Principal = project.camera_principal, Radial = project.camera_radial, Tangential = project.camera_tangential,
             ProjectionModel = project.camera_projection,
-            FrameSize = new Vector2I(_video.GetValueOrDefault("width", 0).AsInt32(), _video.GetValueOrDefault("height", 0).AsInt32())
+            FrameSize = sourceGeometry.Size, FramePixelAspect = sourceGeometry.PixelAspect
         };
         if (!preset.IsValid()) { _status.Text = "The current lens values cannot be saved as a preset."; return; }
         var answer = await GodotRequest.Resolve(this, ActorProjectResourceSaveDialog.pick(this, "Save lens preset",
@@ -238,7 +259,7 @@ public partial class MotionTrackingWorkspace
         Vector2? principal = null, Vector2 radial = default, Vector2 tangential = default, bool estimateLens = false,
         FootageCheckerboardCalibration.Grid? grid = null,
         FootageCameraCalibration.ProjectionModel projection = FootageCameraCalibration.ProjectionModel.Rectilinear,
-        bool measuredScale = false)
+        bool measuredScale = false, double? intrinsicAspect = null, bool estimateAspect = false)
     {
         if (_work != null || ids.Length != 4 || ids.Distinct().Count() != 4)
         {
@@ -256,7 +277,7 @@ public partial class MotionTrackingWorkspace
             }
             cornerTracks.Add(ReadCameraSamples(document, track).Where(sample => double.IsFinite(sample.Time)).OrderBy(sample => sample.Time).ToArray());
         }
-        var lens = new FootageCameraCalibration.Intrinsics(fov, FootageAspect(), principal ?? Vector2.One / 2,
+        var lens = new FootageCameraCalibration.Intrinsics(fov, intrinsicAspect ?? FootageAspect(), principal ?? Vector2.One / 2,
             radial.X, radial.Y, tangential.X, tangential.Y, projection);
         if (!FootageCameraCalibration.Valid(lens))
         {
@@ -343,11 +364,11 @@ public partial class MotionTrackingWorkspace
                             views.Add(view);
                         }
                         detectedViews = views.Count;
-                        gridFit = FootageCheckerboardCalibration.Estimate(lens, board, views, raster, operation.Token);
+                        gridFit = FootageCheckerboardCalibration.Estimate(lens, board, views, raster, operation.Token, estimateAspect);
                     }
                     cameraLens = gridFit?.Lens;
                 }
-                else cameraLens = estimateLens ? FootageBoardLens.Fit(lens, size, sameShot.Select(item => item.Corners).ToArray(), operation.Token) : lens;
+                else cameraLens = estimateLens ? FootageBoardLens.Fit(lens, size, sameShot.Select(item => item.Corners).ToArray(), operation.Token, estimateAspect) : lens;
                 var results = new List<CameraSample>();
                 if (cameraLens is { } calibratedLens)
                     foreach (var (at, corners) in observations)
@@ -365,7 +386,7 @@ public partial class MotionTrackingWorkspace
             {
                 _status.Text = grid.HasValue
                     ? $"Checkerboard solve failed. Detected {samples.Detected} of {samples.Attempts.Count} sampled views. Use at least five sharp, tilted views."
-                    : samples.Lens == null ? "Lens estimation needs a clear view of the board at several angles in one shot."
+                    : samples.Lens == null ? "Lens estimation needs independent board tilts around both axes in one shot. Lock the focal aspect if it is known."
                     : "The corner tracks have no consistent camera solution.";
                 return;
             }
@@ -439,7 +460,7 @@ public partial class MotionTrackingWorkspace
             var row = samples[index];
             if (!row.GetValueOrDefault("valid", true).AsBool() || !row.ContainsKey("pose")) return false;
             var pose = row["pose"].AsTransform3D();
-            return pose.IsFinite() && Math.Abs(pose.Basis.Determinant()) >= 1e-8f;
+            return FootageCameraCalibration.ValidCamera(pose);
         }
         bool beforeInShot = lo > 0 && double.IsFinite(before) && Usable(lo - 1) && FootageShotCuts.SameShot(document.shot_cuts, before, time);
         bool afterInShot = double.IsFinite(after) && Usable(lo) && FootageShotCuts.SameShot(document.shot_cuts, after, time);

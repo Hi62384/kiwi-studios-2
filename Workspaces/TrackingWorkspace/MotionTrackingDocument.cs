@@ -90,6 +90,15 @@ public partial class MotionTrackingDocument : Resource
             ["principal"] = camera_principal, ["radial"] = camera_radial, ["tangential"] = camera_tangential,
             ["projection"] = camera_projection, ["sources"] = sources?.Duplicate(true) ?? new Godot.Collections.Array<Settings>()
         };
+        var primary = sources?.FirstOrDefault(row => row.GetValueOrDefault("primary", false).AsBool() &&
+            row.GetValueOrDefault("verified_depth", false).AsBool());
+        if (primary != null)
+        {
+            // For aligned shots the active editor's footage and lens may be
+            // unrelated to the verified representative source of this mesh.
+            foreach (string field in new[] { "footage", "fov", "aspect", "principal", "radial", "tangential", "projection" })
+                if (primary.TryGetValue(field, out var value)) entry[field] = value;
+        }
         for (int i = 0; i < reconstruction_assets.Count; i++)
         {
             if (reconstruction_assets[i].GetValueOrDefault("id", "").AsString() != id) continue;
@@ -97,6 +106,39 @@ public partial class MotionTrackingDocument : Resource
             return;
         }
         reconstruction_assets.Add(entry);
+    }
+
+    internal void AssignEditedDepthIdentity(KiwiFootageDepthMap copy, KiwiFootageDepthMap parent, string id)
+    {
+        copy.SetMeta("reconstruction_asset_id", id);
+        copy.SetMeta("reconstruction_document_id", reconstruction_id);
+        copy.SetMeta("reconstruction_parent_asset_id",
+            parent.HasMeta("reconstruction_asset_id") ? parent.GetMeta("reconstruction_asset_id").AsString() : "");
+    }
+
+    internal void RecordEditedDepthAsset(string id, string path, string parentPath, KiwiFootageDepthMap asset)
+    {
+        var parent = reconstruction_assets.FirstOrDefault(row =>
+            row.GetValueOrDefault("path", "").AsString() == parentPath);
+        long signature = parent?.GetValueOrDefault("source_signature", 0L).AsInt64() ?? 0;
+        var sources = new Godot.Collections.Array<Settings>
+        {
+            new Settings { ["footage"] = asset.FootagePath, ["map"] = parentPath,
+                ["original_depth"] = asset.OriginalDepthPath, ["time"] = asset.SourceTime,
+                ["pose"] = asset.CameraPose, ["depth_units"] = asset.DepthUnits }
+        };
+        RecordReconstructionAsset(id, path, path.GetFile().GetBaseName(), "depth", asset.SourceTime,
+            signature, asset.DepthUnits, sources);
+        var entry = reconstruction_assets.First(row => row["id"].AsString() == id);
+        // A corrected copy may have come from a different shot or an offline
+        // asset; retain its measured lens instead of the active editor's lens.
+        entry["footage"] = asset.FootagePath;
+        entry["fov"] = asset.VerticalFov;
+        entry["aspect"] = asset.LensAspect;
+        entry["principal"] = asset.Principal;
+        entry["radial"] = asset.Radial;
+        entry["tangential"] = asset.Tangential;
+        entry["projection"] = asset.ProjectionModel;
     }
 
     internal MotionObjectTrack? ObjectTrack(string id = "")

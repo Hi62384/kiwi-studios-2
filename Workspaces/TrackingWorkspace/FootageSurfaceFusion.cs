@@ -13,10 +13,13 @@ internal static class FootageSurfaceFusion
         new[] { 0, 3, 7, 6 }, new[] { 0, 7, 4, 6 }, new[] { 0, 4, 5, 6 }
     };
     private readonly record struct Sample(float Distance, Color Color, bool Known);
+    private readonly record struct Vote(float Distance, float Weight, Color Color, float Coverage);
 
     internal static FootageDepthFusion.Cloud? Build(FootageDepthFusion.Cloud cloud, FootageDepthConsistency.DepthView[] views,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float spacing, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
+        FootageDepthFusion.CheckBudget(views, size);
         var sources = views.Where(view =>
         {
             var dimensions = view.PixelSize ?? size;
@@ -26,7 +29,14 @@ internal static class FootageSurfaceFusion
                 view.View.Rgba?.Length == pixels * 4 && view.Result.Depth.LongLength == pixels &&
                 view.Result.Confidence.LongLength == pixels && view.Result.ValidPixels > 0;
         }).ToArray();
-        if (sources.Length < 2 || cloud.Geometry.Vertices.Length < 4 || !float.IsFinite(spacing) || spacing <= 0) return null;
+        var independent = FootageDepthFusion.GroupCenters(sources).Select(group => group.Select(view =>
+        {
+            var key = FootageDepthFusion.ColorView.From(view, size, lens);
+            return (View: view, Gain: cloud.ColorGains != null && cloud.ColorGains.TryGetValue(key, out var gain)
+                ? gain : Vector3.One);
+        }).ToArray()).ToArray();
+        if (independent.Length < 2 || cloud.Geometry.Vertices.Length < 4 || !float.IsFinite(spacing) || spacing <= 0 ||
+            !cloud.Geometry.Vertices.All(point => point.IsFinite())) return null;
         var bounds = new Aabb(cloud.Geometry.Vertices[0], Vector3.Zero);
         foreach (var point in cloud.Geometry.Vertices) bounds = bounds.Expand(point);
         float band = spacing * 2.5f;
@@ -74,43 +84,65 @@ internal static class FootageSurfaceFusion
 
         Sample ReadSample(Vector3 world)
         {
-        double sum = 0, total = 0, colorWeight = 0;
-        var color = new Color(0, 0, 0, 0);
-        int supporting = 0;
-        foreach (var view in sources)
-        {
-            var cameraPoint = view.Inverse * world;
-            float expected = -cameraPoint.Z;
-            if (!float.IsFinite(expected) || expected <= 0) continue;
-            var uv = FootageCameraCalibration.ProjectCameraSpace(view.Calibration ?? lens, cameraPoint);
-            if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1) continue;
-            var dimensions = view.PixelSize ?? size;
-            int pixel = FootageDepthConsistency.PixelIndex(uv, dimensions);
-            float distance = view.Result.Depth[pixel];
-            if (distance <= 0 || !float.IsFinite(distance) || view.Result.Confidence[pixel] == 0 ||
-                Math.Abs(distance - expected) > band) continue;
-            float signed = distance - expected;
-            float weight = Math.Max(1, (int)view.Result.Confidence[pixel]);
-            sum += signed * weight;
-            total += weight;
-            supporting++;
-            var rgba = view.View.Rgba!;
-            int offset = pixel * 4;
-            var mask = view.ProjectionMask;
-            float maskValue = mask != null && mask.LongLength == (long)dimensions.X * dimensions.Y
-                ? mask[pixel] / 255f : 1;
-            float coverage = maskValue * (rgba[offset + 3] / 255f);
-            float contribution = weight * coverage;
-            color += new Color(rgba[offset] / 255f, rgba[offset + 1] / 255f, rgba[offset + 2] / 255f).SrgbToLinear() * contribution;
-            colorWeight += contribution;
-        }
-        if (supporting >= 2)
-        {
-            Color resolved = colorWeight > 0 ? color / (float)colorWeight : Colors.Transparent;
-            resolved.A = (float)(colorWeight / total);
-            return new Sample((float)(sum / total), resolved, true);
-        }
-
+            double sum = 0, total = 0, colorWeight = 0;
+            var color = new Color(0, 0, 0, 0);
+            int supporting = 0, freeSpace = 0;
+            foreach (var group in independent)
+            {
+                // One confidence-weighted observation per camera center.
+                // Rotated views can cover different parts of the scene, but
+                // overlapping views must not inflate geometric consensus.
+                Vote? strongest = null;
+                foreach (var (view, gain) in group)
+                {
+                    var cameraPoint = view.Inverse * world;
+                    float expected = -cameraPoint.Z;
+                    if (!float.IsFinite(expected) || expected <= 0) continue;
+                    var uv = FootageCameraCalibration.ProjectCameraSpace(view.Calibration ?? lens, cameraPoint);
+                    if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1) continue;
+                    var dimensions = view.PixelSize ?? size;
+                    if (!FootageDepthConsistency.TrySampleDepth(view.Result, dimensions, uv, out float distance, out byte quality)) continue;
+                    // Camera-Z is not physical distance along an off-axis ray.
+                    // Convert to world-space ray distance before applying the
+                    // truncation band, particularly for wide-angle footage.
+                    float rayLength = cameraPoint.Length();
+                    if (!float.IsFinite(rayLength) || rayLength <= 0) continue;
+                    float axial = expected / rayLength;
+                    if (axial < .05f) continue;
+                    float signed = (distance - expected) / axial;
+                    if (!float.IsFinite(signed)) continue;
+                    float weight = quality * axial;
+                    if (strongest.HasValue && strongest.Value.Weight >= weight) continue;
+                    int pixel = FootageDepthConsistency.PixelIndex(uv, dimensions), offset = pixel * 4;
+                    var rgba = view.View.Rgba!;
+                    var mask = view.ProjectionMask;
+                    float maskValue = mask != null && mask.LongLength == (long)dimensions.X * dimensions.Y
+                        ? mask[pixel] / 255f : 1;
+                    float coverage = maskValue * (rgba[offset + 3] / 255f);
+                    var rgb = new Color(rgba[offset] / 255f, rgba[offset + 1] / 255f, rgba[offset + 2] / 255f).SrgbToLinear();
+                    rgb = new Color(rgb.R * gain.X, rgb.G * gain.Y, rgb.B * gain.Z, 1);
+                    strongest = new Vote(signed, weight, rgb, coverage);
+                }
+                if (strongest is not { } vote) continue;
+                if (vote.Distance > band * 1.5f) { freeSpace++; continue; }
+                // A nearer observed surface can occlude the sample; it
+                // supplies no information about the hidden volume behind it.
+                if (Math.Abs(vote.Distance) > band) continue;
+                sum += vote.Distance * vote.Weight;
+                total += vote.Weight;
+                supporting++;
+                float contribution = vote.Weight * vote.Coverage;
+                color += vote.Color * contribution;
+                colorWeight += contribution;
+            }
+            // Do not create a surface when independently measured free
+            // space contradicts an equal or greater number of depth views.
+            if (supporting >= 2 && supporting > freeSpace)
+            {
+                Color resolved = colorWeight > 0 ? color / (float)colorWeight : Colors.Transparent;
+                resolved.A = (float)(colorWeight / total);
+                return new Sample((float)(sum / total), resolved, true);
+            }
             return default;
         }
     }

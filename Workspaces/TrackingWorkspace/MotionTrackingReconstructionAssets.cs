@@ -54,8 +54,10 @@ public partial class MotionTrackingWorkspace
             string assetPath = row.GetValueOrDefault("path", "").AsString();
             string kind = row.GetValueOrDefault("kind", "").AsString();
             bool exists = Exists(assetPath);
-            inspect.Disabled = !exists || kind == "depth";
-            string status = row.GetValueOrDefault("source_signature", 0L).AsInt64() == ReconstructionSource(project)
+            inspect.Text = kind == "depth" ? "Edit depth" : "Preview mesh";
+            inspect.Disabled = !exists || kind == "depth" && !KiwiFootageDepthMap.IsResourcePath(assetPath);
+            long signature = row.GetValueOrDefault("source_signature", 0L).AsInt64();
+            string status = signature == 0 ? "Source identity unverified" : signature == ReconstructionSource(project)
                 ? "Source settings match" : "Source or calibration has changed; saved result retained";
             detail.Text = $"{assetPath}\n{row.GetValueOrDefault("time", 0.0).AsDouble():F3}s · {Units(row.GetValueOrDefault("depth_units", 0).AsInt32())} · {(exists ? status : "File missing — relink or keep the reference")}";
         }
@@ -78,6 +80,14 @@ public partial class MotionTrackingWorkspace
             var row = project.reconstruction_assets[i];
             string assetPath = row.GetValueOrDefault("path", "").AsString();
             if (!Exists(assetPath)) { Select(); return; }
+            if (row.GetValueOrDefault("kind", "").AsString() == "depth")
+            {
+                if (KiwiFootageDepthMap.LoadAsset(assetPath) is not { } depth)
+                { detail.Text = "The saved depth map is not readable."; return; }
+                dialog.QueueFree();
+                OpenDepthEditor(assetPath, depth);
+                return;
+            }
             using var mesh = ResourceLoader.Load<ArrayMesh>(assetPath, cacheMode: ResourceLoader.CacheMode.Ignore);
             if (mesh == null || mesh.GetSurfaceCount() == 0) { detail.Text = "The saved asset is not a readable reconstruction mesh."; return; }
             bool points = mesh.SurfaceGetPrimitiveType(0) == Mesh.PrimitiveType.Points;

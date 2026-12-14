@@ -38,7 +38,7 @@ internal static class FootageDepthSweep
     }
 
     internal static Result? Estimate(View reference, View[] matches, Vector2I size, FootageCameraCalibration.Intrinsics lens,
-        float near, float far, int steps, CancellationToken cancellation)
+        float near, float far, int steps, CancellationToken cancellation, bool recoverStereo = false)
     {
         int width = size.X, height = size.Y, count = width * height;
         if (width < 24 || height < 24 || width > 384 || height > 384 || matches.Length is < 2 or > 4 ||
@@ -117,7 +117,121 @@ internal static class FootageDepthSweep
             confidence[pixel] = (byte)Math.Clamp(margin * 5, 1, 255);
             valid++;
         }
-        return new Result(values, confidence, valid);
+        var measured = new Result(values, confidence, valid);
+        return recoverStereo ? SupplementStereo(reference, matches, size, lens, near, far, steps, measured, cancellation) : measured;
+    }
+
+    // The plane sweep remains the primary measurement. Rectification can
+    // recover additional correspondences at grazing angles and near surface
+    // boundaries, but only after two independent stereo pairs agree on depth.
+    // Do not overwrite an existing sweep measurement or extrapolate holes.
+    internal static Result SupplementStereo(View reference, View[] supports, Vector2I size,
+        FootageCameraCalibration.Intrinsics lens, float near, float far, int steps, Result measured,
+        CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        int count = size.X * size.Y;
+        if (size.X < 24 || size.Y < 24 || size.X > 384 || size.Y > 384 ||
+            measured.Depth.Length != count || measured.Confidence.Length != count ||
+            !FootageCameraCalibration.Valid(lens) || !ValidView(reference, size) ||
+            !float.IsFinite(near) || !float.IsFinite(far) || near <= 0 || far <= near ||
+            measured.ValidPixels > count * .85f) return measured;
+        supports = SupportingViews(reference, supports, size, near, far);
+        var candidates = new System.Collections.Generic.List<Result>(4);
+        float middle = MathF.Sqrt(near) * MathF.Sqrt(far);
+        foreach (var peer in supports)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Vector3 delta = peer.Camera.Origin - reference.Camera.Origin;
+            float length = delta.Length(), lateral = delta.Cross(reference.Camera.Basis.Z).Length();
+            if (!float.IsFinite(length) || length <= 0 || lateral < .55f * length ||
+                lateral < middle * .002f || length > middle * .9f ||
+                peer.Camera.Basis.Z.Dot(reference.Camera.Basis.Z) < .75f) continue;
+            // Keep pair matching bounded. The maximum rectified displacement
+            // may be larger than the requested depth range for very near points.
+            int disparity = Math.Clamp((int)Math.Ceiling(lens.Fx * size.X * length / near * 1.25), 8, 128);
+            var stereo = FootageStereoRectification.Estimate(reference, peer, size, lens, lens, disparity,
+                .45f, cancellation);
+            if (stereo is not { ValidPixels: > 0 }) continue;
+            // Reject the almost-infinite range of tiny disparity and all
+            // measurements outside the explicitly selected scene depth interval.
+            float focalBaseline = (float)(lens.Fx * size.X * lateral);
+            for (int i = 0; i < count; i++)
+            {
+                float z = stereo.Depth[i];
+                if (!float.IsFinite(z) || z < near || z > far || focalBaseline / z < 1.5f || stereo.Confidence[i] < 12)
+                {
+                    stereo.Depth[i] = 0;
+                    stereo.Confidence[i] = 0;
+                }
+            }
+            candidates.Add(new Result(stereo.Depth, stereo.Confidence, stereo.ValidPixels));
+        }
+        if (candidates.Count < 2) return measured;
+        return RecoverAgreement(measured, candidates.ToArray(), Textured(reference.Pixels, size, reference.AnalysisMask),
+            near, far, steps, cancellation);
+    }
+
+    internal static Result RecoverAgreement(Result measured, Result[] stereo, bool[] textured,
+        float near, float far, int steps, CancellationToken cancellation)
+    {
+        int count = measured.Depth.Length;
+        if (textured.Length != count || measured.Confidence.Length != count || stereo.Length < 2 ||
+            stereo.Length > 4 || !float.IsFinite(near) || !float.IsFinite(far) || near <= 0 || far <= near)
+            return measured;
+        if (System.Array.Exists(stereo, view => view.Depth.Length != count || view.Confidence.Length != count)) return measured;
+        var depth = (float[])measured.Depth.Clone();
+        var quality = (byte[])measured.Confidence.Clone();
+        float inverseStep = (1 / near - 1 / far) / Math.Max(1, steps - 1);
+        int valid = 0;
+        Span<float> values = stackalloc float[4];
+        Span<byte> scores = stackalloc byte[4];
+        for (int i = 0; i < count; i++)
+        {
+            if ((i & 2047) == 0) cancellation.ThrowIfCancellationRequested();
+            if (float.IsFinite(depth[i]) && depth[i] > 0 && quality[i] > 0) { valid++; continue; }
+            depth[i] = 0; quality[i] = 0;
+            if (!textured[i]) continue;
+            int n = 0;
+            foreach (var view in stereo)
+            {
+                float z = view.Depth[i];
+                byte q = view.Confidence[i];
+                if (!float.IsFinite(z) || z < near || z > far || q < 12) continue;
+                values[n] = z; scores[n++] = q;
+            }
+            if (n < 2) continue;
+            int bestSupport = 0;
+            double bestError = double.PositiveInfinity, bestInverse = 0, bestWeight = 0;
+            byte bestQuality = 0;
+            for (int a = 0; a < n; a++)
+            {
+                int support = 0; double error = 0, weight = 0, sum = 0;
+                byte weakest = byte.MaxValue;
+                float tolerance = Math.Max(values[a] * .04f, values[a] * values[a] * inverseStep * .55f);
+                tolerance = Math.Min(tolerance, values[a] * .065f);
+                for (int b = 0; b < n; b++)
+                {
+                    float difference = Math.Abs(values[a] - values[b]);
+                    if (difference > tolerance) continue;
+                    support++; error += difference / tolerance;
+                    weight += scores[b]; sum += scores[b] / (double)values[b];
+                    weakest = Math.Min(weakest, scores[b]);
+                }
+                if (support < bestSupport || support == bestSupport && error >= bestError) continue;
+                bestSupport = support; bestError = error; bestWeight = weight; bestInverse = sum;
+                bestQuality = weakest;
+            }
+            // A tie between two incompatible surfaces is unknown, not an
+            // averaged surface. Require a majority of valid independent pairs.
+            if (bestSupport < 2 || bestSupport * 2 <= n || bestInverse <= 0) continue;
+            float zf = (float)(bestWeight / bestInverse);
+            if (!float.IsFinite(zf) || zf <= 0) continue;
+            depth[i] = zf;
+            quality[i] = (byte)Math.Clamp((int)bestQuality, 1, 128);
+            valid++;
+        }
+        return new Result(depth, quality, valid);
     }
 
     private static bool[] Textured(byte[] pixels, Vector2I size, byte[]? mask)
