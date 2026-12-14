@@ -15,7 +15,8 @@ internal sealed class CompositeFootageFrames : IDisposable
     }
     private readonly Dictionary<SourceKey, Task<CompositeFootageDecoder.Index>> _indices = new();
     private readonly Dictionary<FrameKey, Task<(byte[] Pixels, double Milliseconds)>> _pending = new();
-    private readonly Dictionary<FrameKey, Image> _images = new();
+    private readonly Dictionary<FrameKey, (Image Image, long Bytes, LinkedListNode<FrameKey> Recency)> _images = new();
+    private readonly LinkedList<FrameKey> _recentImages = new();
     private readonly Dictionary<FrameKey, string> _errors = new();
     private readonly CancellationTokenSource _session = new();
     private readonly SemaphoreSlim _indexSlot = new(1);
@@ -86,12 +87,12 @@ internal sealed class CompositeFootageFrames : IDisposable
         var color = index.Result.Color with { Interpretation = inputColor };
         var key = new FrameKey(source, index.Result.At(time), width, height, color, fields);
         if (key.Bytes > Budget) return (null, "The high-precision footage frame exceeds the decode memory limit.", double.NaN, default);
-        if (_images.TryGetValue(key, out var cached)) return (cached, "", key.Time, key.Color);
+        if (ReadCached(key) is { } cached) return (cached, "", key.Time, key.Color);
         if (_errors.TryGetValue(key, out string? failed)) return (null, failed, double.NaN, default);
 
         foreach (var request in new List<FrameKey>(_pending.Keys))
             if (_pending[request].IsCompleted) Collect(request);
-        if (_images.TryGetValue(key, out cached)) return (cached, "", key.Time, key.Color);
+        if (ReadCached(key) is { } collected) return (collected, "", key.Time, key.Color);
         if (_errors.TryGetValue(key, out failed)) return (null, failed, double.NaN, default);
         if (_pending.Count < 8 && _pendingBytes + key.Bytes <= Budget && !_pending.ContainsKey(key))
         {
@@ -146,25 +147,39 @@ internal sealed class CompositeFootageFrames : IDisposable
         var decoded = task.Result;
         LastDecode = (key.Source.Path, key.Time, decoded.Milliseconds);
         long bytes = decoded.Pixels.Length;
-        while (_imageBytes + bytes > Budget || _images.Count >= 16)
-        {
-            using var cursor = _images.Keys.GetEnumerator();
-            if (!cursor.MoveNext()) break;
-            var oldest = cursor.Current;
-            _imageBytes -= oldest.Bytes;
-            _images[oldest].Dispose();
-            _images.Remove(oldest);
-        }
-        _images[key] = Image.CreateFromData(key.Width, key.Height, false,
-            key.Color.LinearDecode ? Image.Format.Rgbah : Image.Format.Rgba8, decoded.Pixels);
+        RemoveCached(key);
+        while (_recentImages.First is { } oldest &&
+            (_imageBytes + bytes > Budget || _images.Count >= 16))
+            RemoveCached(oldest.Value);
+        _images[key] = (Image.CreateFromData(key.Width, key.Height, false,
+            key.Color.LinearDecode ? Image.Format.Rgbah : Image.Format.Rgba8, decoded.Pixels),
+            bytes, _recentImages.AddLast(key));
         _imageBytes += bytes;
+    }
+
+    private Image? ReadCached(FrameKey key)
+    {
+        if (!_images.TryGetValue(key, out var entry)) return null;
+        _recentImages.Remove(entry.Recency);
+        _recentImages.AddLast(entry.Recency);
+        return entry.Image;
+    }
+
+    private void RemoveCached(FrameKey key)
+    {
+        if (!_images.Remove(key, out var entry)) return;
+        _recentImages.Remove(entry.Recency);
+        _imageBytes -= entry.Bytes;
+        entry.Image.Dispose();
     }
 
     public void Dispose()
     {
         _session.Cancel();
         _session.Dispose();
-        foreach (var image in _images.Values) image.Dispose();
+        foreach (var entry in _images.Values) entry.Image.Dispose();
         _images.Clear();
+        _recentImages.Clear();
+        _imageBytes = 0;
     }
 }

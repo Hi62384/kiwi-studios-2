@@ -5,6 +5,7 @@ using System.Collections.Generic;
 public partial class CompositingEvaluator
 {
     internal const int FollowObject = 3;
+    internal const string TrackingTimingLayer = "tracking_timing_layer";
     private readonly Dictionary<string, (ulong Modified, long Length, MotionTrackingDocument? Document)> _tracking =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -52,7 +53,7 @@ public partial class CompositingEvaluator
             return null;
         }
 
-        double at = TrackingTime(composition, layer, document, time);
+        double at = TrackingTime(composition, layer, document, time, out var timingLayer);
         if (!double.IsFinite(at))
         {
             hidden = attachment && !video;
@@ -73,7 +74,9 @@ public partial class CompositingEvaluator
             hidden = attachment && !video;
             return null;
         }
-        var shot = SourceShotBounds(layer, at);
+        var shot = SourceShotBounds(timingLayer ?? layer, at);
+        var trackingShot = FootageShotCuts.Bounds(document.shot_cuts, at);
+        shot = (Math.Max(shot.Start, trackingShot.Start), Math.Min(shot.End, trackingShot.End));
         double window = Value(settings, "stabilize_window", 0.0).AsDouble();
         double zoom = Value(settings, "stabilize_zoom", 1.0).AsDouble();
         double strength = ReadStabilizationStrength(Value(settings, "stabilize_strength", 1.0).AsDouble());
@@ -143,13 +146,37 @@ public partial class CompositingEvaluator
         return double.IsFinite(rate) && rate > 0 ? Math.Clamp(rate, 1, 240) : 24;
     }
 
-    private double TrackingTime(Resource composition, Resource layer, MotionTrackingDocument document, double time)
+    // Existing depth and matte consumers need the timestamp only. Keep
+    // their shared timing semantics rather than duplicating the calculation.
+    private double TrackingTime(Resource composition, Resource layer, MotionTrackingDocument document, double time) =>
+        TrackingTime(composition, layer, document, time, out _);
+
+    private double TrackingTime(Resource composition, Resource layer, MotionTrackingDocument document, double time, out Resource? timingLayer)
     {
+        timingLayer = layer;
         double at = source_time_for_layer(layer, time);
         string footage = Text(layer, "source_path");
         if (layer.Get("kind").AsInt32() != (int)CompositeLayer.Kind.Video)
         {
             footage = "";
+            using var binding = Options(layer);
+            string selected = Value(binding, TrackingTimingLayer, "").AsString();
+            if (selected.Length > 0)
+            {
+                // An explicit clip reference must never silently retime to
+                // another instance of the same recording, even after deletion.
+                var plate = _documents.layer_resource(composition, selected);
+                if (plate == null || plate.Get("kind").AsInt32() != (int)CompositeLayer.Kind.Video ||
+                    !CompositeFootageRelink.SameSource(Text(plate, "source_path"), document.footage) ||
+                    !CompositeRotoTiming.TryResolve(composition, selected, out var clock) ||
+                    !clock.Contains(time))
+                    return double.NaN;
+                timingLayer = plate;
+                at = clock.SourceTime(time);
+                footage = Text(plate, "source_path");
+                return double.IsFinite(at) && FootageReader?.ReadyIndex(footage) is { } selectedIndex
+                    ? selectedIndex.At(at) : at;
+            }
             double nearestStart = double.NegativeInfinity;
             bool matchingPlate = false;
             using var candidates = composition.Get("layers").AsGodotArray();
@@ -164,6 +191,7 @@ public partial class CompositingEvaluator
                 if (time < start || end >= 0 && time >= end || start <= nearestStart) continue;
                 at = source_time_for_layer(video, time);
                 footage = path;
+                timingLayer = video;
                 nearestStart = start;
             }
             // A linked plate exists, but is not active at this composition

@@ -237,7 +237,8 @@ public partial class CompositingWorkspace
     private static string[] GroupLayerIds(CompositeGraph group, bool includePreview = true) =>
         group.nodes.OfType<CompositeGraphNode>()
             .Where(node => includePreview || node.kind != CompositeLinkedGroup.Input)
-            .Select(node => node.settings.GetValueOrDefault("layer_id", "").AsString())
+            .SelectMany(node => CompositeCgiShot.LayerReferenceKeys.Select(key =>
+                node.settings.GetValueOrDefault(key, "").AsString()))
             .Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
 
     private void RememberGroupLayers(CompositeGraph group, Resource project)
@@ -292,12 +293,13 @@ public partial class CompositingWorkspace
             if (project == document)
             {
                 foreach (var node in group.nodes.OfType<CompositeGraphNode>())
+                foreach (string key in CompositeCgiShot.LayerReferenceKeys)
                 {
-                    string id = node.settings.GetValueOrDefault("layer_id", "").AsString();
+                    string id = node.settings.GetValueOrDefault(key, "").AsString();
                     if (!choices.TryGetValue(id, out var pick)) continue;
                     string replacement = pick.GetItemMetadata(pick.Selected).AsString();
                     if (replacement.Length > 0 && _documents.layer_resource(project, replacement) != null)
-                        node.settings["layer_id"] = replacement;
+                        node.settings[key] = replacement;
                 }
                 InsertGraphGroup(graphId, group);
             }

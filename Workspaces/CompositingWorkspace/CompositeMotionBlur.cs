@@ -142,6 +142,45 @@ public partial class CompositingEvaluator
         _ => 8
     };
 
+    private bool ResolveMotionControls(Resource document, Settings settings,
+        Func<string, CompositeBuffer?> input, Func<string, bool> connected)
+    {
+        foreach (string port in new[] { "exposure_seconds", "shutter_center", "samples" })
+        {
+            if (!connected(port)) continue;
+            var signal = input(port);
+            if (last_error.Length > 0) return false;
+            if (signal == null || signal.ValueType != (port == "samples" ? "integer" : "scalar"))
+            {
+                Fail("Motion Blur needs a compatible value for " + port + ".");
+                return false;
+            }
+            settings[port] = signal.Value;
+            if (port == "exposure_seconds") settings["exposure_mode"] = 1;
+        }
+        if (!Value(settings, CompositeCgiShot.SourceShutter, false).AsBool()) return true;
+        // A calibrated source exposure must remain constant when the
+        // composition output frame rate changes. If the plate is retimed,
+        // convert the filmed exposure interval into composition time.
+        string id = Value(settings, "layer_id", "").AsString();
+        if (id.Length == 0 || !CompositeRotoTiming.TryResolve(document, id, out var timing))
+        {
+            Fail("Calibrated motion blur needs its original footage timing layer.");
+            return false;
+        }
+        double seconds = Value(settings, "exposure_seconds", 0.0).AsDouble();
+        double span = seconds / timing.Speed;
+        if (!double.IsFinite(seconds) || seconds < 0 || seconds > 1 ||
+            !double.IsFinite(span) || span > 1)
+        {
+            Fail("Calibrated exposure must be finite and at most one second in both source and retimed composition time.");
+            return false;
+        }
+        settings["exposure_mode"] = 1;
+        settings["exposure_seconds"] = span;
+        return true;
+    }
+
     private static double MotionExposure(Settings settings, double fps)
     {
         if (!double.IsFinite(fps) || fps <= 0) return double.NaN;
@@ -161,16 +200,44 @@ public partial class CompositingEvaluator
         if (span <= .000001) return sample(time);
         if (_temporalDepth >= 2) return Fail("The graph nests too many temporal effects.");
         if (_temporalDepth > 0) count = Math.Min(count, 4);
-        var (start, end, _) = TemporalClipBounds(document, graph, time, settings);
+        var (start, end, timingLayer) = TemporalClipBounds(document, graph, time, settings);
+        var previousObservation = _cgiExposureObservation;
+        var observation = previousObservation;
+        double sampleCenter = time;
+        bool calibratedShutter = Value(settings, CompositeCgiShot.SourceShutter, false).AsBool();
+        if (calibratedShutter && timingLayer != null && CgiShotCalibration(timingLayer) is { } solve &&
+            CompositeRotoTiming.TryResolve(document, Text(timingLayer, "id"), out var timing))
+        {
+            if (!timing.Contains(time)) return sample(time);
+            double at = timing.SourceTime(time);
+            if (FootageReader is { } reader)
+            {
+                string footage = Text(timingLayer, "source_path");
+                if (reader.ReadyIndex(footage) is { } index) at = index.At(at);
+                else
+                {
+                    using var options = Options(timingLayer);
+                    var decoded = reader.Frame(footage, at, fields: ReadFieldMode(options),
+                        inputColor: CompositeInputColor.Read(Value(options, CompositeInputColor.Property, 0)));
+                    if (decoded.Image == null) return Fail(decoded.Error);
+                    at = decoded.Time;
+                }
+            }
+            if (!double.IsFinite(at) || !FootageShotCuts.SameShot(solve.shot_cuts, at, timing.SourceTime(time)))
+                return Fail("Calibrated shutter cannot use a recorded frame from a different shot.");
+            observation = (Text(timingLayer, "id"), at);
+            sampleCenter = timing.CompositionTime(at);
+        }
         byte[]? bytes = null;
         Vector2I extent = Vector2I.Zero;
         CompositeBuffer? first = null;
         _temporalDepth++;
+        _cgiExposureObservation = observation;
         try
         {
             for (int i = 0; i < count; i++)
             {
-                double timestamp = Math.Clamp(time + ((i + .5) / count - .5 + center) * span, start, Math.Max(start, end));
+                double timestamp = Math.Clamp(sampleCenter + ((i + .5) / count - .5 + center) * span, start, Math.Max(start, end));
                 var buffer = sample(timestamp);
                 try
                 {
@@ -197,7 +264,7 @@ public partial class CompositingEvaluator
                 }
                 finally
                 {
-                    if (ownsSubframes && timestamp != time && buffer != null) ReleaseBuffer(buffer);
+                    if (ownsSubframes && (calibratedShutter || timestamp != time) && buffer != null) ReleaseBuffer(buffer);
                 }
             }
             if (first == null || bytes == null) return null;
@@ -218,6 +285,7 @@ public partial class CompositingEvaluator
         finally
         {
             if (first != null) ReleaseBuffer(first);
+            _cgiExposureObservation = previousObservation;
             _temporalDepth--;
         }
     }

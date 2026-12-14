@@ -167,6 +167,7 @@ public partial class MotionTrackingWorkspace : Control
             else _status.Text = "Solve the camera from tracked points first.";
         });
         Button(settings, "Reconstruct 3D points", () => _ = ReconstructPoints());
+        Button(settings, "Anchor camera from measured depth…", OpenMetricDepthCamera);
         Button(settings, "Extend camera track", () => _ = ExtendCameraTrack());
         var fitLens = new CheckButton { Text = "Refine tangential distortion",
             TooltipText = "Include the lens offsets when refining camera poses and landmarks." };

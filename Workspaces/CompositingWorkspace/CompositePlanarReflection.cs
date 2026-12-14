@@ -30,6 +30,39 @@ internal sealed class CompositePlanarReflection
 
     internal bool FacesCamera => _normal.Dot(_cameraOrigin - _planeOrigin) > .00001f;
 
+    // Use the original camera, not the mirrored camera, for real-world holdouts.
+    // Zero means unknown/outside this receiver. Multiple receivers keep the closest surface.
+    internal void AccumulateReceiverDepth(Span<float> samples, Vector2I size, float near, float far)
+    {
+        if (!FacesCamera || samples.Length != checked(size.X * size.Y)) return;
+        for (int y = 0; y < size.Y; y++)
+        {
+            Vector3 start = _start + _vertical * ((y + .5f) / size.Y);
+            for (int x = 0; x < size.X; x++)
+            {
+                Vector3 surface = start + _horizontal * ((x + .5f) / size.X);
+                Vector3 origin = _orthographic ? surface : _cameraOrigin;
+                Vector3 ray = _orthographic ? _forward : (surface - _cameraOrigin).Normalized();
+                float incident = -_normal.Dot(ray);
+                if (incident <= .00001f) continue;
+                float distance = _normal.Dot(origin - _planeOrigin) / incident;
+                float z = distance * ray.Dot(_forward);
+                if (!float.IsFinite(z) || z <= 0 || z < near || z > far) continue;
+                Vector3 local = _inversePlane * (origin + ray * distance);
+                if (!local.IsFinite() || Math.Abs(local.X) > _halfSize.X || Math.Abs(local.Z) > _halfSize.Y) continue;
+                int index = y * size.X + x;
+                if (samples[index] <= 0 || z < samples[index]) samples[index] = z;
+            }
+        }
+    }
+
+    internal Image ReceiverDepth(Vector2I size, float near, float far)
+    {
+        byte[] bytes = new byte[checked(size.X * size.Y * sizeof(float))];
+        AccumulateReceiverDepth(MemoryMarshal.Cast<byte, float>(bytes), size, near, far);
+        return Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, bytes);
+    }
+
     internal Camera3D CreateCamera(Camera3D source, SubViewport viewport)
     {
         var camera = new Camera3D
@@ -117,7 +150,7 @@ internal sealed class CompositePlanarReflection
 
 public partial class CompositingEvaluator
 {
-    private CompositeBuffer? SceneReflections(Resource document, Settings settings, double time, Image? mask)
+    private CompositeBuffer? SceneReflections(Resource document, Settings settings, double time, Image? mask, CompositeBuffer? occluder)
     {
         var layer = _documents.layer_resource(document, Value(settings, "layer_id", "").AsString());
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
@@ -133,7 +166,8 @@ public partial class CompositingEvaluator
             Read("roughness", .1f), Read("fresnel", .25f));
         if (!ResolveCgiCamera(document, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document),
-            CompositeSceneRenderHost.Pass.Reflection, reflection: options, quality: SceneQuality(document), calibrated: calibrated);
+            CompositeSceneRenderHost.Pass.Reflection, reflection: options, quality: SceneQuality(document), calibrated: calibrated,
+            receiverDepth: occluder != null);
         if (frame.Frame is not { } image) return Fail(frame.Error);
         byte[] bytes = image.GetData();
         var pixels = MemoryMarshal.Cast<byte, float>(bytes);
@@ -155,6 +189,6 @@ public partial class CompositingEvaluator
         var buffer = Buffer(result, time, "scene_reflections:" + path, document);
         if (calibrated is { } shot && shot.Lens.HasDistortion) buffer.LensMapping = (shot.Lens, false);
         if (frame.Overlay is { } warning) buffer.InputInterpretation = warning.Summary;
-        return buffer;
+        return OccludeCatcher(document, settings, buffer, frame, occluder);
     }
 }

@@ -603,6 +603,7 @@ public partial class CompositeLayerInspector : RefCounted
                             SetSetting(layer, "tracking_document", default(Variant));
                             SetSetting(layer, "tracking_mode", 0);
                             SetSetting(layer, "tracking_object_id", "");
+                            SetSetting(layer, CompositingEvaluator.TrackingTimingLayer, "");
                         });
                         return;
                     }
@@ -617,6 +618,8 @@ public partial class CompositeLayerInspector : RefCounted
                         SetSetting(layer, "tracking_path", selected);
                         SetSetting(layer, "tracking_document", default(Variant));
                         SetSetting(layer, "tracking_object_id", firstObject?.id ?? "");
+                        // Keep explicit timing references; mismatched clips
+                        // remain missing until the artist rebinds them.
                         int current = Setting(layer, "tracking_mode", 0).AsInt32();
                         if (motion.planar_samples.Count == 0 && hasCamera && !hasObject)
                         {
@@ -642,10 +645,45 @@ public partial class CompositeLayerInspector : RefCounted
                 mode.Select(Math.Clamp(Setting(layer, "tracking_mode", 0).AsInt32(), 0, CompositingEvaluator.FollowObject));
                 parent.AddChild(mode);
                 mode.ItemSelected += index => Edit("Change motion tracking mode", () => SetSetting(layer, "tracking_mode", (int)index));
+                var boundMotion = embeddedMotion ?? (!missingTracking && resolvedTracking.Length > 0
+                    ? ResourceLoader.Load<MotionTrackingDocument>(resolvedTracking) : null);
+                if (kind != (int)CompositeLayer.Kind.Video && (mode.Selected is 1 or CompositingEvaluator.FollowObject) &&
+                    boundMotion != null)
+                {
+                    parent.AddChild(new Label { Text = "Tracking timing clip" });
+                    var timing = new OptionButton
+                    {
+                        FitToLongestItem = false, Disabled = layer.Get("locked").AsBool(),
+                        TooltipText = "Bind this attachment to one specific instance of the original footage. Outside that clip, the attachment is hidden."
+                    };
+                    timing.AddItem("Automatic / own timing");
+                    timing.SetItemMetadata(0, "");
+                    string selectedTiming = Setting(layer, CompositingEvaluator.TrackingTimingLayer, "").AsString();
+                    int chosen = selectedTiming.Length == 0 ? 0 : -1;
+                    using var allLayers = document.Get("layers").AsGodotArray();
+                    foreach (var entry in allLayers)
+                    {
+                        if (entry.As<Resource>() is not { } video ||
+                            video.Get("kind").AsInt32() != (int)CompositeLayer.Kind.Video ||
+                            !CompositeFootageRelink.SameSource(video.Get("source_path").AsString(), boundMotion.footage)) continue;
+                        string videoId = video.Get("id").AsString();
+                        timing.AddItem($"{video.Get("name").AsString()} · {video.Get("start_time").AsDouble():F2}s");
+                        timing.SetItemMetadata(timing.ItemCount - 1, videoId);
+                        if (videoId == selectedTiming) chosen = timing.ItemCount - 1;
+                    }
+                    if (chosen < 0)
+                    {
+                        timing.AddItem("Missing or relinked timing clip");
+                        chosen = timing.ItemCount - 1;
+                        timing.SetItemMetadata(chosen, selectedTiming);
+                    }
+                    timing.Select(chosen);
+                    parent.AddChild(timing);
+                    timing.ItemSelected += index => Edit("Bind tracked attachment timing clip",
+                        () => SetSetting(layer, CompositingEvaluator.TrackingTimingLayer, timing.GetItemMetadata((int)index)));
+                }
                 if (mode.Selected == CompositingEvaluator.FollowObject &&
-                    (embeddedMotion ?? (!missingTracking && resolvedTracking.Length > 0
-                        ? ResourceLoader.Load<MotionTrackingDocument>(resolvedTracking) : null))
-                    is MotionTrackingDocument { object_tracks.Count: > 0 } tracked)
+                    boundMotion is MotionTrackingDocument { object_tracks.Count: > 0 } tracked)
                 {
                     var targets = new OptionButton { FitToLongestItem = false };
                     string selected = Setting(layer, "tracking_object_id", "").AsString();

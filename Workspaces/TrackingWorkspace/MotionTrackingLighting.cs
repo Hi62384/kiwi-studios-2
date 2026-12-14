@@ -23,7 +23,8 @@ public partial class MotionTrackingWorkspace
     internal static Vector3? LightFromShadow(FootageCameraCalibration.Intrinsics lens, Transform3D camera,
         Vector2 basePoint, Vector2 shadowPoint, double ground, double height, Vector3 surfaceNormal, Vector3 objectDirection)
     {
-        if (!camera.IsFinite() || !basePoint.IsFinite() || !shadowPoint.IsFinite() ||
+        if (!FootageCameraCalibration.Valid(lens) || !FootageCameraCalibration.ValidCamera(camera) ||
+            !basePoint.IsFinite() || !shadowPoint.IsFinite() ||
             !double.IsFinite(ground) || !double.IsFinite(height) || height <= 0 ||
             !surfaceNormal.IsFinite() || surfaceNormal.LengthSquared() < 1e-10f ||
             !objectDirection.IsFinite() || objectDirection.LengthSquared() < 1e-10f) return null;

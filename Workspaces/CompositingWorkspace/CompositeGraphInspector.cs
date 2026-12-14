@@ -303,9 +303,24 @@ public partial class CompositeGraphInspector : RefCounted
         switch (kind)
         {
             case CompositeValueNodes.Scalar:
-                Number("Value", "value", 0, -1000000, 1000000, .01); break;
+                string shutterRole = Value(CompositeCgiShot.ShutterControl, "").AsString();
+                if (shutterRole == "exposure")
+                {
+                    Note("Shared physical shutter duration of the photographed exposure. All connected CGI passes use this source-time interval; 0 disables blur. Retiming converts it to composition seconds.");
+                    Number("Source exposure (s)", "value", 0, 0, 1, .0001);
+                }
+                else if (shutterRole == "center")
+                    Number("Shared shutter center", "value", 0, -.5, .5, .01);
+                else Number("Value", "value", 0, -1000000, 1000000, .01);
+                break;
             case CompositeValueNodes.Integer:
-                Number("Value", "value", 0, int.MinValue, int.MaxValue, 1, true); break;
+                if (Value(CompositeCgiShot.ShutterControl, "").AsString() == "samples")
+                {
+                    Note("All connected passes use the same sample count, limited by the selected render quality.");
+                    Number("Shared shutter samples", "value", 3, 2, 8, 1, true);
+                }
+                else Number("Value", "value", 0, int.MinValue, int.MaxValue, 1, true);
+                break;
             case CompositeValueNodes.Boolean:
                 BooleanField("Value", "value", false); break;
             case CompositeValueNodes.ColorValue:
@@ -739,7 +754,12 @@ public partial class CompositeGraphInspector : RefCounted
                 break;
             case "Motion Blur":
                 int blurMode = Value("blur_mode", 0).AsInt32();
-                Choice("Blur type", "blur_mode", ["Auto", "Directional", "Sample subframes", "Motion vectors"], 0);
+                bool ShutterWired(string port) => graph is CompositeGraph motionGraph &&
+                    motionGraph.connections.OfType<CompositeGraphConnection>().Any(edge =>
+                        edge.to_node == selected && edge.to_port == port);
+                bool sourceShutter = Value(CompositeCgiShot.SourceShutter, false).AsBool();
+                if (sourceShutter) Note("Calibrated shot shutter. Adjust the shared exposure, center and sample nodes for synchronized virtual passes.");
+                else Choice("Blur type", "blur_mode", ["Auto", "Directional", "Sample subframes", "Motion vectors"], 0);
                 var preserveMotion = _controls.check(parent, "Preserve filmed motion blur", Value("preserve_source_motion", false).AsBool());
                 preserveMotion.TooltipText = "Pass video footage through as filmed. For a composite, put Motion Blur on the CGI branch before merging.";
                 preserveMotion.Toggled += value => Set("preserve_source_motion", value);
@@ -750,19 +770,26 @@ public partial class CompositeGraphInspector : RefCounted
                 }
                 else
                 {
-                    Choice("Exposure units", "exposure_mode", ["Shutter angle", "Seconds"], 0);
-                    if (Value("exposure_mode", 0).AsInt32() == 1)
-                        Number("Exposure (s)", "exposure_seconds", .02083333, 0, 1, .0001);
-                    else Number("Shutter angle (°)", "shutter", 180, 0, 360, 1);
+                    if (ShutterWired("exposure_seconds")) Note("Exposure duration is driven by a connected scalar.");
+                    else if (sourceShutter) Number("Source exposure (s)", "exposure_seconds", 0, 0, 1, .0001);
+                    else
+                    {
+                        Choice("Exposure units", "exposure_mode", ["Shutter angle", "Seconds"], 0);
+                        if (Value("exposure_mode", 0).AsInt32() == 1)
+                            Number("Exposure (s)", "exposure_seconds", .02083333, 0, 1, .0001);
+                        else Number("Shutter angle (°)", "shutter", 180, 0, 360, 1);
+                    }
                     Number("Blur strength", "blur_strength", 1, 0, 1, .01);
                     if (blurMode != 3)
                     {
-                        Number("Subframe shutter center", "shutter_center", 0, -.5, .5, .01);
-                        LayerField("Optional video layer for shot cuts", CompositeLayer.Kind.Video);
+                        if (!ShutterWired("shutter_center"))
+                            Number("Subframe shutter center", "shutter_center", 0, -.5, .5, .01);
+                        LayerField(sourceShutter ? "Original footage timing layer" : "Optional video layer for shot cuts", CompositeLayer.Kind.Video);
                     }
                     else Note("Connect a signed scene motion pass to the Motion input.");
                 }
-                Number("Samples", "samples", 4, 2, blurMode == 1 ? 16 : 8, 1, true);
+                if (!ShutterWired("samples"))
+                    Number("Samples", "samples", 4, 2, blurMode == 1 ? 16 : 8, 1, true);
                 break;
             case "Temporal Denoise":
                 LayerField("Use graph source for shot cuts", CompositeLayer.Kind.Video);
@@ -1499,7 +1526,9 @@ public partial class CompositeGraphInspector : RefCounted
                 break;
             case "Scene Shadows":
                 LayerField("Choose a linked scene render", CompositeLayer.Kind.Cgi);
-                Note("Shadow Catcher actors receive shadows from the linked scene.");
+                Note("Shadow Catcher actors receive shadows from the linked scene. Optional metric occluder depth hides shadows behind photographed foreground surfaces.");
+                Number("Receiver depth bias (m)", "receiver_depth_bias", .05, 0, 1, .005);
+                Number("Receiver depth softness (m)", "receiver_depth_softness", .02, 0, 1, .005);
                 break;
             case "Scene Reflections":
                 LayerField("Choose a linked scene render", CompositeLayer.Kind.Cgi);
@@ -1532,6 +1561,9 @@ public partial class CompositeGraphInspector : RefCounted
                 Number("Roughness", "roughness", .1, 0, 1, .01);
                 Number("Fresnel", "fresnel", .25, 0, 1, .01);
                 ColorField("Reflection tint", "tint", Colors.White);
+                Note("Optional metric occluder depth compares with the selected planar receiver before compositing.");
+                Number("Receiver depth bias (m)", "receiver_depth_bias", .05, 0, 1, .005);
+                Number("Receiver depth softness (m)", "receiver_depth_softness", .02, 0, 1, .005);
                 break;
             case "Scene Normals":
             case "Scene Specular":

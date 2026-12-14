@@ -9,7 +9,7 @@ public partial class CompositingDocument : Resource
 {
     private sealed class TextureStamp { public bool Dirty = true; public long Hash; }
     private static readonly ConditionalWeakTable<Texture2D, TextureStamp> TextureStamps = new();
-    private static long TextureSignature(Texture2D texture)
+    internal static long TextureSignature(Texture2D texture)
     {
         var stamp = TextureStamps.GetValue(texture, value =>
         {
@@ -157,6 +157,11 @@ public partial class CompositingDocument : Resource
                     AppendGraph(embedded);
                 }
                 var nodeFields = new Array { node.Get("id"), node.Get("kind"), groupSettings ?? settings };
+                // Embedded metric depth can be edited in place without
+                // changing either the texture resource identity or node settings.
+                if (Text(node, "kind") == "Depth Map" &&
+                    settings.GetValueOrDefault("texture", default(Variant)).AsGodotObject() is Texture2D depthTexture)
+                    nodeFields.Add(includeTexturePixels ? TextureSignature(depthTexture) : (long)depthTexture.GetInstanceId());
                 if (includeLayout)
                 {
                     nodeFields.Add(node.Get("position"));

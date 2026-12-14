@@ -121,7 +121,7 @@ public partial class CompositingEvaluator
             return result;
         }
         if(!timing.Contains(time))return Unknown("Depth sequence is outside its footage clip.");
-        double at=timing.SourceTime(time);
+        double at=CgiDepthObservationTime(timingId,timing.SourceTime(time));
         if(!double.IsFinite(at))return Unknown("No finite footage source time for depth.");
         var index=FootageReader?.ReadyIndex(footage);
         if(index==null&&FootageReader is { } reader)
@@ -147,7 +147,7 @@ public partial class CompositingEvaluator
         frameSettings.Remove(CompositeNamedExrSequence.Layer);
         frameSettings["path"]=manifest.Paths[selected];
         var buffer=DepthMap(document,frameSettings,time,asset);
-        if(buffer!=null)buffer.InputInterpretation=$"Measured depth sequence · source frame {asset.SourceTime:F3} s.";
+        if(buffer!=null)buffer.InputInterpretation=$"Measured depth sequence · source frame {asset.SourceTime:F3} s. " + buffer.InputInterpretation;
         return buffer;
     }
 }

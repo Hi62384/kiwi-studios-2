@@ -647,6 +647,34 @@ public partial class CompositorProjectWorkflowTest : Node
             using var restored = await Render(.25);
             Check(restored?.image?.GetPixel(extent.X / 2, mirrorRow).A > .7f,
                 "Seeking back after a proxy-only reflection capture restores the correct catcher coverage");
+            using var frontDepth = Image.CreateEmpty(extent.X, extent.Y, false, Image.Format.Rf);
+            frontDepth.Fill(new Color(.5f, 0, 0));
+            using var frontTexture = ImageTexture.CreateFromImage(frontDepth);
+            using var behindDepth = Image.CreateEmpty(extent.X, extent.Y, false, Image.Format.Rf);
+            behindDepth.Fill(new Color(100, 0, 0));
+            using var behindTexture = ImageTexture.CreateFromImage(behindDepth);
+            var measured = new CompositeGraphNode { kind = "Depth Map", settings = new Settings { ["texture"] = frontTexture } };
+            graph.nodes.Add(measured);
+            graph.connections.Add(new CompositeGraphConnection { from_node = measured.id, from_port = "depth", to_node = node.id, to_port = "occluder_depth" });
+            using var heldOut = await Render(.25);
+            Check(heldOut?.image?.GetPixel(extent.X / 2, mirrorRow).A is >= 0 and < .01f,
+                "Measured foreground depth masks the reflection at its receiver, without proxy geometry");
+            measured.settings["texture"] = behindTexture;
+            using var unblocked = await Render(.25);
+            Check(unblocked?.image?.GetPixel(extent.X / 2, mirrorRow).A > .7f,
+                "Measured geometry behind the reflection receiver preserves its contribution");
+            node.settings["roughness"] = 1.0;
+            using var rough = await Render(.25);
+            bool softened = false, spread = false;
+            if (rough?.image is { } blur && unblocked?.image is { } sharp)
+                for (int y = 0; y < extent.Y; y++)
+                    for (int x = 0; x < extent.X; x++)
+                    {
+                        float a = sharp.GetPixel(x, y).A, b = blur.GetPixel(x, y).A;
+                        softened |= a > .6f && b < a - .02f;
+                        spread |= a < .01f && b > .02f;
+                    }
+            Check(softened && spread, "Rough reflections soften and spread the reflected silhouette on the receiver");
         }
         finally { DirAccess.RemoveAbsolute(path); }
     }
@@ -658,15 +686,20 @@ public partial class CompositorProjectWorkflowTest : Node
         {
             editor_camera_transform = new Transform3D(new Basis(Vector3.Right, -Mathf.Pi / 2), Vector3.Up * 5)
         };
-        void Actor(string kind, Settings fields)
+        void Actor(string kind, Settings fields, double start = 0, double duration = 1)
         {
             var actor = new ActorData { id = ActorData.new_id(), type_id = kind, display_name = kind };
             foreach (var field in fields) actor.set_value(field.Key.AsStringName(), field.Value);
             scene.actors.Add(actor);
-            scene.clips.Add(ActorClip.create(actor, 0, 1));
+            scene.clips.Add(ActorClip.create(actor, start, duration));
         }
         Actor("shadow_catcher", new Settings { ["plane_size"] = new Vector2(16, 16) });
         Actor("basic_shape", new Settings { ["position"] = Vector3.Up, ["box_size"] = Vector3.One });
+        Actor("basic_shape", new Settings
+        {
+            ["position"] = Vector3.Up * 3, ["box_size"] = Vector3.One * .45f,
+            ["compositor_role"] = 2
+        }, .5, .5);
         Actor("directional_light", new Settings
         {
             ["rotation"] = new Vector3(-90, 0, 0), ["shadows"] = true, ["energy"] = 1.0,
@@ -682,14 +715,18 @@ public partial class CompositorProjectWorkflowTest : Node
             var graph = new CompositeGraph();
             var node = new CompositeGraphNode { kind = "Scene Shadows", settings = new Settings { ["layer_id"] = layer.id } };
             graph.nodes.Add(node);
-            CompositeBuffer? frame = null;
-            for (int i = 0; i < 180; i++)
+            async Task<CompositeBuffer?> RenderShadow(double time)
             {
-                frame = workspace.evaluator.evaluate_node_output(composition, graph, node.id, .25);
-                if (frame != null || !CompositeSceneRenderHost.Pending(workspace.evaluator.last_error)) break;
-                await Frame();
+                CompositeBuffer? result = null;
+                for (int i = 0; i < 180; i++)
+                {
+                    result = workspace.evaluator.evaluate_node_output(composition, graph, node.id, time);
+                    if (result != null || !CompositeSceneRenderHost.Pending(workspace.evaluator.last_error)) break;
+                    await Frame();
+                }
+                return result;
             }
-            using (frame)
+            using (var frame = await RenderShadow(.25))
             {
                 Color shadow = frame?.image?.GetPixel(56, 42) ?? default;
                 Color clear = frame?.image?.GetPixel(15, 15) ?? default;
@@ -701,6 +738,32 @@ public partial class CompositorProjectWorkflowTest : Node
                 Check(frame?.image != null && shadow.A > .2f && shadow.R < .1f && clear.A < .05f,
                     $"The independent shadow pass contains the caster's shadow and a transparent lit area ({shadow.A:F2}/{clear.A:F2}, max {max:F2})");
             }
+            using (var blocked = await RenderShadow(.75))
+            {
+                Check(blocked?.image != null && blocked.image.GetPixel(56, 42).A < .05f,
+                    "A depth-only real surface in front of the receiver suppresses differential CGI shadow coverage");
+            }
+            using (var rewind = await RenderShadow(.25))
+            {
+                Check(rewind?.image != null && rewind.image.GetPixel(56, 42).A > .2f,
+                    "Seeking before the foreground proxy restores the shadow without stale pass state");
+            }
+            using var frontDepth = Image.CreateEmpty(112, 84, false, Image.Format.Rf);
+            frontDepth.Fill(new Color(.5f, 0, 0));
+            using var frontTexture = ImageTexture.CreateFromImage(frontDepth);
+            using var receiverDepth = Image.CreateEmpty(112, 84, false, Image.Format.Rf);
+            receiverDepth.Fill(new Color(5, 0, 0));
+            using var receiverTexture = ImageTexture.CreateFromImage(receiverDepth);
+            var measured = new CompositeGraphNode { kind = "Depth Map", settings = new Settings { ["texture"] = frontTexture } };
+            graph.nodes.Add(measured);
+            graph.connections.Add(new CompositeGraphConnection { from_node = measured.id, from_port = "depth", to_node = node.id, to_port = "occluder_depth" });
+            using (var hidden = await RenderShadow(.25))
+                Check(hidden?.image?.GetPixel(56, 42).A is >= 0 and < .01f,
+                    "Measured foreground depth masks a CGI shadow without a native proxy");
+            measured.settings["texture"] = receiverTexture;
+            using (var contact = await RenderShadow(.25))
+                Check(contact?.image?.GetPixel(56, 42).A > .2f,
+                    "Matching measured receiver depth preserves the CGI shadow at contact");
         }
         finally { DirAccess.RemoveAbsolute(path); }
     }

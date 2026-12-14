@@ -81,6 +81,7 @@ jobs:
           test -f "$fixture/redwood/depth/00000.png"
           ffmpeg -v error -nostdin -threads 1 -framerate 5 -i "$fixture/redwood/color/%05d.jpg" -frames:v 5 -c:v libx264 -threads 1 -pix_fmt yuv420p "$fixture/indoor.mp4"
           ffmpeg -v error -nostdin -threads 1 -i "$fixture/redwood/depth/00000.png" -frames:v 1 -pix_fmt gray16le -f rawvideo "$fixture/depth0.raw"
+          ffmpeg -v error -nostdin -threads 1 -i "$fixture/redwood/depth/00002.png" -frames:v 1 -pix_fmt gray16le -f rawvideo "$fixture/depth2.raw"
           curl -fL --retry 2 --max-time 120 https://raw.githubusercontent.com/opencv/opencv/4.12.0/samples/data/vtest.avi -o "$fixture/outdoor.avi"
           echo "KIWI_CGI_FIXTURE_DIR=$fixture" >> "$GITHUB_ENV"
       - name: Forward+ native CGI, recorded footage and surface regressions
