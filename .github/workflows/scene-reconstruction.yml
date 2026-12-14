@@ -51,7 +51,7 @@ jobs:
       - name: Focused reconstruction and tracking regressions
         id: targeted
         run: |
-          /usr/bin/time -v xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 240 --report reconstruction_targeted scene_reconstruction_test motion_tracking_test
+          /usr/bin/time -v xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 240 --report reconstruction_targeted scene_reconstruction_test motion_tracking_test compositing_core_test compositing_workspace_test
       - name: Download two real captured multiview scenes
         id: fixtures
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
@@ -120,7 +120,7 @@ jobs:
       - name: Integration regressions
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
-          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report reconstruction_integration compositing_core_test compositing_workspace_test video_link_test model_geometry_test model_scene_integration_test actor_keyframes_test super_clipboard_resources_test environment_scene_integration_test
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py --godot "$GODOT_BIN" --renderer gl_compatibility --timeout 180 --report reconstruction_integration video_link_test model_geometry_test model_scene_integration_test actor_keyframes_test super_clipboard_resources_test environment_scene_integration_test
       - name: Print bounded regression diagnostics
         if: always()
         shell: bash
@@ -128,7 +128,8 @@ jobs:
           for log in .godot/verification/reconstruction_*.log; do
             [ -f "$log" ] || continue
             echo "== $log =="
-            grep -E '^(FAIL |ERROR:|SCRIPT ERROR:|Scene reconstruction checks=|MOTION_TRACKING |COMPOSITOR_WORKFLOW |PASS (cones:|teddy:|rgbd_dataset_)|(cones|teddy): real model scale calibration rejected)' "$log" | head -n 60 || true
+            grep -E '^(FAIL |ERROR:|SCRIPT ERROR:|Scene reconstruction checks=|MOTION_TRACKING |COMPOSITOR_WORKFLOW |PASS (cones:|teddy:|rgbd_dataset_)|(cones|teddy): (real model scale calibration rejected|footage-solved learned fusion))' "$log" | head -n 100 || true
+            grep -A 35 -m 2 '^ERROR:' "$log" || true
           done
       - name: Retain reconstruction test reports
         if: always()

@@ -34,6 +34,7 @@ public partial class CompositorProjectWorkflowTest : Node
             if (Core)
             {
                 VerifyCore();
+                VerifyNativeSnapshotOwnership();
                 await VerifyMediaCapabilities();
                 await VerifyTrainedFootageModels();
             }
@@ -74,6 +75,57 @@ public partial class CompositorProjectWorkflowTest : Node
         }
         GD.Print($"COMPOSITOR_WORKFLOW core={Core} checks={_checks} failures={_failures}");
         GetTree().Quit(_failures);
+    }
+
+    private void VerifyNativeSnapshotOwnership()
+    {
+        using var document = new CompositingDocument { title = "Snapshot ownership", canvas_size = new Vector2I(32, 24) };
+        using var image = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
+        image.Fill(Colors.Orange);
+        var source = new CompositeLayer { source_image = ImageTexture.CreateFromImage(image), name = "Source" };
+        var child = new CompositeLayer { name = "Child", settings = new Settings { ["custom"] = new Settings { ["value"] = 3 } } };
+        source.children.Add(child);
+        document.layers.Add(source);
+        document.layers.Add(child);
+        document.masks.Add(child);
+        var graph = new CompositeGraph();
+        var embedded = new CompositeGraph();
+        embedded.nodes.Add(new CompositeGraphNode { kind = "Solid Color" });
+        var node = new CompositeGraphNode { settings = new Settings { [CompositeLinkedGroup.Embedded] = embedded } };
+        graph.nodes.Add(node);
+        graph.connections.Add(new CompositeGraphConnection { from_node = "old", to_node = "new" });
+        graph.comments.Add(new CompositeGraphComment { members = new[] { node.id } });
+        document.graphs.Add(graph);
+        document.SetMeta("snapshot_test", new Settings { ["value"] = 5 });
+        bool independent = true;
+        for (int i = 0; i < 12; i++)
+        {
+            using var snapshot = (CompositingDocument)CompositeWorkspaceHistory.Capture(document);
+            var copiedSource = (CompositeLayer)snapshot.layers[0];
+            var copiedChild = (CompositeLayer)snapshot.layers[1];
+            var copiedGraph = (CompositeGraph)snapshot.graphs[0];
+            var copiedNode = (CompositeGraphNode)copiedGraph.nodes[0];
+            var copiedEmbedded = copiedNode.settings[CompositeLinkedGroup.Embedded].As<CompositeGraph>();
+            independent &= copiedSource.GetInstanceId() != source.GetInstanceId() &&
+                copiedSource.source_image == source.source_image &&
+                copiedChild.GetInstanceId() != child.GetInstanceId() &&
+                copiedSource.children[0] == copiedChild && snapshot.masks[0] == copiedChild &&
+                copiedEmbedded.GetInstanceId() != embedded.GetInstanceId();
+            using (var settings = copiedChild.settings["custom"].AsGodotDictionary()) settings["value"] = 9;
+            ((CompositeGraphNode)copiedEmbedded.nodes[0]).kind = "Blur";
+            ((CompositeGraphConnection)copiedGraph.connections[0]).from_node = "changed";
+            copiedGraph.comments[0].members[0] = "changed";
+            using (var metadata = snapshot.GetMeta("snapshot_test").AsGodotDictionary()) metadata["value"] = 7;
+            if (i % 4 == 0) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+        }
+        using var originalSettings = child.settings["custom"].AsGodotDictionary();
+        using var originalMetadata = document.GetMeta("snapshot_test").AsGodotDictionary();
+        Check(independent && originalSettings["value"].AsInt32() == 3 &&
+            originalMetadata["value"].AsInt32() == 5 &&
+            ((CompositeGraphNode)embedded.nodes[0]).kind == "Solid Color" &&
+            ((CompositeGraphConnection)graph.connections[0]).from_node == "old" &&
+            graph.comments[0].members[0] == node.id,
+            "Repeated native snapshots own editable graph and layer data, preserve shared identities and do not duplicate media");
     }
 
     private async Task VerifyMediaCapabilities()
@@ -1419,6 +1471,12 @@ public partial class CompositorProjectWorkflowTest : Node
                 Check(removed && MaskSettings().ContainsKey(CompositeRoto.Property), "A roto edit can be undone and redone as one action");
             }
             await VerifyRotoTrackingDialog();
+            // Finish the deferred workspace teardown before constructing the
+            // next editor, and exercise the resource-copy path after GC.
+            await Frame();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Frame();
             await VerifyTemporalCleanPlate();
             if (System.Environment.GetEnvironmentVariable("KIWI_TEST_MATTE_MODEL") is { Length: > 0 } matteModel)
             {
