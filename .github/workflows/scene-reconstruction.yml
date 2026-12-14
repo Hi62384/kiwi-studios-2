@@ -74,12 +74,12 @@ jobs:
           done
           echo "KIWI_RECONSTRUCTION_FIXTURES=$root" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
-        if: steps.fixtures.outcome == 'success'
+        if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         with:
           python-version: '3.11'
       - name: Prepare real local depth model
         id: learned
-        if: steps.fixtures.outcome == 'success'
+        if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         shell: bash
         run: |
           python -m pip install --only-binary=:all: "numpy<2" "onnxruntime==1.20.1"

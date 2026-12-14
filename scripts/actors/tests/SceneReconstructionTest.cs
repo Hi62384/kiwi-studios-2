@@ -707,10 +707,14 @@ public partial class SceneReconstructionTest : Node
         { Check(false, "Measured floor collision source"); return; }
         var cloud = new FootageDepthFusion.Cloud(measured,
             Enumerable.Repeat(Colors.White, measured.Vertices.Length).ToArray(), 2);
-        var floor = FootageSurfaceSimplifier.Simplify(cloud, .2f, default).Geometry;
+        // A 50-degree lens at depth 4 has a measured pixel spacing of about
+        // 0.117 units. A 0.2 error budget produces 0.115-unit cells, so it
+        // cannot collapse this grid. Use a budget that actually exercises
+        // simplification, while keeping the same opening/contact assertions.
+        var floor = FootageSurfaceSimplifier.Simplify(cloud, .36f, default).Geometry;
         Check(floor.Indices.Length > 0 && floor.Indices.Length < measured.Indices.Length &&
             floor.Vertices.All(vertex => Math.Abs(vertex.Y) < .001f),
-            "Reconstructed floor produces a simplified planar collision mesh");
+            $"Reconstructed floor produces a simplified planar collision mesh ({measured.Indices.Length / 3} to {floor.Indices.Length / 3} triangles)");
         using var mesh = floor.Mesh();
         mesh.SetMeta("reconstruction_role", "Collision Proxy");
         string path = $"user://reconstruction_collision_{Guid.NewGuid():N}.res";
@@ -738,7 +742,8 @@ public partial class SceneReconstructionTest : Node
                 ["meshes"] = new Godot.Collections.Array { item }
             };
             using var collider = KiwiPhysicsGeometry.collider(geometry, physics);
-            using var shape = collider["shape"].As<Shape3D>();
+            using var shapeValue = collider["shape"];
+            using var shape = shapeValue.As<Shape3D>();
             Check(shape is ConcavePolygonShape3D, "Collision proxy uses the measured triangle topology rather than an enclosing box");
             using var sphere = new SphereShape3D { Radius = .12f };
             using var world = new KiwiPhysicsCollisionWorld();
@@ -759,7 +764,7 @@ public partial class SceneReconstructionTest : Node
                 Check(gapHits.Count == 0 && throughGap["travel"].AsVector3().Y < -3.9f,
                     "Reconstructed collision proxy preserves an unobserved opening instead of sealing it");
             }
-            finally { world.reset(); }
+            finally { world.reset(); collider.Clear(); }
             restored.SetMeta("reconstruction_role", "Reference Only");
             using var reference = ActorFileImportOperations.MeshImportValues(path, restored);
             Check(!reference.ContainsKey("physics"), "Reference-only reconstruction does not enable physics on import");

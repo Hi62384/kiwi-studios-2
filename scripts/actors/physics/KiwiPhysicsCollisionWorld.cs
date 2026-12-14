@@ -19,7 +19,11 @@ public partial class KiwiPhysicsCollisionWorld : RefCounted
     public void add(string id, Shape3D shape, Transform3D offset, int layer, int mask) => _operations.add(this, id, shape, offset, layer, mask);
     public void place(string id, Transform3D transform) => place(id, transform, true);
     public void place(string id, Transform3D transform, bool enabled) => _operations.place(this, id, transform, enabled);
-    public Settings move(string id, Transform3D from, Vector3 motion) => move(id, from, motion, new GArray());
+    public Settings move(string id, Transform3D from, Vector3 motion)
+    {
+        using var exclude = new GArray();
+        return move(id, from, motion, exclude);
+    }
     public Settings move(string id, Transform3D from, Vector3 motion, GArray exclude) => _operations.move(this, id, from, motion, exclude);
     public Settings point_motion(string id, Vector3 from, Vector3 to, double radius, int layer, int mask, GArray exclude) =>
         _operations.point_motion(this, id, from, to, radius, layer, mask, exclude);
