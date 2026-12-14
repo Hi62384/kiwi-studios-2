@@ -1,7 +1,7 @@
 name: Destruction regression
 on:
   push:
-    branches: [dev/destruction-reliability, dev/destruction-completion]
+    branches: [dev/destruction-reliability, dev/destruction-completion, dev/destruction-nested-cavities-20261214]
   workflow_dispatch:
 permissions:
   contents: read

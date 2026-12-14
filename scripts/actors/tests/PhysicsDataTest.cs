@@ -214,6 +214,25 @@ public partial class PhysicsDataTest : Node
         Check(Success(annularSplit)&&rings.Length==2&&rings.All(KiwiDestructionGeometry.closed)&&
             Math.Abs(rings.Sum(KiwiDestructionGeometry.volume)-torusVolume)<torusVolume*.002,
             "Annular fracture caps preserve the central hole");
+        // An enclosed cutter in the torus tube makes a single closed
+        // cavity; a cutter in the central void changes no material.
+        using var embedded=KiwiModelPrimitives.box(Vector3.One*.04f);
+        var embeddedCenter=new Vector3(.4125f,0,0);
+        embedded.vertices=embedded.vertices.Select(v=>v+embeddedCenter).ToArray();
+        var hollow=KiwiDestructionGeometry.subtract(concave,embedded,1);
+        double expectedVolume=torusVolume-KiwiDestructionGeometry.volume(embedded);
+        Check(hollow.Count==1&&KiwiDestructionGeometry.closed(hollow[0])&&
+            Math.Abs(KiwiDestructionGeometry.volume(hollow[0])-expectedVolume)<1e-6&&
+            hollow[0].materials.Contains(1)&&
+            !DestructionGeometryOperations.ContainsPoint(hollow[0],embeddedCenter,1e-6)&&
+            DestructionGeometryOperations.ContainsPoint(hollow[0],new Vector3(.46f,0,0),1e-6),
+            "An enclosed convex cutter in a concave torus creates one intact cavity with correct volume");
+        using var inVoid=KiwiModelPrimitives.box(Vector3.One*.04f);
+        var untouched=KiwiDestructionGeometry.subtract(concave,inVoid,1);
+        Check(untouched.Count==1&&untouched[0].vertices.SequenceEqual(concave.vertices)&&
+            Math.Abs(KiwiDestructionGeometry.volume(untouched[0])-torusVolume)<1e-8,
+            "Carving entirely inside the torus void preserves the authored solid");
+        NestedDestructionShells();
         using var openFracture=KiwiDestructionGeometry.evaluate(sheet,new Settings { ["invalid"]=torusCut },1);
         Check(!Success(openFracture)&&Parts(openFracture).Length==0,"Open solids fail safely; sheet tearing remains available");
         torusCut["position"]=Vector3.One*100;
@@ -246,6 +265,50 @@ public partial class PhysicsDataTest : Node
         Check(Success(pathResult)&&!pathResult["detached"].AsBool()&&Parts(pathResult).Sum(KiwiDestructionGeometry.volume)<.9,
             $"Drawn cutter path removes material instead of detaching plane fragments ({pathResult["error"]})");
         Check(cube.vertices.SequenceEqual(original), "All operations preserve the original source mesh");
+    }
+
+    private void NestedDestructionShells()
+    {
+        using var outer=KiwiModelPrimitives.box(Vector3.One*6);
+        using var hole=KiwiModelPrimitives.box(Vector3.One*4);
+        using var island=KiwiModelPrimitives.box(Vector3.One*2);
+        using var islandHole=KiwiModelPrimitives.box(Vector3.One);
+        static void Reverse(KiwiModelMesh mesh)
+        {
+            for(int f=0;f<mesh.faces.Count;f++)
+            {
+                var face=mesh.faces[f];Array.Reverse(face);mesh.faces[f]=face;
+                var uv=mesh.uv[f];Array.Reverse(uv);mesh.uv[f]=uv;
+                if(f<mesh.corner_normals.Count)
+                {
+                    var normals=mesh.corner_normals[f];Array.Reverse(normals);
+                    for(int i=0;i<normals.Length;i++)normals[i]=-normals[i];
+                    mesh.corner_normals[f]=normals;
+                }
+                if(f<mesh.corner_colors.Count)
+                {
+                    var colors=mesh.corner_colors[f];Array.Reverse(colors);mesh.corner_colors[f]=colors;
+                }
+            }
+        }
+        Reverse(hole);Reverse(islandHole);
+        using var meshes=new ModelMeshOperations();
+        foreach(bool reverse in new[]{false,true})
+        {
+            var shells=reverse?new[]{islandHole,island,hole,outer}:new[]{outer,hole,island,islandHole};
+            using var nested=shells[0].copy_mesh();
+            for(int i=1;i<shells.Length;i++)meshes.append_mesh(nested,shells[i],Transform3D.Identity,0);
+            var components=KiwiDestructionGeometry._solid_islands(nested);
+            var volumes=components.Select(KiwiDestructionGeometry.volume).OrderBy(v=>v).ToArray();
+            Check(volumes.Length==2&&components.All(KiwiDestructionGeometry.closed)&&
+                Math.Abs(volumes[0]-7)<1e-5&&Math.Abs(volumes[1]-152)<1e-5&&
+                Math.Abs(volumes.Sum()-KiwiDestructionGeometry.volume(nested))<1e-5,
+                $"Nested voids retain independent material islands regardless of shell order ({reverse})");
+            Check(components.Count==2&&components.Count(part=>DestructionGeometryOperations.ContainsPoint(part,new Vector3(.75f,0,0),1e-6))==1&&
+                components.All(part=>!DestructionGeometryOperations.ContainsPoint(part,Vector3.Zero,1e-6))&&
+                components.All(part=>!DestructionGeometryOperations.ContainsPoint(part,new Vector3(1.5f,0,0),1e-6)),
+                "Nested solid and cavity winding classify occupied and empty regions correctly");
+        }
     }
 
     private static (KiwiTimelinePhysics Controller, ActorTimeline Model, Settings Fragment, Settings Fluid) FluidFixture(double gravity)
