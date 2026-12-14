@@ -218,12 +218,28 @@ internal static class CompositeGraphPresets
                     pass.settings[CompositeCgiShot.Scene] = layers[0];
                     return pass;
                 }
-                CompositeGraphNode Shutter(CompositeGraphNode image) =>
-                    Apply(image, "Motion Blur", new Settings
+                // One set of typed, keyframable controls drives all virtual
+                // contributions. Source exposure is measured in filmed seconds;
+                // retiming converts it to composition seconds at evaluation.
+                var exposure = Node(CompositeValueNodes.Scalar, new Settings
+                    { [CompositeCgiShot.ShutterControl] = "exposure", ["value"] = 0.0 });
+                var shutterCenter = Node(CompositeValueNodes.Scalar, new Settings
+                    { [CompositeCgiShot.ShutterControl] = "center", ["value"] = 0.0 });
+                var shutterSamples = Node(CompositeValueNodes.Integer, new Settings
+                    { [CompositeCgiShot.ShutterControl] = "samples", ["value"] = 3 });
+                CompositeGraphNode Shutter(CompositeGraphNode image)
+                {
+                    var blur = Apply(image, "Motion Blur", new Settings
                     {
                         ["layer_id"] = layers[1], ["blur_mode"] = 2,
-                        ["shutter"] = 0.0, ["samples"] = 3
+                        [CompositeCgiShot.SourceShutter] = true,
+                        ["exposure_mode"] = 1, ["exposure_seconds"] = 0.0, ["samples"] = 3
                     });
+                    Wire(exposure, blur, "exposure_seconds", "value");
+                    Wire(shutterCenter, blur, "shutter_center", "value");
+                    Wire(shutterSamples, blur, "samples", "value");
+                    return blur;
+                }
                 CompositeGraphNode Distort(CompositeGraphNode image)
                 {
                     var lens = Apply(image, "Lens Correction", new Settings

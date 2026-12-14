@@ -142,6 +142,45 @@ public partial class CompositingEvaluator
         _ => 8
     };
 
+    private bool ResolveMotionControls(Resource document, Settings settings,
+        Func<string, CompositeBuffer?> input, Func<string, bool> connected)
+    {
+        foreach (string port in new[] { "exposure_seconds", "shutter_center", "samples" })
+        {
+            if (!connected(port)) continue;
+            var signal = input(port);
+            if (last_error.Length > 0) return false;
+            if (signal == null || signal.ValueType != (port == "samples" ? "integer" : "scalar"))
+            {
+                Fail("Motion Blur needs a compatible value for " + port + ".");
+                return false;
+            }
+            settings[port] = signal.Value;
+            if (port == "exposure_seconds") settings["exposure_mode"] = 1;
+        }
+        if (!Value(settings, CompositeCgiShot.SourceShutter, false).AsBool()) return true;
+        // A calibrated source exposure must remain constant when the
+        // composition output frame rate changes. If the plate is retimed,
+        // convert the filmed exposure interval into composition time.
+        string id = Value(settings, "layer_id", "").AsString();
+        if (id.Length == 0 || !CompositeRotoTiming.TryResolve(document, id, out var timing))
+        {
+            Fail("Calibrated motion blur needs its original footage timing layer.");
+            return false;
+        }
+        double seconds = Value(settings, "exposure_seconds", 0.0).AsDouble();
+        double span = seconds / timing.Speed;
+        if (!double.IsFinite(seconds) || seconds < 0 || seconds > 1 ||
+            !double.IsFinite(span) || span > 1)
+        {
+            Fail("Calibrated exposure must be finite and at most one second in both source and retimed composition time.");
+            return false;
+        }
+        settings["exposure_mode"] = 1;
+        settings["exposure_seconds"] = span;
+        return true;
+    }
+
     private static double MotionExposure(Settings settings, double fps)
     {
         if (!double.IsFinite(fps) || fps <= 0) return double.NaN;

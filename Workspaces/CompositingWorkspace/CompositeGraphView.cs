@@ -136,6 +136,9 @@ public partial class CompositeGraphView : RefCounted
             var model = value.As<Resource>(); if (model == null) continue;
             string id = Text(model, "id"), kind = Text(model, "kind");
             string title = kind;
+            if (model is CompositeGraphNode control &&
+                CompositeCgiShot.ShutterLabel(control.settings.GetValueOrDefault(CompositeCgiShot.ShutterControl, "").AsString()) is { Length: > 0 } shutterLabel)
+                title = shutterLabel;
             if (model is CompositeGraphNode { kind: CompositeLinkedGroup.Kind } instance)
             {
                 string path = instance.settings.GetValueOrDefault(CompositeLinkedGroup.Path, "").AsString();

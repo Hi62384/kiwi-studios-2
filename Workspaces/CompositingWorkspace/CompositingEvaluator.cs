@@ -608,6 +608,10 @@ public partial class CompositingEvaluator : RefCounted
                     }
                     break;
                 case "Motion Blur":
+                    // Value inputs override only this sampled settings copy,
+                    // never the saved node or its parameter tracks.
+                    if (!ResolveMotionControls(document, settings, Input, port => plan.Input(id, port) != null))
+                        break;
                     int blurMode = Value(settings, "blur_mode", 0).AsInt32();
                     bool hasMotion = plan.Input(id, "motion") != null;
                     if (Value(settings, "preserve_source_motion", false).AsBool())

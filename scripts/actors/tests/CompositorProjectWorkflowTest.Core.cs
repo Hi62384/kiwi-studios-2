@@ -36,6 +36,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyDefocus();
         VerifyRollingShutter();
         VerifyCgiVectorShutter();
+        VerifySharedCgiShutter();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -392,6 +393,10 @@ public partial class CompositorProjectWorkflowTest
             nodes.Count(n => n.kind == "Motion Blur") == 4 && nodes.Count(n => n.kind == "Depth Compare") == 2 &&
             nodes.Any(n => n.kind == "Roto Matte"),
             "Calibrated shot routes beauty, shadows, reflections and light spill through the same plate lens and keeps the real foreground");
+        var controls = nodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.ShutterControl)).ToArray();
+        Check(controls.Length == 3 && controls.All(control =>
+            graph.connections.OfType<CompositeGraphConnection>().Count(c => c.from_node == control.id && c.from_port == "value") == 4),
+            "All calibrated beauty, shadow, reflection and emission shutter branches share three typed controls");
         var lens = new FootageCameraCalibration.Intrinsics(50, 4.0 / 3, new Vector2(.5f, .5f));
         Check(CompositeCgiShot.SameLens(lens, lens with { Aspect = (float)(4.0 / 3) }) &&
             !CompositeCgiShot.SameLens(lens, lens with { VerticalFov = 51 }) &&
@@ -967,6 +972,62 @@ public partial class CompositorProjectWorkflowTest
         if (clipped?.image is { } clippedImage)
             for (int x = 0; x < 6; x++) clippedAlpha += clippedImage.GetPixel(x, 2).A;
         Check(clippedAlpha is > .4f and < .7f, "Offscreen shutter samples leave the frame instead of accumulating on its border");
+    }
+
+    private void VerifySharedCgiShutter()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(2, 2), duration = 2, frame_rate = 24 };
+        using var evaluator = new CompositingEvaluator();
+        var timing = Add(document, CompositeLayer.Kind.Video, "Timing only");
+        timing.source_path = "user://shutter_clock_fixture.mp4";
+        timing.playback_speed = 2;
+        using var graph = new CompositeGraph();
+        CompositeGraphNode Node(string kind, Settings settings)
+        {
+            var node = new CompositeGraphNode { kind = kind, settings = settings };
+            graph.nodes.Add(node);
+            return node;
+        }
+        void Link(CompositeGraphNode from, string output, CompositeGraphNode to, string port) =>
+            graph.connections.Add(new CompositeGraphConnection { from_node = from.id, from_port = output, to_node = to.id, to_port = port });
+        var source = Node("Solid Color", new Settings { ["color"] = Colors.White });
+        source.SetKey("color", 0, new Color(1, 1, 1, 0));
+        source.SetKey("color", 1, Colors.White);
+        var exposure = Node(CompositeValueNodes.Scalar, new Settings { ["value"] = .4 });
+        var center = Node(CompositeValueNodes.Scalar, new Settings { ["value"] = .5 });
+        var samples = Node(CompositeValueNodes.Integer, new Settings { ["value"] = 3 });
+        CompositeGraphNode Pass()
+        {
+            var pass = Node("Motion Blur", new Settings { ["blur_mode"] = 2, ["layer_id"] = timing.id,
+                [CompositeCgiShot.SourceShutter] = true });
+            Link(source, "image", pass, "image");
+            Link(exposure, "value", pass, "exposure_seconds");
+            Link(center, "value", pass, "shutter_center");
+            Link(samples, "value", pass, "samples");
+            return pass;
+        }
+        var first = Pass();
+        var second = Pass();
+        var output = Node("Output", new Settings());
+        Link(first, "image", output, "image");
+        graph.output_node = output.id;
+        float Alpha(CompositeGraphNode node)
+        {
+            using var result = evaluator.evaluate_node_output(document, graph, node.id, .5);
+            if (result?.image is not { } image) return -1;
+            using (image) return image.GetPixel(0, 0).A;
+        }
+        Check(graph.compile_errors().Length == 0 &&
+            Math.Abs(Alpha(first) - .6f) < .001f && Math.Abs(Alpha(second) - .6f) < .001f,
+            "Both shutter passes integrate the same source exposure after a 2x clip retime");
+        document.frame_rate = 60;
+        Check(Math.Abs(Alpha(first) - .6f) < .001f,
+            "Shared physical shutter is independent of output FPS");
+        exposure.settings["value"] = .2;
+        Check(Math.Abs(Alpha(first) - .55f) < .001f && Math.Abs(Alpha(second) - .55f) < .001f,
+            "Editing a single exposure value updates both linked passes without a stale render");
+        exposure.settings["value"] = 0.0;
+        Check(Math.Abs(Alpha(first) - .5f) < .001f, "Zero shared exposure bypasses subframe blur");
     }
 
     private void VerifyCgiMissingTracking()

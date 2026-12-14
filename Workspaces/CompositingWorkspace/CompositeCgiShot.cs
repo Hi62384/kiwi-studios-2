@@ -6,6 +6,15 @@ internal static class CompositeCgiShot
 {
     internal const string Plate = "cgi_shot_plate_id";
     internal const string Scene = "cgi_shot_scene_id";
+    internal const string ShutterControl = "cgi_shutter_control";
+    internal const string SourceShutter = "cgi_source_shutter";
+    internal static string ShutterLabel(string role) => role switch
+    {
+        "exposure" => "CGI · Source exposure (s)",
+        "center" => "CGI · Shutter center",
+        "samples" => "CGI · Shutter samples",
+        _ => ""
+    };
     internal static readonly string[] LayerReferenceKeys = ["layer_id", Plate, Scene];
 
     // A matching source filename does not imply a matching projection.
