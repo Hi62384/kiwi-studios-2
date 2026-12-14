@@ -6,8 +6,8 @@
   "order": "1797217453651775323",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775323Z",
-  "updated_at": "2026-12-14T03:18:00Z",
+  "updated_at": "2026-12-14T03:31:00Z",
   "branch": "dev/motion-tracking-reliability",
   "latest_commit": "5aa6a28980ccfe71e2a9d33ecd48712c931252f9",
-  "notes": "Exact-head Video motion tracking regression passed (49191635871). Latest checkpoint adds measured geometric refinement and subframe corrections; 9 commits ahead of main at review, not merged. Manually test point/planar/object/face/body reacquisition, keyframe edits and camera solve on varied footage; combined-main and broad production footage acceptance remain open."
+  "notes": "Exact-head Video motion tracking regression passed (49191635871). Latest checkpoint adds measured geometric refinement and subframe corrections; merged into main via PR #26 (5aac67fcd35d0204a9a8e7bf69f4a207149441ed). Manually test point/planar/object/face/body reacquisition, keyframe edits and camera solve on varied footage; combined-main and broad production footage acceptance remain open."
 }
