@@ -25,11 +25,19 @@ public partial class FogSceneTest
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
             new Godot.Collections.Array<GArray> { shape });
         string path = $"user://fog_posed_obstacle_{ActorData.new_id()}.res";
+        string textPath = path[..^4] + ".tres";
         const string slot = "fog_mesh_obstacle_0";
         Check(ResourceSaver.Save(mesh, path) == Error.Ok, "Closed morphing obstacle mesh saves");
         ActorData? actor = null;
         try
         {
+            Check(ResourceSaver.Save(mesh, textPath) == Error.Ok, "Closed morphing obstacle text resource saves");
+            foreach (string assetPath in new[] { path, textPath })
+            {
+                var loaded = KiwiModelSourceLink.load_resource(assetPath) as ArrayMesh;
+                Check(loaded != null && loaded.GetSurfaceCount() == 1 && loaded.GetBlendShapeCount() == 1,
+                    $"Native morph source round-trips through model source cache ({assetPath}, exists={ResourceLoader.Exists(assetPath)})");
+            }
             var clip = Create(editor, "basic_mesh", new Settings
             {
                 [new StringName("position")] = Vector3.Zero,
@@ -40,6 +48,7 @@ public partial class FogSceneTest
             clip.start_time = 0; clip.duration = .5; clip.layer = editor.model.clips.Count - 1;
             actor = editor.model.actor_for_id(clip.actor_id)!;
             actor.set_value("mesh_path", path);
+            Check(actor.get_value("mesh_path", "").AsString() == path, "Mesh actor retains its authored resource path");
             actor.values["physics"] = new Settings { ["enabled"] = false };
             actor.values["model_shape_weights"] = new Settings { ["Stretch"] = 0.0 };
             var track = new ActorAnimationTrack { path = new[] { "model_shape_weights", "Stretch" }, label = "Obstacle stretch" };
@@ -126,6 +135,7 @@ public partial class FogSceneTest
             physics.mark_dirty();
             await Seek(editor, .6);
             DirAccess.RemoveAbsolute(path);
+            DirAccess.RemoveAbsolute(textPath);
         }
     }
 }

@@ -79,30 +79,35 @@ public partial class FogActorOperations
         // clip-local animation sample, not the mesh of the display runtime.
         // Rigged/model-document and imported scene actors still use their
         // component hierarchy and historical bone transforms below.
-        if (actor.type_id.ToString() == "basic_mesh" &&
-            actor.get_value("model_component_id", "").AsString().Length == 0 &&
-            actor.get_value("model_skeleton_actor", "").AsString().Length == 0)
+        if (actor.type_id.ToString() == "basic_mesh")
         {
             using var sampled = ActorAnimation.sampled_values(actor, controller._local(actor, time));
-            var raw = sampled.GetValueOrDefault("mesh_path", "");
-            Mesh? source = raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
-            if (source == null && raw.VariantType == Variant.Type.String)
+            string Reference(string key)
             {
-                string path = raw.AsString();
-                if (path.Length > 0)
-                {
-                    if (!path.StartsWith("res://", StringComparison.Ordinal) &&
-                        !path.StartsWith("user://", StringComparison.Ordinal))
-                        path = ProjectSettings.LocalizePath(path);
-                    if (ResourceLoader.Exists(path, "Mesh"))
-                        source = ResourceLoader.Load(path, "Mesh") as Mesh;
-                }
+                var value = sampled.GetValueOrDefault(key, default(Variant));
+                return value.VariantType is Variant.Type.String or Variant.Type.StringName ? value.AsString() : "";
             }
-            if (source != null)
+            if (Reference("model_component_id").Length == 0 && Reference("model_skeleton_actor").Length == 0)
             {
-                if (!FogDeformedMesh.TryPrepareStandalone(source, sampled, out var snapshot, out string error) ||
-                    snapshot == null) return new Settings { ["error"] = error };
-                return PrepareSingleBoundary(snapshot, pose);
+                // Do not filter ResourceLoader.Exists by "Mesh": native files
+                // are often declared as ArrayMesh/PrimitiveMesh, or identified
+                // by the custom resource loader. Share the model source cache
+                // so edited files invalidate the historical pose as well.
+                var raw = sampled.GetValueOrDefault("mesh_path", default(Variant));
+                Mesh? source = raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
+                string path = raw.VariantType is Variant.Type.String or Variant.Type.StringName ? raw.AsString() : "";
+                if (source == null && path.Length > 0)
+                    source = KiwiModelSourceLink.load_resource(path) as Mesh;
+                if (source != null)
+                {
+                    if (!FogDeformedMesh.TryPrepareStandalone(source, sampled, out var snapshot, out string error) ||
+                        snapshot == null) return new Settings { ["error"] = error };
+                    return PrepareSingleBoundary(snapshot, pose);
+                }
+                using var fallback = PrepareActorBoundary(runtime, pose, controller, time);
+                string fallbackError = fallback.GetValueOrDefault("error", "").AsString();
+                if (fallbackError.Length == 0) return fallback.Duplicate();
+                return new Settings { ["error"] = $"Cannot resolve standalone mesh source ({raw.VariantType}, '{path}', exists={path.Length > 0 && ResourceLoader.Exists(path)}): {fallbackError}" };
             }
         }
         return PrepareActorBoundary(runtime, pose, controller, time);
