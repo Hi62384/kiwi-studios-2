@@ -139,10 +139,17 @@ public partial class MotionTrackingWorkspace
         var estimate = new CheckButton { Text = "Estimate field of view and lens center",
             TooltipText = "Uses the four tracked board corners in several frames with different camera angles." };
         fields.AddChild(estimate);
+        var estimateAspect = new CheckButton { Text = "Estimate both focal lengths (unknown focal aspect)", ButtonPressed = true,
+            TooltipText = "Requires several independent tilted board views. Turn off to lock the calibrated focal aspect." };
+        fields.AddChild(estimateAspect);
+        void UpdateLensFit() => estimateAspect.Visible = pattern.Selected == 1 || estimate.ButtonPressed;
+        estimate.Toggled += _ => { UpdateLensFit(); dialog.ResetSize(); };
+        UpdateLensFit();
         pattern.ItemSelected += index =>
         {
             gridFields.Visible = index == 1;
             rectangle.Visible = estimate.Visible = index == 0;
+            UpdateLensFit();
             dialog.ResetSize();
         };
         var load = new Button { Text = "Load lens preset…" };
@@ -177,7 +184,7 @@ public partial class MotionTrackingWorkspace
                 new Vector2((float)centerX.Value, (float)centerY.Value), new Vector2((float)radial1.Value, (float)radial2.Value),
                 projection.Selected == 0 ? new Vector2((float)tangential1.Value, (float)tangential2.Value) : Vector2.Zero,
                 estimate.ButtonPressed, grid, (FootageCameraCalibration.ProjectionModel)projection.Selected, measured.ButtonPressed,
-                intrinsicAspect.Value);
+                intrinsicAspect.Value, estimateAspect.ButtonPressed && (grid.HasValue || estimate.ButtonPressed));
             dialog.QueueFree();
         };
         dialog.PopupCentered();
@@ -252,7 +259,7 @@ public partial class MotionTrackingWorkspace
         Vector2? principal = null, Vector2 radial = default, Vector2 tangential = default, bool estimateLens = false,
         FootageCheckerboardCalibration.Grid? grid = null,
         FootageCameraCalibration.ProjectionModel projection = FootageCameraCalibration.ProjectionModel.Rectilinear,
-        bool measuredScale = false, double? intrinsicAspect = null)
+        bool measuredScale = false, double? intrinsicAspect = null, bool estimateAspect = false)
     {
         if (_work != null || ids.Length != 4 || ids.Distinct().Count() != 4)
         {
@@ -357,11 +364,11 @@ public partial class MotionTrackingWorkspace
                             views.Add(view);
                         }
                         detectedViews = views.Count;
-                        gridFit = FootageCheckerboardCalibration.Estimate(lens, board, views, raster, operation.Token);
+                        gridFit = FootageCheckerboardCalibration.Estimate(lens, board, views, raster, operation.Token, estimateAspect);
                     }
                     cameraLens = gridFit?.Lens;
                 }
-                else cameraLens = estimateLens ? FootageBoardLens.Fit(lens, size, sameShot.Select(item => item.Corners).ToArray(), operation.Token) : lens;
+                else cameraLens = estimateLens ? FootageBoardLens.Fit(lens, size, sameShot.Select(item => item.Corners).ToArray(), operation.Token, estimateAspect) : lens;
                 var results = new List<CameraSample>();
                 if (cameraLens is { } calibratedLens)
                     foreach (var (at, corners) in observations)
@@ -379,7 +386,7 @@ public partial class MotionTrackingWorkspace
             {
                 _status.Text = grid.HasValue
                     ? $"Checkerboard solve failed. Detected {samples.Detected} of {samples.Attempts.Count} sampled views. Use at least five sharp, tilted views."
-                    : samples.Lens == null ? "Lens estimation needs a clear view of the board at several angles in one shot."
+                    : samples.Lens == null ? "Lens estimation needs independent board tilts around both axes in one shot. Lock the focal aspect if it is known."
                     : "The corner tracks have no consistent camera solution.";
                 return;
             }

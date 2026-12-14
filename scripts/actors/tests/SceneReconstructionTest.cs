@@ -35,6 +35,7 @@ public partial class SceneReconstructionTest : Node
             CheckDepthSampling();
             CheckStereoRecoveryConsensus();
             CheckLensGeometry();
+            CheckUnknownBoardIntrinsics();
             CheckSweepPresentation();
             CheckAlignedSourceIdentity();
             CheckDepthEditIdentity();
@@ -536,6 +537,49 @@ public partial class SceneReconstructionTest : Node
         }).ToArray();
         Check(FootageCameraResection.Solve(preset.Lens, points, camera, .01, default) == null,
             "Camera resection rejects a scaled, non-rigid pose seed");
+    }
+
+    private void CheckUnknownBoardIntrinsics()
+    {
+        var truth = new FootageCameraCalibration.Intrinsics(61, 1.51, new Vector2(.44f, .54f));
+        var initial = new FootageCameraCalibration.Intrinsics(43, 4.0 / 3, Vector2.One * .5f);
+        var dimensions = new Vector2(1.8f, 1.2f);
+        var half = dimensions * .5f;
+        Vector2[] corners = [new(-half.X, half.Y), half, new(half.X, -half.Y), -half];
+        var cameras = new[]
+        {
+            new Transform3D(Basis.FromEuler(new Vector3(-.22f, -.26f, .04f)), new Vector3(-.5f, .4f, 2.9f)),
+            new Transform3D(Basis.FromEuler(new Vector3(.27f, .18f, -.08f)), new Vector3(.45f, -.55f, 3.1f)),
+            new Transform3D(Basis.FromEuler(new Vector3(-.32f, .21f, .14f)), new Vector3(.4f, .55f, 3.4f)),
+            new Transform3D(Basis.FromEuler(new Vector3(.16f, -.35f, -.12f)), new Vector3(-.55f, -.4f, 2.8f)),
+            new Transform3D(Basis.FromEuler(new Vector3(.33f, -.09f, .09f)), new Vector3(-.1f, -.65f, 3.3f)),
+            new Transform3D(Basis.FromEuler(new Vector3(-.11f, .32f, -.15f)), new Vector3(.6f, .25f, 3.6f)),
+            new Transform3D(Basis.FromEuler(new Vector3(.08f, -.19f, .18f)), new Vector3(-.3f, -.25f, 3.0f)),
+            new Transform3D(Basis.FromEuler(new Vector3(-.19f, .14f, -.06f)), new Vector3(.2f, .4f, 3.2f))
+        };
+        Vector2[] Project(Transform3D camera, Vector2[] board) => board.Select(point =>
+            FootageCameraCalibration.Project(truth, camera, new Vector3(point.X, point.Y, 0))).ToArray();
+        var observations = cameras.Take(7).Select(camera => Project(camera, corners)).ToArray();
+        var fitted = FootageBoardLens.Fit(initial, dimensions, observations, default, estimateAspect: true);
+        Check(fitted is { } lens && Math.Abs(lens.VerticalFov - truth.VerticalFov) < .8 &&
+            Math.Abs(lens.Aspect - truth.Aspect) < .025 && lens.Principal.DistanceTo(truth.Principal) < .012f,
+            $"Unknown board intrinsics recover both focal lengths and lens center ({fitted?.VerticalFov:F2} deg, aspect {fitted?.Aspect:F3})");
+        var heldOut = Project(cameras[^1], corners);
+        Check(fitted is { } recovered && FootageCameraCalibration.Solve(recovered, dimensions, heldOut) is { } held &&
+            held.ReprojectionError < .001 && held.Camera.Origin.DistanceTo(cameras[^1].Origin) < .07f,
+            "Unknown-intrinsics calibration predicts a held-out metric board pose");
+        Vector2[] grid = Enumerable.Range(0, 7 * 5).Select(i =>
+            new Vector2((i % 7 - 3) * .3f, (2 - i / 7) * .3f)).ToArray();
+        var gridViews = cameras.Take(7).Select(camera =>
+            new FootagePlanarIntrinsicSeed.Observation(grid, Project(camera, grid))).ToArray();
+        var gridSeed = FootagePlanarIntrinsicSeed.Fit(initial, gridViews, default);
+        Check(gridSeed is { } full && Math.Abs(full.Aspect - truth.Aspect) < .015 &&
+            Math.Abs(full.VerticalFov - truth.VerticalFov) < .5,
+            "All detected board intersections constrain the independent focal lengths");
+        var flatViews = Enumerable.Range(0, 6).Select(i => Project(
+            new Transform3D(Basis.Identity, new Vector3(i * .025f, 0, 3 + i * .1f)), corners)).ToArray();
+        Check(FootageBoardLens.Fit(initial, dimensions, flatViews, default, estimateAspect: true) == null,
+            "Fronto-parallel board motion does not falsely certify unknown focal aspect");
     }
 
     private void CheckSweepPresentation()
