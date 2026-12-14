@@ -14,7 +14,7 @@ internal sealed partial class ParticleCueGraph
         // Reserved non-metric opcodes. Three samples per data row; the
         // evaluation instruction references the input and first data row.
         private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18, SelectValue = 19, MaterialRead = 20;
-        private const int OriginalMetrics = 16;
+        private const int OriginalMetrics = 16, FirstMaterialMetric = 21, FirstTransformMetric = 23;
         private const int CurveSamples = 65;
         private static bool HasRegisterOperands(int op) => op >= 32 || op is CurveLookup or SelectValue;
         internal const int MaximumInstructions = MaximumNodes * 3;
@@ -57,7 +57,7 @@ internal sealed partial class ParticleCueGraph
                 else if (op is PayloadRead or MaterialRead)
                 {
                     if (a != 0 || b != 0 || value != Math.Truncate(value) || value < 0 ||
-                        value > (op == PayloadRead ? 4 : 1)) return null;
+                        value > (op == PayloadRead ? TransformFields.LastField : 1)) return null;
                 }
                 else if (op >= 32 && op < 32 + EventMathOperations.Length)
                 {
@@ -371,7 +371,9 @@ internal sealed partial class ParticleCueGraph
                 {
                     int metric = Math.Clamp(node.GetValueOrDefault("event_metric", 0).AsInt32(), 0, EventMetrics.Length - 1);
                     ulong seed = SeedFor(scope.Length == 0 ? id : scope + "/" + id, node.GetValueOrDefault("seed", 1L).AsInt64());
-                    result = metric >= 21 ? Append(MaterialRead, literal: metric - 21) :
+                    result = metric >= FirstTransformMetric
+                        ? Append(PayloadRead, literal: TransformFields.FirstField + metric - FirstTransformMetric) :
+                        metric >= FirstMaterialMetric ? Append(MaterialRead, literal: metric - FirstMaterialMetric) :
                         metric >= OriginalMetrics ? Append(PayloadRead, literal: metric - OriginalMetrics) :
                         metric == 5 ? Append(metric, (uint)seed, (uint)(seed >> 32)) :
                         Append(metric, literal: Finite(node.GetValueOrDefault("event_value", 1.0).AsDouble(), 1));
@@ -469,8 +471,12 @@ internal sealed partial class ParticleCueGraph
         "Position X", "Position Y", "Position Z", "Normal X", "Normal Y", "Normal Z",
         "Velocity X", "Velocity Y", "Velocity Z", "Source event time (s)",
         "Event value / X / R", "Event value Y / G", "Event value Z / B", "Event value W / A",
-        "Event value type (1 number, 2 bool, 3 vec2, 4 vec3, 5 color, 6 vec4)",
-        "Recorded material VFX family", "Recorded material surface index"
+        "Event value type (1 number, 2 bool, 3 vec2, 4 vec3, 5 color, 6 vec4, 7 transform2D, 8 transform3D)",
+        "Recorded material VFX family", "Recorded material surface index",
+        "Transform origin X", "Transform origin Y", "Transform origin Z",
+        "Transform X axis X", "Transform X axis Y", "Transform X axis Z",
+        "Transform Y axis X", "Transform Y axis Y", "Transform Y axis Z",
+        "Transform Z axis X", "Transform Z axis Y", "Transform Z axis Z"
     ];
 
     // The original static math operation indices are preserved. The last seven
