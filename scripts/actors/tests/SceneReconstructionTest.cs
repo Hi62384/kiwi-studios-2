@@ -41,6 +41,7 @@ public partial class SceneReconstructionTest : Node
             CheckAlignedSourceIdentity();
             CheckDepthEditIdentity();
             CheckSimplification();
+            CheckReconstructedCollisionProxy();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
             CheckLearnedPredictionSampling();
@@ -691,6 +692,79 @@ public partial class SceneReconstructionTest : Node
         }), "Mesh simplification does not bridge the measured hole");
         Check(ReferenceEquals(FootageSurfaceSimplifier.Simplify(cloud, 0, default), cloud),
             "Zero simplification error preserves the original reconstruction");
+    }
+
+    private void CheckReconstructedCollisionProxy()
+    {
+        var size = new Vector2I(32, 32);
+        var lens = new FootageCameraCalibration.Intrinsics(50, 1, Vector2.One * .5f);
+        var camera = new Transform3D(new Basis(Vector3.Right, -Mathf.Pi / 2), Vector3.Up * 4);
+        var depth = Enumerable.Repeat(4f, size.X * size.Y).ToArray();
+        for (int y = 11; y <= 20; y++)
+        for (int x = 11; x <= 20; x++) depth[y * size.X + x] = 0;
+        var measured = FootageDepthMesher.Build(depth, size, lens, camera, 32, .05f);
+        if (measured == null)
+        { Check(false, "Measured floor collision source"); return; }
+        var cloud = new FootageDepthFusion.Cloud(measured,
+            Enumerable.Repeat(Colors.White, measured.Vertices.Length).ToArray(), 2);
+        var floor = FootageSurfaceSimplifier.Simplify(cloud, .2f, default).Geometry;
+        Check(floor.Indices.Length > 0 && floor.Indices.Length < measured.Indices.Length &&
+            floor.Vertices.All(vertex => Math.Abs(vertex.Y) < .001f),
+            "Reconstructed floor produces a simplified planar collision mesh");
+        using var mesh = floor.Mesh();
+        mesh.SetMeta("reconstruction_role", "Collision Proxy");
+        string path = $"user://reconstruction_collision_{Guid.NewGuid():N}.res";
+        try
+        {
+            if (ResourceSaver.Save(mesh, path) != Error.Ok)
+            { Check(false, "Collision proxy resource save"); return; }
+            using var restored = ResourceLoader.Load<ArrayMesh>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            if (restored == null) { Check(false, "Collision proxy resource reload"); return; }
+            using var values = ActorFileImportOperations.MeshImportValues(path, restored);
+            if (!values.TryGetValue("physics", out var rawPhysics))
+            { Check(false, "Collision proxy role import"); return; }
+            using var physics = rawPhysics.AsGodotDictionary();
+            Check(physics["enabled"].AsBool() && physics["body_mode"].AsInt32() == 1 &&
+                physics["shape"].AsInt32() == 6 && physics["collision_only"].AsBool(),
+                "Saved collision role imports as an editable static concave collider, not visible render geometry");
+            using var arrays = restored.SurfaceGetArrays(0);
+            using var item = new Godot.Collections.Dictionary
+            {
+                ["local"] = Transform3D.Identity, ["surfaces"] = new Godot.Collections.Array { arrays }
+            };
+            using var geometry = new Godot.Collections.Dictionary
+            {
+                ["bounds"] = restored.GetAabb(), ["points"] = floor.Vertices,
+                ["meshes"] = new Godot.Collections.Array { item }
+            };
+            using var collider = KiwiPhysicsGeometry.collider(geometry, physics);
+            using var shape = collider["shape"].As<Shape3D>();
+            Check(shape is ConcavePolygonShape3D, "Collision proxy uses the measured triangle topology rather than an enclosing box");
+            using var sphere = new SphereShape3D { Radius = .12f };
+            using var world = new KiwiPhysicsCollisionWorld();
+            try
+            {
+                world.create();
+                world.add("floor", shape, collider["offset"].AsTransform3D(), 1, 1);
+                world.place("floor", Transform3D.Identity);
+                world.add("probe", sphere, Transform3D.Identity, 0, 1);
+                world.place("probe", new Transform3D(Basis.Identity, new Vector3(1, 2, 0)));
+                using var onFloor = world.move("probe", new Transform3D(Basis.Identity, new Vector3(1, 2, 0)), Vector3.Down * 4);
+                using var hits = onFloor["hits"].AsGodotArray();
+                Check(hits.Count > 0 && hits.Any(hit => hit.AsGodotDictionary()["actor"].AsString() == "floor") &&
+                    onFloor["travel"].AsVector3().Y > -3,
+                    "Kiwi physics actor motion collides with the reconstructed floor");
+                using var throughGap = world.move("probe", new Transform3D(Basis.Identity, new Vector3(0, 2, 0)), Vector3.Down * 4);
+                using var gapHits = throughGap["hits"].AsGodotArray();
+                Check(gapHits.Count == 0 && throughGap["travel"].AsVector3().Y < -3.9f,
+                    "Reconstructed collision proxy preserves an unobserved opening instead of sealing it");
+            }
+            finally { world.reset(); }
+            restored.SetMeta("reconstruction_role", "Reference Only");
+            using var reference = ActorFileImportOperations.MeshImportValues(path, restored);
+            Check(!reference.ContainsKey("physics"), "Reference-only reconstruction does not enable physics on import");
+        }
+        finally { DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path)); }
     }
 
     private void CheckReconstructionPersistence()

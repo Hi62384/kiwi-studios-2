@@ -150,7 +150,7 @@ public partial class MotionTrackingWorkspace
                 // segmentation retain only the bounded analysis RGBA rasters,
                 // then release its session before depth inference.
                 var frames = subject.Enabled ? new byte[plans.Count][] : null;
-                var masks = subject.Enabled ? new byte[]?[plans.Count] : null;
+                byte[]?[]? masks = subject.Enabled ? new byte[plans.Count][] : null;
                 async Task<byte[]> Read(LearnedPlan plan)
                 {
                     using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);

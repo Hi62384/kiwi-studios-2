@@ -10,7 +10,7 @@ Evidence baseline: commit `806a2bf89d10feb2514ca216cb26453a932c7202`, Actions ru
 | --- | --- | --- |
 | A | Partial | Tracking workspace and reconstruction documents exercised; broader UI workflow acceptance open. |
 | B | Partial | Variable frame timing and raster-budget checks; representative full-resolution real video performance open. |
-| C | Partial | Known calibration fixtures; more diverse physical targets and camera models open. |
+| C | Partial | Unknown independent focal lengths and held-out board pose passed the focused suite at d666e5f; wider physical targets and target-free lens calibration remain open. |
 | D | Verified | Distorted lens round-trip and radial/tangential checks. |
 | E | Partial | Numeric projection/reprojection and ground alignment invariance; renderer-adapter comparison remains. |
 | F | Verified | Off-center calibrated reconstruction fixtures. |
@@ -23,7 +23,7 @@ Evidence baseline: commit `806a2bf89d10feb2514ca216cb26453a932c7202`, Actions ru
 | M | Partial | Actual learned model inference and tracked metric/similarity anchors; wider domains and UI acceptance open. |
 | N | Partial | Sparse track triangulation and camera recovery; wider production use open. |
 | O | Verified | Fused dense colored clouds. |
-| P | Partial | Masks and inconsistent depths rejected; diverse moving foreground footage open. |
+| P | Partial | Authored masks and inconsistent depths rejected; optional U2NetP per-frame subject exclusion and real walking_xyz benchmark pending. Saliency is not automatic motion classification. |
 | Q | Verified | Depth mesh generation and confidence handling. |
 | R | Verified | Discontinuity-aware sampling and meshing. |
 | S | Verified | Dense surface construction, real captured meshes. |
@@ -48,7 +48,7 @@ Evidence baseline: commit `806a2bf89d10feb2514ca216cb26453a932c7202`, Actions ru
 | AL | Partial | Relative/metric/approximate units preserved; broader unknown-scale UI acceptance open. |
 | AM | Partial | Unsupported regions and free-space contradictions rejected; comprehensive hidden-surface acceptance open. |
 | AN | Partial | Model and scene integration checks; complete reconstruction-to-scene workflow open. |
-| AO | Open | Dedicated reconstructed collision proxy physics interaction. |
+| AO | Partial | Explicit collision role imports as static concave mesh physics; new measured-floor contact and opening regression pending. |
 | AP | Partial | VFR decode and retiming fixtures; complete camera synchronization across edits open. |
 | AQ | Partial | Native resource and manifest persistence; visual material round-trip pending. |
 | AR | Partial | Offline manifests; full missing-footage relink workflow open. |
