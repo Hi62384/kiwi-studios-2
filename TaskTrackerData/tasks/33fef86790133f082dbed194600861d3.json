@@ -5,8 +5,8 @@
   "description": "",
   "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775301Z",
-  "updated_at": "2026-12-14T03:04:13.651775301Z",
-  "branch": "",
-  "latest_commit": "",
-  "notes": ""
+  "updated_at": "2026-12-14T03:18:00Z",
+  "branch": "dev/overhaul-modeling-20261212",
+  "latest_commit": "c4842dfd0d9ad8e6d59921146741a7fc2215e03c",
+  "notes": "Model workspace regression passed on initial reliability checkpoint f433aef (48417856304) and latest closest-surface retopology checkpoint c4842df (49074712077); PR #23 merged. Manually test topology tools, Booleans, UV/material/normal edits, retopology, snapping, undo and save on varied meshes. Universal automatic quad retopology and posed live reference fitting remain outside this checkpoint."
 }
