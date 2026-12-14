@@ -120,10 +120,10 @@ public partial class MotionTrackingWorkspace
             if ((long)size.X * size.Y > 32_000_000) { _status.Text = "Use a depth map with at most 32 million pixels."; return; }
             if (data.HasMipmaps()) data.ClearMipmaps();
             bool includeConfidence = pointCloud && asset?.HasConfidence == true;
-            bool readConfidence = includeConfidence || minimumConfidence > 0;
+            bool readConfidence = asset?.HasConfidence == true || minimumConfidence > 0;
             data.Convert(readConfidence ? Image.Format.Rgbf : Image.Format.Rf);
             byte[] channels = data.GetData();
-            byte[]? provenance = minimumConfidence > 0 && asset?.Provenance is { } origins &&
+            byte[]? provenance = asset?.Provenance is { } origins &&
                 origins.GetSize() == size && origins.GetFormat() == Image.Format.L8 && !origins.HasMipmaps()
                 ? origins.GetData() : null;
             var lens = asset?.Lens ?? Lens(project);
@@ -175,7 +175,8 @@ public partial class MotionTrackingWorkspace
                 }
             };
             await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
-                expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources);
+                expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources,
+                externalSourcesCurrent: () => fileStamp == CompositingEvaluator.TrackingFileStamp(file));
         }
         catch (OperationCanceledException) { if (IsInsideTree() && project == document) _status.Text = "Depth mesh creation stopped."; }
         catch (Exception error) { if (IsInsideTree() && project == document) _status.Text = error.Message; }

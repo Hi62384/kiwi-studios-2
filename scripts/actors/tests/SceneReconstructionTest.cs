@@ -22,6 +22,8 @@ public partial class SceneReconstructionTest : Node
         try
         {
             CheckValidation();
+            CheckStereoPrecision();
+            CheckConfidenceSurface();
             CheckExposure();
             CheckLargeRegistration();
             CheckSurfaceConsensus();
@@ -137,6 +139,61 @@ public partial class SceneReconstructionTest : Node
         var alignment = FootageShotAlignment.Match(pairs, true, .4);
         Check(alignment is { } fit && Math.Abs(fit.Scale - 2) < .001 && fit.Rms < .31,
             "Shot registration uses least-squares scale instead of inflating scale from orthogonal noise");
+    }
+
+    private void CheckStereoPrecision()
+    {
+        var size = new Vector2I(112, 72);
+        var lens = new FootageCameraCalibration.Intrinsics(55, 1.45, new Vector2(.47f, .52f));
+        Check(Math.Abs(StereoDepth.HorizontalFocal(lens, size) - lens.Fx * size.X) < 1e-8 &&
+            Math.Abs(StereoDepth.HorizontalFocal(lens, size) - lens.Fy * size.Y) > 1,
+            "Stereo uses calibrated horizontal focal pixels instead of vertical focal pixels");
+        const float shift = 7.35f;
+        byte Sample(float x, float y)
+        {
+            double signal = 128 + 32 * Math.Sin(x * .49 + y * .25) +
+                31 * Math.Cos(x * .91 - y * .32) + 29 * Math.Sin(x * .23 + y * .77) +
+                24 * Math.Cos(x * 1.16 + y * .41);
+            return (byte)Math.Clamp((int)Math.Round(signal), 0, 255);
+        }
+        var left = new byte[size.X * size.Y];
+        var right = new byte[left.Length];
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++)
+        {
+            left[y * size.X + x] = Sample(x, y);
+            right[y * size.X + x] = Sample(x + shift, y);
+        }
+        var stereo = StereoDepth.Estimate(left, right, size, 100, .2, 24, .25f, default);
+        var errors = stereo?.Depth.Where(z => z > 0).Select(z => Math.Abs(20 / z - shift)).Order().ToArray() ?? [];
+        Check(errors.Length > left.Length / 5 && errors[errors.Length / 2] < .35f &&
+            stereo!.Depth.Select((z, i) => (z > 0) == (stereo.Confidence[i] > 0)).All(x => x),
+            "Fractional disparity is refined and quality is only emitted for valid stereo depth");
+        var blank = new byte[left.Length];
+        Check(StereoDepth.Estimate(blank, blank, size, 100, .2, 24, .7f, default) is { ValidPixels: 0 },
+            "Textureless stereo pairs do not manufacture measured depth");
+    }
+
+    private void CheckConfidenceSurface()
+    {
+        var size = new Vector2I(12, 12);
+        var lens = new FootageCameraCalibration.Intrinsics(50, 1, Vector2.One * .5f);
+        var raster = new float[size.X * size.Y * 3];
+        for (int i = 0; i < size.X * size.Y; i++)
+        {
+            raster[i * 3] = 4;
+            raster[i * 3 + 1] = i % size.X < 6 ? 1 : 0;
+        }
+        var options = new FootageDepthMesher.RasterOptions(true, 0, false, false, false, 0, 0, null);
+        var geometry = FootageDepthMesher.Build(raster, size, lens, Transform3D.Identity, 12, .1f, raster: options);
+        Check(geometry is { Indices.Length: > 0 } && geometry.UV.All(uv => uv.X < .5f),
+            "Zero measured confidence remains invalid even with the surface confidence cutoff set to zero");
+        var provenance = Enumerable.Repeat(FootageDepthEdits.Measured, size.X * size.Y).ToArray();
+        provenance[6] = FootageDepthEdits.Authored;
+        var points = FootageDepthMesher.Build(raster, size, lens, Transform3D.Identity, 12, .1f,
+            pointCloud: true, raster: options with { Provenance = provenance });
+        Check(points != null && points.Vertices.Length == 73,
+            "An explicitly authored depth sample may remain editable without pretending to have measured confidence");
     }
 
     private void CheckExposure()
@@ -584,6 +641,14 @@ public partial class SceneReconstructionTest : Node
         }
         var reference = views[0];
         var supports = views.Skip(1).ToArray();
+        var stereo = await Task.Run(() => StereoDepth.Estimate(reference.Pixels, views[2].Pixels, size,
+            focal * size.X / 450, baseline * .5, 128, .25f, limit.Token), limit.Token);
+        var stereoErrors = Enumerable.Range(0, count)
+            .Where(i => stereo != null && stereo.Confidence[i] > 0 && disparity[i] > 0 && stereo.Depth[i] > 0)
+            .Select(i => Math.Abs(focal * baseline / stereo!.Depth[i] - disparity[i])).Order().ToArray();
+        float stereoMedian = stereoErrors.Length == 0 ? float.PositiveInfinity : stereoErrors[stereoErrors.Length / 2];
+        Check(stereoErrors.Length > known.Length * .1 && stereoMedian < 4,
+            $"{name}: captured rectified stereo measured {stereoErrors.Length}/{known.Length}, median disparity error {stereoMedian:F3}px (original raster)");
         var solved = await Task.Run(() => FootageDepthSweep.Estimate(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
         if (solved == null) { Check(false, name + " captured sweep failed"); return; }
         var errors = Enumerable.Range(0, count)

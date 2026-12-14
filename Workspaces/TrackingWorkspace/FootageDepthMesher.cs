@@ -185,8 +185,14 @@ internal static class FootageDepthMesher
     private static float DepthSample(ReadOnlySpan<float> samples, int index, int stride, RasterOptions raster)
     {
         int start = index * stride;
-        if (raster.Cutoff > 0 && (stride == 1 || !(samples[start + 1] >= raster.Cutoff)) &&
-            (raster.Provenance == null || raster.Provenance.Length <= index || raster.Provenance[index] != FootageDepthEdits.Authored))
+        byte provenance = raster.Provenance != null && raster.Provenance.Length > index
+            ? raster.Provenance[index] : FootageDepthEdits.Measured;
+        if (provenance == FootageDepthEdits.Invalid) return float.NaN;
+        bool authored = provenance == FootageDepthEdits.Authored;
+        bool filled = provenance == FootageDepthEdits.Interpolated;
+        if (stride > 1 && !authored && !filled &&
+            (!float.IsFinite(samples[start + 1]) || samples[start + 1] <= 0)) return float.NaN;
+        if (raster.Cutoff > 0 && (stride == 1 || !(samples[start + 1] >= raster.Cutoff)) && !authored)
             return float.NaN;
         float depth = samples[start];
         return raster.Normalized && float.IsFinite(depth)

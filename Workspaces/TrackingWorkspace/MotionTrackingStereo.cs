@@ -37,16 +37,17 @@ public partial class MotionTrackingWorkspace
                 picker.PopupCentered(new Vector2I(640, 435));
             };
         }
-        fields.AddChild(new Label { Text = "Use a rectified pair with matching dimensions." });
+        fields.AddChild(new Label { Text = "Use synchronized rectified images with matching dimensions and principal points.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart });
         Source(0, "Left image");
         Source(1, "Right image");
         var baseline = new SpinBox { MinValue = .001, MaxValue = 1000, Value = .065, Step = .001, Suffix = " m" };
         var focal = new SpinBox { MinValue = 0, MaxValue = 100000, Value = 0, Step = .1, Suffix = " px",
-            TooltipText = "Use 0 to calculate focal length from the calibrated field of view and image height." };
+            TooltipText = "Horizontal focal length of the rectified left image, in pixels. Use 0 to reuse a rectilinear, distortion-free calibrated lens." };
         var disparity = new SpinBox { MinValue = 4, MaxValue = 128, Value = 64, Step = 1, Suffix = " px" };
         var uniqueness = new SpinBox { MinValue = .1, MaxValue = 4, Value = .7, Step = .05 };
         Setting(fields, "Baseline", baseline);
-        Setting(fields, "Focal length", focal);
+        Setting(fields, "Horizontal focal length", focal);
         Setting(fields, "Maximum disparity", disparity);
         Setting(fields, "Match uniqueness", uniqueness);
         dialog.GetOkButton().Disabled = true;
@@ -76,11 +77,25 @@ public partial class MotionTrackingWorkspace
             var size = left.GetSize();
             if ((long)size.X * size.Y > 1_200_000)
             { _status.Text = "Use a rectified pair with at most 1.2 million pixels per image."; return; }
+            FootageCameraCalibration.Intrinsics lens;
             if (focalLength <= 0)
             {
-                if (project.camera_samples.Count == 0) { _status.Text = "Enter a focal length or calibrate the camera first."; return; }
-                focalLength = Lens(project).Fy * size.Y;
+                if (project.camera_samples.Count == 0 || !FootageCameraCalibration.Valid(Lens(project)) ||
+                    Lens(project).HasDistortion)
+                { _status.Text = "Enter the rectified horizontal focal length, or use a distortion-free rectified calibration."; return; }
+                lens = Lens(project);
+                focalLength = StereoDepth.HorizontalFocal(lens, size);
             }
+            else
+            {
+                // Explicit focal length assumes square rectified pixels and
+                // a centered principal point; the calibrated mode preserves
+                // unequal focal lengths and an off-center principal point.
+                lens = new FootageCameraCalibration.Intrinsics(2 * Math.Atan(size.Y / (2 * focalLength)) * (180 / Math.PI),
+                    size.X / (double)size.Y, Vector2.One * .5f);
+            }
+            if (!FootageCameraCalibration.Valid(lens))
+            { _status.Text = "The rectified focal length is outside the supported camera range."; return; }
             if (left.HasMipmaps()) left.ClearMipmaps();
             if (right.HasMipmaps()) right.ClearMipmaps();
             left.Convert(Image.Format.L8);
@@ -92,13 +107,15 @@ public partial class MotionTrackingWorkspace
             if (project != document || _work != operation || !IsInsideTree()) return;
             if (depth == null || depth.ValidPixels == 0)
             { _status.Text = "No reliable disparities found. Check rectification, baseline, and the search range."; return; }
-            byte[] bytes = new byte[depth.Depth.Length * sizeof(float)];
-            Buffer.BlockCopy(depth.Depth, 0, bytes, 0, bytes.Length);
-            using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, bytes);
-            var lens = new FootageCameraCalibration.Intrinsics(2 * Math.Atan(size.Y / (2 * focalLength)) * (180 / Math.PI),
-                size.X / (double)size.Y, Vector2.One * .5f);
+            var channels = new float[depth.Depth.Length * 3];
+            for (int i = 0; i < depth.Depth.Length; i++)
+            {
+                channels[i * 3] = depth.Depth[i];
+                channels[i * 3 + 1] = depth.Confidence[i] / 255f;
+            }
+            using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbf, FootageMonocularDepth.ToBytes(channels));
             await SaveDepthMap(project, operation, image, "Stereo Depth", (double)depth.ValidPixels / depth.Depth.Length,
-                KiwiFootageDepthMap.Method.Stereo, 0, null, lens, leftPath, secondaryImage: rightPath);
+                KiwiFootageDepthMap.Method.Stereo, 0, null, lens, leftPath, confidence: true, secondaryImage: rightPath);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }
