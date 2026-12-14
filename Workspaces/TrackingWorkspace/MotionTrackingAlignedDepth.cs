@@ -471,7 +471,7 @@ public partial class MotionTrackingWorkspace
         if (!KiwiFootageDepthMap.IsResourcePath(path) || !ResourceLoader.Exists(path)) return null;
         var resource = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.IgnoreDeep);
         if (resource is KiwiFootageDepthMap
-            { IsUsable: true, HasAlignedCamera: true } asset &&
+            { IsUsable: true, HasAlignedCamera: true, LocalPairFrame: false } asset &&
             asset.SourceMethod is KiwiFootageDepthMap.Method.Multiview or KiwiFootageDepthMap.Method.Stereo &&
             asset.FootagePath.Length > 0)
             return asset;

@@ -24,6 +24,7 @@ public partial class SceneReconstructionTest : Node
             CheckValidation();
             CheckStereoPrecision();
             CheckCalibratedStereo();
+            CheckIndependentStereoPose();
             CheckConfidenceSurface();
             CheckExposure();
             CheckLargeRegistration();
@@ -225,6 +226,32 @@ public partial class SceneReconstructionTest : Node
             FootageStereoRectification.Estimate(reference, support with { Camera = new Transform3D(Basis.Identity, Vector3.Forward) },
                 size, lens, peerLens, 48, .25f, default) == null,
             "Calibrated stereo rejects coincident centers and unusable purely axial rectification");
+    }
+
+    private void CheckIndependentStereoPose()
+    {
+        var size = new Vector2I(320, 240);
+        var lens = new FootageCameraCalibration.Intrinsics(57, 4.0 / 3, new Vector2(.47f, .53f), -.03, .01);
+        var other = lens with { VerticalFov = 62, Principal = new Vector2(.52f, .48f), K1 = -.05 };
+        var camera = new Transform3D(Basis.FromEuler(new Vector3(.02f, -.08f, .015f)), new Vector3(.4f, .015f, .03f));
+        var points = new List<FootageRelativePose.Pair>();
+        var random = new Random(908);
+        for (int y = 0; y < 7; y++)
+        for (int x = 0; x < 9; x++)
+        {
+            var point = new Vector3((x - 4) * .28f, (y - 3) * .26f, -3 - (float)random.NextDouble() * 3);
+            var a = FootageCameraCalibration.Project(lens, Transform3D.Identity, point);
+            var b = FootageCameraCalibration.Project(other, camera, point);
+            points.Add(new FootageRelativePose.Pair(points.Count.ToString(), a, b));
+        }
+        var solved = FootageStereoPairCalibration.Solve(lens, other, points.ToArray(), size, camera.Origin.Length(), default);
+        Check(solved is { Inliers: >= 40 } fit && fit.RightCamera.Origin.DistanceTo(camera.Origin) < .025f &&
+            fit.RightCamera.Basis.Z.Dot(camera.Basis.Z) > .995f && fit.ReprojectionRms < 1,
+            "Independent stereo camera pose preserves distinct calibrated lenses and known baseline");
+        var clustered = points.Select((p, i) => p with { First = new Vector2(.5f + i * .0001f, .5f) }).ToArray();
+        Check(FootageStereoPairCalibration.Solve(lens, other, clustered, size, .4, default) == null &&
+            FootageStereoPairCalibration.Estimate(new byte[size.X * size.Y], new byte[size.X * size.Y], size, lens, lens, .4, default) == null,
+            "Independent stereo calibration rejects degenerate or identical image pairs");
     }
 
     private void CheckConfidenceSurface()
@@ -710,6 +737,11 @@ public partial class SceneReconstructionTest : Node
         float remapMedian = remapErrors.Length == 0 ? float.PositiveInfinity : remapErrors[remapErrors.Length / 2];
         Check(remapErrors.Length > known.Length * .08 && remapMedian < 4,
             $"{name}: automatic calibrated stereo remapped {remapErrors.Length}/{known.Length} measured pixels, median disparity error {remapMedian:F3}px");
+        var pairFit = await Task.Run(() => FootageStereoPairCalibration.Estimate(reference.Pixels, views[2].Pixels, size,
+            lens, lens, baseline * .5, limit.Token), limit.Token);
+        Check(pairFit is { Inliers: >= 12 } solvedPair && solvedPair.RightCamera.Origin.Normalized().Dot(Vector3.Right) > .8f &&
+            solvedPair.RightCamera.Basis.Z.Dot(Vector3.Back) > .97f,
+            $"{name}: independent image-pair pose estimated {pairFit?.Inliers ?? 0} static matches from calibrated image pixels");
         var solved = await Task.Run(() => FootageDepthSweep.Estimate(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
         if (solved == null) { Check(false, name + " captured sweep failed"); return; }
         var errors = Enumerable.Range(0, count)

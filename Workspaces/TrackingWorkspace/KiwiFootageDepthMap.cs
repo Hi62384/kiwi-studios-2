@@ -17,6 +17,18 @@ public partial class KiwiFootageDepthMap : Resource
     [Export] public double SecondarySourceTime { get; set; } = -1;
     [Export] public bool HasSecondaryCamera { get; set; }
     [Export] public Transform3D SecondaryCameraPose { get; set; } = Transform3D.Identity;
+    [Export] public bool HasSecondaryLens { get; set; }
+    [Export] public double SecondaryVerticalFov { get; set; } = 50;
+    [Export] public double SecondaryLensAspect { get; set; } = 1;
+    [Export] public Vector2 SecondaryPrincipal { get; set; } = Vector2.One * .5f;
+    [Export] public Vector2 SecondaryRadial { get; set; }
+    [Export] public Vector2 SecondaryTangential { get; set; }
+    [Export] public int SecondaryProjectionModel { get; set; }
+    // Independent still pairs define their own left-camera coordinate
+    // system. They must not be silently treated as a registered world.
+    [Export] public bool LocalPairFrame { get; set; }
+    [Export] public int PairInlierCount { get; set; }
+    [Export] public double PairReprojectionRms { get; set; }
     [Export] public double ValidFraction { get; set; }
     [Export] public bool HasConfidence { get; set; }
     [Export(PropertyHint.Enum, "Unspecified,Meters,Relative,Approximate")] public int DepthUnits { get; set; }
@@ -40,6 +52,10 @@ public partial class KiwiFootageDepthMap : Resource
         new(VerticalFov, LensAspect, Principal, Radial.X, Radial.Y, Tangential.X, Tangential.Y,
             (FootageCameraCalibration.ProjectionModel)ProjectionModel);
 
+    internal FootageCameraCalibration.Intrinsics SecondaryLens => new(SecondaryVerticalFov, SecondaryLensAspect,
+        SecondaryPrincipal, SecondaryRadial.X, SecondaryRadial.Y, SecondaryTangential.X, SecondaryTangential.Y,
+        (FootageCameraCalibration.ProjectionModel)SecondaryProjectionModel);
+
     internal bool IsUsable => Samples is { } image && !image.IsEmpty() &&
         (long)image.GetWidth() * image.GetHeight() <= 32_000_000 &&
         (HasConfidence ? image.GetFormat() == Image.Format.Rgbf : image.GetFormat() is Image.Format.Rf or Image.Format.Rgbf) &&
@@ -47,6 +63,9 @@ public partial class KiwiFootageDepthMap : Resource
         double.IsFinite(SourceTime) && SourceTime >= 0 &&
         FootageCameraCalibration.Valid(Lens) &&
         (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose)) &&
+        (!HasSecondaryLens || FootageCameraCalibration.Valid(SecondaryLens)) &&
+        (!LocalPairFrame || HasAlignedCamera && HasSecondaryCamera && HasSecondaryLens && PairInlierCount >= 12 &&
+            double.IsFinite(PairReprojectionRms) && PairReprojectionRms >= 0) &&
         (!HasSecondaryCamera || HasAlignedCamera && double.IsFinite(SecondarySourceTime) && SecondarySourceTime >= 0 &&
             FootageCameraCalibration.ValidCamera(SecondaryCameraPose));
 

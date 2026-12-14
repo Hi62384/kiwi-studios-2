@@ -581,7 +581,8 @@ public partial class MotionTrackingWorkspace
         FootageCameraCalibration.Intrinsics lens, string source, bool confidence = false, Vector2 approximateRange = default,
         string secondaryImage = "", long? expectedSource = null,
         FootageMonocularDepthCalibration.Fit? monocularCalibration = null, int? depthUnitsOverride = null,
-        double secondaryTime = -1, Transform3D? secondaryCamera = null, Func<bool>? externalSourcesCurrent = null)
+        double secondaryTime = -1, Transform3D? secondaryCamera = null, Func<bool>? externalSourcesCurrent = null,
+        FootageCameraCalibration.Intrinsics? secondaryLens = null, bool localPairFrame = false, int pairInliers = 0, double pairRms = 0)
     {
         int depthUnits = depthUnitsOverride ?? (method == KiwiFootageDepthMap.Method.Monocular ? 3 :
             method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2);
@@ -610,6 +611,12 @@ public partial class MotionTrackingWorkspace
                 ResourceName = title, Samples = image, SourceMethod = method, FootagePath = source,
                 SecondaryImage = secondaryImage, SourceTime = time, SecondarySourceTime = secondaryTime,
                 HasSecondaryCamera = secondaryCamera.HasValue, SecondaryCameraPose = secondaryCamera ?? Transform3D.Identity,
+                HasSecondaryLens = secondaryLens.HasValue, SecondaryVerticalFov = secondaryLens?.VerticalFov ?? lens.VerticalFov,
+                SecondaryLensAspect = secondaryLens?.Aspect ?? lens.Aspect, SecondaryPrincipal = secondaryLens?.Principal ?? lens.Principal,
+                SecondaryRadial = secondaryLens is { } other ? new Vector2((float)other.K1, (float)other.K2) : Vector2.Zero,
+                SecondaryTangential = secondaryLens is { } tangent ? new Vector2((float)tangent.P1, (float)tangent.P2) : Vector2.Zero,
+                SecondaryProjectionModel = (int)(secondaryLens?.Model ?? lens.Model),
+                LocalPairFrame = localPairFrame, PairInlierCount = pairInliers, PairReprojectionRms = pairRms,
                 ValidFraction = coverage, HasConfidence = confidence,
                 DepthUnits = depthUnits,
                 HasAlignedCamera = camera.HasValue, CameraPose = camera ?? Transform3D.Identity,
@@ -635,7 +642,8 @@ public partial class MotionTrackingWorkspace
                 sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
                 {
                     new Godot.Collections.Dictionary { ["footage"] = source, ["time"] = time, ["pose"] = camera ?? Transform3D.Identity },
-                    new Godot.Collections.Dictionary { ["footage"] = secondaryImage, ["time"] = secondaryTime, ["pose"] = secondaryCamera.Value }
+                    new Godot.Collections.Dictionary { ["footage"] = secondaryImage, ["time"] = secondaryTime, ["pose"] = secondaryCamera.Value,
+                        ["local_pair_frame"] = localPairFrame, ["pose_inliers"] = pairInliers, ["pose_rms"] = pairRms }
                 };
             RecordSavedReconstruction(project, assetId, path, title, "depth", time, signature, depthUnits, sources);
         }

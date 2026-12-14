@@ -90,7 +90,6 @@ public partial class MotionTrackingWorkspace
         bool preserveNarrowHoles = false)
     {
         if (file.Length == 0 || _work != null) return;
-        if (!Godot.FileAccess.FileExists(project.footage)) textured = false;
         try
         {
             var asset = KiwiFootageDepthMap.LoadAsset(file);
@@ -111,8 +110,10 @@ public partial class MotionTrackingWorkspace
                 normalized = false;
                 rayDistance = false;
                 if (!asset.HasConfidence) minimumConfidence = 0;
-                if (!CompositeFootageRelink.SameSource(asset.FootagePath, project.footage)) textured = false;
+                if (!asset.HasAlignedCamera && !CompositeFootageRelink.SameSource(asset.FootagePath, project.footage)) textured = false;
             }
+            string projectionSource = asset is { HasAlignedCamera: true } ? asset.FootagePath : project.footage;
+            if (!Godot.FileAccess.FileExists(projectionSource)) textured = false;
             if (normalized && far <= near) { _status.Text = "Far depth must exceed near depth."; return; }
             using var data = asset != null ? asset.CopySamples() : Image.LoadFromFile(file);
             if (data == null || data.IsEmpty()) { _status.Text = "The depth image could not be read."; return; }
@@ -130,6 +131,7 @@ public partial class MotionTrackingWorkspace
             bool approximate = asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular;
             long signature = ReconstructionSource(project);
             var fileStamp = CompositingEvaluator.TrackingFileStamp(file);
+            var projectionStamp = textured ? AlignedSourceStamp.Capture(projectionSource) : (AlignedSourceStamp?)null;
             _status.Text = pointCloud ? "Building point cloud…" : "Building depth surface…";
             using var operation = new CancellationTokenSource();
             _work = operation;
@@ -176,7 +178,8 @@ public partial class MotionTrackingWorkspace
             };
             await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
                 expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources,
-                externalSourcesCurrent: () => fileStamp == CompositingEvaluator.TrackingFileStamp(file));
+                externalSourcesCurrent: () => fileStamp == CompositingEvaluator.TrackingFileStamp(file) &&
+                    (!projectionStamp.HasValue || projectionStamp.Value.Current()), projectionSource: projectionSource);
         }
         catch (OperationCanceledException) { if (IsInsideTree() && project == document) _status.Text = "Depth mesh creation stopped."; }
         catch (Exception error) { if (IsInsideTree() && project == document) _status.Text = error.Message; }
@@ -668,8 +671,9 @@ public partial class MotionTrackingWorkspace
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
         string? proxyRole = null, string? proxySource = null, long? expectedSource = null,
         int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null,
-        Func<bool>? externalSourcesCurrent = null)
+        Func<bool>? externalSourcesCurrent = null, string? projectionSource = null)
     {
+        string sourceFootage = projectionSource ?? project.footage;
         bool Current()
         {
             if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document ||
@@ -684,7 +688,7 @@ public partial class MotionTrackingWorkspace
         {
             if (atlas != null)
                 projection = Image.CreateFromData(atlas.Size, atlas.Size, false, Image.Format.Rgba8, atlas.Pixels);
-            else if (textured) projection = await ReadProjectionFrame(project.footage, time, cancellation);
+            else if (textured) projection = await ReadProjectionFrame(sourceFootage, time, cancellation);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -721,7 +725,7 @@ public partial class MotionTrackingWorkspace
         }
         if (textured && atlas == null)
         {
-            mesh.SetMeta("projection_footage", project.footage);
+            mesh.SetMeta("projection_footage", sourceFootage);
             mesh.SetMeta("projection_time", time);
             mesh.SetMeta("projection_method", "Calibrated source frame");
         }
@@ -782,7 +786,7 @@ public partial class MotionTrackingWorkspace
         int units = depthUnits > 0 ? depthUnits : project.metric_scale_known ? 1 : 2;
         mesh.SetMeta("reconstruction_asset_id", assetId);
         mesh.SetMeta("reconstruction_document_id", project.reconstruction_id);
-        mesh.SetMeta("reconstruction_footage", project.footage);
+        mesh.SetMeta("reconstruction_footage", sourceFootage);
         mesh.SetMeta("reconstruction_time", time);
         mesh.SetMeta("reconstruction_depth_units", units);
         if (sources != null) mesh.SetMeta("reconstruction_sources", sources);
@@ -798,6 +802,19 @@ public partial class MotionTrackingWorkspace
 
     private async Task<Image> ReadProjectionFrame(string footage, double time, CancellationToken cancellation = default)
     {
+        if (time == 0 && CompositeWorkspaceFiles.RasterExtensions.Contains(footage.GetExtension().ToLowerInvariant()))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var still = Image.LoadFromFile(ProjectSettings.GlobalizePath(footage));
+            if (still == null || still.IsEmpty()) { still?.Dispose(); throw new InvalidOperationException("The source image is unreadable."); }
+            if ((long)still.GetWidth() * still.GetHeight() > 8_500_000)
+            {
+                still.Dispose();
+                throw new InvalidOperationException("The source image exceeds the projection raster budget.");
+            }
+            still.Convert(Image.Format.Rgba8);
+            return still;
+        }
         using var media = ActorVideo.info(footage);
         int width = media.GetValueOrDefault("width", 0).AsInt32(), height = media.GetValueOrDefault("height", 0).AsInt32();
         if (Math.Abs(media.GetValueOrDefault("rotation", 0).AsInt32()) % 180 == 90) (width, height) = (height, width);
