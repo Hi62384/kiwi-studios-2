@@ -504,6 +504,38 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private async Task VerifyGpuReplayBudget()
+    {
+        var preview=ParticleTimelineReplay.Schedule(24,true,30,0,60,4);
+        var capture=ParticleTimelineReplay.Schedule(24,true,30,0,60,4,true);
+        Check(preview.Limited&&preview.Processed==15&&!capture.Limited&&capture.Processed==24,
+            "Offline GPU capture supports long low-capacity effects beyond the interactive time budget");
+        var chain=ParticleTimelineReplay.Schedule(12,true,30,0,60,4096,true);
+        Check(chain.Limited&&chain.Budget*60*4096<=1000000.00001,
+            "GPU replay accounts for complete chain capacity under the fixed work budget");
+        var loop=ParticleTimelineReplay.Schedule(100,false,3,1,60,8);
+        Check(loop.Limited&&loop.Processed<=loop.Budget&&Math.Abs(loop.Processed%3-100%3)<.00001,
+            "Interactive long-loop fallback preserves emission phase and reports truncation");
+        if(DisplayServer.GetName()=="headless") return;
+        const string path="user://kiwi_replay_budget_fixture.res";
+        try
+        {
+            using var data=new ActorData { id="replay_budget",type_id="particles_2d" };
+            using var row=ParticleEmitterStack.NewEmitter(true,"High capacity");
+            row["backend"]=0;row["burst"]=true;row["amount"]=4096;row["lifetime"]=30.0;
+            using var rows=new Settings { ["root"]=row };
+            using var stack=new Settings { ["rows"]=rows,["order"]=new[]{"root"},["base_enabled"]=false };
+            data.set_value(ParticleEmitterStack.Property,stack);
+            string destination=ProjectSettings.GlobalizePath(path);
+            System.IO.File.WriteAllText(destination,"existing bake");
+            var options=new ParticleSpriteBakeJob.Options(20,20.1,10,64,1,KiwiSpriteSheet.Playback.Once);
+            string error=await ParticleSpriteBakeJob.Run(this,data,options,path,()=>true,_=>{});
+            Check(error.Contains("GPU replay budget exceeded")&&System.IO.File.ReadAllText(destination)=="existing bake",
+                "Over-budget native GPU sprite capture rejects stale frames and preserves existing output");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifySecondaryRouteRepair()
     {
         using var snapshot = ParticleEmitterStack.NewEmitter(false,"CPU parent"); snapshot["backend"]=1;
@@ -527,7 +559,9 @@ public partial class ParticleVfxRegressionTest : Node
         Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route trigger changes invalidate motion signatures");
         mixed["trigger"]=2; mixed["source_emitter"]="unrelated";
         Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route source edits invalidate motion signatures");
-        mixed["source_emitter"]="cpu";
+        mixed["source_emitter"]="cpu"; mixed["count"]=8;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route default count cannot collide with eight explicit particles");
+        mixed.Remove("count");
         Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,true)==1 && random["backend"].AsInt32()==1 &&
             gpuA["backend"].AsInt32()==0 && gpuB["backend"].AsInt32()==0 && unrelated["backend"].AsInt32()==0,
             "Targeted repair converts random inherited velocity to CPU but preserves unrelated supported native effects");
@@ -2067,6 +2101,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyStackBakeManifest();
             VerifyUnifiedEventStackBake();
             VerifySecondaryRouteRepair();
+            await VerifyGpuReplayBudget();
             await VerifyCpuAppearance();
             VerifyParticleRenderOrder();
             await VerifyParticleBlending();

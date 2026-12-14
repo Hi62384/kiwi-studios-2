@@ -77,6 +77,9 @@ internal sealed partial class ParticleCueGraph
             if (kind == NativeSubEmitterKind)
             {
                 input.Write(node.GetValueOrDefault("source_emitter", "").AsString());
+                // Native routes default to one particle, whereas the generic
+                // repeat-node count in the signature defaults to eight.
+                input.Write(Math.Clamp(node.GetValueOrDefault("count", 1).AsInt32(), 1, 32));
                 input.Write(Math.Clamp(node.GetValueOrDefault("trigger", 4).AsInt32(), 1, 4));
                 input.Write(node.GetValueOrDefault("inherit_velocity", false).AsBool());
             }

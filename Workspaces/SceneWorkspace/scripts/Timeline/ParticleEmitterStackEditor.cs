@@ -77,7 +77,7 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Repair unsupported routes", "Convert only unsupported connected chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(true));
         Button(sidebar, "Use CPU graph routes", "Convert GPU members of all secondary-effect chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(false));
-        Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
+        Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence; budget-truncated GPU frames are rejected", OpenSpriteBake);
         Button(sidebar, "Bake VFX stack…", "Capture the event schedule and all fixed-step CPU layers within a shared memory budget", () => OpenCpuBake(""));
         Button(sidebar, "Load stack bake…", "Attach a compatible saved event and motion stack manifest", LoadStackBake);
         sidebar.AddChild(_presetStatus);

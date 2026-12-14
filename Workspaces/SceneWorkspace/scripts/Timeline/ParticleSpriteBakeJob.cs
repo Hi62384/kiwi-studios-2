@@ -298,7 +298,8 @@ internal static class ParticleSpriteBakeJob
                 invalid = ValidateStack(values, canvas, shaderErrors);
                 if (invalid.Length > 0) return invalid;
                 particles.Update(values, at);
-                particles.Seek(at, false, true);
+                particles.Seek(at, false, true, captureReplay: true);
+                if (particles.CaptureReplayError.Length > 0) return particles.CaptureReplayError;
                 // Native particle processing requests are executed by the renderer.
                 await owner.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
                 if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() || !current()) return "Bake cancelled; previous file preserved.";

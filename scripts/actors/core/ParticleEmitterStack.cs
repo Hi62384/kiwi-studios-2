@@ -119,6 +119,7 @@ internal sealed partial class ParticleEmitterStack
         public float WindInfluence;
         public Vector3 AuthoredAcceleration;
         public double LastSeek = double.NaN;
+        public ParticleTimelineReplay.Plan? LastReplay;
         public Emitter? Secondary;
         public bool IsSecondary;
         public ParticleCueGraph.NativeLink? Route;
@@ -1410,24 +1411,36 @@ internal sealed partial class ParticleEmitterStack
         return cpu.Capture(writer);
     }
 
+    internal string CaptureReplayError { get; private set; } = "";
+
+    internal string ReplayStatus(string id)
+    {
+        if (!_emitters.TryGetValue(id, out var emitter) || emitter.LastReplay is not { Limited: true } plan) return "";
+        return FormattableString.Invariant($"Native GPU preview replay budget: sampled {plan.Processed:F3} of {plan.Requested:F3} s. Convert to CPU or use a shorter/lower-capacity effect for authoritative motion.");
+    }
+
     internal void Seek(double localTime, bool playing, bool force = false, KiwiPhysicsCollisionWorld? world = null,
         Func<double, Transform3D>? authoredPose = null, long poseRevision = 0, double sceneTime = double.NaN,
         Func<string>? dependency = null, bool ignoreBake = false, ParticleSceneColliders? sceneColliders = null,
-        Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null)
+        Func<string, double, Transform3D>? linkedPose = null, Settings? historical = null, bool captureReplay = false)
     {
+        CaptureReplayError = "";
         SeekCpuLayers(localTime, force, world, authoredPose, poseRevision, sceneTime, dependency, ignoreBake, sceneColliders, linkedPose, historical);
         ApplyCpuGpuRoutes(localTime);
-        foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force);
+        foreach (var emitter in _emitters.Values) SeekEmitter(emitter, localTime, playing, force, captureReplay);
         foreach (var pool in _burstPools.Values)
-            foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force);
+            foreach (var instance in pool.Instances.Values) SeekEmitter(instance, localTime, playing, force, captureReplay);
     }
 
-    private static void SeekEmitter(Emitter emitter, double localTime, bool playing, bool force)
+    private void SeekEmitter(Emitter emitter, double localTime, bool playing, bool force, bool captureReplay)
     {
-            if (!emitter.Enabled) return;
+            if (!emitter.Enabled) { emitter.LastReplay = null; return; }
             var node = emitter.Node;
             node.Set("speed_scale", playing ? 1.0 : 0.0);
-            if (emitter.IsSecondary) return;
+            if (emitter.IsSecondary) { emitter.LastReplay = null; return; }
+            int chainAmount = 0;
+            for (Emitter? item = emitter; item != null; item = item.Secondary)
+                chainAmount += Math.Max(1, item.Node.Get("amount").AsInt32());
             double elapsed = Math.Max(0, localTime - emitter.CurrentStart);
             // Clock values belong to the requested timeline sample, never to
             // the bounded native simulation warm-up time.
@@ -1443,12 +1456,12 @@ internal sealed partial class ParticleEmitterStack
                 node.Set("visible", !expired);
                 for (var child = emitter.Secondary; child != null; child = child.Secondary)
                     child.Node.Set("visible", !expired && child.Enabled);
-                if (emitter.BurstReplay && !expired) ParticleTimelineReplay.Seek(node, elapsed);
+                emitter.LastReplay = emitter.BurstReplay && !expired ? ParticleTimelineReplay.Seek(node, elapsed, chainAmount) : null;
                 emitter.BurstReplay = false;
                 emitter.LastSeek = double.NaN;
                 return;
             }
-            if (!force && !emitter.BurstReplay && Math.Abs(elapsed - emitter.LastSeek) < .000001) return;
+            if (!captureReplay && !force && !emitter.BurstReplay && Math.Abs(elapsed - emitter.LastSeek) < .000001) return;
             emitter.LastSeek = elapsed;
             emitter.BurstReplay = false;
             ResetSecondaryParticles(emitter);
@@ -1460,9 +1473,16 @@ internal sealed partial class ParticleEmitterStack
                 child.Node.Set("visible", !expired && child.Enabled && elapsed >= 1.0 / 60);
             if (expired)
             {
+                emitter.LastReplay = null;
                 node.Set("emitting", false);
                 return;
             }
-            ParticleTimelineReplay.Seek(node, elapsed);
+            var plan = ParticleTimelineReplay.Seek(node, elapsed, chainAmount, captureReplay);
+            emitter.LastReplay = plan;
+            if (captureReplay && plan.Limited && CaptureReplayError.Length == 0)
+            {
+                string id = node.GetMeta("kiwi_particle_emitter_id", node.GetMeta("kiwi_particle_burst_instance", "")).AsString();
+                CaptureReplayError = FormattableString.Invariant($"GPU replay budget exceeded for layer {id}: requested {plan.Requested:F3} s, supported {plan.Budget:F3} s at this chain capacity. Use CPU motion, lower capacity, or shorten the effect. Previous output preserved.");
+            }
     }
 }
