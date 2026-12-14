@@ -16,15 +16,65 @@ public partial class FogMotionBridgeOperations
     {
         if (controller._model is not ActorTimeline model) return null;
         HashSet<string>? handled = null;
+        var candidates = new List<ActorData>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool Active(ActorData actor)
+        {
+            var clip = model.clip_for_actor_id(actor.id);
+            return clip != null && time >= clip.start_time && time < clip.start_time + clip.duration;
+        }
         foreach (string slot in FogMotionDefinition.MeshObstacleSlots)
         {
-            string id = values.GetValueOrDefault(slot, "").AsString();
-            if (id.Length == 0 || id == fogId || id == boundaryActor || handled?.Contains(id) == true) continue;
-            var actor = model.actor_for_id(id);
-            var clip = model.clip_for_actor_id(id);
-            if (actor == null || clip == null)
+            string targetId = values.GetValueOrDefault(slot, "").AsString();
+            if (targetId.Length == 0 || targetId == fogId || targetId == boundaryActor) continue;
+            var target = model.actor_for_id(targetId);
+            if (target == null)
             { controller._warn("A linked fog mesh obstacle is missing."); continue; }
-            if (time < clip.start_time || time >= clip.start_time + clip.duration) continue;
+            if (!Active(target)) continue;
+
+            // Imported models expose a Point3D root and separate mesh
+            // actors. Resolve the hierarchy at the historical time rather
+            // than attempting to voxelize the root's empty display node.
+            if (target.scene_instance_root || target.type_id.ToString() == "point_3d")
+            {
+                var descendants = new HashSet<string>(StringComparer.Ordinal) { target.id };
+                var frontier = new Queue<string>();
+                frontier.Enqueue(target.id);
+                var parts = new List<ActorData>();
+                bool overBudget = false;
+                while (frontier.Count > 0 && !overBudget)
+                {
+                    string parent = frontier.Dequeue();
+                    foreach (var child in model.actors)
+                    {
+                        if (child.parent_id != parent || !descendants.Add(child.id)) continue;
+                        if (descendants.Count > 256) { overBudget = true; break; }
+                        if (!Active(child)) continue;
+                        if (child.type_id.ToString() is "basic_mesh" or "basic_shape")
+                        {
+                            parts.Add(child);
+                            if (parts.Count > 16) { overBudget = true; break; }
+                        }
+                        frontier.Enqueue(child.id);
+                    }
+                }
+                if (overBudget)
+                {
+                    controller._warn("Fog obstacle groups support up to 16 active meshes and 256 hierarchy nodes; select smaller subgroups.");
+                    continue;
+                }
+                if (parts.Count == 0)
+                { controller._warn("The linked fog obstacle group has no active mesh children."); continue; }
+                foreach (var part in parts)
+                    if (part.id != fogId && part.id != boundaryActor && seen.Add(part.id))
+                        candidates.Add(part);
+                continue;
+            }
+            if (seen.Add(target.id)) candidates.Add(target);
+        }
+        foreach (var actor in candidates)
+        {
+            string id = actor.id;
 
             var pose = controller.animated_world(id, time, true);
             if (controller.states.TryGetValue(id, out var rawState))
@@ -35,8 +85,8 @@ public partial class FogMotionBridgeOperations
                     (body.GetValueOrDefault("type", -1).AsInt32() is 0 or 2))
                     pose = body.GetValueOrDefault("pose", pose).AsTransform3D();
             }
-            using var prepared = FogActorOperations.PrepareActorBoundary(
-                controller._runtime(id) as ActorRuntime, pose, controller, time);
+            using var prepared = FogActorOperations.PrepareHistoricalActorBoundary(
+                actor, controller._runtime(id) as ActorRuntime, pose, controller, time);
             string error = prepared.GetValueOrDefault("error", "").AsString();
             var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
             if (error.Length > 0 || texture == null)
@@ -49,8 +99,9 @@ public partial class FogMotionBridgeOperations
             var map = prepared["world_to_unit"].AsTransform3D();
             if (!FogUsableTransform(map)) { controller._warn("Invalid posed fog obstacle transform."); continue; }
             using var slices = prepared["slices"].AsGodotArray();
-            if (slices.Count != texture.GetDepth() || texture.GetWidth() != texture.GetHeight() ||
-                texture.GetWidth() != texture.GetDepth())
+            // CPU simulation must not query GPU texture dimensions: some
+            // render backends cannot create native fog textures.
+            if (!FogExclusionVoxels.ValidSlices(slices))
             { controller._warn("Invalid posed fog obstacle voxel data."); continue; }
             var voxels = FogExclusionVoxels.Read(texture, slices);
             string historyKey = "mesh-obstacle:" + id;
@@ -67,7 +118,8 @@ public partial class FogMotionBridgeOperations
                 motion, points, solid, velocities);
             handled ??= new HashSet<string>(StringComparer.Ordinal);
             handled.Add(id);
-            string rig = actor.get_value("model_skeleton_actor", "").AsString();
+            var rigValue = actor.values.GetValueOrDefault("model_skeleton_actor", default(Variant));
+            string rig = rigValue.VariantType is Variant.Type.String or Variant.Type.StringName ? rigValue.AsString() : "";
             if (rig.Length > 0) handled.Add(rig);
         }
         return handled;

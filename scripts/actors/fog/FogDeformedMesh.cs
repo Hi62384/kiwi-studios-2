@@ -75,7 +75,36 @@ internal static class FogDeformedMesh
                 if (!binds[i].IsFinite()) { error = "Invalid fog boundary bone transform."; return false; }
             }
         }
-        ulong identity = instance.GetInstanceId(), sourceId = source.GetInstanceId();
+        return TryPrepareGeometry(source, instance.GetInstanceId(), weights, binds, out result, out error);
+    }
+
+    // Standalone native meshes do not require a live scene node to evaluate
+    // their historical morph pose. In particular, a seek may replay an
+    // earlier active obstacle while its visual clip is currently inactive.
+    internal static bool TryPrepareStandalone(Mesh source, Settings sampled, out Mesh? result, out string error)
+    {
+        result = source;
+        error = "";
+        if (source is not ArrayMesh mesh || mesh.GetBlendShapeCount() == 0) return true;
+        int count = mesh.GetBlendShapeCount();
+        if (count > 128) { error = "Use at most 128 boundary blend shapes."; return false; }
+        using var authored = sampled.GetValueOrDefault("model_shape_weights", new Settings()).AsGodotDictionary();
+        var weights = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            weights[i] = authored.GetValueOrDefault(mesh.GetBlendShapeName(i).ToString(), 0f).AsSingle();
+            if (!float.IsFinite(weights[i])) { error = "Non-finite boundary morph weight."; return false; }
+        }
+        return TryPrepareGeometry(source, source.GetInstanceId(), weights, Array.Empty<Transform3D>(), out result, out error);
+    }
+
+    private static bool TryPrepareGeometry(Mesh source, ulong identity, float[] weights, Transform3D[] binds,
+        out Mesh? result, out string error)
+    {
+        result = source;
+        error = "";
+        int shapeCount = weights.Length;
+        ulong sourceId = source.GetInstanceId();
         var revision = FogMesh.revisions.GetValue(source, mesh =>
         {
             var tracker = new FogMesh.MeshRevision();

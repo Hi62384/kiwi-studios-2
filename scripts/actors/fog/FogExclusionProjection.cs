@@ -11,11 +11,23 @@ internal sealed class FogExclusionVoxels
 
     private FogExclusionVoxels(Texture3D texture, GArray slices)
     {
-        _size = texture.GetWidth();
+        // The CPU field is authoritative, even when the renderer cannot
+        // allocate a native volumetric texture.
+        _size = slices.Count;
         int sliceSize = _size * _size;
         _pixels = new byte[sliceSize * slices.Count];
         for (int slice = 0; slice < slices.Count; slice++)
             slices[slice].As<Image>().GetData().CopyTo(_pixels, slice * sliceSize);
+    }
+
+    internal static bool ValidSlices(GArray slices)
+    {
+        int size = slices.Count;
+        if (size is < 1 or > 64) return false;
+        foreach (var raw in slices)
+            if (raw.AsGodotObject() is not Image image || image.GetWidth() != size ||
+                image.GetHeight() != size || image.GetFormat() != Image.Format.R8) return false;
+        return true;
     }
 
     internal static FogExclusionVoxels Read(Texture3D texture, GArray slices) =>

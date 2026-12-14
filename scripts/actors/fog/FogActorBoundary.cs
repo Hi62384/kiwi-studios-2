@@ -69,8 +69,63 @@ public partial class FogActorOperations
             pose = actorPose.Value * current.AffineInverse() * pose;
         }
         if (actorPose.HasValue && snapshots[mesh].RigPose is Transform3D sampledRigPose) pose = sampledRigPose;
+        return PrepareSingleBoundary(snapshots[mesh].Mesh, pose);
+    }
+
+    internal static Settings PrepareHistoricalActorBoundary(KiwiTimelinePhysics controller, string actorId, double time)
+    {
+        if (controller._model is not ActorTimeline model || model.actor_for_id(actorId) is not ActorData actor)
+            return new Settings { ["error"] = "The boundary mesh actor is missing." };
+        return PrepareHistoricalActorBoundary(actor, controller._runtime(actorId),
+            controller.animated_world(actorId, time, true), controller, time);
+    }
+
+    internal static Settings PrepareHistoricalActorBoundary(ActorData actor, ActorRuntime? runtime,
+        Transform3D pose, KiwiTimelinePhysics controller, double time)
+    {
+        // For a native mesh asset, use the authored source and the exact
+        // clip-local animation sample, not the mesh of the display runtime.
+        // Rigged/model-document and imported scene actors still use their
+        // component hierarchy and historical bone transforms below.
+        if (actor.type_id.ToString() == "basic_mesh")
+        {
+            using var sampled = ActorAnimation.sampled_values(actor, controller._local(actor, time));
+            string Reference(string key)
+            {
+                var value = sampled.GetValueOrDefault(key, default(Variant));
+                return value.VariantType is Variant.Type.String or Variant.Type.StringName ? value.AsString() : "";
+            }
+            if (Reference("model_component_id").Length == 0 && Reference("model_skeleton_actor").Length == 0)
+            {
+                // Do not filter ResourceLoader.Exists by "Mesh": native files
+                // are often declared as ArrayMesh/PrimitiveMesh, or identified
+                // by the custom resource loader. Share the model source cache
+                // so edited files invalidate the historical pose as well.
+                var raw = sampled.GetValueOrDefault("mesh_path", default(Variant));
+                Mesh? source = raw.VariantType == Variant.Type.Object ? raw.AsGodotObject() as Mesh : null;
+                string path = raw.VariantType is Variant.Type.String or Variant.Type.StringName ? raw.AsString() : "";
+                if (source == null && path.Length > 0)
+                    source = KiwiModelSourceLink.load_resource(path) as Mesh;
+                if (source != null)
+                {
+                    if (!FogDeformedMesh.TryPrepareStandalone(source, sampled, out var snapshot, out string error) ||
+                        snapshot == null) return new Settings { ["error"] = error };
+                    return PrepareSingleBoundary(snapshot, pose);
+                }
+                using var fallback = PrepareActorBoundary(runtime, pose, controller, time);
+                string fallbackError = fallback.GetValueOrDefault("error", "").AsString();
+                if (fallbackError.Length == 0) return fallback.Duplicate();
+                return new Settings { ["error"] = $"Cannot resolve standalone mesh source ({raw.VariantType}, '{path}', exists={path.Length > 0 && ResourceLoader.Exists(path)}): {fallbackError}" };
+            }
+        }
+        return PrepareActorBoundary(runtime, pose, controller, time);
+    }
+
+    private static Settings PrepareSingleBoundary(Mesh mesh, Transform3D pose)
+    {
+        Settings Error(string message) => new() { ["error"] = message };
         if (!UsableBoundaryTransform(pose)) return Error("The boundary mesh actor has an invalid transform.");
-        using var prepared = FogMesh.prepare_mesh(snapshots[mesh].Mesh);
+        using var prepared = FogMesh.prepare_mesh(mesh);
         string error = prepared.GetValueOrDefault("error", "").AsString();
         var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
         if (error.Length > 0 || texture == null)

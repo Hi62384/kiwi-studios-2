@@ -145,8 +145,7 @@ public partial class FogMotionBridgeOperations
             string targetId = values.GetValueOrDefault("boundary_actor", "").AsString();
             bool actorBoundary = targetId.Length > 0;
             using var prepared = actorBoundary
-                ? FogActorOperations.PrepareActorBoundary(controller._runtime(targetId) as ActorRuntime,
-                    controller.animated_world(targetId, time, true), controller, time)
+                ? FogActorOperations.PrepareHistoricalActorBoundary(controller, targetId, time)
                 : _mesh.prepare(values.GetValueOrDefault("boundary_mesh", "").AsString());
             string error = prepared.GetValueOrDefault("error", "").AsString();
             if (error.Length > 0)
@@ -157,7 +156,7 @@ public partial class FogMotionBridgeOperations
             using var slices = prepared.GetValueOrDefault("slices", new GArray()).AsGodotArray();
             var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
             var dimensions = state["fog_size"].AsVector3();
-            if (texture == null || slices.Count == 0 || !dimensions.IsFinite() || dimensions.X <= 0 || dimensions.Y <= 0 || dimensions.Z <= 0)
+            if (texture == null || !FogExclusionVoxels.ValidSlices(slices) || !dimensions.IsFinite() || dimensions.X <= 0 || dimensions.Y <= 0 || dimensions.Z <= 0)
             {
                 state["fog_transport_error"] = "Fog mesh boundary data or domain dimensions are invalid.";
                 return;

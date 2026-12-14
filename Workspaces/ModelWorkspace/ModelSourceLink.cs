@@ -66,10 +66,18 @@ public partial class ModelSourceLink : RefCounted
     public Resource? load_resource(string path) {lock(_state.Sync){return load_resource_locked(path);}}
     private Resource? load_resource_locked(string path)
     {
-        if(path.Length==0)return null;path=_path(path);if(path.Length==0||!ResourceLoader.Exists(path))return null;
+        if(path.Length==0)return null;
+        // Filesystem identity is canonical, but resource loading must retain
+        // Godot's virtual URI (including user:// and uid://) when available.
+        string requested = path;
+        path = _path(path);
+        if(path.Length==0)return null;
+        string loadPath = ResourceLoader.Exists(requested) ? requested :
+            ResourceLoader.Exists(path) ? path : "";
+        if(loadPath.Length==0)return null;
         long key = source_stamp(path);
         if(_resources.TryGetValue(path,out var cached)&&cached.AsGodotDictionary()["key"].AsInt64()==key)return cached.AsGodotDictionary()["resource"].As<Resource>();
-        var resource = ResourceLoader.Load(path, "", ResourceLoader.CacheMode.Ignore);
+        var resource = ResourceLoader.Load(loadPath, "", ResourceLoader.CacheMode.Ignore);
         store_source(path, key, resource);
         return resource;
     }
