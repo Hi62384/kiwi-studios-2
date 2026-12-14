@@ -29,7 +29,7 @@ public partial class FogMotionDefinitionOperations:RefCounted
             {
                 ["group"] = "Obstacles", ["actor_reference"] = true, ["actor_dimension"] = "3d",
                 ["no_keyframes"] = true,
-                ["tooltip"] = "Optional closed posed mesh (including skinned and morphing meshes). Replaces this actor's collision proxies and linked rig capsules. Higher CPU cost; use simplified meshes. Local wake follows the occupancy bounds.",
+                ["tooltip"] = "Optional closed posed mesh or imported model group (up to 16 active child meshes). Replaces linked mesh collision proxies and rig capsules. Higher CPU cost; use simplified meshes. Local wake follows the occupancy bounds.",
                 ["visible_when"] = new Settings { ["property"] = "fog_motion_mode", ["values"] = new GArray { 2, 3 } }
             });
         }

@@ -72,6 +72,14 @@ public partial class FogActorOperations
         return PrepareSingleBoundary(snapshots[mesh].Mesh, pose);
     }
 
+    internal static Settings PrepareHistoricalActorBoundary(KiwiTimelinePhysics controller, string actorId, double time)
+    {
+        if (controller._model is not ActorTimeline model || model.actor_for_id(actorId) is not ActorData actor)
+            return new Settings { ["error"] = "The boundary mesh actor is missing." };
+        return PrepareHistoricalActorBoundary(actor, controller._runtime(actorId),
+            controller.animated_world(actorId, time, true), controller, time);
+    }
+
     internal static Settings PrepareHistoricalActorBoundary(ActorData actor, ActorRuntime? runtime,
         Transform3D pose, KiwiTimelinePhysics controller, double time)
     {

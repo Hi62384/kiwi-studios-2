@@ -160,6 +160,30 @@ public partial class FogSceneTest
                     var importedSolid = State()["fog_solid"].AsByteArray();
                     Check(importedSolid.SequenceEqual(initial) && importedSolid[center] != 0 && importedSolid[extended] == 0,
                         $"Imported model hierarchy uses child mesh occupancy (cells={importedSolid.Count(v => v != 0)}, status={physics.status})");
+                    fog.set_value("fog_mesh_obstacle_1", "");
+                    editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+                    physics.mark_dirty();
+                    await Seek(editor, 0);
+                    string groupSignature = KiwiPhysicsSettings.fingerprint(editor.model);
+                    Vector3 originalPosition = child.get_value("position", Vector3.Zero).AsVector3();
+                    child.set_value("position", originalPosition + Vector3.Right * 1.5f);
+                    editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+                    physics.mark_dirty();
+                    await Seek(editor, 0);
+                    var shiftedSolid = State()["fog_solid"].AsByteArray();
+                    Check(KiwiPhysicsSettings.fingerprint(editor.model) != groupSignature &&
+                        shiftedSolid[center] == 0 && shiftedSolid[extended] != 0,
+                        "Editing a mesh inside a linked group invalidates fog occupancy and replays the new pose");
+                    child.set_value("position", originalPosition);
+                    editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+                    physics.mark_dirty();
+                    await Seek(editor, 0);
+                    Check(State()["fog_solid"].AsByteArray().SequenceEqual(importedSolid),
+                        "Restoring the child pose restores the group occupancy");
+                    string beforeSave = physics.signature;
+                    physics.invalidate_asset(textPath);
+                    Check(beforeSave.Length > 0 && physics.dirty && physics.signature.Length == 0,
+                        "Saving a non-physics mesh asset used by a linked fog group invalidates its replay cache");
                     await Seek(editor, .6);
                     Check(State()["fog_solid"].AsByteArray().All(v => v == 0),
                         "Expired imported hierarchy no longer blocks fog");
