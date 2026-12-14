@@ -11,19 +11,22 @@ internal static class StereoDepth
         lens.Fx * size.X;
 
     internal static Result? Estimate(byte[] left, byte[] right, Vector2I size, double focalPixels, double baseline,
-        int maximumDisparity, float uniqueness, CancellationToken cancellation)
+        int maximumDisparity, float uniqueness, CancellationToken cancellation, byte[]? leftMask = null, byte[]? rightMask = null)
     {
         int width = size.X, height = size.Y;
         if (width < 16 || height < 12 || (long)width * height > 1_200_000 ||
             left.Length != width * height || right.Length != left.Length || !double.IsFinite(focalPixels * baseline) ||
-            focalPixels <= 0 || baseline <= 0 || !float.IsFinite(uniqueness)) return null;
+            focalPixels <= 0 || baseline <= 0 || !float.IsFinite(uniqueness) ||
+            leftMask != null && leftMask.Length != left.Length || rightMask != null && rightMask.Length != right.Length) return null;
         cancellation.ThrowIfCancellationRequested();
         maximumDisparity = Math.Clamp(maximumDisparity, 1, Math.Min(128, width - 7));
         uniqueness = Math.Clamp(uniqueness, .05f, 4);
         var leftCensus = Census(left, size, cancellation);
         var rightCensus = Census(right, size, cancellation);
-        var primary = Match(left, right, leftCensus, rightCensus, size, maximumDisparity, uniqueness, 1, cancellation);
-        var reverse = Match(right, left, rightCensus, leftCensus, size, maximumDisparity, uniqueness, -1, cancellation);
+        var leftValid = CensusValidity(leftMask, size, cancellation);
+        var rightValid = CensusValidity(rightMask, size, cancellation);
+        var primary = Match(left, right, leftCensus, rightCensus, size, maximumDisparity, uniqueness, 1, cancellation, leftValid, rightValid);
+        var reverse = Match(right, left, rightCensus, leftCensus, size, maximumDisparity, uniqueness, -1, cancellation, rightValid, leftValid);
         var depths = new float[left.Length];
         var confidence = new byte[left.Length];
         int valid = 0;
@@ -73,10 +76,29 @@ internal static class StereoDepth
         return descriptors;
     }
 
-    private static Disparities Match(byte[] source, byte[] target, uint[] a, uint[] b, Vector2I size, int range,
-        float uniqueness, int direction, CancellationToken cancellation)
+    private static bool[]? CensusValidity(byte[]? mask, Vector2I size, CancellationToken cancellation)
     {
-        const int radius = 2, border = 4;
+        if (mask == null) return null;
+        var valid = new bool[mask.Length];
+        for (int y = 2; y < size.Y - 2; y++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            for (int x = 2; x < size.X - 2; x++)
+            {
+                bool usable = true;
+                for (int dy = -2; dy <= 2 && usable; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                    if (mask[(y + dy) * size.X + x + dx] < 128) { usable = false; break; }
+                valid[y * size.X + x] = usable;
+            }
+        }
+        return valid;
+    }
+
+    private static Disparities Match(byte[] source, byte[] target, uint[] a, uint[] b, Vector2I size, int range,
+        float uniqueness, int direction, CancellationToken cancellation, bool[]? sourceValid, bool[]? targetValid)
+    {
+        const int radius = 2, border = 4, invalidCost = 1024;
         int width = size.X, height = size.Y, pitch = width + 1;
         var integral = new int[checked(pitch * (height + 1))];
         // Streaming disparity slices: each patch cost fits in 16 bits.
@@ -106,8 +128,9 @@ internal static class StereoDepth
                 for (int x = 0; x < width; x++)
                 {
                     int other = x - shift, from = row + x, to = row + other;
-                    int cost = 40;
-                    if (other >= 2 && other < width - 2)
+                    int cost = invalidCost;
+                    if (other >= 2 && other < width - 2 &&
+                        (sourceValid == null || sourceValid[from]) && (targetValid == null || targetValid[to]))
                         cost = System.Numerics.BitOperations.PopCount(a[from] ^ b[to]) + Math.Abs(source[from] - target[to]) / 24;
                     sum += cost;
                     integral[lower + x + 1] = integral[upper + x + 1] + sum;
@@ -122,7 +145,7 @@ internal static class StereoDepth
                     int start = x - radius, end = x + radius + 1;
                     int score = integral[bottom + end] - integral[top + end] - integral[bottom + start] + integral[top + start];
                     int pixel = offset + x;
-                    ushort cost = (ushort)score;
+                    ushort cost = score >= invalidCost ? unknown : (ushort)score;
                     if (matches[pixel] == disparity - 1 && disparity > 1)
                         above[pixel] = cost;
                     if (cost < best[pixel])

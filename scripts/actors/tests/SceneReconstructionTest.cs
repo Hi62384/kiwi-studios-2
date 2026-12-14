@@ -23,6 +23,7 @@ public partial class SceneReconstructionTest : Node
         {
             CheckValidation();
             CheckStereoPrecision();
+            CheckCalibratedStereo();
             CheckConfidenceSurface();
             CheckExposure();
             CheckLargeRegistration();
@@ -172,6 +173,43 @@ public partial class SceneReconstructionTest : Node
         var blank = new byte[left.Length];
         Check(StereoDepth.Estimate(blank, blank, size, 100, .2, 24, .7f, default) is { ValidPixels: 0 },
             "Textureless stereo pairs do not manufacture measured depth");
+    }
+
+    private void CheckCalibratedStereo()
+    {
+        var size = new Vector2I(144, 108);
+        var lens = new FootageCameraCalibration.Intrinsics(54, 4.0 / 3, new Vector2(.48f, .52f), -.035, .01);
+        var peerLens = lens with { Principal = new Vector2(.52f, .47f), VerticalFov = 57 };
+        var left = Transform3D.Identity;
+        var right = new Transform3D(Basis.FromEuler(new Vector3(.02f, -.08f, .025f)), new Vector3(.4f, .035f, .02f));
+        FootageDepthSweep.View View(Transform3D camera, FootageCameraCalibration.Intrinsics calibration, bool masked)
+        {
+            var pixels = new byte[size.X * size.Y];
+            var mask = Enumerable.Repeat((byte)255, pixels.Length).ToArray();
+            for (int y = 0; y < size.Y; y++)
+            for (int x = 0; x < size.X; x++)
+            {
+                var ray = FootageCameraCalibration.WorldRay(calibration, camera, new Vector2((x + .5f) / size.X, (y + .5f) / size.Y));
+                var hit = camera.Origin + ray * ((-4 - camera.Origin.Z) / ray.Z);
+                double signal = 128 + 32 * Math.Sin(hit.X * 14 + hit.Y * 7) + 31 * Math.Cos(hit.X * 24 - hit.Y * 9) +
+                    29 * Math.Sin(hit.X * 7 + hit.Y * 21) + 24 * Math.Cos(hit.X * 31 + hit.Y * 11);
+                int slot = y * size.X + x;
+                pixels[slot] = (byte)Math.Clamp((int)Math.Round(signal), 0, 255);
+                if (masked && x >= 65 && x < 80 && y >= 45 && y < 60) mask[slot] = 0;
+            }
+            return new FootageDepthSweep.View(camera, pixels, AnalysisMask: mask);
+        }
+        var reference = View(left, lens, true);
+        var support = View(right, peerLens, false);
+        var stereo = FootageStereoRectification.Estimate(reference, support, size, lens, peerLens, 48, .25f, default);
+        var errors = stereo?.Depth.Where(z => z > 0).Select(z => Math.Abs(z - 4)).Order().ToArray() ?? [];
+        Check(errors.Length > size.X * size.Y / 8 && errors[errors.Length / 2] < .3f &&
+            stereo!.Depth[50 * size.X + 70] == 0 && stereo.Confidence[50 * size.X + 70] == 0,
+            $"Calibrated rotated and distorted stereo remaps into the original camera with masked holes ({errors.Length} samples)");
+        Check(FootageStereoRectification.Estimate(reference, reference, size, lens, lens, 48, .25f, default) == null &&
+            FootageStereoRectification.Estimate(reference, support with { Camera = new Transform3D(Basis.Identity, Vector3.Forward) },
+                size, lens, peerLens, 48, .25f, default) == null,
+            "Calibrated stereo rejects coincident centers and unusable purely axial rectification");
     }
 
     private void CheckConfidenceSurface()
@@ -649,6 +687,14 @@ public partial class SceneReconstructionTest : Node
         float stereoMedian = stereoErrors.Length == 0 ? float.PositiveInfinity : stereoErrors[stereoErrors.Length / 2];
         Check(stereoErrors.Length > known.Length * .1 && stereoMedian < 4,
             $"{name}: captured rectified stereo measured {stereoErrors.Length}/{known.Length}, median disparity error {stereoMedian:F3}px (original raster)");
+        var automaticStereo = await Task.Run(() => FootageStereoRectification.Estimate(reference, views[2], size,
+            lens, lens, 128, .25f, limit.Token), limit.Token);
+        var remapErrors = Enumerable.Range(0, count).Where(i => automaticStereo != null && automaticStereo.Confidence[i] > 0 &&
+                disparity[i] > 0 && automaticStereo.Depth[i] > 0)
+            .Select(i => Math.Abs(focal * baseline / automaticStereo!.Depth[i] - disparity[i])).Order().ToArray();
+        float remapMedian = remapErrors.Length == 0 ? float.PositiveInfinity : remapErrors[remapErrors.Length / 2];
+        Check(remapErrors.Length > known.Length * .08 && remapMedian < 4,
+            $"{name}: automatic calibrated stereo remapped {remapErrors.Length}/{known.Length} measured pixels, median disparity error {remapMedian:F3}px");
         var solved = await Task.Run(() => FootageDepthSweep.Estimate(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
         if (solved == null) { Check(false, name + " captured sweep failed"); return; }
         var errors = Enumerable.Range(0, count)

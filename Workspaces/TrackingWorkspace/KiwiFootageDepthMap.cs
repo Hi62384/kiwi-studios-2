@@ -14,6 +14,9 @@ public partial class KiwiFootageDepthMap : Resource
     [Export] public string FootagePath { get; set; } = "";
     [Export] public string SecondaryImage { get; set; } = "";
     [Export] public double SourceTime { get; set; }
+    [Export] public double SecondarySourceTime { get; set; } = -1;
+    [Export] public bool HasSecondaryCamera { get; set; }
+    [Export] public Transform3D SecondaryCameraPose { get; set; } = Transform3D.Identity;
     [Export] public double ValidFraction { get; set; }
     [Export] public bool HasConfidence { get; set; }
     [Export(PropertyHint.Enum, "Unspecified,Meters,Relative,Approximate")] public int DepthUnits { get; set; }
@@ -43,7 +46,9 @@ public partial class KiwiFootageDepthMap : Resource
         SourceMethod is Method.Multiview or Method.Stereo or Method.Monocular &&
         double.IsFinite(SourceTime) && SourceTime >= 0 &&
         FootageCameraCalibration.Valid(Lens) &&
-        (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose));
+        (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose)) &&
+        (!HasSecondaryCamera || HasAlignedCamera && double.IsFinite(SecondarySourceTime) && SecondarySourceTime >= 0 &&
+            FootageCameraCalibration.ValidCamera(SecondaryCameraPose));
 
     internal static bool IsResourcePath(string path) =>
         path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) ||

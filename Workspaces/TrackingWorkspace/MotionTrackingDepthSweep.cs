@@ -580,15 +580,17 @@ public partial class MotionTrackingWorkspace
         string title, double coverage, KiwiFootageDepthMap.Method method, double time, Transform3D? camera,
         FootageCameraCalibration.Intrinsics lens, string source, bool confidence = false, Vector2 approximateRange = default,
         string secondaryImage = "", long? expectedSource = null,
-        FootageMonocularDepthCalibration.Fit? monocularCalibration = null)
+        FootageMonocularDepthCalibration.Fit? monocularCalibration = null, int? depthUnitsOverride = null,
+        double secondaryTime = -1, Transform3D? secondaryCamera = null, Func<bool>? externalSourcesCurrent = null)
     {
-        int depthUnits = method == KiwiFootageDepthMap.Method.Monocular ? 3 :
-            method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2;
+        int depthUnits = depthUnitsOverride ?? (method == KiwiFootageDepthMap.Method.Monocular ? 3 :
+            method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2);
         var answer = await GodotRequest.Resolve(this, ActorProjectResourceSaveDialog.pick(this, "Save depth map",
-            title, depthUnits == 1 ? "exr" : "res", false, new[] { "exr", "res", "tres" }, image));
+            title, depthUnits == 1 && !secondaryCamera.HasValue ? "exr" : "res", false, new[] { "exr", "res", "tres" }, image));
         if (project != document || _work != operation || !IsInsideTree() || operation.IsCancellationRequested ||
             answer.VariantType != Variant.Type.Dictionary) return;
-        if (expectedSource.HasValue && expectedSource.Value != ReconstructionSource(project))
+        if (expectedSource.HasValue && expectedSource.Value != ReconstructionSource(project) ||
+            externalSourcesCurrent != null && !externalSourcesCurrent())
         {
             _status.Text = "Reconstruction inputs changed. The stale depth map was not saved.";
             return;
@@ -606,7 +608,9 @@ public partial class MotionTrackingWorkspace
             using var asset = new KiwiFootageDepthMap
             {
                 ResourceName = title, Samples = image, SourceMethod = method, FootagePath = source,
-                SecondaryImage = secondaryImage, SourceTime = time, ValidFraction = coverage, HasConfidence = confidence,
+                SecondaryImage = secondaryImage, SourceTime = time, SecondarySourceTime = secondaryTime,
+                HasSecondaryCamera = secondaryCamera.HasValue, SecondaryCameraPose = secondaryCamera ?? Transform3D.Identity,
+                ValidFraction = coverage, HasConfidence = confidence,
                 DepthUnits = depthUnits,
                 HasAlignedCamera = camera.HasValue, CameraPose = camera ?? Transform3D.Identity,
                 VerticalFov = lens.VerticalFov, LensAspect = lens.Aspect, Principal = lens.Principal,
@@ -624,7 +628,17 @@ public partial class MotionTrackingWorkspace
             saved = ResourceSaver.Save(asset, path, ResourceSaver.SaverFlags.Compress);
             if (saved == Error.Ok) FileOperationsNative.UpdateDepthThumbnail(path, asset);
         }
-        if (saved == Error.Ok) RecordSavedReconstruction(project, assetId, path, title, "depth", time, signature, depthUnits);
+        if (saved == Error.Ok)
+        {
+            Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null;
+            if (secondaryCamera.HasValue)
+                sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
+                {
+                    new Godot.Collections.Dictionary { ["footage"] = source, ["time"] = time, ["pose"] = camera ?? Transform3D.Identity },
+                    new Godot.Collections.Dictionary { ["footage"] = secondaryImage, ["time"] = secondaryTime, ["pose"] = secondaryCamera.Value }
+                };
+            RecordSavedReconstruction(project, assetId, path, title, "depth", time, signature, depthUnits, sources);
+        }
         string quality = method == KiwiFootageDepthMap.Method.Monocular ? "approximate single-frame estimate" :
             $"{coverage:P0} matched · {(depthUnits == 1 ? "meters" : "relative scale")}";
         _status.Text = saved == Error.Ok ? "Saved depth · " + quality : "Could not save depth · " + saved;

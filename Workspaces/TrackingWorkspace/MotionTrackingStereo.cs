@@ -50,6 +50,14 @@ public partial class MotionTrackingWorkspace
         Setting(fields, "Horizontal focal length", focal);
         Setting(fields, "Maximum disparity", disparity);
         Setting(fields, "Match uniqueness", uniqueness);
+        var calibrated = new Button { Text = "Use two calibrated footage frames…",
+            Disabled = _video.Count == 0 || project.camera_samples.Count < 2 };
+        fields.AddChild(calibrated);
+        calibrated.Pressed += () =>
+        {
+            dialog.QueueFree();
+            OpenCalibratedStereo();
+        };
         dialog.GetOkButton().Disabled = true;
         dialog.Canceled += dialog.QueueFree;
         dialog.Confirmed += () =>
