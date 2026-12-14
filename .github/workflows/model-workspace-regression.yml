@@ -1,13 +1,13 @@
 name: Model workspace regression
 on:
   push:
-    branches: [dev/model-workspace-reliability, dev/overhaul-modeling-20261212]
+    branches: [dev/model-workspace-reliability, dev/overhaul-modeling-20261212, dev/final-integrated-acceptance-20261214]
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: model-workspace-${{ github.ref }}
+  group: model-workspace-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: true
 jobs:
   modeling:

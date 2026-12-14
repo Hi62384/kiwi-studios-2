@@ -47,7 +47,8 @@ public partial class ModelWorkspaceOperations
             if (enable.ButtonPressed)
             {
                 var reference = session.document.component(referenceId);
-                if (reference == null || reference == component || reference.mesh == null || reference.binding != null || reference.skin_mesh != null)
+                if (reference == null || reference == component ||
+                    !ModelRetopologyFit.CanReference(reference, ModelDocumentOperations.Lookup(session.document)))
                 {
                     Status(workspace, "The saved reference is unavailable. Use Refit Retopology Mesh to select a reference first.");
                     dialog.QueueFree();

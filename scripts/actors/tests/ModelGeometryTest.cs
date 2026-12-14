@@ -562,6 +562,7 @@ public partial class ModelGeometryTest : Node
             TestSurfacePlacementSupport();
             TestRigidGestureConversion();
             TestNearestRetopologySurface();
+            TestPosedRetopologyReference();
             TestRetopologyBoundaryChain();
             TestRetopologyExistingVertexSplit();
             TestImportedSurfaceProtection();
@@ -2015,6 +2016,60 @@ public partial class ModelGeometryTest : Node
         Check(error.Length==0 && full.vertices.All(v=>Math.Abs(v.X)<.0001f) &&
             full.faces[0].SequenceEqual(fitted.faces[0]) && full.uv[0].SequenceEqual(fitted.uv[0]),
             "Live nearest-surface fitting preserves topology and UV coordinates");
+    }
+
+    private void TestPosedRetopologyReference()
+    {
+        using var source = new ArrayMesh { BlendShapeMode = Mesh.BlendShapeMode.Relative };
+        source.AddBlendShape("Shift");
+        using var arrays = new Godot.Collections.Array(); arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Zero, Vector3.Up*2, Vector3.Back*2 };
+        arrays[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
+        using var shape = new Godot.Collections.Array(); shape.Resize((int)Mesh.ArrayType.Max);
+        shape[(int)Mesh.ArrayType.Vertex] = new[] { Vector3.Right*.4f,Vector3.Right*.4f,Vector3.Right*.4f };
+        source.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+            new Godot.Collections.Array<Godot.Collections.Array> { shape });
+        using var rig = new KiwiModelComponent { id="fit-rig", is_skeleton=true,
+            transform=new Transform3D(Basis.Identity,new Vector3(10,0,0)) };
+        KiwiRigMath.add_bone(rig,Vector3.Zero,Vector3.Up,-1,"Bone");
+        string bone = rig.bones[0]["id"].AsString();
+        rig.bones[0]["position"] = new Vector3(.2f,0,0);
+        using var topology = KiwiModelMesh.from_mesh(source);
+        using var binding = new KiwiRigBinding { source_mesh=source,bone_ids=new[]{bone},
+            indices=new(){new int[12]},weights=new(){new float[]{1,0,0,0,1,0,0,0,1,0,0,0}} };
+        using var donor = new KiwiModelComponent { id="fit-donor",mesh=topology,binding=binding,skeleton_id=rig.id,
+            transform=new Transform3D(Basis.Identity,new Vector3(-50,0,0)) };
+        using var authored = new KiwiModelMesh { vertices=new[] {
+            new Vector3(.5f,.2f,.2f),new Vector3(.5f,.8f,.2f),new Vector3(.5f,.2f,.8f) } };
+        authored.add_face(new[]{0,1,2});
+        using var owner = new KiwiModelComponent { id="fit-owner",mesh=authored,transform=rig.transform };
+        owner.parameters[ModelRetopologyFit.Enabled]=true;
+        owner.parameters[ModelRetopologyFit.Reference]=donor.id;
+        owner.parameters[ModelRetopologyFit.Direction]=3;
+        owner.parameters[ModelRetopologyFit.Distance]=1f;
+        var lookup = new Dictionary<string,Resource> { [owner.id]=owner,[donor.id]=donor,[rig.id]=rig };
+        using var modifiers = new ModelModifiers();
+        ModelBlendShapeValues.Write(donor,"Shift",.5);
+        long signature = ModelModifiers.BooleanSignature(owner,lookup);
+        using var first = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(first != null && !first.HasMeta("boolean_error") &&
+            first.vertices.All(v=>Math.Abs(v.X-.4f)<.0001f) && authored.vertices.All(v=>v.X==.5f),
+            "Live retopology follows the authored native skin and shape in armature world space");
+        rig.bones[0]["position"]=new Vector3(.6f,0,0);
+        long posedSignature = ModelModifiers.BooleanSignature(owner,lookup);
+        using var second = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(signature!=posedSignature && second!=null && !second.HasMeta("boolean_error") &&
+            second.vertices.All(v=>Math.Abs(v.X-.8f)<.0001f),
+            "Changing bone pose invalidates live-fit dependencies and moves the fitted surface");
+        ModelBlendShapeValues.Write(donor,"Shift",0);
+        using var third = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(posedSignature!=ModelModifiers.BooleanSignature(owner,lookup) && third!=null &&
+            !third.HasMeta("boolean_error") && third.vertices.All(v=>Math.Abs(v.X-.6f)<.0001f),
+            "Changing authored blend weights independently invalidates live-fit geometry");
+        rig.bones[0]["scale"]=Vector3.Zero;
+        using var invalid = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(invalid!=null && invalid.HasMeta("boolean_error") && invalid.vertices.SequenceEqual(authored.vertices),
+            "An invalid native pose leaves authored fitted geometry unchanged with an error");
     }
 
     private void TestRetopologyExistingVertexSplit()
