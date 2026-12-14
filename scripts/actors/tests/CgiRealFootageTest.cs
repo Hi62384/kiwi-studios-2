@@ -330,6 +330,11 @@ public partial class CgiRealFootageTest : Node
                     canvasPlate.image!.GetSize() == size && Math.Abs(canvasPlate.FootageTime - original.FootageTime) < .001 &&
                     Difference(canvasPlate.image.GetPixelv(nearPoint), original.image!.GetPixelv(nearPoint)) < .00001f,
                     "Tagged CGI plate preserves exact native pixels and indexed time while aligning its coordinate domain");
+            // The native proxy pass has not yet been captured for this graph.
+            // Explicitly exercise the asynchronous state before waiting on it.
+            using (var queuedMerge = evaluator.evaluate_node_output(document, shot, mergeDepth.id, 0))
+                Check(queuedMerge == null && CompositeSceneRenderHost.Pending(evaluator.last_error),
+                    "Depth Merge preserves the pending native capture instead of reporting an invalid depth input");
             using (var mergedDepth = await Render(evaluator, document, shot, mergeDepth, 0))
                 Check(mergedDepth.coordinate_domain == "canvas" && mergedDepth.image!.GetSize() == size &&
                     Math.Abs(mergedDepth.image.GetPixelv(nearPoint).R - values[nearPoint.Y * size.X + nearPoint.X]) < .001,

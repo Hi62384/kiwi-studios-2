@@ -146,6 +146,11 @@ public partial class CompositingEvaluator
         return double.IsFinite(rate) && rate > 0 ? Math.Clamp(rate, 1, 240) : 24;
     }
 
+    // Existing depth and matte consumers need the timestamp only. Keep
+    // their shared timing semantics rather than duplicating the calculation.
+    private double TrackingTime(Resource composition, Resource layer, MotionTrackingDocument document, double time) =>
+        TrackingTime(composition, layer, document, time, out _);
+
     private double TrackingTime(Resource composition, Resource layer, MotionTrackingDocument document, double time, out Resource? timingLayer)
     {
         timingLayer = layer;
