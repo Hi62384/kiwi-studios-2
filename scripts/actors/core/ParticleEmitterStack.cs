@@ -79,6 +79,8 @@ internal sealed partial class ParticleEmitterStack
         public ulong TrailMaterialRetryAt;
         public bool TrailMaterialExists;
         public StandardMaterial3D? TrailMaterial;
+        public int TrailMaterialPriority;
+        public BaseMaterial3D.TransparencyEnum TrailMaterialTransparency = BaseMaterial3D.TransparencyEnum.Alpha;
         public Texture2D? TrailMaterialTexture;
         public Vector3 TrailMaterialUvScale = Vector3.One;
         public Vector3 TrailMaterialUvOffset;
@@ -172,6 +174,7 @@ internal sealed partial class ParticleEmitterStack
         ["style_bands"] = 3.0, ["style_pixel_grid"] = 12.0, ["style_emission"] = 0.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
+        [ParticleRenderOrder.SortField] = 0, [ParticleRenderOrder.PriorityField] = 0, [ParticleRenderOrder.PrepassField] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
         ["trail_tail_width"] = .02, ["trail_taper"] = 1.0, ["trail_ribbon_shape"] = 0,
         ["trail_texture"] = "", ["trail_repeat"] = 1.0, ["trail_subdivisions"] = 2,
@@ -325,6 +328,9 @@ internal sealed partial class ParticleEmitterStack
                 simulation.Remove("color_transition_speed");
                 simulation.Remove("fade_start");
                 simulation.Remove("streak_length");
+                simulation.Remove(ParticleRenderOrder.SortField);
+                simulation.Remove(ParticleRenderOrder.PriorityField);
+                simulation.Remove(ParticleRenderOrder.PrepassField);
                 foreach (string key in ParticleRenderStyle.Fields) simulation.Remove(key);
                 long simulationSignature = unchecked((uint)GD.Hash(simulation)) * 4097L + amount;
                 using var appearance = new Godot.Collections.Array
@@ -351,6 +357,7 @@ internal sealed partial class ParticleEmitterStack
                     emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
                     canvas.Material = emitter.StylizedMaterial;
                 }
+                ParticleRenderOrder.ApplyNative(emitter.Node, row);
                 emitter.Signature = signature;
             }
             else if (emitter.DrawMaterial is { UseParticleTrails: true } trailMaterial &&
@@ -1029,6 +1036,15 @@ internal sealed partial class ParticleEmitterStack
     private static void ApplyParticleAppearance(Emitter emitter, Settings row, StandardMaterial3D basis)
     {
         var material = ApplyTrailAppearance(emitter, row, basis);
+        bool prepass = ParticleRenderOrder.Prepass(row, false);
+        int priority = ParticleRenderOrder.Priority(row);
+        basis.RenderPriority = priority;
+        basis.Transparency = ParticleRenderOrder.Transparency(prepass);
+        if (material != basis)
+        {
+            material.RenderPriority = ParticleRenderOrder.Priority(row, emitter.TrailMaterialPriority);
+            material.Transparency = prepass ? ParticleRenderOrder.Transparency(true) : emitter.TrailMaterialTransparency;
+        }
         float fade = Value(row, "depth_fade", 0.0).AsSingle();
         fade = float.IsFinite(fade) ? Math.Clamp(fade, 0, 1000) : 0;
         material.ProximityFadeEnabled = fade > 0;
@@ -1037,7 +1053,8 @@ internal sealed partial class ParticleEmitterStack
         material.ShadingMode = lit ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
         if (emitter.Node is GpuParticles3D spatial && emitter.SpriteSheet is { } sheet)
         {
-            emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade, emitter.SpatialSheetMaterial);
+            emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade,
+                emitter.SpatialSheetMaterial, prepass, priority);
             spatial.MaterialOverride = emitter.SpatialSheetMaterial;
             emitter.StylizedMaterial = null;
         }
@@ -1098,6 +1115,8 @@ internal sealed partial class ParticleEmitterStack
                     authored.UseParticleTrails = true;
                     if (authored.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
                         authored.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                    emitter.TrailMaterialPriority = authored.RenderPriority;
+                    emitter.TrailMaterialTransparency = authored.Transparency;
                 }
             }
         }

@@ -82,7 +82,7 @@ public partial class KiwiSpriteSheet : Resource
         }
         """;
 
-    private static readonly System.Collections.Generic.Dictionary<(bool Additive, bool Lit), Shader> SpatialShaders = new();
+    private static readonly System.Collections.Generic.Dictionary<(bool Additive, bool Lit, bool Prepass), Shader> SpatialShaders = new();
 
     private const string SpatialVertex = """
         uniform vec2 frame_size;
@@ -123,19 +123,23 @@ public partial class KiwiSpriteSheet : Resource
         }
         """;
 
-    internal ShaderMaterial SpatialParticleMaterial(bool additive, bool lit, float depth, ShaderMaterial? previous = null)
+    internal ShaderMaterial SpatialParticleMaterial(bool additive, bool lit, float depth, ShaderMaterial? previous = null,
+        bool prepass = false, int priority = 0)
     {
-        if (!SpatialShaders.TryGetValue((additive, lit), out var shader))
+        prepass = !additive && depth <= 0 && prepass;
+        if (!SpatialShaders.TryGetValue((additive, lit, prepass), out var shader))
         {
             shader = new Shader { Code = "shader_type spatial;\nrender_mode " + (additive ? "blend_add" : "blend_mix") +
-                ", cull_disabled, shadows_disabled" + (lit ? "" : ", unshaded") + ";\n" +
+                ", cull_disabled, shadows_disabled" + (lit ? "" : ", unshaded") +
+                (prepass ? ", depth_prepass_alpha" : "") + ";\n" +
                 SpatialVertex + ParticleCpuAppearance.SpatialFragment };
-            SpatialShaders[(additive, lit)] = shader;
+            SpatialShaders[(additive, lit, prepass)] = shader;
         }
         var material = previous?.Shader == shader ? previous : new ShaderMaterial { Shader = shader };
         SetParticleUniforms(material);
         material.SetShaderParameter("image_texture", Atlas);
         material.SetShaderParameter("soft_distance", depth);
+        material.RenderPriority = priority;
         return material;
     }
 

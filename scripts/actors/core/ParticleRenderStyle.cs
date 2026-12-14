@@ -9,7 +9,7 @@ internal static class ParticleRenderStyle
 {
     internal static readonly string[] Names = { "Native / realistic", "Cel shaded puff", "Anime energy", "Painterly smoke", "Pixel art", "Faceted geometry" };
     internal static readonly string[] Fields = { "style_outline", "style_outline_width", "style_detail", "style_bands", "style_pixel_grid", "style_emission" };
-    private static readonly Dictionary<(bool Canvas, bool Gpu, bool Additive, bool Lit), Shader> Shaders = new();
+    private static readonly Dictionary<(bool Canvas, bool Gpu, bool Additive, bool Lit, bool Prepass), Shader> Shaders = new();
     private static ArrayMesh? _facets;
 
     internal static int Mode(Settings row) => Math.Clamp(row.GetValueOrDefault("appearance_style", 0).AsInt32(), 0, Names.Length - 1);
@@ -20,12 +20,13 @@ internal static class ParticleRenderStyle
         if (mode == 0 || !canvas && mode == 5) return null;
         bool additive = row.GetValueOrDefault("additive", false).AsBool();
         bool lit = !canvas && row.GetValueOrDefault("lighting", false).AsBool();
-        var key = (canvas, gpu && !canvas, additive, lit);
+        bool prepass = ParticleRenderOrder.Prepass(row, canvas);
+        var key = (canvas, gpu && !canvas, additive, lit, prepass);
         if (!Shaders.TryGetValue(key, out var shader))
         {
             string header = canvas ? "shader_type canvas_item;\nrender_mode " + (additive ? "blend_add" : "blend_mix") + ";\n"
                 : "shader_type spatial;\nrender_mode " + (additive ? "blend_add" : "blend_mix") + ", cull_disabled, shadows_disabled" +
-                    (lit ? "" : ", unshaded") + ";\n";
+                    (lit ? "" : ", unshaded") + (prepass ? ", depth_prepass_alpha" : "") + ";\n";
             shader = new Shader { Code = header + (key.Item2 ? BillboardVertex : "") + ShapeCode + (canvas ? CanvasFragment : SpatialFragment) };
             Shaders[key] = shader;
         }
@@ -38,6 +39,7 @@ internal static class ParticleRenderStyle
         material.SetShaderParameter("pixel_grid", ParticleEmitterStack.Number(row, "style_pixel_grid", 12, 4, 64));
         if (!canvas)
         {
+            material.RenderPriority = ParticleRenderOrder.Priority(row);
             material.SetShaderParameter("glow", ParticleEmitterStack.Number(row, "style_emission", 0, 0, 8));
             material.SetShaderParameter("soft_distance", ParticleEmitterStack.Number(row, "depth_fade", 0, 0, 1000));
         }

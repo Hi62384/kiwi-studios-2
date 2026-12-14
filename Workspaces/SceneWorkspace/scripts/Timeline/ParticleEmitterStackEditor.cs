@@ -1287,12 +1287,19 @@ internal sealed class ParticleEmitterStackEditor
             };
         }
         Toggle("additive", "Additive blend");
+        Choice(ParticleRenderOrder.SortField, "Particle draw order", _is2D
+            ? new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front" }
+            : new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front", "Camera depth (back to front)" });
+        Number(ParticleRenderOrder.PriorityField, _is2D ? "Canvas layer offset" : "Transparent render priority offset", -128, 127, 1);
         Toggle("fade", "Fade out");
         Number("fade_start", "Fade start (lifetime fraction), −1 for automatic", -1, .99, .01);
         if (!_is2D)
         {
             Toggle("lighting", "Receive scene lighting");
             Number("depth_fade", "Surface fade distance", 0, 1000, .01);
+            Toggle(ParticleRenderOrder.PrepassField, "Near-opaque alpha depth prepass");
+            _fields.AddChild(new Label { Text = "Depth order is per emitter and CPU trail segment, not global transparency sorting. Stable slot order preserves native motion-vector support. Alpha prepass is disabled with additive blend or soft surface fade.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
         }
     }
 }

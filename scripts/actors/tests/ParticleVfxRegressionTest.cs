@@ -730,6 +730,89 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(sourcePath); DirAccess.RemoveAbsolute(outputPath); }
     }
 
+    private void VerifyParticleRenderOrder()
+    {
+        using var row = ParticleEmitterStack.NewEmitter(false, "Transparent sorting");
+        using var before = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(before);
+        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ViewDepth;
+        row[ParticleRenderOrder.PriorityField] = 8;
+        row[ParticleRenderOrder.PrepassField] = true;
+        using var after = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(after);
+        Check(GD.Hash(before)==GD.Hash(after) && ParticleEmitterPreset.IsStyleField(ParticleRenderOrder.SortField),
+            "Transparent draw controls are appearance-only and preserve CPU cache dependencies");
+        var axis = ParticleRenderOrder.DepthAxis(new Transform3D(Basis.Identity.Scaled(new Vector3(2,1,-3)), Vector3.One), Vector3.Forward);
+        Check(axis.IsEqualApprox(new Vector3(0,0,3)) &&
+            ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Forward,Vector3.Forward,0,1)
+                .CompareTo(ParticleRenderOrder.SortKey(ParticleRenderOrder.ViewDepth,Vector3.Zero,Vector3.Forward,0,0))<0,
+            "Depth sorting handles mirrored transforms and orders the farthest particle first");
+        using var native = new GpuParticles3D();
+        ParticleRenderOrder.ApplyNative(native,row);
+        Check(native.Get("draw_order").AsInt32()==3, "Native GPU 3D exposes view-depth sorting");
+        using var canvas = new GpuParticles2D();
+        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ReverseLifetime;
+        ParticleRenderOrder.ApplyNative(canvas,row);
+        Check(canvas.Get("draw_order").AsInt32()==2 && canvas.ZIndex==8,
+            "Native canvas particles expose lifetime ordering and canvas layer offset");
+        row[ParticleRenderOrder.SortField] = ParticleRenderOrder.ViewDepth;
+        row["appearance_style"] = 1;
+        using var style = ParticleRenderStyle.Configure(row,false,false,null);
+        Check(style != null && style.RenderPriority==8 && style.Shader!.Code.Contains("depth_prepass_alpha"),
+            "Stylized spatial shaders use the explicit priority and alpha-prepass variant");
+        row["depth_fade"] = .2;
+        using var soft = ParticleRenderStyle.Configure(row,false,false,null);
+        Check(soft != null && !soft.Shader!.Code.Contains("depth_prepass_alpha"), "Soft depth fade does not sample a self-occluding prepass");
+        row["depth_fade"] = 0.0; row["additive"] = true;
+        Check(!ParticleRenderOrder.Prepass(row,false), "Additive effects never enable the alpha prepass");
+
+        var view = new SubViewport { Size = new Vector2I(64,64), OwnWorld3D = true };
+        AddChild(view);
+        using var actor = new ActorData { id = "sort_fixture", type_id = "particles_3d" };
+        var runtime = new ActorRuntime { actor = actor };
+        view.AddChild(runtime);
+        var camera = new Camera3D { Current = true };
+        view.AddChild(camera);
+        camera.LookAtFromPosition(new Vector3(0,0,5),Vector3.Zero);
+        var layer = new ParticleCpuLayer(runtime,"sorted");
+        try
+        {
+            row["backend"] = 2; row["amount"] = 2; row["trail"] = 1; row["trail_sections"] = 2;
+            row["trail_time"] = 1.0; row["appearance_style"] = 0; row["additive"] = false;
+            layer.Configure(row,true,2);
+            var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 2, TrailSections = 2, TrailDuration = 1 });
+            for (int i=0;i<2;i++)
+            {
+                var p=motion.Particles[i];
+                p.Generation=0; p.Visible=true; p.Life=p.Death=2; p.Age=.5f; p.Size=.3f;
+                p.Position=new Vector3(0,0,i==0?1:-1);
+                p.Trail[0]=new ParticleCpuMotion.TrailPoint(p.Position+Vector3.Left,.1f);
+                p.Trail[1]=new ParticleCpuMotion.TrailPoint(p.Position,.5f);
+                p.TrailCount=p.TrailHead=2;
+            }
+            using var stream=new System.IO.MemoryStream();
+            using var writer=new System.IO.BinaryWriter(stream);
+            motion.WriteFrame(writer);
+            byte[] frame=stream.ToArray();
+            layer.RenderHistorical(frame);
+            var instance=runtime.FindChildren("*","MultiMeshInstance3D",true,false).OfType<MultiMeshInstance3D>()
+                .Single(n=>n.GetMeta("kiwi_particle_emitter_id","").AsString()=="sorted");
+            var heads=instance.Multimesh!;
+            var trails=instance.GetChildren().OfType<MultiMeshInstance3D>().Single().Multimesh!;
+            Check(heads.VisibleInstanceCount==2 && trails.VisibleInstanceCount==2 &&
+                heads.GetInstanceTransform(0).Origin.Z<-.9f && trails.GetInstanceTransform(0).Origin.Z<-.9f &&
+                instance.MaterialOverride is StandardMaterial3D { RenderPriority:8, Transparency:BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass },
+                "CPU particle and trail batches sort back-to-front and apply spatial depth controls");
+            camera.LookAtFromPosition(new Vector3(0,0,-5),Vector3.Zero);
+            layer.RenderHistorical(frame);
+            Check(heads.GetInstanceTransform(0).Origin.Z>.9f && trails.GetInstanceTransform(0).Origin.Z>.9f,
+                "Rotating the camera reverses CPU particle and independent trail depth order");
+            stream.SetLength(0); stream.Position=0; layer.Capture(writer);
+            Check(stream.ToArray().SequenceEqual(frame),"Camera ordering never mutates baked simulation state");
+        }
+        finally { layer.Remove(); view.QueueFree(); }
+    }
+
     private async Task VerifyRenderingStyles()
     {
         Check(ParticleRenderStyle.FacetedMesh().GetFaces().Length == 24 &&
@@ -1647,6 +1730,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyPresetDependencies();
             VerifyStackBakeManifest();
             await VerifyCpuAppearance();
+            VerifyParticleRenderOrder();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
             {
