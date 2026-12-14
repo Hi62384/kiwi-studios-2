@@ -729,7 +729,7 @@ internal sealed class ParticleEmitterStackEditor
             input.SetValueNoSignal(Get(key).AsDouble());
             var row = Row(label);
             row.AddChild(input);
-            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask";
+            bool integer = key is "amount" or "seed" or "cpu_collision_mask" or "trail_sections" or "trail_subdivisions" or "wave_mask" or "bolt_branches" or "bolt_segments" or "bolt_seed" or "bolt_damage_mask" or ParticleRenderOrder.PriorityField;
             AddKey(row, key, label, integer);
             void Commit(double value) => Set(key, integer ? Variant.From((long)value) : Variant.From(value));
             input.ValueChanged += value => { if (!input.Get("dragging").AsBool()) Commit(value); };

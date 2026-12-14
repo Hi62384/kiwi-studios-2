@@ -1387,7 +1387,7 @@ public partial class ParticleVfxRegressionTest : Node
             "Material gates, metadata calculations and stateful routing survive baked reverse seeks");
         using var surface = nodes["surface"].AsGodotDictionary();
         surface["material_family"] = 3;
-        Check(!ParticleCueGraph.HasCurrentBake(graph) && !ParticleCueGraph.Compile(graph).TryWindow("all",4.2,0,Query,out _,out _,out _,out _),
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && ParticleCueGraph.Compile(graph).TryWindow("all",4.2,0,Query,out _,out _,out _,out var suppressed) && suppressed==0,
             "Contradictory chained material filters suppress the route and invalidate its bake");
         using var metadata = new Settings { ["material_name"] = "Steel", ["vfx_family"] = 0 };
         Check(DestructionVfxOperations.MaterialFamily(metadata)==2 &&

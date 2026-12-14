@@ -29,8 +29,9 @@ internal sealed partial class ParticleCueGraph
                 long value = raw.AsInt64();
                 return value >= int.MinValue && value <= int.MaxValue ? (int)value : fallback;
             }
+            int family = Integer(record, "material_family", 0);
             var info = new SceneMaterial(Text(record, "material_id"), Text(record, "material_name"),
-                Math.Clamp(Integer(record, "material_family", 0), 0, 4),
+                family is >= 1 and <= 4 ? family : 0,
                 Math.Max(-1, Integer(record, "material_surface", -1)));
             return info.Known ? info : null;
         }
