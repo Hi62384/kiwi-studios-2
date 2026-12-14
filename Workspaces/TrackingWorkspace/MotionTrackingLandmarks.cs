@@ -10,6 +10,48 @@ public partial class MotionTrackingWorkspace
 {
 
 
+    private static OptionButton LandmarkDirectionControl(VBoxContainer rows)
+    {
+        var direction = new OptionButton();
+        direction.AddItem("Forward from playhead");
+        direction.AddItem("Backward from playhead");
+        direction.Select(0);
+        Setting(rows,"Tracking direction",direction);
+        return direction;
+    }
+
+    internal static (double From,double To,bool Cut) LandmarkWindow(double cursor,double duration,double fps,double range,int limit,double[] cuts,int direction)
+    {
+        var shot = FootageShotCuts.Bounds(cuts,cursor);
+        // Reserve a few frames for variable presentation intervals.
+        double span = Math.Min(range,Math.Max(1.05/fps,(limit-3)/fps));
+        double from = direction>0 ? Math.Max(Math.Max(0,shot.Start),cursor-.5/fps) : cursor+.5/fps-span;
+        double to = direction>0 ? from+span : cursor+.5/fps;
+        bool cut = direction>0 ? to>=shot.End : from<=shot.Start;
+        return (Math.Max(Math.Max(0,shot.Start),from),Math.Min(Math.Min(duration,shot.End),to),cut);
+    }
+
+    private static async Task<List<FootageTrackingDecode.TimedPixels>> DecodeLandmarkWindow(string decoder,string path,
+        int width,int height,double from,double to,double cursor,double fps,int limit,double[] cuts,int direction,CancellationToken token)
+    {
+        // An earliest-first bounded decode of VFR footage can fill up
+        // before the requested backward anchor. Retry a shorter interval.
+        for(int attempt=0;attempt<4;attempt++)
+        {
+            var frames=await FootageTrackingDecode.ReadRgb(decoder,path,width,height,from,to,token,lowResource:true);
+            bool truncated=direction<0&&frames.Count>=limit&&frames[^1].Seconds<cursor-1/fps;
+            if(!truncated)
+            {
+                frames.RemoveAll(f=>!FootageShotCuts.SameShot(cuts,cursor,f.Seconds));
+                if(direction<0)frames.Reverse();
+                return frames;
+            }
+            frames.Clear();
+            from+=(to-from)*.5;
+        }
+        throw new InvalidOperationException("The bounded backward decode could not reach the playhead. Reduce the tracking range.");
+    }
+
     private void OpenLandmarks(bool face)
     {
         if (_work != null || _video.Count == 0)
@@ -64,6 +106,7 @@ public partial class MotionTrackingWorkspace
             if (group.Id == active) groups.Select(index);
         }
         rows.AddChild(groups);
+        var direction = LandmarkDirectionControl(rows);
         var selectedRegion = selected?.region;
         Rect2 frame = new(Vector2.Zero, Vector2.One);
         var region = selectedRegion is { } box ? box.Intersection(frame) : default;
@@ -78,6 +121,8 @@ public partial class MotionTrackingWorkspace
             rows.AddChild(useRegion);
         }
         string headModel = TrackingLocalModels.Resolve("head");
+        string meshModel = "", expressionModel = "";
+        CheckButton? expressions = null;
         OptionButton? faceSource = null;
         if (face)
         {
@@ -98,6 +143,29 @@ public partial class MotionTrackingWorkspace
             if (faceSource.Selected < 0) faceSource.Select(0);
             Setting(rows, "Face region source", faceSource);
             rows.AddChild(new Label { Text = "Body-guided crops use visible head joints and retain gaps when the subject is lost.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            expressions = new CheckButton { Text = "Capture 52 learned facial blendshapes (optional)" };
+            rows.AddChild(expressions);
+            meshModel = TrackingLocalModels.Resolve("face_mesh");
+            expressionModel = TrackingLocalModels.Resolve("face_blendshapes");
+            void ExpressionPicker(string role, string label, Func<string> get, Action<string> set)
+            {
+                var button = new Button { Text = get().Length > 0 ? get().GetFile() : label };
+                rows.AddChild(button);
+                button.Pressed += () =>
+                {
+                    var file = new FileDialog { Title = label, FileMode = FileDialog.FileModeEnum.OpenFile,
+                        Access = FileDialog.AccessEnum.Filesystem, Filters = new[] { "*.onnx ; ONNX model" } };
+                    dialog.AddChild(file);
+                    file.FileSelected += path => { set(path); button.Text = path.GetFile(); file.QueueFree(); };
+                    file.Canceled += file.QueueFree;
+                    file.CloseRequested += file.QueueFree;
+                    file.PopupCenteredRatio(.65f);
+                };
+            }
+            ExpressionPicker("face_mesh", "Choose MediaPipe Face Mesh V2…", () => meshModel, path => meshModel = path);
+            ExpressionPicker("face_blendshapes", "Choose MediaPipe face blendshapes…", () => expressionModel, path => expressionModel = path);
+            rows.AddChild(new Label { Text = "Requires both local models. Scores are facial movement channels, not emotion or identity.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart });
             var headRow = new HBoxContainer();
             rows.AddChild(headRow);
@@ -136,10 +204,19 @@ public partial class MotionTrackingWorkspace
             {
                 TrackingLocalModels.Remember(face ? "face" : "body", model);
                 if (face) TrackingLocalModels.Remember("head", headModel);
+                bool captureExpressions = face && expressions?.ButtonPressed == true;
+                if (captureExpressions && (meshModel.Length == 0 || expressionModel.Length == 0))
+                { _status.Text = "Choose both expression models, then retry."; dialog.QueueFree(); return; }
+                if (captureExpressions)
+                {
+                    TrackingLocalModels.Remember("face_mesh", meshModel);
+                    TrackingLocalModels.Remember("face_blendshapes", expressionModel);
+                }
                 string body = faceSource != null ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
                 bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
-                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body);
+                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body,
+                    captureExpressions ? meshModel : "", captureExpressions ? expressionModel : "",direction.Selected==1?-1:1);
             }
             dialog.QueueFree();
         };
@@ -158,8 +235,9 @@ public partial class MotionTrackingWorkspace
             track.GetValueOrDefault("face_group", "").AsString() == group);
 
     private async Task TrackLandmarks(string model, string group, Rect2 region, float confidence, bool face,
-        MotionObjectTrack? selected, string headModel, string bodyGroup = "")
+        MotionObjectTrack? selected, string headModel, string bodyGroup = "", string meshModel = "", string expressionModel = "",int direction=1)
     {
+        if(direction is not (-1 or 1))return;
         var project = document;
         string kind = face ? "face" : "body";
         string groupField = kind + "_group", jointField = kind + "_joint", titleField = kind + "_title";
@@ -187,12 +265,8 @@ public partial class MotionTrackingWorkspace
         }
         double cursor = project.cursor;
         double[] shotCuts = (double[])project.shot_cuts.Clone();
-        var shot = FootageShotCuts.Bounds(shotCuts, cursor);
-        double from = Math.Max(0, cursor - .5 / FrameRate());
-        double to = Math.Min(Duration(), from + Math.Min(_span.Value, frames / FrameRate()));
-        if (double.IsFinite(shot.Start)) from = Math.Max(from, shot.Start);
-        bool limitedByCut = double.IsFinite(shot.End) && to >= shot.End;
-        if (limitedByCut) to = shot.End;
+        double fps=FrameRate();
+        var (from,to,limitedByCut)=LandmarkWindow(cursor,Duration(),fps,_span.Value,frames,shotCuts,direction);
         if (to <= from) return;
         string ffmpeg = ActorVideo.executable("ffmpeg"), path = ProjectSettings.GlobalizePath(project.footage);
         using var operation = new CancellationTokenSource();
@@ -201,12 +275,12 @@ public partial class MotionTrackingWorkspace
         _stop.Disabled = false;
         _playing = false;
         _play.Text = "Play";
+        CancelPreview();
         _status.Text = $"Tracking {kind} landmarks locally…";
         try
         {
-            var source = await FootageTrackingDecode.ReadRgb(ffmpeg, path, width, height, from, to, operation.Token);
+            var source = await DecodeLandmarkWindow(ffmpeg,path,width,height,from,to,cursor,fps,frames,shotCuts,direction,operation.Token);
             if (document != project || _work != operation) return;
-            source.RemoveAll(frame => !FootageShotCuts.SameShot(shotCuts, cursor, frame.Seconds));
             if (source.Count == 0)
             {
                 _status.Text = "No decoded frames are available in this shot.";
@@ -223,6 +297,12 @@ public partial class MotionTrackingWorkspace
             var results = await Task.Run(() => face
                 ? FootageFaceLandmarks.Analyze(model, source, width, height, regions!, operation.Token, headModel, headSamples)
                 : FootageBodyLandmarks.Analyze(model, source, width, height, region, confidence, operation.Token, regions), operation.Token);
+            // The landmark pass disposes its sessions before expression inference.
+            // Reuse the bounded decoded frames rather than decoding footage twice.
+            var expressionSamples = face && meshModel.Length > 0 && expressionModel.Length > 0
+                ? await Task.Run(() => FootageFaceExpressions.Analyze(meshModel, expressionModel, source,
+                    width, height, regions!, operation.Token), operation.Token)
+                : Array.Empty<FootageFaceExpressions.Observation>();
             if (document != project || _work != operation) return;
             if (previous.Count == 0 && results.All(track => track.All(sample => sample.Lost)))
             {
@@ -236,7 +316,8 @@ public partial class MotionTrackingWorkspace
             while (existing.Any(item => item.Title == $"{label} {suffix}")) suffix++;
             string title = group.Length == 0 ? $"{label} {suffix}" : existing.First(item => item.Id == group).Title;
             group = group.Length == 0 ? ActorData.new_id() : group;
-            double start = source[0].Seconds, end = source[^1].Seconds;
+            double start = Math.Min(source[0].Seconds,source[^1].Seconds), end = Math.Max(source[0].Seconds,source[^1].Seconds);
+            var times=source.Select(frame=>frame.Seconds).OrderBy(t=>t).ToArray();
             for (int index = 0; index < results.Length; index++)
             {
                 bool exists = previous.TryGetValue(index, out var track);
@@ -253,14 +334,18 @@ public partial class MotionTrackingWorkspace
                 // the corresponding decoded frame rather than adding two
                 // competing keys at slightly different source timestamps.
                 var corrected = samples.Where(sample => sample.Manual).ToArray();
-                var anchors = ManualFrameAnchors(source.Select(frame => frame.Seconds).ToArray(), corrected, shotCuts);
-                samples.AddRange(results[index].Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
+                var anchors = ManualFrameAnchors(times, corrected, shotCuts);
+                samples.AddRange(results[index].OrderBy(sample=>sample.Time).Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
                 Store(track, samples);
-                if (face && index == 4) MergeHeadPose(track, start, end, headSamples);
+                if (face && index == 4)
+                {
+                    MergeHeadPose(track, start, end, headSamples);
+                    MergeFaceExpressions(track, start, end, expressionSamples);
+                }
                 if (!exists) project.tracks.Add(track);
                 if (index == (face ? 4 : 0)) project.selected_track = track["id"].AsString();
             }
-            project.cursor = Math.Clamp(start, 0, Duration());
+            project.cursor = Math.Clamp(source[0].Seconds, 0, Duration());
             _status.Text = $"Tracked {names.Length} landmarks over {source.Count} source frames.";
             if (limitedByCut) _status.Text += " Stopped at shot cut.";
             Commit(before, true);
@@ -306,6 +391,22 @@ public partial class MotionTrackingWorkspace
             if(box.Intersection(frame).HasArea())result[i]=box;
         }
         return result;
+    }
+
+    internal static void MergeFaceExpressions(Settings track, double start, double end, FootageFaceExpressions.Observation[] source)
+    {
+        if (source.Length == 0) return;
+        var rows = new Godot.Collections.Array<Settings>();
+        if (track.TryGetValue("face_expressions", out var existing))
+            foreach (var row in existing.AsGodotArray<Settings>())
+            {
+                double time = row["time"].AsDouble();
+                if (time < start - 1e-5 || time > end + 1e-5) rows.Add(row);
+            }
+        foreach (var sample in source)
+            rows.Add(new Settings { ["time"] = sample.Time, ["presence"] = sample.Presence,
+                ["valid"] = sample.Coefficients != null, ["coefficients"] = sample.Coefficients ?? Array.Empty<float>() });
+        track["face_expressions"] = new Godot.Collections.Array<Settings>(rows.OrderBy(row => row["time"].AsDouble()));
     }
 
     private static void MergeHeadPose(Settings track, double start, double end, List<FootageFaceLandmarks.HeadPose> source)
@@ -367,6 +468,7 @@ public partial class MotionTrackingWorkspace
         Vector2 leftEyePoint = left.GetValueOrDefault(), rightEyePoint = right.GetValueOrDefault();
         var dimensions = (Vector2)DecodeDimensions();
         var eyeLine = (rightEyePoint - leftEyePoint) * dimensions;
+        hasEyes &= eyeLine.IsFinite() && eyeLine.LengthSquared() > 1;
         float roll = Mathf.Wrap(Mathf.RadToDeg(eyeLine.Angle()), -90, 90);
         bool partialEyes = hasEyes && (!points[0].HasValue || !points[1].HasValue || !points[2].HasValue || !points[3].HasValue);
         _quality.Text = hasEyes ? $"Head roll {roll:F1}°" + (partialEyes ? " · Partial eye landmarks" : "") : "Face landmarks";
@@ -376,6 +478,7 @@ public partial class MotionTrackingWorkspace
             var samples = poseTrack["head_pose"].AsGodotArray<Settings>();
             var pose = samples.MinBy(row => Math.Abs(row["time"].AsDouble() - document.cursor));
             if (pose != null && Math.Abs(pose["time"].AsDouble() - document.cursor) <= tolerance &&
+                FootageShotCuts.SameShot(document.shot_cuts, pose["time"].AsDouble(), document.cursor) &&
                 pose["angles"].VariantType == Variant.Type.Vector3)
             {
                 var degrees = pose["angles"].AsVector3();
@@ -387,6 +490,24 @@ public partial class MotionTrackingWorkspace
         {
             float width = ((mouthRight - mouthLeft) * dimensions).Length();
             if (width > 1) _quality.Text += $"  ·  Lip opening {((top - bottom) * dimensions).Length() / width:P0}";
+        }
+        var expressionTrack = FindExpressionTrack(document, group);
+        if (expressionTrack != null)
+        {
+            var rows = expressionTrack["face_expressions"].AsGodotArray<Settings>();
+            int nearest = FaceExpressionCurves.Nearest(rows, document.cursor);
+            if (nearest >= 0)
+            {
+                double at = rows[nearest]["time"].AsDouble();
+                if (Math.Abs(at - document.cursor) <= tolerance && FootageShotCuts.SameShot(document.shot_cuts, at, document.cursor))
+                {
+                    var scores = FaceExpressionCurves.Filter(rows, nearest, FaceExpressionCurves.Radius(expressionTrack),
+                        FaceExpressionCurves.Strength(expressionTrack), FrameRate(), document.shot_cuts);
+                    if (scores != null)
+                        _quality.Text += $" · Jaw open {scores[25]:P0} · Eye blink L/R {scores[9]:P0}/{scores[10]:P0}";
+                    else _quality.Text += " · Expression observation lost";
+                }
+            }
         }
         float eyeDistance = eyeLine.Length();
         if (hasEyes && eyeDistance > 1)

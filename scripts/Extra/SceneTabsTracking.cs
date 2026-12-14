@@ -120,13 +120,17 @@ public partial class SceneTabsOperations
         bool cloud = id == "::points::";
         const string objectPrefix = "::object::";
         const string headPrefix = "::head::";
+        const string expressionPrefix = "::expressions::";
+        bool expression = id.StartsWith(expressionPrefix, StringComparison.Ordinal);
+        var expressionTrack = expression ? MotionTrackingWorkspace.FindExpressionTrack(tracking, id[expressionPrefix.Length..]) : null;
         bool head = id.StartsWith(headPrefix, StringComparison.Ordinal);
         using var headPose = head ? MotionTrackingWorkspace.FindHeadPoseTrack(tracking, id[headPrefix.Length..]) : null;
         bool movingObject = id.StartsWith(objectPrefix, StringComparison.Ordinal);
         string objectId = movingObject ? id[objectPrefix.Length..] : "";
         var objectTrack = movingObject ? tracking.ObjectTrack(objectId) : null;
         var track = tracking.tracks.FirstOrDefault(item => item.GetValueOrDefault("id", "").AsString() == id);
-        if (!camera && !cloud && !movingObject && !head && track == null || camera && tracking.camera_samples.Count == 0 ||
+        if (!camera && !cloud && !movingObject && !head && !expression && track == null || camera && tracking.camera_samples.Count == 0 ||
+            expression && expressionTrack == null ||
             cloud && !MotionTrackingWorkspace.ReconstructionCurrent(tracking) ||
             head && headPose == null ||
             movingObject && (objectId.Length > 0 && objectTrack == null ||
@@ -134,7 +138,7 @@ public partial class SceneTabsOperations
         var allSamples = track == null ? Array.Empty<MotionTrackingWorkspace.Sample>()
             : MotionTrackingWorkspace.ReadSamples(track).Where(sample => sample.Point.IsFinite()).OrderBy(sample => sample.Time).ToArray();
         var samples = allSamples.Where(sample => !sample.Lost).ToArray();
-        if (!camera && !cloud && !movingObject && !head && samples.Length == 0) return;
+        if (!camera && !cloud && !movingObject && !head && !expression && samples.Length == 0) return;
 
         using var media = ActorVideo.info(tracking.footage);
         double rate = media.GetValueOrDefault("fps", 0.0).AsDouble();
@@ -155,6 +159,19 @@ public partial class SceneTabsOperations
             : sourceTime;
         bool Inside(double sourceTime) => clip == null || OnTimeline(sourceTime) >= clip.start_time - .0001 &&
             OnTimeline(sourceTime) < clip.start_time + clip.duration + .0001;
+        if (expressionTrack != null)
+        {
+            // Capture the source clip time transform before opening a modal scene dialog.
+            double sourceStart=clip?.source_offset??double.NegativeInfinity;
+            double sourceSpeed=clip==null?1:Math.Max(.00001,clip.playback_speed);
+            double sourceTimelineStart=clip?.start_time??0;
+            double sourceEnd=clip==null?double.PositiveInfinity:sourceStart+clip.duration*sourceSpeed;
+            double ExpressionTimeline(double at)=>double.IsNegativeInfinity(sourceStart)?at:
+                sourceTimelineStart+(at-sourceStart)/sourceSpeed;
+            OpenTrackedExpressionMapping(editor, expressionTrack.Duplicate(true), (double[])tracking.shot_cuts.Clone(),
+                fps, ExpressionTimeline, at=>at>=sourceStart-1e-6&&at<sourceEnd, sourceEnd);
+            return;
+        }
         if (headPose != null)
         {
             AddTrackedHead(editor, headPose, OnTimeline, Inside, fps * (clip?.playback_speed ?? 1));

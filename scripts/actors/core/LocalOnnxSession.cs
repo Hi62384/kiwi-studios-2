@@ -81,6 +81,9 @@ internal sealed class LocalOnnxSession : IDisposable
     internal LocalOnnxSession(string path, int expectedInputs, int outputIndex)
         : this(path, expectedInputs, outputIndex, Array.Empty<string>()) { }
 
+    internal LocalOnnxSession(string path, int expectedInputs, params string[] outputNames)
+        : this(path, expectedInputs, 0, outputNames) { }
+
     private LocalOnnxSession(string path, int expectedInputs, int outputIndex, string[] outputNames)
     {
         if (expectedInputs is < 1 or > 2 || outputIndex < 0 || outputIndex >= 64)
@@ -164,6 +167,9 @@ internal sealed class LocalOnnxSession : IDisposable
 
     internal (float[] Values, long[] Dimensions) PredictInputs(float[][] pixels, long[][] dimensions, CancellationToken cancellation)
         => PredictMany(Array.ConvertAll(pixels, p => (Array)p), dimensions, cancellation)[0];
+
+    internal (float[] Values, long[] Dimensions)[] PredictInputOutputs(float[][] pixels, long[][] dimensions,
+        CancellationToken cancellation) => PredictMany(Array.ConvertAll(pixels, p => (Array)p), dimensions, cancellation);
 
     private (float[] Values, long[] Dimensions)[] PredictMany(Array[] pixels, long[][] dimensions, CancellationToken cancellation)
     {

@@ -11,7 +11,7 @@ public partial class MotionTrackingTest
         void Press(string title) => buttons.Single(button => button.Text == title).EmitSignal(Button.SignalName.Pressed);
         var stop = buttons.Single(button => button.Text == "Stop");
         int previous = workspace.document.tracks.Count;
-        async Task Track(bool pickModel)
+        async Task Track(bool pickModel,bool backwards=false)
         {
             Press("Body landmarks…");
             var dialog = workspace.GetChildren().OfType<ConfirmationDialog>().Single(item => item.Title == "Body landmarks" && !item.IsQueuedForDeletion());
@@ -23,6 +23,8 @@ public partial class MotionTrackingTest
                 picker.Hide();
                 picker.EmitSignal(FileDialog.SignalName.FileSelected, model);
             }
+            if(backwards)dialog.FindChildren("*","OptionButton",true,false).OfType<OptionButton>()
+                .Single(item=>item.ItemCount==2&&item.GetItemText(1)=="Backward from playhead").Select(1);
             dialog.Hide();
             dialog.EmitSignal(ConfirmationDialog.SignalName.Confirmed);
             ulong deadline = Time.GetTicksMsec() + 15000;
@@ -45,11 +47,12 @@ public partial class MotionTrackingTest
         var correction = new Vector2(.3f, .31f);
         Press("Correct point");
         workspace.ClickPoint(correction);
-        await Track(false);
+        workspace.document.cursor=nose[^1].Time;
+        await Track(false,true);
         var corrected = MotionTrackingWorkspace.ReadSamples(workspace.document.tracks.First(track => track["id"].AsString() == workspace.document.selected_track));
         Check(workspace.document.tracks.Count == previous + 17 &&
             corrected.Any(sample => sample.Manual && sample.Point.IsEqualApprox(correction)),
-            "Updating the subject preserves hand-corrected frames and point IDs");
+            "Backward updating preserves hand-corrected frames and point IDs");
         Press("Undo");
         Press("Undo");
         Press("Undo");

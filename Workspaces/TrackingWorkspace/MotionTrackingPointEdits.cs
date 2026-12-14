@@ -206,7 +206,7 @@ public partial class MotionTrackingWorkspace
         var rows=new VBoxContainer{CustomMinimumSize=new Vector2(340,0)};dialog.AddChild(rows);
         var action=new OptionButton();foreach(string item in new[]{"Draw feature detection region","Draw camera exclusion rectangle","Clear detection region","Clear camera exclusions"})action.AddItem(item);
         rows.AddChild(action);
-        rows.AddChild(new Label{Text=$"Camera exclusions: {document.camera_exclusion_regions.Count}/32. Rectangles are in normalized source coordinates and affect automatic feature discovery and camera solves.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
+        rows.AddChild(new Label{Text=$"Camera exclusions: {document.camera_exclusion_regions.Count}/32. Rectangles are in normalized source coordinates and limit automatic feature discovery and planar solving, or exclude moving points from camera solves.",AutowrapMode=TextServer.AutowrapMode.WordSmart});
         var project=document;
         dialog.Confirmed+=()=>
         {
@@ -243,6 +243,6 @@ public partial class MotionTrackingWorkspace
             InvalidateCameraSolve();
         }
         Commit(before,true);
-        _status.Text=mode==1?"Detection region saved.":"Camera exclusion saved. Solve the camera again to use the new mask.";
+        _status.Text=mode==1?"Feature / planar region saved.":"Camera exclusion saved. Solve the camera again to use the new mask.";
     }
 }

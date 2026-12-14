@@ -55,6 +55,72 @@ jobs:
           curl -fL --retry 2 https://raw.githubusercontent.com/opencv/opencv/71d3237a093b60a27601c20e9ee6c3e52154e8b1/samples/data/vtest.avi -o "$sample"
           test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
           echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+      - name: Obtain pinned annotated footage and optional pretrained tracking model
+        shell: bash
+        run: |
+          root="https://raw.githubusercontent.com/opencv/opencv_extra/0d127cd3ecd104c4d16a7e4729e75e0d2b520dcc/testdata/cv/tracking/faceocc2"
+          sample="$RUNNER_TEMP/faceocc2.webm"
+          annotations="$RUNNER_TEMP/faceocc2-gt.txt"
+          model="$RUNNER_TEMP/object_tracking_vittrack_2023sep.onnx"
+          curl -fL --retry 2 "$root/data/faceocc2.webm" -o "$sample"
+          curl -fL --retry 2 "$root/gt.txt" -o "$annotations"
+          test "$(git hash-object "$sample")" = a4fab139ca5a5ae04ef785bf77dc7ab8cf11f9f6
+          test "$(git hash-object "$annotations")" = d626f5c9517778b760d8180b2233997b3064e306
+          curl -fL --retry 2 "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx" -o "$model"
+          echo "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d  $model" | sha256sum -c -
+          echo "KIWI_TEST_VITTRACK_MODEL=$model" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_VITTRACK_FOOTAGE=$sample" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_VITTRACK_GROUND_TRUTH=$annotations" >> "$GITHUB_ENV"
+      - name: Obtain pinned facial expression models and real RGB-D motion sample
+        shell: bash
+        run: |
+          mesh="$RUNNER_TEMP/face_landmarks.onnx"
+          blend="$RUNNER_TEMP/face_blendshapes.onnx"
+          curl -fL --retry 2 "https://huggingface.co/naklitechie/face-landmarks-onnx/resolve/main/face_landmarks.onnx" -o "$mesh"
+          curl -fL --retry 2 "https://huggingface.co/fernandotonon/QtMeshEditor-faceblendshapes-onnx/resolve/main/face_blendshapes.onnx" -o "$blend"
+          echo "f38c3321ceffbc9e95103480ad38cc3f52e7e1bde2bcee7cd9355d0b9138ac0c  $mesh" | sha256sum -c -
+          echo "37cf54d3ccf671f8936427437a1a0b627799e16f20439de3cc35aa189ad40c66  $blend" | sha256sum -c -
+          echo "KIWI_TEST_FACE_MESH_MODEL=$mesh" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_FACE_EXPRESSIONS_MODEL=$blend" >> "$GITHUB_ENV"
+          archive="$RUNNER_TEMP/redwood.zip"
+          root="$RUNNER_TEMP/redwood"
+          curl -fL --retry 2 "https://github.com/isl-org/open3d_downloads/releases/download/20220301-data/SampleRedwoodRGBDImages.zip" -o "$archive"
+          echo "43971c5f690c9cfc52dda8c96a0140ee  $archive" | md5sum -c -
+          unzip -q "$archive" -d "$root"
+          first="$(find "$root" -path '*/color/00000.jpg' -print -quit)"
+          test -n "$first"
+          root="$(dirname "$(dirname "$first")")"
+          ffmpeg -hide_banner -loglevel error -framerate 10 -i "$root/color/%05d.jpg" -frames:v 5 -c:v ffv1 -pix_fmt bgr0 -threads 1 "$root/motion.mkv"
+          ffmpeg -hide_banner -loglevel error -i "$root/depth/00000.png" -frames:v 1 -f rawvideo -pix_fmt gray16le -threads 1 "$root/first-depth.bin"
+          echo "KIWI_TEST_RGBD_ROOT=$root" >> "$GITHUB_ENV"
+      - name: Obtain pinned MoveNet models and reference pose trajectories
+        shell: bash
+        run: |
+          root="https://raw.githubusercontent.com/tensorflow/tfjs-models/c731b9ebbd6f4c9e8bf99b0df76bbdbf9c25b07f/pose-detection/test_data"
+          pose="$RUNNER_TEMP/pose_1.mp4"
+          pose_ref="$RUNNER_TEMP/pose_1.json"
+          squat="$RUNNER_TEMP/pose_squats.mp4"
+          squat_ref="$RUNNER_TEMP/pose_squats.full.json"
+          curl -fL --retry 2 "$root/pose_1.mp4" -o "$pose"
+          curl -fL --retry 2 "$root/pose_1.json" -o "$pose_ref"
+          curl -fL --retry 2 "$root/pose_squats.mp4" -o "$squat"
+          curl -fL --retry 2 "$root/pose_squats.full.json" -o "$squat_ref"
+          test "$(git hash-object "$pose")" = bb216491ddc649ec5c3457f5cea80bf0bd48c463
+          test "$(git hash-object "$pose_ref")" = 660abc41a87123af62eb4417faa18b2c14b41674
+          test "$(git hash-object "$squat")" = 83bd13d1e14938d190dd16584487de33d576ea2b
+          test "$(git hash-object "$squat_ref")" = a1eea2ca709b4b6e3de2c8eb876c9675ffd5d497
+          single="$RUNNER_TEMP/movenet_singlepose.onnx"
+          multi="$RUNNER_TEMP/movenet_multipose.onnx"
+          curl -fL --retry 2 "https://huggingface.co/Xenova/movenet-singlepose-lightning/resolve/main/onnx/model.onnx" -o "$single"
+          curl -fL --retry 2 "https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/main/onnx/model.onnx" -o "$multi"
+          echo "1ad4f8d6c2f776a9967db3993c9ca740bc350104f9d37c151dc183fc29a464ad  $single" | sha256sum -c -
+          echo "60f724a56f0119d22d2afcf530019db307c77d4ea598eb5bd53bb65afe93930d  $multi" | sha256sum -c -
+          echo "KIWI_TEST_REAL_BODY_MODEL=$single" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_REAL_MULTI_MODEL=$multi" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_BODY_FOOTAGE=$pose" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_BODY_REFERENCE=$pose_ref" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_SQUAT_FOOTAGE=$squat" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_SQUAT_REFERENCE=$squat_ref" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
