@@ -225,6 +225,8 @@ public partial class MotionTrackingTest : Node
             await CheckRealTrackingFootage();
             await CheckLearnedObject();
             await CheckFaceExpressions();
+            CheckExpressionCurves();
+            await CheckPretrainedBodyFootage();
             await CheckRealCameraMotion();
             var before = Frame(0, 0);
             var after = Frame(7, -4, 29);

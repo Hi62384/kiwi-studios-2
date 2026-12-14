@@ -120,6 +120,7 @@ public partial class MotionTrackingWorkspace : Control
         Button(landmarks, "Body landmarks…", () => OpenLandmarks(false));
         Button(sidebar, "Auto-track people…", OpenMultiPose);
         Button(landmarks, "Face landmarks…", () => OpenLandmarks(true));
+        Button(sidebar, "Expression curves…", OpenExpressionCurves);
         AddObjectTools(sidebar);
         sidebar.AddChild(_tracks);
         _tracks.ItemSelected += index =>

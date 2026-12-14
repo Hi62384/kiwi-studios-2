@@ -450,19 +450,22 @@ public partial class MotionTrackingWorkspace
             float width = ((mouthRight - mouthLeft) * dimensions).Length();
             if (width > 1) _quality.Text += $"  ·  Lip opening {((top - bottom) * dimensions).Length() / width:P0}";
         }
-        var expressionTrack = document.tracks.FirstOrDefault(track => track.ContainsKey("face_expressions") &&
-            track.GetValueOrDefault("face_group", "").AsString() == group);
+        var expressionTrack = FindExpressionTrack(document, group);
         if (expressionTrack != null)
         {
-            var row = expressionTrack["face_expressions"].AsGodotArray<Settings>()
-                .MinBy(sample => Math.Abs(sample["time"].AsDouble() - document.cursor));
-            if (row != null && Math.Abs(row["time"].AsDouble() - document.cursor) <= tolerance &&
-                FootageShotCuts.SameShot(document.shot_cuts, row["time"].AsDouble(), document.cursor))
+            var rows = expressionTrack["face_expressions"].AsGodotArray<Settings>();
+            int nearest = FaceExpressionCurves.Nearest(rows, document.cursor);
+            if (nearest >= 0)
             {
-                var scores = row["coefficients"].AsFloat32Array();
-                if (row["valid"].AsBool() && scores.Length == FootageFaceExpressions.Names.Length)
-                    _quality.Text += $" · Jaw open {scores[25]:P0} · Eye blink L/R {scores[9]:P0}/{scores[10]:P0}";
-                else _quality.Text += " · Expression observation lost";
+                double at = rows[nearest]["time"].AsDouble();
+                if (Math.Abs(at - document.cursor) <= tolerance && FootageShotCuts.SameShot(document.shot_cuts, at, document.cursor))
+                {
+                    var scores = FaceExpressionCurves.Filter(rows, nearest, FaceExpressionCurves.Radius(expressionTrack),
+                        FaceExpressionCurves.Strength(expressionTrack), FrameRate(), document.shot_cuts);
+                    if (scores != null)
+                        _quality.Text += $" · Jaw open {scores[25]:P0} · Eye blink L/R {scores[9]:P0}/{scores[10]:P0}";
+                    else _quality.Text += " · Expression observation lost";
+                }
             }
         }
         float eyeDistance = eyeLine.Length();

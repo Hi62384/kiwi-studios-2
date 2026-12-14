@@ -93,6 +93,34 @@ jobs:
           ffmpeg -hide_banner -loglevel error -framerate 10 -i "$root/color/%05d.jpg" -frames:v 5 -c:v ffv1 -pix_fmt bgr0 -threads 1 "$root/motion.mkv"
           ffmpeg -hide_banner -loglevel error -i "$root/depth/00000.png" -frames:v 1 -f rawvideo -pix_fmt gray16le -threads 1 "$root/first-depth.bin"
           echo "KIWI_TEST_RGBD_ROOT=$root" >> "$GITHUB_ENV"
+      - name: Obtain pinned MoveNet models and reference pose trajectories
+        shell: bash
+        run: |
+          root="https://raw.githubusercontent.com/tensorflow/tfjs-models/c731b9ebbd6f4c9e8bf99b0df76bbdbf9c25b07f/pose-detection/test_data"
+          pose="$RUNNER_TEMP/pose_1.mp4"
+          pose_ref="$RUNNER_TEMP/pose_1.json"
+          squat="$RUNNER_TEMP/pose_squats.mp4"
+          squat_ref="$RUNNER_TEMP/pose_squats.full.json"
+          curl -fL --retry 2 "$root/pose_1.mp4" -o "$pose"
+          curl -fL --retry 2 "$root/pose_1.json" -o "$pose_ref"
+          curl -fL --retry 2 "$root/pose_squats.mp4" -o "$squat"
+          curl -fL --retry 2 "$root/pose_squats.full.json" -o "$squat_ref"
+          test "$(git hash-object "$pose")" = bb216491ddc649ec5c3457f5cea80bf0bd48c463
+          test "$(git hash-object "$pose_ref")" = 660abc41a87123af62eb4417faa18b2c14b41674
+          test "$(git hash-object "$squat")" = 83bd13d1e14938d190dd16584487de33d576ea2b
+          test "$(git hash-object "$squat_ref")" = a1eea2ca709b4b6e3de2c8eb876c9675ffd5d497
+          single="$RUNNER_TEMP/movenet_singlepose.onnx"
+          multi="$RUNNER_TEMP/movenet_multipose.onnx"
+          curl -fL --retry 2 "https://huggingface.co/Xenova/movenet-singlepose-lightning/resolve/main/onnx/model.onnx" -o "$single"
+          curl -fL --retry 2 "https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/main/onnx/model.onnx" -o "$multi"
+          echo "1ad4f8d6c2f776a9967db3993c9ca740bc350104f9d37c151dc183fc29a464ad  $single" | sha256sum -c -
+          echo "60f724a56f0119d22d2afcf530019db307c77d4ea598eb5bd53bb65afe93930d  $multi" | sha256sum -c -
+          echo "KIWI_TEST_REAL_BODY_MODEL=$single" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_REAL_MULTI_MODEL=$multi" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_BODY_FOOTAGE=$pose" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_BODY_REFERENCE=$pose_ref" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_SQUAT_FOOTAGE=$squat" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_SQUAT_REFERENCE=$squat_ref" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
