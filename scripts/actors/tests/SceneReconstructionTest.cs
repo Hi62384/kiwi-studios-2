@@ -30,6 +30,8 @@ public partial class SceneReconstructionTest : Node
             CheckDepthSampling();
             CheckLensGeometry();
             CheckSweepPresentation();
+            CheckAlignedSourceIdentity();
+            CheckDepthEditIdentity();
             CheckSimplification();
             CheckReconstructionPersistence();
             CheckMonocularCalibration();
@@ -335,6 +337,50 @@ public partial class SceneReconstructionTest : Node
             !MotionTrackingWorkspace.AcceptSweepPresentation(.1, .2, .03, cuts) &&
             !MotionTrackingWorkspace.AcceptSweepPresentation(.1, double.NaN, .03, cuts),
             "Sweep source-time selection accepts only finite in-shot presentation frames within tolerance");
+    }
+
+    private void CheckAlignedSourceIdentity()
+    {
+        var times = new[] { 0.0, .04, .08, .2 };
+        Check(MotionTrackingWorkspace.ResolveAlignedPresentation(times, .039999) == .04 &&
+            MotionTrackingWorkspace.ResolveAlignedPresentation(times, .201) == .2 &&
+            MotionTrackingWorkspace.ResolveAlignedPresentation(times, .06) == null &&
+            MotionTrackingWorkspace.ResolveAlignedPresentation(times, 8) == null,
+            "Aligned depth resolves rounded presentation timestamps but rejects unrelated source frames");
+        string path = Path.Combine(Path.GetTempPath(), $"kiwi_reconstruction_stamp_{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(path, "original source");
+            var stamp = MotionTrackingWorkspace.AlignedSourceStamp.Capture(path);
+            Check(stamp.Current(), "Aligned depth source stamp recognizes unchanged files");
+            File.AppendAllText(path, " modified");
+            Check(!stamp.Current(), "Changed depth or footage input invalidates an in-progress save");
+        }
+        finally { File.Delete(path); }
+    }
+
+    private void CheckDepthEditIdentity()
+    {
+        using var project = new MotionTrackingDocument { footage = "user://active.mkv", camera_fov = 70 };
+        using var original = new KiwiFootageDepthMap
+        {
+            FootagePath = "user://original.mkv", SourceTime = 1.5, VerticalFov = 52,
+            DepthUnits = 1, LensAspect = 1.3, HasAlignedCamera = true
+        };
+        original.SetMeta("reconstruction_asset_id", "original-id");
+        using var copy = (KiwiFootageDepthMap)original.Duplicate(false);
+        copy.OriginalDepthPath = "user://original-depth.res";
+        project.RecordReconstructionAsset("original-id", copy.OriginalDepthPath, "Original", "depth", 1.5, 42, 1);
+        project.AssignEditedDepthIdentity(copy, original, "edited-id");
+        project.RecordEditedDepthAsset("edited-id", "user://edited-depth.res", copy.OriginalDepthPath, copy);
+        Check(original.GetMeta("reconstruction_asset_id").AsString() == "original-id" &&
+            copy.GetMeta("reconstruction_asset_id").AsString() == "edited-id" &&
+            copy.GetMeta("reconstruction_parent_asset_id").AsString() == "original-id",
+            "Non-destructive edited copies retain a distinct identity and link to the original");
+        var entry = project.reconstruction_assets[1];
+        Check(project.reconstruction_assets.Count == 2 && entry["source_signature"].AsInt64() == 42 &&
+            entry["footage"].AsString() == original.FootagePath && entry["fov"].AsDouble() == original.VerticalFov,
+            "Edited depth library retains the original camera and source signature instead of the active shot");
     }
 
     private void CheckSimplification()

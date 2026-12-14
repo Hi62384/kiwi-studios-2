@@ -29,6 +29,7 @@ public partial class MotionTrackingWorkspace
 
     private void OpenDepthEditor(string path, KiwiFootageDepthMap asset)
     {
+        var project = document;
         string originalPath = asset.OriginalDepthPath.Length == 0 ? path : asset.OriginalDepthPath;
         var original = originalPath == path ? asset : KiwiFootageDepthMap.LoadAsset(originalPath);
         if (original?.Samples is not { } source)
@@ -227,7 +228,9 @@ public partial class MotionTrackingWorkspace
                 int x = Math.Clamp((int)(uv.X * size.X), 0, size.X - 1);
                 int y = Math.Clamp((int)(uv.Y * size.Y), 0, size.Y - 1);
                 var pixel = new Vector2((x + .5f) / size.X, (y + .5f) / size.Y);
-                float z = source.GetPixel(x, y).R;
+                var sample = source.GetPixel(x, y);
+                float z = sample.R;
+                if (original.HasConfidence && (!float.IsFinite(sample.G) || sample.G <= 0)) return null;
                 var ray = FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, pixel);
                 if (!float.IsFinite(z) || z <= 0 || !ray.IsFinite() || ray.Z >= -1e-6f) return null;
                 return (pixel, ray * (-z / ray.Z));
@@ -271,6 +274,11 @@ public partial class MotionTrackingWorkspace
         async void Save()
         {
             if (saving) return;
+            if ((long)size.X * size.Y > Edits.MaxEditPixels)
+            {
+                status.Text = "This map exceeds the full-resolution editing budget. Use a depth raster of 8.5 million pixels or less.";
+                return;
+            }
             FinishStroke();
             var settings = Current();
             saving = true;
@@ -306,11 +314,20 @@ public partial class MotionTrackingWorkspace
                 copy.Corrections = corrections;
                 copy.OriginalDepthPath = originalPath;
                 copy.ValidFraction = result.Coverage;
+                copy.HasConfidence = result.HasConfidence;
+                string id = project.ReconstructionAssetId(destination);
+                project.AssignEditedDepthIdentity(copy, asset, id);
                 var error = ResourceSaver.Save(copy, destination, ResourceSaver.SaverFlags.Compress);
                 status.Text = error == Error.Ok ? "Saved " + destination.GetFile() : $"Could not save ({error}).";
                 if (error == Error.Ok)
                 {
                     FileOperationsNative.UpdateDepthThumbnail(destination, copy);
+                    if (document == project && IsInsideTree())
+                    {
+                        var before = project.Snapshot();
+                        project.RecordEditedDepthAsset(id, destination, path, copy);
+                        Commit(before, true);
+                    }
                     LocalProjectFilesystem.update_root_folder();
                 }
             }

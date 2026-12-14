@@ -99,6 +99,39 @@ public partial class MotionTrackingDocument : Resource
         reconstruction_assets.Add(entry);
     }
 
+    internal void AssignEditedDepthIdentity(KiwiFootageDepthMap copy, KiwiFootageDepthMap parent, string id)
+    {
+        copy.SetMeta("reconstruction_asset_id", id);
+        copy.SetMeta("reconstruction_document_id", reconstruction_id);
+        copy.SetMeta("reconstruction_parent_asset_id",
+            parent.HasMeta("reconstruction_asset_id") ? parent.GetMeta("reconstruction_asset_id").AsString() : "");
+    }
+
+    internal void RecordEditedDepthAsset(string id, string path, string parentPath, KiwiFootageDepthMap asset)
+    {
+        var parent = reconstruction_assets.FirstOrDefault(row =>
+            row.GetValueOrDefault("path", "").AsString() == parentPath);
+        long signature = parent?.GetValueOrDefault("source_signature", 0L).AsInt64() ?? 0;
+        var sources = new Godot.Collections.Array<Settings>
+        {
+            new Settings { ["footage"] = asset.FootagePath, ["map"] = parentPath,
+                ["original_depth"] = asset.OriginalDepthPath, ["time"] = asset.SourceTime,
+                ["pose"] = asset.CameraPose, ["depth_units"] = asset.DepthUnits }
+        };
+        RecordReconstructionAsset(id, path, path.GetFile().GetBaseName(), "depth", asset.SourceTime,
+            signature, asset.DepthUnits, sources);
+        var entry = reconstruction_assets.First(row => row["id"].AsString() == id);
+        // A corrected copy may have come from a different shot or an offline
+        // asset; retain its measured lens instead of the active editor's lens.
+        entry["footage"] = asset.FootagePath;
+        entry["fov"] = asset.VerticalFov;
+        entry["aspect"] = asset.LensAspect;
+        entry["principal"] = asset.Principal;
+        entry["radial"] = asset.Radial;
+        entry["tangential"] = asset.Tangential;
+        entry["projection"] = asset.ProjectionModel;
+    }
+
     internal MotionObjectTrack? ObjectTrack(string id = "")
     {
         if (object_tracks.Count == 0) return null;

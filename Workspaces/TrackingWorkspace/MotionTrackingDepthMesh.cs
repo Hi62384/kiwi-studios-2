@@ -666,11 +666,18 @@ public partial class MotionTrackingWorkspace
         string title, bool textured, double time, Color[]? vertexColors = null, CancellationToken cancellation = default,
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
         string? proxyRole = null, string? proxySource = null, long? expectedSource = null,
-        int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null)
+        int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null,
+        Func<bool>? externalSourcesCurrent = null)
     {
-        bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && project == document &&
-            !cancellation.IsCancellationRequested &&
-            (!expectedSource.HasValue || expectedSource.Value == ReconstructionSource(project));
+        bool Current()
+        {
+            if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || project != document ||
+                cancellation.IsCancellationRequested ||
+                (expectedSource.HasValue && expectedSource.Value != ReconstructionSource(project))) return false;
+            if (externalSourcesCurrent == null || externalSourcesCurrent()) return true;
+            _status.Text = "A reconstruction source changed. The stale mesh was not saved.";
+            return false;
+        }
         Image? projection = null;
         try
         {

@@ -82,10 +82,18 @@ internal static class FootageDepthEdits
     internal sealed record Raster(Vector2I Size, byte[] Samples, bool HasConfidence);
     internal sealed record Result(Vector2I Size, byte[] Samples, byte[] Provenance, bool HasConfidence, double Coverage);
 
+    // At most a 4K raster per edit. The original and edited buffers, depth,
+    // provenance, brush mask and smoothing scratch all coexist at peak.
+    internal const int MaxEditPixels = 8_500_000;
+
     internal static Result Evaluate(Raster source, Recipe recipe, float scale, CancellationToken cancellation,
         FootageCameraCalibration.Intrinsics? lens = null)
     {
-        int width = source.Size.X, height = source.Size.Y, count = checked(width * height);
+        cancellation.ThrowIfCancellationRequested();
+        int width = source.Size.X, height = source.Size.Y;
+        if (width <= 0 || height <= 0 || (long)width * height > MaxEditPixels)
+            throw new ArgumentException("Depth editing is limited to 8.5 million pixels per operation.");
+        int count = width * height;
         var original = MemoryMarshal.Cast<byte, float>(source.Samples);
         int stride = source.HasConfidence ? 3 : 1;
         if (count <= 0 || original.Length != count * stride) throw new ArgumentException("The depth raster is invalid.");
@@ -94,8 +102,10 @@ internal static class FootageDepthEdits
         bool[]? mask = recipe.Strokes.Length == 0 ? null : Paint();
         for (int i = 0; i < count; i++)
         {
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
             float z = original[i * stride];
-            if (Valid(z) && mask?[i] != true)
+            if (Valid(z) && (!source.HasConfidence || float.IsFinite(original[i * stride + 1]) &&
+                original[i * stride + 1] > 0) && mask?[i] != true)
             {
                 depth[i] = z;
                 provenance[i] = Measured;
@@ -147,7 +157,8 @@ internal static class FootageDepthEdits
                 for (int x = left; x <= right; x++)
                 {
                     int i = y * width + x;
-                    if (mask?[i] == true || (recipe.PlaneHolesOnly && Valid(original[i * stride]))) continue;
+                    if (mask?[i] == true || (recipe.PlaneHolesOnly && Valid(original[i * stride]) &&
+                        (!source.HasConfidence || float.IsFinite(original[i * stride + 1]) && original[i * stride + 1] > 0))) continue;
                     var uv = new Vector2((x + .5f) / width, (y + .5f) / height);
                     if ((plane.B - plane.A).Cross(uv - plane.A) * winding < 0 ||
                         (plane.C - plane.B).Cross(uv - plane.B) * winding < 0 ||
