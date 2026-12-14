@@ -210,10 +210,11 @@ public partial class MotionTrackingWorkspace
                 _status.Text = $"Relative pose: {pairFit.Inliers}/{pairFit.Matches} feature matches · {pairFit.ReprojectionRms:F2}px RMS · left-camera local frame";
             await SaveDepthMap(project, operation, image, estimatePose ? "Calibrated Image Pair Depth" : "Stereo Depth",
                 (double)depth.ValidPixels / depth.Depth.Length, KiwiFootageDepthMap.Method.Stereo, 0,
-                estimatePose ? Transform3D.Identity : null, lens, leftPath, confidence: true, secondaryImage: rightPath,
-                expectedSource: signature, secondaryTime: estimatePose ? 0 : -1, secondaryCamera: pairFit?.RightCamera,
-                externalSourcesCurrent: CurrentSources, secondaryLens: peerLens, localPairFrame: estimatePose,
-                pairInliers: pairFit?.Inliers ?? 0, pairRms: pairFit?.ReprojectionRms ?? 0);
+                Transform3D.Identity, lens, leftPath, confidence: true, secondaryImage: rightPath,
+                expectedSource: signature, secondaryTime: 0,
+                secondaryCamera: pairFit?.RightCamera ?? new Transform3D(Basis.Identity, Vector3.Right * (float)baseline),
+                externalSourcesCurrent: CurrentSources, secondaryLens: peerLens ?? lens, localPairFrame: true,
+                pairInliers: pairFit?.Inliers ?? 0, pairRms: pairFit?.ReprojectionRms ?? 0, pairPoseEstimated: estimatePose);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { if (_work == operation && IsInsideTree()) _status.Text = error.Message; }

@@ -1,0 +1,64 @@
+# Reconstruction acceptance crosswalk
+
+Scope: the reconstruction requirements in `docs/queued_requirements.json` (reconstruction section, test labels A–AX). The underlying shared ledger is not a completion certificate. This crosswalk records evidence, not a blanket status override.
+
+Evidence baseline: commit `806a2bf89d10feb2514ca216cb26453a932c7202`, Actions run [49189263913](https://github.com/Hi62384/kiwi-studios-2/actions/runs/49189263913). 72 focused reconstruction checks, 171 motion-tracking checks, 97 captured-scene checks and 91/93 checks for the two TUM runs passed. Seven of eight integration scripts passed; the compositor workspace hit a runtime lifetime error despite its assertions passing. The newer snapshot, independent stereo pair and visual round-trip changes require fresh execution.
+
+"Verified" means the recorded run demonstrates the specific behavior within its test fixture; it does not certify every production case. "Partial" and "Open" are not passed requirements.
+
+| Test | Evidence status | Evidence / remaining acceptance |
+| --- | --- | --- |
+| A | Partial | Tracking workspace and reconstruction documents exercised; broader UI workflow acceptance open. |
+| B | Partial | Variable frame timing and raster-budget checks; representative full-resolution real video performance open. |
+| C | Partial | Known calibration fixtures; more diverse physical targets and camera models open. |
+| D | Verified | Distorted lens round-trip and radial/tangential checks. |
+| E | Partial | Numeric projection/reprojection and ground alignment invariance; renderer-adapter comparison remains. |
+| F | Verified | Off-center calibrated reconstruction fixtures. |
+| G | Open | Dedicated portrait recording with rotation metadata. |
+| H | Verified | Synthetic stereo and captured disparity comparisons. Independent two-camera pose extension pending. |
+| I | Verified | Invalid disparity, ambiguous/textureless regions rejected. |
+| J | Verified | Synthetic multi-view sweep and captured sequences. |
+| K | Verified | Depth back-projection into 3D. |
+| L | Verified | Confidence, invalid-depth handling, masked samples. |
+| M | Partial | Actual learned model inference and tracked metric/similarity anchors; wider domains and UI acceptance open. |
+| N | Partial | Sparse track triangulation and camera recovery; wider production use open. |
+| O | Verified | Fused dense colored clouds. |
+| P | Partial | Masks and inconsistent depths rejected; diverse moving foreground footage open. |
+| Q | Verified | Depth mesh generation and confidence handling. |
+| R | Verified | Discontinuity-aware sampling and meshing. |
+| S | Verified | Dense surface construction, real captured meshes. |
+| T | Verified | Simplification and gap preservation fixtures. |
+| U | Verified | Planar fit fixtures. |
+| V | Partial | Editable wall/plane proxies; full room workflow open. |
+| W | Partial | Modeling/scene integrations pass; specific reconstructed-model editing round-trip open. |
+| X | Partial | Calibrated texture projection and sparse UV checks; visual rendering of saved assets pending. |
+| Y | Verified | Multi-view texturing and color balancing fixtures. |
+| Z | Verified | Occlusion-aware atlas and free-space checks. |
+| AA | Verified | Ground alignment. |
+| AB | Verified | Distance/scale preservation. |
+| AC | Verified | Y-up alignment. |
+| AD | Verified | Anchor residuals and alignment. |
+| AE | Partial | Synthetic aligned shots with distinct cameras and lenses; larger independent real shots open. |
+| AF | Partial | Numeric reprojection diagnostics; visual footage overlay acceptance open. |
+| AG | Verified | Reprojection error diagnostics. |
+| AH | Partial | Scene and camera fixtures; fixed-object playback over real footage open. |
+| AI | Verified | Pure rotation and stationary camera rejection. |
+| AJ | Verified | Textureless inputs rejected, including TUM benchmark. |
+| AK | Partial | Shot cut separation fixtures; wider edited footage open. |
+| AL | Partial | Relative/metric/approximate units preserved; broader unknown-scale UI acceptance open. |
+| AM | Partial | Unsupported regions and free-space contradictions rejected; comprehensive hidden-surface acceptance open. |
+| AN | Partial | Model and scene integration checks; complete reconstruction-to-scene workflow open. |
+| AO | Open | Dedicated reconstructed collision proxy physics interaction. |
+| AP | Partial | VFR decode and retiming fixtures; complete camera synchronization across edits open. |
+| AQ | Partial | Native resource and manifest persistence; visual material round-trip pending. |
+| AR | Partial | Offline manifests; full missing-footage relink workflow open. |
+| AS | Partial | Ground/camera/plane/depth edit undo and redo fixtures; broader combined editing open. |
+| AT | Partial | Background execution and memory bounds; measured interactive responsiveness open. |
+| AU | Partial | Cancellation and source-stamp checks; new preview/save cancellation path pending. |
+| AV | Open | Real 720p/1080p end-to-end timing and peak memory. Baseline peak ~830 MiB at reduced analysis raster is not this acceptance test. |
+| AW | Partial | Native asset persistence; rendered resource round-trip pending. |
+| AX | Partial | Previous compositor lifetime regression failed; newest fix and full rerun pending. |
+
+The TUM moving-camera benchmarks use measured reference poses. The Middlebury captured-image tests exercise footage-solved landmarks and learned reconstruction; neither represents all continuous production footage. Further gaps include automatic intrinsic calibration for arbitrary unknown cameras, broader calibration targets, rolling shutter/motion blur, real dynamic foreground segmentation, and subjective quality inspection. Do not mark the complete overhaul verified until these applicable requirements are satisfied or explicitly scoped out.
+
+Stereo still pairs, including legacy assets, must remain in left-camera local coordinates. Native assets preserve calibration and pose provenance; raw EXR intentionally carries raster samples rather than complete camera metadata. Do not use a raw EXR as proof of world registration.

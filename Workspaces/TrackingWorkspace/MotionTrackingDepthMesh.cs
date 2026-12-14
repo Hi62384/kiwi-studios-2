@@ -109,8 +109,11 @@ public partial class MotionTrackingWorkspace
                 _status.Text = "Choose a valid Kiwi depth resource.";
                 return;
             }
-            if (asset is { HasAlignedCamera: true }) time = asset.SourceTime;
-            Transform3D? pose = asset is { HasAlignedCamera: true } ? asset.CameraPose : CameraAt(project, time, 1.1 / FrameRate());
+            bool localPair = asset?.IsLocalStereoFrame == true;
+            bool savedCamera = asset is { HasAlignedCamera: true } || localPair;
+            if (savedCamera) time = asset!.SourceTime;
+            Transform3D? pose = localPair ? Transform3D.Identity :
+                asset is { HasAlignedCamera: true } ? asset.CameraPose : CameraAt(project, time, 1.1 / FrameRate());
             if (pose is not { } camera)
             {
                 _status.Text = "Choose a map with a saved camera or move the playhead to a calibrated frame.";
@@ -121,9 +124,9 @@ public partial class MotionTrackingWorkspace
                 normalized = false;
                 rayDistance = false;
                 if (!asset.HasConfidence) minimumConfidence = 0;
-                if (!asset.HasAlignedCamera && !CompositeFootageRelink.SameSource(asset.FootagePath, project.footage)) textured = false;
+                if (!savedCamera && !CompositeFootageRelink.SameSource(asset.FootagePath, project.footage)) textured = false;
             }
-            string projectionSource = asset is { HasAlignedCamera: true } ? asset.FootagePath : project.footage;
+            string projectionSource = savedCamera ? asset!.FootagePath : project.footage;
             if (!Godot.FileAccess.FileExists(projectionSource)) textured = false;
             if (normalized && far <= near) { _status.Text = "Far depth must exceed near depth."; return; }
             using var data = asset != null ? asset.CopySamples() : Image.LoadFromFile(file);
@@ -165,28 +168,28 @@ public partial class MotionTrackingWorkspace
                         _status.Text = "The depth map or tracking data changed. Build the surface again.";
                     return;
                 }
-            if (!IsInsideTree() || project != document || operation.IsCancellationRequested) return;
-            if (meshData == null)
-            {
-                _status.Text = pointCloud ? "No usable depth points were found." : "No connected surface meets the depth gap limit.";
-                return;
-            }
-            string title = pointCloud ? "Depth Points" : "Depth Surface";
-            if (approximate) title = "Approximate " + title;
-            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
-            {
-                new Godot.Collections.Dictionary
+                if (!IsInsideTree() || project != document || operation.IsCancellationRequested) return;
+                if (meshData == null)
                 {
-                    ["map"] = file, ["footage"] = asset?.FootagePath ?? project.footage,
-                    ["time"] = time, ["pose"] = camera, ["depth_units"] = approximate ? 3 : asset?.DepthUnits ?? 0,
-                    ["local_pair_frame"] = asset?.LocalPairFrame ?? false
+                    _status.Text = pointCloud ? "No usable depth points were found." : "No connected surface meets the depth gap limit.";
+                    return;
                 }
-            };
-            await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
-                expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources,
-                externalSourcesCurrent: () => fileStamp == CompositingEvaluator.TrackingFileStamp(file) &&
-                    (!projectionStamp.HasValue || projectionStamp.Value.Current()), projectionSource: projectionSource,
-                cancellation: operation.Token);
+                string title = pointCloud ? "Depth Points" : "Depth Surface";
+                if (approximate) title = "Approximate " + title;
+                var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>
+                {
+                    new Godot.Collections.Dictionary
+                    {
+                        ["map"] = file, ["footage"] = asset?.FootagePath ?? project.footage,
+                        ["time"] = time, ["pose"] = camera, ["depth_units"] = approximate ? 3 : asset?.DepthUnits ?? 0,
+                        ["local_pair_frame"] = localPair
+                    }
+                };
+                await SaveReconstructedMesh(project, meshData, title, textured, time, preview: preview,
+                    expectedSource: signature, depthUnits: approximate ? 3 : asset?.DepthUnits ?? 0, sources: sources,
+                    externalSourcesCurrent: () => fileStamp == CompositingEvaluator.TrackingFileStamp(file) &&
+                        (!projectionStamp.HasValue || projectionStamp.Value.Current()), projectionSource: projectionSource, projectionExact: savedCamera,
+                    cancellation: operation.Token);
             }
             finally
             {
@@ -683,7 +686,7 @@ public partial class MotionTrackingWorkspace
         FootageTextureAtlas.Atlas? atlas = null, bool preview = false, bool refineProjection = false,
         string? proxyRole = null, string? proxySource = null, long? expectedSource = null,
         int depthUnits = 0, Godot.Collections.Array<Godot.Collections.Dictionary>? sources = null,
-        Func<bool>? externalSourcesCurrent = null, string? projectionSource = null)
+        Func<bool>? externalSourcesCurrent = null, string? projectionSource = null, bool projectionExact = false)
     {
         string sourceFootage = projectionSource ?? project.footage;
         bool Current()
@@ -700,7 +703,7 @@ public partial class MotionTrackingWorkspace
         {
             if (atlas != null)
                 projection = Image.CreateFromData(atlas.Size, atlas.Size, false, Image.Format.Rgba8, atlas.Pixels);
-            else if (textured) projection = await ReadProjectionFrame(sourceFootage, time, cancellation);
+            else if (textured) projection = await ReadProjectionFrame(sourceFootage, time, cancellation, projectionExact);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -812,7 +815,7 @@ public partial class MotionTrackingWorkspace
         if (saveError == Error.Ok) LocalProjectFilesystem.update_root_folder();
     }
 
-    private async Task<Image> ReadProjectionFrame(string footage, double time, CancellationToken cancellation = default)
+    private async Task<Image> ReadProjectionFrame(string footage, double time, CancellationToken cancellation = default, bool exactPresentation = false)
     {
         if (time == 0 && CompositeWorkspaceFiles.RasterExtensions.Contains(footage.GetExtension().ToLowerInvariant()))
         {
@@ -840,7 +843,10 @@ public partial class MotionTrackingWorkspace
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         limit.CancelAfter(TimeSpan.FromSeconds(30));
         var index = await CompositeFootageDecoder.ReadIndex(probe, source, limit.Token);
-        var bytes = await CompositeFootageDecoder.Decode(decoder, source, index.At(time), width, height, limit.Token, index.Color);
+        double frameTime = exactPresentation
+            ? ResolveAlignedPresentation(index.Times, time) ?? throw new InvalidOperationException("The saved camera time does not match a source frame.")
+            : index.At(time);
+        var bytes = await CompositeFootageDecoder.Decode(decoder, source, frameTime, width, height, limit.Token, index.Color);
         if (!index.Color.LinearDecode) return Image.CreateFromData(width, height, false, Image.Format.Rgba8, bytes);
         var imageBytes = await Task.Run(() => LinearProjectionBytes(bytes, width, height, limit.Token), limit.Token);
         return Image.CreateFromData(width, height, false, Image.Format.Rgba8, imageBytes);

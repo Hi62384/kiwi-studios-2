@@ -25,6 +25,7 @@ public partial class SceneReconstructionTest : Node
             CheckStereoPrecision();
             CheckCalibratedStereo();
             CheckIndependentStereoPose();
+            CheckStereoDepthProvenance();
             CheckConfidenceSurface();
             CheckExposure();
             CheckLargeRegistration();
@@ -226,6 +227,34 @@ public partial class SceneReconstructionTest : Node
             FootageStereoRectification.Estimate(reference, support with { Camera = new Transform3D(Basis.Identity, Vector3.Forward) },
                 size, lens, peerLens, 48, .25f, default) == null,
             "Calibrated stereo rejects coincident centers and unusable purely axial rectification");
+    }
+
+    private void CheckStereoDepthProvenance()
+    {
+        using var image = Image.CreateEmpty(4, 4, false, Image.Format.Rf);
+        image.Fill(new Color(2, 0, 0));
+        using var pair = new KiwiFootageDepthMap
+        {
+            Samples = image, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
+            SecondaryImage = "right.png", HasAlignedCamera = true, LocalPairFrame = true,
+            HasSecondaryCamera = true, HasSecondaryLens = true, SecondarySourceTime = 0,
+            SecondaryCameraPose = new Transform3D(Basis.Identity, Vector3.Right * .1f)
+        };
+        Check(pair.IsUsable && pair.IsLocalStereoFrame,
+            "Declared rectified still pair preserves its local frame without invented pose inliers");
+        pair.PairPoseEstimated = true;
+        Check(!pair.IsUsable, "Estimated pair requires verified feature support");
+        pair.PairInlierCount = 20;
+        pair.PairReprojectionRms = .4;
+        Check(pair.IsUsable, "Estimated pair retains verified pose provenance");
+        pair.SecondaryCameraPose = Transform3D.Identity;
+        Check(!pair.IsUsable, "Zero baseline cannot certify a local stereo pair");
+        pair.LocalPairFrame = false;
+        pair.HasSecondaryCamera = false;
+        pair.HasAlignedCamera = false;
+        Check(pair.IsLocalStereoFrame, "Legacy still-pair depth never inherits the active shot camera");
+        pair.HasAlignedCamera = true;
+        Check(!pair.IsLocalStereoFrame, "Aligned footage depth retains its world camera");
     }
 
     private void CheckIndependentStereoPose()

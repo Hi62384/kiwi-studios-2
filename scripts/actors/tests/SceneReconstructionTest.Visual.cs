@@ -68,7 +68,7 @@ public partial class SceneReconstructionTest
                 $"{name}: native textured surface renders {covered} visible pixels and saves a real source-view comparison");
             // Save/reopen the native mesh including its editable embedded
             // material, then exercise that exact resource from an orbit view.
-            string asset = Path.Combine(path, name + "_mesh.res");
+            string asset = "res://.godot/verification/reconstruction_visual/" + name + "_mesh.res";
             var save = ResourceSaver.Save(mesh, asset, ResourceSaver.SaverFlags.Compress);
             using var loaded = save == Error.Ok ? ResourceLoader.Load<ArrayMesh>(asset, cacheMode: ResourceLoader.CacheMode.IgnoreDeep) : null;
             Check(loaded is { } && loaded.GetSurfaceCount() == 1 &&
@@ -88,8 +88,12 @@ public partial class SceneReconstructionTest
                 await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             }
             using var orbit = viewport.GetTexture().GetImage();
-            Check(orbit.SavePng(Path.Combine(path, name + "_orbit.png")) == Error.Ok,
-                $"{name}: saved orbit view of the actual reconstructed scene");
+            orbit.Convert(Image.Format.Rgba8);
+            var orbitPixels = orbit.GetData();
+            int orbitCovered = 0;
+            for (int i = 3; i < orbitPixels.Length; i += 4) if (orbitPixels[i] > 128) orbitCovered++;
+            Check(orbit.SavePng(Path.Combine(path, name + "_orbit.png")) == Error.Ok && orbitCovered > 0,
+                $"{name}: saved orbit view of the actual reconstructed scene ({orbitCovered} visible pixels)");
             instance.Mesh = null;
         }
         finally

@@ -582,7 +582,7 @@ public partial class MotionTrackingWorkspace
         string secondaryImage = "", long? expectedSource = null,
         FootageMonocularDepthCalibration.Fit? monocularCalibration = null, int? depthUnitsOverride = null,
         double secondaryTime = -1, Transform3D? secondaryCamera = null, Func<bool>? externalSourcesCurrent = null,
-        FootageCameraCalibration.Intrinsics? secondaryLens = null, bool localPairFrame = false, int pairInliers = 0, double pairRms = 0)
+        FootageCameraCalibration.Intrinsics? secondaryLens = null, bool localPairFrame = false, int pairInliers = 0, double pairRms = 0, bool pairPoseEstimated = false)
     {
         int depthUnits = depthUnitsOverride ?? (method == KiwiFootageDepthMap.Method.Monocular ? 3 :
             method == KiwiFootageDepthMap.Method.Stereo || project.metric_scale_known ? 1 : 2);
@@ -616,7 +616,7 @@ public partial class MotionTrackingWorkspace
                 SecondaryRadial = secondaryLens is { } other ? new Vector2((float)other.K1, (float)other.K2) : Vector2.Zero,
                 SecondaryTangential = secondaryLens is { } tangent ? new Vector2((float)tangent.P1, (float)tangent.P2) : Vector2.Zero,
                 SecondaryProjectionModel = (int)(secondaryLens?.Model ?? lens.Model),
-                LocalPairFrame = localPairFrame, PairInlierCount = pairInliers, PairReprojectionRms = pairRms,
+                LocalPairFrame = localPairFrame, PairPoseEstimated = pairPoseEstimated, PairInlierCount = pairInliers, PairReprojectionRms = pairRms,
                 ValidFraction = coverage, HasConfidence = confidence,
                 DepthUnits = depthUnits,
                 HasAlignedCamera = camera.HasValue, CameraPose = camera ?? Transform3D.Identity,
@@ -643,7 +643,7 @@ public partial class MotionTrackingWorkspace
                 {
                     new Godot.Collections.Dictionary { ["footage"] = source, ["time"] = time, ["pose"] = camera ?? Transform3D.Identity },
                     new Godot.Collections.Dictionary { ["footage"] = secondaryImage, ["time"] = secondaryTime, ["pose"] = secondaryCamera.Value,
-                        ["local_pair_frame"] = localPairFrame, ["pose_inliers"] = pairInliers, ["pose_rms"] = pairRms }
+                        ["local_pair_frame"] = localPairFrame, ["pose_estimated"] = pairPoseEstimated, ["pose_inliers"] = pairInliers, ["pose_rms"] = pairRms }
                 };
             RecordSavedReconstruction(project, assetId, path, title, "depth", time, signature, depthUnits, sources);
         }

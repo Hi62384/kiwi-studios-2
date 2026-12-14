@@ -27,6 +27,7 @@ public partial class KiwiFootageDepthMap : Resource
     // Independent still pairs define their own left-camera coordinate
     // system. They must not be silently treated as a registered world.
     [Export] public bool LocalPairFrame { get; set; }
+    [Export] public bool PairPoseEstimated { get; set; }
     [Export] public int PairInlierCount { get; set; }
     [Export] public double PairReprojectionRms { get; set; }
     [Export] public double ValidFraction { get; set; }
@@ -56,6 +57,10 @@ public partial class KiwiFootageDepthMap : Resource
         SecondaryPrincipal, SecondaryRadial.X, SecondaryRadial.Y, SecondaryTangential.X, SecondaryTangential.Y,
         (FootageCameraCalibration.ProjectionModel)SecondaryProjectionModel);
 
+    // Older native still-pair assets did not store a camera or local-frame flag.
+    internal bool IsLocalStereoFrame => LocalPairFrame ||
+        SourceMethod == Method.Stereo && !HasAlignedCamera && SecondaryImage.Length > 0;
+
     internal bool IsUsable => Samples is { } image && !image.IsEmpty() &&
         (long)image.GetWidth() * image.GetHeight() <= 32_000_000 &&
         (HasConfidence ? image.GetFormat() == Image.Format.Rgbf : image.GetFormat() is Image.Format.Rf or Image.Format.Rgbf) &&
@@ -64,8 +69,10 @@ public partial class KiwiFootageDepthMap : Resource
         FootageCameraCalibration.Valid(Lens) &&
         (!HasAlignedCamera || FootageCameraCalibration.ValidCamera(CameraPose)) &&
         (!HasSecondaryLens || FootageCameraCalibration.Valid(SecondaryLens)) &&
-        (!LocalPairFrame || HasAlignedCamera && HasSecondaryCamera && HasSecondaryLens && PairInlierCount >= 12 &&
-            double.IsFinite(PairReprojectionRms) && PairReprojectionRms >= 0) &&
+        (!LocalPairFrame || SourceMethod == Method.Stereo && HasAlignedCamera && HasSecondaryCamera && HasSecondaryLens &&
+            CameraPose.IsEqualApprox(Transform3D.Identity) && SecondaryCameraPose.Origin.LengthSquared() > 1e-12f &&
+            (!(PairPoseEstimated || PairInlierCount > 0) || PairInlierCount >= 12 &&
+                double.IsFinite(PairReprojectionRms) && PairReprojectionRms >= 0)) &&
         (!HasSecondaryCamera || HasAlignedCamera && double.IsFinite(SecondarySourceTime) && SecondarySourceTime >= 0 &&
             FootageCameraCalibration.ValidCamera(SecondaryCameraPose));
 
