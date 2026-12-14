@@ -445,6 +445,9 @@ internal sealed class ParticleEmitterStackEditor
         grid.AddChild(new Label { Text = "Output" });
         var output = new OptionButton();
         output.AddItem("Reusable sprite sheet"); output.AddItem("Transparent PNG sequence");
+        output.AddItem("Linear HDR EXR sequence");
+        output.SetItemDisabled(2, !ParticleSpriteBakeJob.SupportsHdrCapture);
+        output.TooltipText = "HDR EXR requires Forward+ and floating-point viewport readback. PNG and sprite sheets work in both renderers.";
         output.Select(0); grid.AddChild(output);
         var columns = Field("Atlas columns (0 = auto)", 0, 0, 120, 1);
         var padding = Field("Atlas padding (px)", 1, 0, 16, 1);
@@ -487,7 +490,7 @@ internal sealed class ParticleEmitterStackEditor
         grid.AddChild(playback);
         var explanation = new Label
         {
-            Text = "Isolated transparent preview, up to 120 samples. Atlas: 32 MiB limit. PNG sequence: a new <name>_frames folder with a manifest, written one frame at a time. Scene-dependent colliders, linked actors and historical physics are not supported in this preview. Native GPU replay remains bounded; this is a visual bake, not a physical state cache.",
+            Text = "Isolated transparent preview, up to 120 samples. Atlas: 32 MiB limit. PNG/EXR sequences write one frame at a time to a new <name>_frames folder with timing metadata. EXR uses floating-point linear viewport values, not raw lighting passes. Scene-dependent colliders, linked actors and historical physics are not supported in this preview. Native GPU replay remains bounded.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             CustomMinimumSize = new Vector2(0, 76)
         };
@@ -508,10 +511,11 @@ internal sealed class ParticleEmitterStackEditor
             dialog.QueueFree();
             string problem = ParticleSpriteBakeJob.Validate(options);
             if (problem.Length > 0) { _presetStatus.Text = problem; return; }
-            bool sequence = options.Output == ParticleSpriteBakeJob.OutputMode.PngSequence;
+            bool sequence = ParticleSpriteBakeJob.IsSequence(options.Output);
+            string extension = ParticleSpriteBakeJob.Extension(options.Output);
             var save = ActorProjectResourceSaveDialog.open(_dialog,
-                sequence ? "Choose PNG sequence base name" : "Save particle sprite sheet", _actor.display_name + " sprites",
-                sequence ? "png" : "res", false, Array.Empty<string>(), default);
+                sequence ? "Choose " + extension.ToUpperInvariant() + " sequence base name" : "Save particle sprite sheet", _actor.display_name + " sprites",
+                extension, false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
                 if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
@@ -530,7 +534,7 @@ internal sealed class ParticleEmitterStackEditor
                 if (GodotObject.IsInstanceValid(progress)) progress.QueueFree();
                 if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
                 _presetStatus.Text = error.Length == 0
-                    ? sequence ? "PNG frames and manifest saved to " + ParticleSpriteBakeJob.SequenceDirectory(result["path"].AsString())
+                    ? sequence ? extension.ToUpperInvariant() + " frames and manifest saved to " + ParticleSpriteBakeJob.SequenceDirectory(result["path"].AsString())
                         : "Sprite sheet saved. Use it in an Image 2D actor or particle flipbook."
                     : error;
                 if (error.Length == 0) LocalProjectFilesystem.update_root_folder();

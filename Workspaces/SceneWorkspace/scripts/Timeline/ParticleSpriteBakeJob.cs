@@ -8,7 +8,13 @@ internal static class ParticleSpriteBakeJob
 {
     internal const int MaximumFrames = 120;
     internal const long MaximumAtlasBytes = 32L * 1024 * 1024;
-    internal enum OutputMode { SpriteSheet, PngSequence }
+    internal enum OutputMode { SpriteSheet, PngSequence, ExrSequence }
+    internal static bool SupportsHdrCapture => RenderingServer.GetCurrentRenderingMethod() == "forward_plus";
+    internal static bool IsSequence(OutputMode mode) => mode is OutputMode.PngSequence or OutputMode.ExrSequence;
+    internal static string Extension(OutputMode mode) => mode switch
+    {
+        OutputMode.PngSequence => "png", OutputMode.ExrSequence => "exr", _ => "res"
+    };
     internal sealed record Options(double From, double To, int Rate, int Size, float View,
         KiwiSpriteSheet.Playback Playback, Vector3? Center = null, Vector2? CameraAngles = null,
         Vector2? Pivot = null, int? Height = null, int Columns = 0, int Padding = 1,
@@ -78,7 +84,7 @@ internal static class ParticleSpriteBakeJob
         double requested = Math.Ceiling((options.To - options.From) * options.Rate - 1e-8);
         if (requested < 1 || requested > MaximumFrames) return "Bake at most 120 frames per sprite sheet.";
         int frames = (int)requested;
-        if (options.Output == OutputMode.PngSequence) return "";
+        if (IsSequence(options.Output)) return "";
         if (options.Columns < 0 || options.Columns > frames) return "Atlas columns must be automatic (0) or at most the frame count.";
         var grid = Grid(options);
         var size = FrameSize(options);
@@ -129,6 +135,54 @@ internal static class ParticleSpriteBakeJob
         return Image.CreateFromData(outWidth, outHeight, false, Image.Format.Rgba8, output);
     }
 
+    // HDR readback must already be floating-point RGBA. Never promote an
+    // 8-bit screenshot and label it HDR. Work directly on the native float/
+    // half data, without an additional full-size conversion buffer.
+    internal static bool FloatingRgba(Image image) =>
+        image.GetFormat() is Image.Format.Rgbaf or Image.Format.Rgbah;
+
+    internal static Image ResampleHdr(Image source, int factor, bool premultiplied)
+    {
+        int width = source.GetWidth(), height = source.GetHeight();
+        if (!FloatingRgba(source) || factor is not (1 or 2) ||
+            width < 1 || height < 1 || width > 1024 || height > 1024 ||
+            width % factor != 0 || height % factor != 0)
+            throw new ArgumentException("HDR capture needs a bounded floating-point RGBA frame.");
+        bool half = source.GetFormat() == Image.Format.Rgbah;
+        int outWidth = width / factor, outHeight = height / factor, count = factor * factor;
+        byte[] input = source.GetData(), output = new byte[outWidth * outHeight * 16];
+        var pixels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(output.AsSpan());
+        var floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(input.AsSpan());
+        var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(input.AsSpan());
+        static float Finite(float value) => float.IsFinite(value) ? value : 0;
+        for (int y = 0; y < outHeight; y++)
+        for (int x = 0; x < outWidth; x++)
+        {
+            double red = 0, green = 0, blue = 0, alpha = 0;
+            for (int dy = 0; dy < factor; dy++)
+            for (int dx = 0; dx < factor; dx++)
+            {
+                int i = ((y * factor + dy) * width + x * factor + dx) * 4;
+                float r = Finite(half ? (float)halves[i] : floats[i]);
+                float g = Finite(half ? (float)halves[i + 1] : floats[i + 1]);
+                float b = Finite(half ? (float)halves[i + 2] : floats[i + 2]);
+                float a = Math.Clamp(Finite(half ? (float)halves[i + 3] : floats[i + 3]), 0, 1);
+                double weight = a <= 0 ? 0 : premultiplied ? 1 : a;
+                red += r * weight; green += g * weight; blue += b * weight;
+                alpha += a;
+            }
+            int at = (y * outWidth + x) * 4;
+            if (alpha > 1e-12)
+            {
+                pixels[at] = Finite((float)(red / alpha));
+                pixels[at + 1] = Finite((float)(green / alpha));
+                pixels[at + 2] = Finite((float)(blue / alpha));
+            }
+            pixels[at + 3] = (float)(alpha / count);
+        }
+        return Image.CreateFromData(outWidth, outHeight, false, Image.Format.Rgbaf, output);
+    }
+
     private static string ValidateStack(Settings values)
     {
         using var stack = values.GetValueOrDefault(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
@@ -160,9 +214,12 @@ internal static class ParticleSpriteBakeJob
         if (DisplayServer.GetName() == "headless" || !GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() ||
             !GodotObject.IsInstanceValid(actor) || !current()) return "A live rendering viewport is required.";
         string destination = ProjectSettings.GlobalizePath(path);
-        bool sequence = options.Output == OutputMode.PngSequence;
-        if (System.IO.Path.GetExtension(destination).ToLowerInvariant() != (sequence ? ".png" : ".res"))
-            return sequence ? "Choose a .png base name for a new sequence folder." : "Choose a binary .res destination.";
+        bool sequence = IsSequence(options.Output), hdr = options.Output == OutputMode.ExrSequence;
+        if (hdr && !SupportsHdrCapture)
+            return "HDR EXR capture requires Forward+. Use PNG on this renderer.";
+        string extension = Extension(options.Output);
+        if (System.IO.Path.GetExtension(destination).ToLowerInvariant() != "." + extension)
+            return sequence ? "Choose a ." + extension + " base name for a new sequence folder." : "Choose a binary .res destination.";
         if (sequence)
         {
             destination = SequenceDirectory(path);
@@ -177,7 +234,7 @@ internal static class ParticleSpriteBakeJob
         var view = new SubViewport
         {
             Size = renderSize, OwnWorld3D = true, World2D = new World2D(), TransparentBg = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always
+            UseHdr2D = hdr, RenderTargetUpdateMode = SubViewport.UpdateMode.Always
         };
         bool canvas = actor.type_id.ToString() == "particles_2d";
         using var previewData = new ActorData { id = "particle_sprite_bake", type_id = canvas ? "particles_2d" : "particles_3d" };
@@ -232,14 +289,19 @@ internal static class ParticleSpriteBakeJob
                 if (!GodotObject.IsInstanceValid(view) || !view.IsInsideTree() || !current()) return "Bake cancelled; previous file preserved.";
                 using var image = view.GetTexture().GetImage();
                 if (image == null || image.IsEmpty() || image.GetSize() != renderSize) return "The particle renderer did not produce a frame.";
-                if (image.GetFormat() != Image.Format.Rgba8) image.Convert(Image.Format.Rgba8);
-                using var filtered = options.Supersampling > 1 || options.UnpremultiplyAlpha
+                if (hdr && !FloatingRgba(image))
+                    return "The renderer did not expose floating-point RGBA; no HDR output was published.";
+                if (!hdr && image.GetFormat() != Image.Format.Rgba8) image.Convert(Image.Format.Rgba8);
+                using var filtered = hdr ? ResampleHdr(image, options.Supersampling, options.UnpremultiplyAlpha) :
+                    options.Supersampling > 1 || options.UnpremultiplyAlpha
                     ? Resample(image, options.Supersampling, options.UnpremultiplyAlpha) : null;
                 var frame = filtered ?? image;
                 if (sequence)
                 {
-                    if (frame.SavePng(System.IO.Path.Combine(staging, $"frame_{index:D4}.png")) != Error.Ok)
-                        return "Could not save a PNG frame; previous outputs were preserved.";
+                    string framePath = System.IO.Path.Combine(staging, $"frame_{index:D4}.{extension}");
+                    Error written = hdr ? frame.SaveExr(framePath) : frame.SavePng(framePath);
+                    if (written != Error.Ok)
+                        return "Could not save a " + extension.ToUpperInvariant() + " frame; previous outputs were preserved.";
                 }
                 else atlas!.BlitRect(frame, new Rect2I(Vector2I.Zero, frameSize), sheet.Region(index).Position);
                 progress($"Frame {index + 1}/{frames}");
@@ -249,9 +311,11 @@ internal static class ParticleSpriteBakeJob
             {
                 var manifest = new
                 {
-                    version = 1, format = "png_rgba8", frame_count = frames, fps = options.Rate,
+                    version = 1, format = hdr ? "exr_rgba_float" : "png_rgba8", frame_count = frames, fps = options.Rate,
                     width = frameSize.X, height = frameSize.Y, source_start = options.From,
-                    playback = options.Playback.ToString(), filename_pattern = "frame_{index:D4}.png",
+                    encoding = hdr ? "linear_hdr_viewport" : "renderer_values",
+                    renderer = RenderingServer.GetCurrentRenderingMethod(),
+                    playback = options.Playback.ToString(), filename_pattern = "frame_{index:D4}." + extension,
                     pivot_x = sheet.Pivot.X, pivot_y = sheet.Pivot.Y, supersampling = options.Supersampling,
                     alpha = options.UnpremultiplyAlpha ? "straight_from_premultiplied" :
                         options.Supersampling > 1 ? "alpha_weighted_straight_input" : "renderer_values"

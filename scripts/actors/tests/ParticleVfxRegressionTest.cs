@@ -317,6 +317,27 @@ public partial class ParticleVfxRegressionTest : Node
         Check(downsample.GetData().SequenceEqual(new byte[] { 255,0,0,32 }) &&
             straight.GetData().SequenceEqual(new byte[] { 255,0,0,128 }),
             "Alpha-aware supersampling preserves edge color and optional unpremultiplication");
+        using var hdrInput = Image.CreateEmpty(2, 2, false, Image.Format.Rgbah);
+        hdrInput.SetPixel(0, 0, new Color(4, .5f, .25f, .5f));
+        hdrInput.SetPixel(1, 0, new Color(100, 100, 100, 0));
+        using var hdrFiltered = ParticleSpriteBakeJob.ResampleHdr(hdrInput, 2, false);
+        var hdrPixel = hdrFiltered.GetPixel(0, 0);
+        using var hdrPremul = Image.CreateEmpty(1, 1, false, Image.Format.Rgbaf);
+        hdrPremul.SetPixel(0, 0, new Color(2, .25f, .125f, .5f));
+        using var hdrStraight = ParticleSpriteBakeJob.ResampleHdr(hdrPremul, 1, true);
+        Check(hdrFiltered.GetFormat() == Image.Format.Rgbaf && Math.Abs(hdrPixel.R-4)<.001 &&
+            Math.Abs(hdrPixel.A-.125)<.001 && Math.Abs(hdrStraight.GetPixel(0,0).R-4)<.001,
+            "Float/half HDR filtering retains radiance above one and ignores fully transparent texels");
+        string hdrFixture = "user://vfx_hdr_filter_" + Guid.NewGuid().ToString("N") + ".exr";
+        try
+        {
+            Check(hdrFiltered.SaveExr(hdrFixture) == Error.Ok, "HDR filter result saves as EXR");
+            using var reopenedHdr = Image.LoadFromFile(hdrFixture);
+            var savedPixel = reopenedHdr.GetPixel(0, 0);
+            Check(ParticleSpriteBakeJob.FloatingRgba(reopenedHdr) && Math.Abs(savedPixel.R-4)<.01 &&
+                Math.Abs(savedPixel.A-.125)<.001, "EXR roundtrip retains HDR radiance and alpha");
+        }
+        finally { DirAccess.RemoveAbsolute(hdrFixture); }
         options = rectangular with { Center = new Vector3(2, 0, 0), Pivot = new Vector2(.25f, .75f) };
         if (DisplayServer.GetName() == "headless") return;
         using var data = new ActorData { id = "sprite_bake_test", type_id = "particles_2d" };
@@ -383,6 +404,43 @@ public partial class ParticleVfxRegressionTest : Node
                 "Cancelled sequence never publishes incomplete output");
         }
         finally { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
+
+        // Real floating-point readback on the supported renderer. Verify that
+        // an unsupported backend refuses to publish rather than writing LDR.
+        var exr = options with { To = .2, Output = ParticleSpriteBakeJob.OutputMode.ExrSequence, Supersampling = 1 };
+        string exrPath = "user://vfx_capture_" + Guid.NewGuid().ToString("N") + ".exr";
+        string exrFolder = ParticleSpriteBakeJob.SequenceDirectory(exrPath);
+        try
+        {
+            string result = await ParticleSpriteBakeJob.Run(this, data, exr, exrPath, () => true, _ => { });
+            if (!ParticleSpriteBakeJob.SupportsHdrCapture)
+                Check(result.Length > 0 && !System.IO.Directory.Exists(exrFolder), "Compatibility refuses unsupported HDR capture");
+            else
+            {
+                string framePath = System.IO.Path.Combine(exrFolder, "frame_0000.exr");
+                bool written = result.Length == 0 && System.IO.File.Exists(framePath);
+                Check(written, $"Forward+ produces a true floating-point EXR particle frame ({result})");
+                if (written)
+                {
+                    using var frame = Image.LoadFromFile(framePath);
+                    bool visible = false, transparent = false;
+                    for (int y=0;y<frame.GetHeight();y++)
+                    for (int x=0;x<frame.GetWidth();x++)
+                    {
+                        float alpha = frame.GetPixel(x,y).A;
+                        visible |= alpha>.01f;
+                        transparent |= alpha<.001f;
+                    }
+                    Check(ParticleSpriteBakeJob.FloatingRgba(frame) && frame.GetSize()==new Vector2I(64,96) &&
+                        visible && transparent, "HDR capture preserves rendered particles and transparent background");
+                    using var info = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(
+                        System.IO.Path.Combine(exrFolder,"manifest.json")));
+                    Check(info.RootElement.GetProperty("encoding").GetString()=="linear_hdr_viewport",
+                        "EXR manifest identifies linear HDR viewport encoding");
+                }
+            }
+        }
+        finally { if (System.IO.Directory.Exists(exrFolder)) System.IO.Directory.Delete(exrFolder,true); }
     }
 
     private void VerifyStackBakeManifest()
