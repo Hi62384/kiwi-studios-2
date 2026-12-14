@@ -24,6 +24,7 @@ public partial class SceneReconstructionTest : Node
             CheckValidation();
             CheckExposure();
             CheckLargeRegistration();
+            CheckSurfaceConsensus();
             CheckShotRange();
             CheckAxialShotRange();
             CheckDepthSampling();
@@ -199,6 +200,41 @@ public partial class SceneReconstructionTest : Node
                 return a.DistanceTo(b) < .3f && a.DistanceTo(c) < .3f;
             }), "Sparse tiled meshing keeps distant observed surfaces without bridging the gaps");
         Check(FootageDepthFusion.BoundedSide(512, 24) <= 354, "Multi-shot analysis stays within the total raster budget");
+    }
+
+    private void CheckSurfaceConsensus()
+    {
+        var size = new Vector2I(48, 36);
+        int count = size.X * size.Y;
+        var lens = new FootageCameraCalibration.Intrinsics(55, size.X / (double)size.Y, Vector2.One * .5f);
+        FootageDepthConsistency.DepthView View(float x, float z, double fov = 55) =>
+            new(new FootageDepthSweep.View(new Transform3D(Basis.Identity, Vector3.Right * x), Array.Empty<byte>(),
+                    Enumerable.Repeat((byte)255, count * 4).ToArray()),
+                new FootageDepthSweep.Result(Enumerable.Repeat(z, count).ToArray(),
+                    Enumerable.Repeat((byte)200, count).ToArray(), count), 0, size, lens with { VerticalFov = fov });
+        var first = View(-.15f, 4);
+        var second = View(.15f, 4);
+        var pair = new[] { first, second };
+        var cloud = FootageDepthFusion.Fuse(pair, size, lens, .15f, default, balance: FootageTextureAtlas.Balance.Off);
+        var duplicate = FootageDepthFusion.Fuse(new[] { first, first, second }, size, lens, .15f, default,
+            balance: FootageTextureAtlas.Balance.Off);
+        Check(cloud != null && duplicate != null && duplicate.ViewsUsed == 2 &&
+            cloud.Geometry.Vertices.SequenceEqual(duplicate.Geometry.Vertices),
+            "Repeated identical depth views do not change fused geometry or independent view count");
+        Check(FootageDepthFusion.Fuse(new[] { first, first }, size, lens, .15f, default) == null,
+            "A stationary repeated camera cannot create a fused point cloud");
+        if (cloud == null) return;
+        Check(FootageSurfaceFusion.Build(cloud, new[] { first, first }, size, lens, .15f, default) == null,
+            "Duplicate camera centers cannot create a two-view surface");
+        var surface = FootageSurfaceFusion.Build(cloud, pair, size, lens, .15f, default);
+        Check(surface is { Geometry.Indices.Length: > 100 }, "Independent views reconstruct the measured plane");
+        var occluded = FootageSurfaceFusion.Build(cloud, new[] { first, second, View(0, 2, 90) }, size, lens, .15f, default);
+        Check(occluded is { Geometry.Indices.Length: > 100 }, "A nearer occluder does not veto a surface independently visible in two other views");
+        var contradicted = FootageSurfaceFusion.Build(cloud,
+            new[] { first, second, View(-.05f, 7, 100), View(.05f, 7, 100) }, size, lens, .15f, default);
+        Check(contradicted == null || !contradicted.Geometry.Vertices.Any(p =>
+            Math.Abs(p.X) < .5f && Math.Abs(p.Y) < .5f && Math.Abs(p.Z + 4) < .3f),
+            "Independent free-space contradictions reject unsupported surfaces rather than filling them");
     }
 
     private void CheckShotRange()
