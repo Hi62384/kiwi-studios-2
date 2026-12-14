@@ -38,7 +38,10 @@ public partial class CgiRealFootageTest : Node
                 throw new InvalidOperationException(node.kind + ": " + evaluator.last_error);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
-        throw new TimeoutException(node.kind + ": " + evaluator.last_error);
+        var host = evaluator.SceneRenderer;
+        throw new TimeoutException(node.kind + ": " + evaluator.last_error +
+            $" · native cache={host?.CachedCaptureCount} captures/{host?.CachedBytes} bytes, " +
+            $"hits={host?.CaptureCacheHits}, evictions={host?.CaptureEvictions}");
     }
 
     private static CompositeGraphNode NodeFor(CompositeGraph graph, string kind, Settings settings)
@@ -681,6 +684,9 @@ public partial class CgiRealFootageTest : Node
                     "Real outdoor video uses its own source dimensions, trim and playback speed");
             }
             Check(host.Footage.CachedBytes <= CompositeFootageFrames.Budget, "Recorded footage cache remains within its byte budget");
+            Check(host.CachedBytes <= CompositeSceneRenderHost.FrameCacheBudget && host.CachedCaptureCount <= 12,
+                "Repeated CGI captures stay within the native cache's byte and entry budgets");
+            GD.Print($"CGI_REAL native_cache_hits={host.CaptureCacheHits} native_cache_evictions={host.CaptureEvictions}");
             GD.Print($"CGI_REAL elapsed_ms={clock.ElapsedMilliseconds} footage_cache_bytes={host.Footage.CachedBytes} scene_cache_bytes={host.CachedBytes} peak_rss_bytes={Process.GetCurrentProcess().PeakWorkingSet64}");
             evaluator.clear_cache();
         }

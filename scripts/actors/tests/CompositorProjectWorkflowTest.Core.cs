@@ -39,6 +39,7 @@ public partial class CompositorProjectWorkflowTest
         VerifySharedCgiShutter();
         VerifyCgiSubframeDepth();
         VerifyMetricDepthCameraAnchor();
+        VerifyCgiDepthEditCache();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -1104,6 +1105,37 @@ public partial class CompositorProjectWorkflowTest
             project.reconstructed_points.Count == 7 && project.camera_samples.Count == 1,
             "A mismatched depth observation cannot replace the current camera solve");
         asset.FootagePath = original;
+    }
+
+    private void VerifyCgiDepthEditCache()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(2, 2) };
+        using var evaluator = new CompositingEvaluator();
+        using var pixels = Image.CreateEmpty(2, 2, false, Image.Format.Rf);
+        pixels.Fill(new Color(4, 0, 0));
+        using var texture = ImageTexture.CreateFromImage(pixels);
+        using var graph = new CompositeGraph();
+        var depth = new CompositeGraphNode { kind = "Depth Map", settings = new Settings { ["texture"] = texture } };
+        var solid = new CompositeGraphNode { kind = "Solid Color", settings = new Settings { ["color"] = Colors.Red } };
+        var compare = new CompositeGraphNode { kind = "Depth Compare", settings = new Settings
+            { ["subject_depth"] = 3.0, ["softness"] = 0.0 } };
+        var output = new CompositeGraphNode { kind = "Output" };
+        graph.nodes.Add(depth); graph.nodes.Add(solid); graph.nodes.Add(compare); graph.nodes.Add(output);
+        graph.connections.Add(new CompositeGraphConnection { from_node = depth.id, from_port = "depth",
+            to_node = compare.id, to_port = "depth" });
+        graph.connections.Add(new CompositeGraphConnection { from_node = solid.id, from_port = "image",
+            to_node = compare.id, to_port = "image" });
+        graph.connections.Add(new CompositeGraphConnection { from_node = compare.id, from_port = "image",
+            to_node = output.id, to_port = "image" });
+        graph.output_node = output.id;
+        using var before = evaluator.evaluate_graph(document, graph, 0, false);
+        pixels.Fill(new Color(1, 0, 0));
+        texture.Update(pixels);
+        using var after = evaluator.evaluate_graph(document, graph, 0, false);
+        using var direct = evaluator.evaluate_node_output(document, graph, depth.id, 0);
+        Check(before?.image?.GetPixel(0, 0).A > .99f && after?.image?.GetPixel(0, 0).A < .01f &&
+            Math.Abs((direct?.image?.GetPixel(0, 0).R ?? -1) - 1) < .00001f,
+            "Editing an embedded depth texture invalidates both its branch cache and the full CGI occlusion result");
     }
 
     private void VerifyCgiMissingTracking()

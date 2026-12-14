@@ -27,10 +27,14 @@ internal partial class CompositeSceneRenderHost : Node
     private readonly Dictionary<string, SceneSources> _sceneSources = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private const int SceneDependencyLimit = 128;
-    private readonly Dictionary<Request, (CaptureResult Capture, long Bytes)> _frames = new();
-    private const long FrameCacheBudget = 256L * 1024 * 1024;
+    private readonly Dictionary<Request, (CaptureResult Capture, long Bytes, LinkedListNode<Request> Recency)> _frames = new();
+    private readonly LinkedList<Request> _captureRecency = new();
+    internal const long FrameCacheBudget = 256L * 1024 * 1024;
     private long _frameBytes;
     internal long CachedBytes => _frameBytes;
+    internal int CachedCaptureCount => _frames.Count;
+    internal long CaptureCacheHits { get; private set; }
+    internal long CaptureEvictions { get; private set; }
     private long _passStarted;
     internal readonly record struct PassTiming(string Path, double Time, double Milliseconds);
     private readonly Dictionary<Pass, PassTiming> _passTimings = new();
@@ -129,7 +133,16 @@ internal partial class CompositeSceneRenderHost : Node
             var stamp = (Modified: (ulong)source.LastWriteTimeUtc.Ticks, Length: source.Length);
             var request = new Request(path, stamp.Modified, stamp.Length, SourceVersion(path, stamp),
                 time, size, view, interval, reflection, quality, calibrated, receiverDepth);
-            if (_frames.TryGetValue(request, out var cached)) return cached.Capture;
+            if (_frames.TryGetValue(request, out var cached))
+            {
+                // Dictionary enumeration order is not an eviction policy:
+                // removing and reinserting can reuse the same storage slot.
+                // Keep recently consumed passes alive across pending graph retries.
+                _captureRecency.Remove(cached.Recency);
+                _captureRecency.AddLast(cached.Recency);
+                CaptureCacheHits++;
+                return cached.Capture;
+            }
             if (_active != request && !_queue.Contains(request))
             {
                 if (_queue.Count >= 12) _queue.Dequeue();
@@ -676,17 +689,22 @@ internal partial class CompositeSceneRenderHost : Node
         long bytes = image == null ? 0 : (long)image.GetWidth() * image.GetHeight() *
             (image.GetFormat() switch { Image.Format.Rgbaf => 16, Image.Format.Rgbah => 8, _ => 4 });
         if (receiverDepth != null) bytes += (long)receiverDepth.GetWidth() * receiverDepth.GetHeight() * sizeof(float);
-        while (_frames.Count > 0 && (_frames.Count >= 12 || _frameBytes + bytes > FrameCacheBudget))
-        {
-            using var cursor = _frames.Keys.GetEnumerator();
-            cursor.MoveNext();
-            var key = cursor.Current;
-            _frameBytes -= _frames[key].Bytes;
-            _frames[key].Capture.Frame?.Dispose();
-            _frames[key].Capture.ReceiverDepth?.Dispose();
-            _frames.Remove(key);
-        }
         var request = _active!.Value;
+        if (bytes > FrameCacheBudget)
+        {
+            image?.Dispose();
+            receiverDepth?.Dispose();
+            image = receiverDepth = null;
+            bytes = 0;
+            error = "Scene capture exceeds the bounded frame cache. Reduce the render resolution.";
+        }
+        RemoveCapture(request);
+        while (_captureRecency.First is { } oldest &&
+            (_frames.Count >= 12 || _frameBytes + bytes > FrameCacheBudget))
+        {
+            RemoveCapture(oldest.Value);
+            CaptureEvictions++;
+        }
         if (image != null && _depthCameraLabel.Length > 0)
         {
             string detail = $"Depth camera · {_depthCameraLabel}";
@@ -703,7 +721,8 @@ internal partial class CompositeSceneRenderHost : Node
             _passTimings[request.View] = new PassTiming(request.Path, request.Time,
                 Stopwatch.GetElapsedTime(_passStarted).TotalMilliseconds);
         var identities = request.View switch { Pass.ObjectIds => _objectPalette, Pass.MaterialIds => _materialPalette, _ => null };
-        _frames[request] = (new CaptureResult(image, error, identities, shotOverlay, receiverDepth), bytes);
+        _frames[request] = (new CaptureResult(image, error, identities, shotOverlay, receiverDepth),
+            bytes, _captureRecency.AddLast(request));
         _materialPalette = null;
         _frameBytes += bytes;
         _active = null;
@@ -989,6 +1008,15 @@ internal partial class CompositeSceneRenderHost : Node
         ClearCaptures();
     }
 
+    private void RemoveCapture(Request request)
+    {
+        if (!_frames.Remove(request, out var entry)) return;
+        _captureRecency.Remove(entry.Recency);
+        _frameBytes -= entry.Bytes;
+        entry.Capture.Frame?.Dispose();
+        entry.Capture.ReceiverDepth?.Dispose();
+    }
+
     private void ClearCaptures()
     {
         foreach (var frame in _frames.Values)
@@ -997,6 +1025,7 @@ internal partial class CompositeSceneRenderHost : Node
             frame.Capture.ReceiverDepth?.Dispose();
         }
         _frames.Clear();
+        _captureRecency.Clear();
         _frameBytes = 0;
         _passTimings.Clear();
         _queue.Clear();

@@ -157,6 +157,8 @@ public partial class CompositingEvaluator
             }
             if (kind == "Depth Map")
             {
+                if (Value(settings, "texture").AsGodotObject() is Texture2D texture)
+                    key.Add(CompositingDocument.TextureSignature(texture));
                 string timingId = Value(settings, "layer_id", "").AsString();
                 if (timingId.Length > 0)
                 {
