@@ -6,6 +6,7 @@ internal static class CompositeCgiShot
 {
     internal const string Plate = "cgi_shot_plate_id";
     internal const string Scene = "cgi_shot_scene_id";
+    internal static readonly string[] LayerReferenceKeys = ["layer_id", Plate, Scene];
 
     // A matching source filename does not imply a matching projection.
     // Allow only rounding-level differences from serialized calibration.
@@ -143,6 +144,12 @@ public partial class CompositingEvaluator
 
         bool active = timing.Contains(time);
         string sceneId = Value(settings, CompositeCgiShot.Scene, "").AsString();
+        if (settings.ContainsKey(CompositeCgiShot.Scene) &&
+            (sceneId.Length == 0 || Value(settings, "layer_id", "").AsString() != sceneId))
+        {
+            result = Fail("Calibrated CGI pass needs its original linked scene layer. Rebind the shot references.");
+            return true;
+        }
         if (sceneId.Length > 0)
         {
             var scene = _documents.layer_resource(document, sceneId);

@@ -408,6 +408,25 @@ public partial class CompositorProjectWorkflowTest
             measuredNodes.Count(n => n.kind == "Lens Correction") == 5 &&
             measuredNodes.Any(n => n.kind == "Occlusion Proxy Depth"),
             "Measured CGI preset rectifies real depth and combines it with native proxy depth in a typed graph");
+        var copyPlate = Add(document, CompositeLayer.Kind.Video, "Copied plate");
+        var copyScene = Add(document, CompositeLayer.Kind.Cgi, "Copied CGI");
+        var copyMatte = Add(document, CompositeLayer.Kind.Mask, "Copied matte");
+        using (var edits = new CompositeWorkspaceEdits())
+        using (var map = new Settings { [plate.id] = copyPlate.id, [scene.id] = copyScene.id, [matte.id] = copyMatte.id })
+        {
+            string cloneId = edits.clone_graph(document, measuredGraph, map);
+            var cloned = document.graphs.OfType<CompositeGraph>().Single(g => g.id == cloneId);
+            var clonedNodes = cloned.nodes.OfType<CompositeGraphNode>().ToArray();
+            Check(cloned.compile_errors().Length == 0 &&
+                clonedNodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.Plate)).All(n =>
+                    n.settings[CompositeCgiShot.Plate].AsString() == copyPlate.id) &&
+                clonedNodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.Scene)).All(n =>
+                    n.settings[CompositeCgiShot.Scene].AsString() == copyScene.id &&
+                    n.settings["layer_id"].AsString() == copyScene.id) &&
+                clonedNodes.Single(n => n.kind == "Depth Map").settings["layer_id"].AsString() == copyPlate.id &&
+                clonedNodes.Single(n => n.kind == "Roto Matte").settings["layer_id"].AsString() == copyMatte.id,
+                "Duplicating a calibrated CGI graph remaps all hidden shot, depth and foreground layer references");
+        }
         using var gap = evaluator.evaluate_graph(document, graph, .5, false);
         Check(gap?.image?.GetPixel(4, 3).A == 0, "A shot outside the original plate interval never decodes an unrelated frame");
         var sceneDepth = nodes.Single(n => n.kind == "Scene Depth");
@@ -969,6 +988,34 @@ public partial class CompositorProjectWorkflowTest
         plate.end_time = 3;
         Check(evaluator.TrackingProjection(document, overlay, 1, out bool gap) == null && gap,
             "A linked attachment does not leak into a gap before its matching footage plate");
+        tracking.object_samples.Add(new Settings { ["time"] = .5, ["valid"] = true,
+            ["matrix"] = new[] { 1d, 0, .1, 0, 1, 0, 0, 0, 1 } });
+        tracking.object_samples.Add(new Settings { ["time"] = 1.5, ["valid"] = true,
+            ["matrix"] = new[] { 1d, 0, .3, 0, 1, 0, 0, 0, 1 } });
+        var overlapping = Add(document, CompositeLayer.Kind.Video, "Another edit of the same footage");
+        overlapping.source_path = plate.source_path;
+        overlapping.start_time = 2.25;
+        overlapping.end_time = 4;
+        overlapping.source_time_offset = 1.25;
+        overlay.settings["tracking_mode"] = CompositingEvaluator.FollowObject;
+        var point = new Vector2(.5f, .5f);
+        var automatic = evaluator.TrackingProjection(document, overlay, 2.5, out bool autoHidden);
+        overlay.settings[CompositingEvaluator.TrackingTimingLayer] = plate.id;
+        var bound = evaluator.TrackingProjection(document, overlay, 2.5, out bool boundHidden);
+        Check(!autoHidden && !boundHidden && automatic != null && bound != null &&
+            Math.Abs(FootagePlanarSolver.Map(automatic, point).X - .2f) < .001 &&
+            Math.Abs(FootagePlanarSolver.Map(bound, point).X - .4f) < .001,
+            "An explicitly bound attachment follows its chosen clip's trim rather than an overlapping edit of the same footage");
+        Check(evaluator.TrackingProjection(document, overlay, 3.1, out bool expired) == null && expired,
+            "A bound attachment is hidden after its own clip ends even while another instance is active");
+        string source = plate.source_path;
+        plate.source_path = "user://unrelated_plate.mp4";
+        Check(evaluator.TrackingProjection(document, overlay, 2.5, out bool relinked) == null && relinked,
+            "Relinking a bound clip to different footage never falls back to another tracked clip");
+        plate.source_path = source;
+        document.layers.Remove(plate);
+        Check(evaluator.TrackingProjection(document, overlay, 2.5, out bool deleted) == null && deleted,
+            "Removing the bound clip preserves an explicit missing attachment rather than silently rebinding");
         overlay.settings["tracking_mode"] = 0;
         Check(evaluator.TrackingProjection(document, overlay, 1, out bool disabled) == null && !disabled,
             "Unbinding tracking restores manual placement");
