@@ -10,6 +10,48 @@ public partial class MotionTrackingWorkspace
 {
 
 
+    private static OptionButton LandmarkDirectionControl(VBoxContainer rows)
+    {
+        var direction = new OptionButton();
+        direction.AddItem("Forward from playhead");
+        direction.AddItem("Backward from playhead");
+        direction.Select(0);
+        Setting(rows,"Tracking direction",direction);
+        return direction;
+    }
+
+    internal static (double From,double To,bool Cut) LandmarkWindow(double cursor,double duration,double fps,double range,int limit,double[] cuts,int direction)
+    {
+        var shot = FootageShotCuts.Bounds(cuts,cursor);
+        // Reserve a few frames for variable presentation intervals.
+        double span = Math.Min(range,Math.Max(1.05/fps,(limit-3)/fps));
+        double from = direction>0 ? Math.Max(Math.Max(0,shot.Start),cursor-.5/fps) : cursor+.5/fps-span;
+        double to = direction>0 ? from+span : cursor+.5/fps;
+        bool cut = direction>0 ? to>=shot.End : from<=shot.Start;
+        return (Math.Max(Math.Max(0,shot.Start),from),Math.Min(Math.Min(duration,shot.End),to),cut);
+    }
+
+    private static async Task<List<FootageTrackingDecode.TimedPixels>> DecodeLandmarkWindow(string decoder,string path,
+        int width,int height,double from,double to,double cursor,double fps,int limit,double[] cuts,int direction,CancellationToken token)
+    {
+        // An earliest-first bounded decode of VFR footage can fill up
+        // before the requested backward anchor. Retry a shorter interval.
+        for(int attempt=0;attempt<4;attempt++)
+        {
+            var frames=await FootageTrackingDecode.ReadRgb(decoder,path,width,height,from,to,token,lowResource:true);
+            bool truncated=direction<0&&frames.Count>=limit&&frames[^1].Seconds<cursor-1/fps;
+            if(!truncated)
+            {
+                frames.RemoveAll(f=>!FootageShotCuts.SameShot(cuts,cursor,f.Seconds));
+                if(direction<0)frames.Reverse();
+                return frames;
+            }
+            frames.Clear();
+            from+=(to-from)*.5;
+        }
+        throw new InvalidOperationException("The bounded backward decode could not reach the playhead. Reduce the tracking range.");
+    }
+
     private void OpenLandmarks(bool face)
     {
         if (_work != null || _video.Count == 0)
@@ -64,6 +106,7 @@ public partial class MotionTrackingWorkspace
             if (group.Id == active) groups.Select(index);
         }
         rows.AddChild(groups);
+        var direction = LandmarkDirectionControl(rows);
         var selectedRegion = selected?.region;
         Rect2 frame = new(Vector2.Zero, Vector2.One);
         var region = selectedRegion is { } box ? box.Intersection(frame) : default;
@@ -173,7 +216,7 @@ public partial class MotionTrackingWorkspace
                 bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
                     follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body,
-                    captureExpressions ? meshModel : "", captureExpressions ? expressionModel : "");
+                    captureExpressions ? meshModel : "", captureExpressions ? expressionModel : "",direction.Selected==1?-1:1);
             }
             dialog.QueueFree();
         };
@@ -192,8 +235,9 @@ public partial class MotionTrackingWorkspace
             track.GetValueOrDefault("face_group", "").AsString() == group);
 
     private async Task TrackLandmarks(string model, string group, Rect2 region, float confidence, bool face,
-        MotionObjectTrack? selected, string headModel, string bodyGroup = "", string meshModel = "", string expressionModel = "")
+        MotionObjectTrack? selected, string headModel, string bodyGroup = "", string meshModel = "", string expressionModel = "",int direction=1)
     {
+        if(direction is not (-1 or 1))return;
         var project = document;
         string kind = face ? "face" : "body";
         string groupField = kind + "_group", jointField = kind + "_joint", titleField = kind + "_title";
@@ -221,12 +265,8 @@ public partial class MotionTrackingWorkspace
         }
         double cursor = project.cursor;
         double[] shotCuts = (double[])project.shot_cuts.Clone();
-        var shot = FootageShotCuts.Bounds(shotCuts, cursor);
-        double from = Math.Max(0, cursor - .5 / FrameRate());
-        double to = Math.Min(Duration(), from + Math.Min(_span.Value, frames / FrameRate()));
-        if (double.IsFinite(shot.Start)) from = Math.Max(from, shot.Start);
-        bool limitedByCut = double.IsFinite(shot.End) && to >= shot.End;
-        if (limitedByCut) to = shot.End;
+        double fps=FrameRate();
+        var (from,to,limitedByCut)=LandmarkWindow(cursor,Duration(),fps,_span.Value,frames,shotCuts,direction);
         if (to <= from) return;
         string ffmpeg = ActorVideo.executable("ffmpeg"), path = ProjectSettings.GlobalizePath(project.footage);
         using var operation = new CancellationTokenSource();
@@ -235,12 +275,12 @@ public partial class MotionTrackingWorkspace
         _stop.Disabled = false;
         _playing = false;
         _play.Text = "Play";
+        CancelPreview();
         _status.Text = $"Tracking {kind} landmarks locally…";
         try
         {
-            var source = await FootageTrackingDecode.ReadRgb(ffmpeg, path, width, height, from, to, operation.Token, lowResource: true);
+            var source = await DecodeLandmarkWindow(ffmpeg,path,width,height,from,to,cursor,fps,frames,shotCuts,direction,operation.Token);
             if (document != project || _work != operation) return;
-            source.RemoveAll(frame => !FootageShotCuts.SameShot(shotCuts, cursor, frame.Seconds));
             if (source.Count == 0)
             {
                 _status.Text = "No decoded frames are available in this shot.";
@@ -276,7 +316,8 @@ public partial class MotionTrackingWorkspace
             while (existing.Any(item => item.Title == $"{label} {suffix}")) suffix++;
             string title = group.Length == 0 ? $"{label} {suffix}" : existing.First(item => item.Id == group).Title;
             group = group.Length == 0 ? ActorData.new_id() : group;
-            double start = source[0].Seconds, end = source[^1].Seconds;
+            double start = Math.Min(source[0].Seconds,source[^1].Seconds), end = Math.Max(source[0].Seconds,source[^1].Seconds);
+            var times=source.Select(frame=>frame.Seconds).OrderBy(t=>t).ToArray();
             for (int index = 0; index < results.Length; index++)
             {
                 bool exists = previous.TryGetValue(index, out var track);
@@ -293,8 +334,8 @@ public partial class MotionTrackingWorkspace
                 // the corresponding decoded frame rather than adding two
                 // competing keys at slightly different source timestamps.
                 var corrected = samples.Where(sample => sample.Manual).ToArray();
-                var anchors = ManualFrameAnchors(source.Select(frame => frame.Seconds).ToArray(), corrected, shotCuts);
-                samples.AddRange(results[index].Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
+                var anchors = ManualFrameAnchors(times, corrected, shotCuts);
+                samples.AddRange(results[index].OrderBy(sample=>sample.Time).Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
                 Store(track, samples);
                 if (face && index == 4)
                 {
@@ -304,7 +345,7 @@ public partial class MotionTrackingWorkspace
                 if (!exists) project.tracks.Add(track);
                 if (index == (face ? 4 : 0)) project.selected_track = track["id"].AsString();
             }
-            project.cursor = Math.Clamp(start, 0, Duration());
+            project.cursor = Math.Clamp(source[0].Seconds, 0, Duration());
             _status.Text = $"Tracked {names.Length} landmarks over {source.Count} source frames.";
             if (limitedByCut) _status.Text += " Stopped at shot cut.";
             Commit(before, true);

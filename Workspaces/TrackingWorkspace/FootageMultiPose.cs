@@ -81,11 +81,11 @@ internal static class FootageMultiPose
             if (hit != null)
             {
                 double dt = time - LastTime;
-                if (dt > 1.5) Velocity = Vector2.Zero;
-                else if (dt > .0001) Velocity = Velocity.Lerp(((hit.Box.GetCenter() - Last.Box.GetCenter()) / (float)dt).LimitLength(2), .6f);
+                if (Math.Abs(dt) > 1.5) Velocity = Vector2.Zero;
+                else if (Math.Abs(dt) > .0001) Velocity = Velocity.Lerp(((hit.Box.GetCenter() - Last.Box.GetCenter()) / (float)dt).LimitLength(2), .6f);
                 // Do not contaminate the stable appearance model after a
                 // prolonged gap or from a low-confidence detection.
-                if (hit.Quality >= .65f && dt >= 0 && dt <= .5)
+                if (hit.Quality >= .65f && Math.Abs(dt) <= .5)
                 {
                     if (ValidColor(hit.Color))
                         Appearance = ValidColor(Appearance) ? Appearance.Lerp(hit.Color, .12f) : hit.Color;
@@ -125,7 +125,7 @@ internal static class FootageMultiPose
         double sum=0; int n=0;
         foreach(var (i,j) in ProportionBones)
         {
-            if(a.Joints[i].Lost||a.Joints[j].Lost||b.Joints[i].Lost||b.Joints[j].Lost)continue;
+            if(!a.Joints[i].Observed||!a.Joints[j].Observed||!b.Joints[i].Observed||!b.Joints[j].Observed)continue;
             double x=a.Joints[i].Point.DistanceTo(a.Joints[j].Point)/Math.Max(.05f,a.Box.Size.Y);
             double y=b.Joints[i].Point.DistanceTo(b.Joints[j].Point)/Math.Max(.05f,b.Box.Size.Y);
             if(!double.IsFinite(x)||!double.IsFinite(y))continue;
@@ -135,9 +135,10 @@ internal static class FootageMultiPose
     }
     private static double Cost(Subject subject, Detection candidate, double time)
     {
-        double age = Math.Max(0, time - subject.LastTime);
+        double elapsed = time - subject.LastTime;
+        double age = Math.Abs(elapsed);
         var last = subject.Last.Box;
-        var predicted = last.GetCenter() + (subject.Velocity * (float)Math.Min(age, .45)).LimitLength(.16f);
+        var predicted = last.GetCenter() + (subject.Velocity * (float)Math.Clamp(elapsed, -.45, .45)).LimitLength(.16f);
         double distance = predicted.DistanceTo(candidate.Box.GetCenter());
         double scale = Math.Max(.055, last.Size.Length());
         bool upperKnown = ValidColor(subject.Appearance) && ValidColor(candidate.Color);
@@ -187,16 +188,17 @@ internal static class FootageMultiPose
         for (int i = 0; i < n; i++) { picks[i] = choice[i,used]; if (picks[i] >= 0) used |= 1 << picks[i]; }
         return (dp[0,0], picks);
     }
-    internal static List<Subject> Associate(IEnumerable<Frame> frames, int maximum, CancellationToken token, List<Subject>? seeds = null)
+    internal static List<Subject> Associate(IEnumerable<Frame> frames, int maximum, CancellationToken token, List<Subject>? seeds = null, int direction = 1)
     {
+        if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         maximum = Math.Clamp(maximum, 1, 6);
         var subjects = seeds ?? new List<Subject>();
-        double previousTime = subjects.Select(s => s.LastTime).DefaultIfEmpty(double.NegativeInfinity).Max();
+        double previousTime = subjects.Select(s => direction * s.LastTime).DefaultIfEmpty(double.NegativeInfinity).Max();
         foreach (var frame in frames)
         {
             token.ThrowIfCancellationRequested();
-            if (!double.IsFinite(frame.Time) || frame.Time < previousTime - 1e-5) continue;
-            previousTime = Math.Max(previousTime, frame.Time);
+            if (!double.IsFinite(frame.Time) || direction * frame.Time < previousTime - 1e-5) continue;
+            previousTime = Math.Max(previousTime, direction * frame.Time);
             var people = frame.People.Where(p => p.Box.HasArea() && p.Box.Position.IsFinite() && p.Box.Size.IsFinite() &&
                     float.IsFinite(p.Quality) && p.Quality > 0 && p.Quality <= 1 && p.Joints.Length == 17 &&
                     p.Joints.Count(j => j.Observed && float.IsFinite(j.Quality) && j.Quality > 0 && j.Quality <= 1) >= 4)
@@ -224,7 +226,7 @@ internal static class FootageMultiPose
         return subjects;
     }
     internal static List<Subject> Analyze(string model, IReadOnlyList<FootageTrackingDecode.TimedPixels> frames,
-        int width, int height, float threshold, int maximum, CancellationToken token, List<Subject>? seeds = null)
+        int width, int height, float threshold, int maximum, CancellationToken token, List<Subject>? seeds = null, int direction = 1)
     {
         using var session = new LocalOnnxSession(model);
         var input = session.Input.Dimensions;
@@ -308,6 +310,6 @@ internal static class FootageMultiPose
                 yield return new Frame(frame.Seconds,detections.ToArray());
             }
         }
-        return Associate(Read(),maximum,token,seeds);
+        return Associate(Read(),maximum,token,seeds,direction);
     }
 }

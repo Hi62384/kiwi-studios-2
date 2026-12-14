@@ -78,6 +78,14 @@ public partial class MotionTrackingTest
             // Keep the window short and compare the dominant session-local
             // subject to reference coordinates, without claiming true IDs.
             var subjects=FootageMultiPose.Analyze(multi!,frames,w,h,.2f,4,default);
+            if(!mediaPipe)
+            {
+                var backwards=frames.Take(8).Reverse().ToArray();
+                var reversed=FootageMultiPose.Analyze(multi!,backwards,w,h,.2f,4,default,direction:-1);
+                Check(reversed.Any(s=>s.Joints.Count(j=>j.Count==backwards.Length&&j.Count(v=>v.Observed)>=6)>=7)&&
+                    reversed.All(s=>s.Joints[0].Zip(s.Joints[0].Skip(1),(a,b)=>a.Time>b.Time).All(ok=>ok)),
+                    "Pretrained MultiPose tracks real footage backwards in original presentation time order");
+            }
             var best=subjects.Select(subject=>
             {
                 var errors=new List<double>();int hits=0;
