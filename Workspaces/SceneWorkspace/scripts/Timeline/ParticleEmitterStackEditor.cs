@@ -72,7 +72,8 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Save emitter preset…", "Save the selected emitter and its keyframes", () => SavePreset(true));
         Button(sidebar, "Save appearance preset…", "Save selected emitter styling without its motion or graph", () => SavePreset(true, true));
         Button(sidebar, "Save stack preset…", "Save the emitter settings, keyframes and event graph", () => SavePreset(false));
-        Button(sidebar, "Load preset…", "Add an emitter or replace the stack, depending on the preset", () => LoadStackPreset());
+        Button(sidebar, "Load preset…", "Add an emitter or replace the stack; review missing or external dependencies", () => LoadStackPreset());
+        Button(sidebar, "Review preset…", "Inspect or relink references before applying a preset copy", () => LoadStackPreset(reviewAll: true));
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
         Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
@@ -151,7 +152,7 @@ internal sealed class ParticleEmitterStackEditor
         }), (uint)GodotObject.ConnectFlags.OneShot);
     }
 
-    private void LoadStackPreset(bool link = false)
+    private void LoadStackPreset(bool link = false, bool reviewAll = false)
     {
         using var property = ActorProperty.create("emitter_preset", "Particle preset", "");
         property.options["extensions"] = new[] { "tres", "res" };
@@ -164,11 +165,11 @@ internal sealed class ParticleEmitterStackEditor
             if (resource is not ParticleEmitterPreset preset || !preset.CanApply(_is2D) || link && (!preset.appearance_only || preset.tracks.Count > 0))
                 _presetStatus.Text = link ? "Choose a compatible static appearance preset (copy animated presets instead)." : $"Choose a valid {(_is2D ? "2D" : "3D")} particle preset.";
             else
-                ReviewPreset(preset, link ? picker._godot_resource_path(path) : "");
+                ReviewPreset(preset, link ? picker._godot_resource_path(path) : "", reviewAll);
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
     }
 
-    private void ReviewPreset(ParticleEmitterPreset preset, string linkedPath)
+    private void ReviewPreset(ParticleEmitterPreset preset, string linkedPath, bool reviewAll)
     {
         string emitter = _selected;
         bool Current() => ProjectFileThumbnailRequest.Current(_dialog) && _model.actor_for_id(_actor.id) == _actor;
@@ -181,12 +182,15 @@ internal sealed class ParticleEmitterStackEditor
             _presetStatus.Text = working.Apply(_model, _actor, emitter, linkedPath) ? "Preset loaded." :
                 "Select an emitter, check preset dependencies, or make room in the stack.";
         }
-        if (report.References.Length == 0)
+        // Embedded meshes and resolved local assets do not require a modal
+        // confirmation on every load. Explicit Review remains available even
+        // for healthy presets; warnings must always be acknowledged.
+        if (!reviewAll && report.Warnings == 0 && !report.Truncated)
         {
             using (working) Apply();
             return;
         }
-        var review = new ConfirmationDialog { Title = "Review preset dependencies", OkButtonText = "Apply preset",
+        var review = new ConfirmationDialog { Name = "ParticlePresetReview", Title = "Review preset dependencies", OkButtonText = "Apply preset",
             DialogHideOnOk = false };
         _dialog.AddChild(review);
         var body = new VBoxContainer { CustomMinimumSize = new Vector2(650, 330) };
