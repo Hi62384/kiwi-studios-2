@@ -40,6 +40,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyCgiSubframeDepth();
         VerifyMetricDepthCameraAnchor();
         VerifyCgiDepthEditCache();
+        VerifyEditableSnapshotOwnership();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -1105,6 +1106,70 @@ public partial class CompositorProjectWorkflowTest
             project.reconstructed_points.Count == 7 && project.camera_samples.Count == 1,
             "A mismatched depth observation cannot replace the current camera solve");
         asset.FootagePath = original;
+    }
+
+    private void VerifyEditableSnapshotOwnership()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(32, 24), duration = 2 };
+        using var image = Image.CreateEmpty(2, 2, false, Image.Format.Rgba8);
+        using var media = ImageTexture.CreateFromImage(image);
+        var parent = Add(document, CompositeLayer.Kind.Group, "Parent");
+        var plate = Add(document, CompositeLayer.Kind.Image, "Plate");
+        plate.source_image = media;
+        plate.parent_id = parent.id;
+        plate.settings["nested"] = new Settings { ["value"] = 5 };
+        parent.children.Add(plate);
+        using var graph = new CompositeGraph();
+        var source = new CompositeGraphNode { kind = "Layer Source", settings = new Settings
+            { ["layer_id"] = plate.id, ["texture"] = media } };
+        var output = new CompositeGraphNode { kind = "Output" };
+        graph.nodes.Add(source);
+        graph.nodes.Add(output);
+        graph.connections.Add(new CompositeGraphConnection { from_node = source.id, from_port = "image",
+            to_node = output.id, to_port = "image" });
+        graph.comments.Add(new CompositeGraphComment { title = "Notes", members = new[] { source.id } });
+        graph.output_node = output.id;
+        document.graphs.Add(graph);
+        document.active_graph_id = graph.id;
+        document.set_layer_key(plate.id, "position", 0, new Vector2(16, 12));
+        document.SetMeta("snapshot_fixture", new Settings { ["value"] = 7 });
+
+        using var copy = (CompositingDocument)CompositeWorkspaceHistory.CopyEditableState(document);
+        var copiedParent = (CompositeLayer)copy.layers[0];
+        var copiedPlate = (CompositeLayer)copy.layers[1];
+        var copiedGraph = (CompositeGraph)copy.graphs[0];
+        var copiedSource = (CompositeGraphNode)copiedGraph.nodes[0];
+        Check(copy.document_id == document.document_id && copy.active_graph_id == graph.id &&
+            copiedParent.children[0].GetInstanceId() == copiedPlate.GetInstanceId() &&
+            copiedPlate.GetInstanceId() != plate.GetInstanceId() &&
+            copiedPlate.source_image!.GetInstanceId() == media.GetInstanceId() &&
+            copiedSource.settings["texture"].AsGodotObject()!.GetInstanceId() == media.GetInstanceId(),
+            "Editable compositor snapshots preserve graph references and shared media without sharing layers");
+        using (var edited = copiedPlate.settings["nested"].AsGodotDictionary()) edited["value"] = 9;
+        copiedGraph.comments[0].members[0] = output.id;
+        ((CompositeGraphConnection)copiedGraph.connections[0]).from_port = "mask";
+        copiedSource.settings["layer_id"] = parent.id;
+        copy.set_layer_key(plate.id, "position", 0, new Vector2(3, 4));
+        using (var edited = copy.GetMeta("snapshot_fixture").AsGodotDictionary()) edited["value"] = 8;
+        using var originalNested = plate.settings["nested"].AsGodotDictionary();
+        using var originalMeta = document.GetMeta("snapshot_fixture").AsGodotDictionary();
+        Check(originalNested["value"].AsInt32() == 5 && originalMeta["value"].AsInt32() == 7 &&
+            graph.comments[0].members[0] == source.id &&
+            ((CompositeGraphConnection)graph.connections[0]).from_port == "image" &&
+            source.settings["layer_id"].AsString() == plate.id &&
+            document.sample_layer_value(plate.id, "position", 0, Vector2.Zero).AsVector2() == new Vector2(16, 12),
+            "Editing a compositor snapshot cannot mutate original nested settings, metadata, graph topology or animation");
+        // Exercise native workspace creation's empty-document path repeatedly
+        // under GC pressure, not just an authored document with live children.
+        bool emptyCopies = true;
+        for (int i = 0; i < 24; i++)
+        {
+            if (i % 8 == 0) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+            using var empty = new CompositingDocument();
+            using var snapshot = (CompositingDocument)CompositeWorkspaceHistory.CopyEditableState(empty);
+            emptyCopies &= snapshot.document_id == empty.document_id && snapshot.layers.Count == 0 && snapshot.graphs.Count == 0;
+        }
+        Check(emptyCopies, "Empty editable preview snapshots survive repeated construction and garbage collection");
     }
 
     private void VerifyCgiDepthEditCache()
