@@ -37,6 +37,7 @@ public partial class CompositorProjectWorkflowTest
         VerifyRollingShutter();
         VerifyCgiVectorShutter();
         VerifySharedCgiShutter();
+        VerifyCgiSubframeDepth();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -1028,6 +1029,38 @@ public partial class CompositorProjectWorkflowTest
             "Editing a single exposure value updates both linked passes without a stale render");
         exposure.settings["value"] = 0.0;
         Check(Math.Abs(Alpha(first) - .5f) < .001f, "Zero shared exposure bypasses subframe blur");
+    }
+
+    private void VerifyCgiSubframeDepth()
+    {
+        var size = new Vector2I(9, 9);
+        var lens = new FootageCameraCalibration.Intrinsics(90, 1, Vector2.One * .5f);
+        var source = new float[81];
+        var projected = new float[81];
+        source[4 * 9 + 4] = 4;
+        source[4 * 9 + 5] = 2;
+        source[0] = float.NaN;
+        var moved = new Transform3D(Basis.Identity, Vector3.Right * (8f / 9));
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, lens, Transform3D.Identity, moved) &&
+            Math.Abs(projected[4 * 9 + 3] - 2) < .00001f &&
+            projected[4 * 9 + 4] == 0 && projected[4 * 9 + 5] == 0 &&
+            projected.Count(z => z > 0) == 1,
+            "Shutter camera translation reprojects metric depth, resolves collisions to the nearest surface and preserves holes");
+        Array.Clear(source);
+        source[4 * 9 + 4] = 4;
+        moved = new Transform3D(Basis.Identity, Vector3.Forward);
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, lens, Transform3D.Identity, moved) &&
+            Math.Abs(projected[4 * 9 + 4] - 3) < .00001f && projected.Count(z => z > 0) == 1,
+            "Camera translation along view Z changes the measured depth in the shutter camera");
+        var invalid = new Transform3D(Basis.FromScale(new Vector3(2, 1, 1)), Vector3.Zero);
+        Check(!CompositeCgiShot.ReprojectDepth(source, projected, size, lens, invalid, Transform3D.Identity),
+            "Shutter depth rejects non-rigid camera transforms");
+        var distorted = lens with { K1 = .08, K2 = -.01 };
+        Array.Clear(source);
+        source[2 * 9 + 6] = 3;
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, distorted, Transform3D.Identity, Transform3D.Identity) &&
+            Math.Abs(projected[2 * 9 + 6] - 3) < .00001f && projected.Count(z => z > 0) == 1,
+            "Reprojection respects the measured distorted lens rather than interpreting its pixels as rectified rays");
     }
 
     private void VerifyCgiMissingTracking()

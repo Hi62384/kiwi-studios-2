@@ -28,7 +28,8 @@ public partial class CompositingEvaluator
         var asset = texture == null ? loadedAsset ?? KiwiFootageDepthMap.LoadAsset(path) : null;
         if (texture == null && asset == null && KiwiFootageDepthMap.IsResourcePath(path))
             return Fail("Choose a valid Kiwi depth resource.");
-        bool outsideMeasuredFrame = false;
+        bool outsideMeasuredFrame = false, reprojected = false, missingSubframePose = false;
+        Transform3D? observationPose = null, targetPose = null;
         string timingId = Value(settings, "layer_id", "").AsString();
         if (timingId.Length > 0)
         {
@@ -43,10 +44,11 @@ public partial class CompositingEvaluator
             // Depth is camera-Z in the raster's original projection. A lens
             // edited after reconstruction cannot safely be compared pixelwise
             // to a newly rendered CGI camera, even when the path is unchanged.
-            if (CgiShotCalibration(plate) is { } solve &&
+            var solve = CgiShotCalibration(plate);
+            if (solve != null &&
                 !CompositeCgiShot.SameLens(asset.Lens, MotionTrackingWorkspace.Lens(solve)))
                 return Fail("Depth Map calibration does not match the current footage camera. Reconstruct or re-align the depth before compositing.");
-            double at = timing.SourceTime(time), measured = asset.SourceTime;
+            double at = CgiDepthObservationTime(timingId, timing.SourceTime(time)), measured = asset.SourceTime;
             double tolerance = .0001;
             if (FootageReader?.ReadyIndex(footage) is { } index)
             {
@@ -61,6 +63,23 @@ public partial class CompositingEvaluator
             }
             outsideMeasuredFrame = !timing.Contains(time) || !double.IsFinite(at) ||
                 !double.IsFinite(measured) || Math.Abs(at - measured) > tolerance;
+            if (!outsideMeasuredFrame && solve != null && asset.DepthUnits == 1 &&
+                _cgiExposureObservation is { } observation && observation.Plate == timingId)
+            {
+                // Depth is local camera-Z. Use the same solve at both
+                // timestamps, independent of the asset's world origin.
+                double target = timing.SourceTime(time);
+                double fps = solve.source_frame_rate;
+                if (!double.IsFinite(fps) || fps <= 0) fps = TrackingFrameRate(solve);
+                if (FootageShotCuts.SameShot(solve.shot_cuts, measured, target))
+                {
+                    observationPose = MotionTrackingWorkspace.CameraAt(solve, measured, 1.1 / Math.Max(1, fps));
+                    targetPose = MotionTrackingWorkspace.CameraAt(solve, target, 1.1 / Math.Max(1, fps));
+                }
+                missingSubframePose = observationPose == null || targetPose == null ||
+                    !FootageCameraCalibration.ValidCamera(observationPose.Value) ||
+                    !FootageCameraCalibration.ValidCamera(targetPose.Value);
+            }
         }
         float pixelAspect = 1;
         using var source = texture != null ? texture.GetImage() : asset != null ? asset.CopySamples() : path.Length > 0 && Godot.FileAccess.FileExists(path)
@@ -101,7 +120,19 @@ public partial class CompositingEvaluator
             }
             else if (data[i] < 0) data[i] = 0;
         }
-        if (outsideMeasuredFrame) Array.Clear(depthBytes);
+        if (outsideMeasuredFrame || missingSubframePose) Array.Clear(depthBytes);
+        else if (observationPose is { } from && targetPose is { } to && from != to && asset != null)
+        {
+            var lens = asset.Lens;
+            if (Value(settings, "rectified", false).AsBool())
+                lens = lens with { K1 = 0, K2 = 0, P1 = 0, P2 = 0,
+                    Model = FootageCameraCalibration.ProjectionModel.Rectilinear };
+            var projected = new byte[depthBytes.Length];
+            var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(projected);
+            reprojected = CompositeCgiShot.ReprojectDepth(data, samples, source.GetSize(), lens, from, to);
+            if (reprojected) depthBytes = projected;
+            else { Array.Clear(depthBytes); missingSubframePose = true; }
+        }
         string camera = Value(settings, "camera_reference", "").AsString().Trim();
         if (camera.Length == 0) camera = asset?.FootagePath ?? "";
         if (asset is { HasAlignedCamera: true })
@@ -115,6 +146,8 @@ public partial class CompositingEvaluator
             if (lens.HasDistortion) result.LensMapping = (lens, !Value(settings, "rectified", false).AsBool());
             result.InputInterpretation = outsideMeasuredFrame
                 ? "No aligned depth at this source frame; unknown-depth policy applies."
+                : missingSubframePose ? "No valid subframe camera for measured depth; unknown-depth policy applies."
+                : reprojected ? $"Source depth {asset.SourceTime:F3} s reprojected to the shutter camera; uncovered pixels remain unknown."
                 : $"Depth aligned to source frame {asset.SourceTime:F3} s.";
         }
         if (asset?.SourceMethod == KiwiFootageDepthMap.Method.Monocular || asset?.DepthUnits == 3)

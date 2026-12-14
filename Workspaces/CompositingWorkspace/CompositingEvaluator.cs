@@ -635,7 +635,12 @@ public partial class CompositingEvaluator : RefCounted
                     }
                     else result = MotionBlur(document, graph, time, settings, at =>
                     {
-                        if (at == time || groupInput != null) return InputAt("image", at);
+                        // Even an exact-center calibrated subframe uses the
+                        // continuous camera clock and its held observation.
+                        // Never share a presentation-frame memo with it.
+                        if (groupInput != null || at == time &&
+                            !Value(settings, CompositeCgiShot.SourceShutter, false).AsBool())
+                            return InputAt("image", at);
                         if (plan.InputWire(id, "image") is not { } wire) return null;
                         return EvaluateOwnedGraphBranch(document, graph, plan, wire.Node, at, force, wire.Output, visiting);
                     }, groupInput == null);

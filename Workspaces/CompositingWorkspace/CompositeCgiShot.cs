@@ -28,12 +28,55 @@ internal static class CompositeCgiShot
             Near(a.K1, b.K1) && Near(a.K2, b.K2) && Near(a.P1, b.P1) && Near(a.P2, b.P2);
     }
 
+    // Reproject a measured view-Z raster using two poses from the same
+    // calibrated solve. A nearest-depth splat preserves discontinuities;
+    // disocclusions remain unknown rather than acquiring fabricated depth.
+    internal static bool ReprojectDepth(ReadOnlySpan<float> source, Span<float> destination, Vector2I size,
+        FootageCameraCalibration.Intrinsics lens, Transform3D measured, Transform3D target)
+    {
+        long count = (long)size.X * size.Y;
+        if (size.X <= 0 || size.Y <= 0 || count > 32_000_000 ||
+            source.Length != count || destination.Length != count || source.Overlaps(destination) ||
+            !FootageCameraCalibration.Valid(lens) ||
+            !FootageCameraCalibration.ValidCamera(measured) || !FootageCameraCalibration.ValidCamera(target))
+            return false;
+        destination.Clear();
+        var relative = target.AffineInverse() * measured;
+        var focal = new Vector2((float)lens.Fx, (float)lens.Fy);
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++)
+        {
+            float depth = source[y * size.X + x];
+            if (!float.IsFinite(depth) || depth <= 0) continue;
+            var uv = new Vector2((x + .5f) / size.X, (y + .5f) / size.Y);
+            var ray = (FootageCameraCalibration.Undistort(lens, uv) - lens.Principal) / focal;
+            if (!ray.IsFinite()) continue;
+            var point = relative * new Vector3(ray.X * depth, -ray.Y * depth, -depth);
+            float z = -point.Z;
+            if (!point.IsFinite() || z <= .00001f) continue;
+            var projected = FootageCameraCalibration.ProjectCameraSpace(lens, point);
+            if (!projected.IsFinite() || projected.X < 0 || projected.X >= 1 || projected.Y < 0 || projected.Y >= 1) continue;
+            int index = (int)(projected.Y * size.Y) * size.X + (int)(projected.X * size.X);
+            if (destination[index] <= 0 || z < destination[index]) destination[index] = z;
+        }
+        return true;
+    }
+
     internal static bool RequiresFullFrame(Settings settings) =>
         settings.ContainsKey(Plate) || CompositeDepthSequence.Enabled(settings) || settings.GetValueOrDefault("fit_mask", false).AsBool();
 }
 
 public partial class CompositingEvaluator
 {
+    // During calibrated shutter integration keep the original recorded
+    // observation fixed. Geometry can move at subframe times, but the
+    // discrete real plate/depth observation must not jump to another frame.
+    private (string Plate, double SourceTime)? _cgiExposureObservation;
+
+    private double CgiDepthObservationTime(string timingId, double normalTime) =>
+        _cgiExposureObservation is { } observation && observation.Plate == timingId
+            ? observation.SourceTime : normalTime;
+
     internal MotionTrackingDocument? CgiShotCalibration(Resource plate)
     {
         if (plate.Get("kind").AsInt32() != (int)CompositeLayer.Kind.Video) return null;
