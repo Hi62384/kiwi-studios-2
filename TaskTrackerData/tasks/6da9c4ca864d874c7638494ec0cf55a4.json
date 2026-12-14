@@ -4,10 +4,10 @@
   "name": "Super Clipboard",
   "description": "",
   "order": "1797217453651775330",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775330Z",
   "updated_at": "2026-12-14T03:18:00Z",
-  "branch": "dev/overhaul-clipboard-20261212",
-  "latest_commit": "c6459e9e4e36dc013836a5850c8fc9bea2022ec4",
-  "notes": "Exact-head Editable image and Super Clipboard regressions passed (49074981633); all eight regression scenes, merged via PR #22. Manually copy/drop editable image documents, nested layers/masks/materials, undo and reopen; source canvas limit 16384 and 256 layers/templates; workspace-wide isolation/binary resource drop not covered by this import path."
+  "branch": "dev/final-integrated-acceptance-20261214",
+  "latest_commit": "510d9a13c3d5285a5fa25945c7e294a2b9240575",
+  "notes": "Previously merged editable-image and Super Clipboard regression 49074981633 passed. Binary native editable image canvas import is implemented at 510d9a1, including metadata-only drag classification, dependency validation, root-type check and hierarchy/material/mask/undo regression coverage. Targeted and combined-head verification pending; workspace isolation policy and manual acceptance remain."
 }

@@ -25,3 +25,7 @@ Successful results at this baseline cannot certify unmerged candidate branches. 
 - Fog run 49208020889 passed 22/23 suites, with four failed assertions in the linked mesh fixture. PR #28 remains separate until the corrected hierarchy/standalone regression passes.
 
 - Fog exact-head run 49218810413 passed; PR #28 merged at `0534ee5`. The combined final revision still requires subsystem and manual acceptance. The final integration branch retains the original test assertions and does not export the application.
+
+## Integrated acceptance candidate
+
+The integrated acceptance workflow invokes all 19 maintained subsystem and review suites on the same Git revision, with the changed Clipboard workflow as the initial targeted gate. Historical baseline-only reproduction is excluded; renderer selection, real captured footage and model fixtures, scene tests and diagnostics are retained. Each runner uses its existing low-memory build and sequential scene execution. No application export or paid service calls. Passing this workflow would establish the combined automated regression result, not complete the historical specification audit or real Windows/production acceptance.

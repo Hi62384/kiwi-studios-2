@@ -3,10 +3,11 @@ on:
   push:
     branches: [dev/architecture-world-20261210]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: architecture-world-verification
+  group: architecture-world-verification-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   compatibility-regressions:

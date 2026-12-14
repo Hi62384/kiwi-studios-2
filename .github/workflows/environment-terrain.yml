@@ -3,10 +3,11 @@ on:
   push:
     branches: [dev/environment-terrain-20261209]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: environment-terrain-verification
+  group: environment-terrain-verification-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   compatibility-regressions:
