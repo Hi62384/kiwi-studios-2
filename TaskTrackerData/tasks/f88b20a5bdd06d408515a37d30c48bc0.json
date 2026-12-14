@@ -4,10 +4,10 @@
   "name": "Final project-wide review",
   "description": "",
   "order": "1797217453651775334",
-  "status": "not_started",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775334Z",
   "updated_at": "2026-12-14T03:04:13.651775334Z",
-  "branch": "",
+  "branch": "dev/project-final-review-20261213",
   "latest_commit": "",
-  "notes": ""
+  "notes": "Initial tracker/requirements audit of main 8a699dcef7bf886167899b6525c65cc11ee4e379. Task-specific passing CI is not final combined acceptance. Project integration review configured; fog and reconstruction follow-up candidates tracked separately. Run again on the final integrated revision; individual requirement reconciliation and manual acceptance remain open."
 }
