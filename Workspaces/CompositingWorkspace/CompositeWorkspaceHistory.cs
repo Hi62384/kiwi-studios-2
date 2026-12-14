@@ -107,7 +107,7 @@ public partial class CompositeWorkspaceHistory : RefCounted
                     position = value3.position,
                     settings = value3.settings.Duplicate(true),
                     exposed = value3.exposed,
-                    parameter_tracks = value3.parameter_tracks,
+                    parameter_tracks = value3.parameter_tracks.Duplicate(true),
                 },
                 CompositeGraphConnection value4 => new CompositeGraphConnection
                 {
@@ -122,6 +122,7 @@ public partial class CompositeWorkspaceHistory : RefCounted
                     title = value5.title,
                     tint = value5.tint,
                     position = value5.position,
+                    members = (string[])value5.members.Clone(),
                 },
                 _ => original.DuplicateDeep(Resource.DeepDuplicateMode.None)
             };

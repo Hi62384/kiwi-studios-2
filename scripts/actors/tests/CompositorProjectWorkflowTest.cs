@@ -92,6 +92,7 @@ public partial class CompositorProjectWorkflowTest : Node
         var embedded = new CompositeGraph();
         embedded.nodes.Add(new CompositeGraphNode { kind = "Solid Color" });
         var node = new CompositeGraphNode { settings = new Settings { [CompositeLinkedGroup.Embedded] = embedded } };
+        node.parameter_tracks["sample"] = new GArray { new Settings { ["value"] = 2 } };
         graph.nodes.Add(node);
         graph.connections.Add(new CompositeGraphConnection { from_node = "old", to_node = "new" });
         graph.comments.Add(new CompositeGraphComment { members = new[] { node.id } });
@@ -115,12 +116,16 @@ public partial class CompositorProjectWorkflowTest : Node
             ((CompositeGraphNode)copiedEmbedded.nodes[0]).kind = "Blur";
             ((CompositeGraphConnection)copiedGraph.connections[0]).from_node = "changed";
             copiedGraph.comments[0].members[0] = "changed";
+            using (var keys = copiedNode.parameter_tracks["sample"].AsGodotArray())
+            using (var key = keys[0].AsGodotDictionary()) key["value"] = 8;
             using (var metadata = snapshot.GetMeta("snapshot_test").AsGodotDictionary()) metadata["value"] = 7;
             if (i % 4 == 0) { GC.Collect(); GC.WaitForPendingFinalizers(); }
         }
         using var originalSettings = child.settings["custom"].AsGodotDictionary();
         using var originalMetadata = document.GetMeta("snapshot_test").AsGodotDictionary();
-        Check(independent && originalSettings["value"].AsInt32() == 3 &&
+        using var originalKeys = node.parameter_tracks["sample"].AsGodotArray();
+        using var originalKey = originalKeys[0].AsGodotDictionary();
+        Check(independent && originalKey["value"].AsInt32() == 2 && originalSettings["value"].AsInt32() == 3 &&
             originalMetadata["value"].AsInt32() == 5 &&
             ((CompositeGraphNode)embedded.nodes[0]).kind == "Solid Color" &&
             ((CompositeGraphConnection)graph.connections[0]).from_node == "old" &&
