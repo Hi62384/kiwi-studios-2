@@ -106,7 +106,8 @@ internal sealed partial class ParticleEmitterStack
     // components, preserving all non-backend authored settings. A historical
     // component uses the historical backend only when no snapshot member
     // conflicts with it. Existing mixed CPU backends require manual selection.
-    internal static int ConvertGraphRoutesToCpu(Settings stack, bool canvas)
+    internal static int ConvertGraphRoutesToCpu(Settings stack, bool canvas, bool unsupportedOnly = false,
+        bool? nativeSupported = null)
     {
         using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
         using var graph = stack.GetValueOrDefault("graph", new Settings()).AsGodotDictionary();
@@ -119,7 +120,35 @@ internal sealed partial class ParticleEmitterStack
             if (row.GetValueOrDefault("render_mode", 0).AsInt32() != 0) continue;
             eligible[id] = row.GetValueOrDefault("backend", 0).AsInt32();
         }
-        var pending = new HashSet<string>(links.Where(link => eligible.ContainsKey(link.Source) && eligible.ContainsKey(link.Target))
+        bool native = nativeSupported ?? ParticleCueGraph.SupportsSubEmitters;
+        var validLinks = links.Where(link => eligible.ContainsKey(link.Source) && eligible.ContainsKey(link.Target)).Distinct().ToArray();
+        bool NeedsCpu(ParticleCueGraph.NativeLink link)
+        {
+            int source = eligible[link.Source], target = eligible[link.Target];
+            if (source == 0 && target != 0) return true; // GPU-to-CPU has no readback.
+            if (target != 0) return false;
+            var incoming = validLinks.Where(other => other.Target == link.Target).ToArray();
+            var outgoing = validLinks.Where(other => other.Source == link.Source).ToArray();
+            if (source == 0)
+                return !native || outgoing.Length != 1 || incoming.Length != 1;
+            // Mixed root must be a one-shot with a legal native tail. A
+            // historical CPU source or unsupported inherited velocity needs
+            // the same authoritative backend for the whole component.
+            if (source != 1 || incoming.Any(other => eligible[other.Source] == 0)) return true;
+            using var row = rows[link.Target].AsGodotDictionary();
+            if (!row.GetValueOrDefault("burst", false).AsBool()) return true;
+            if (link.InheritVelocity)
+            {
+                float speed = Number(row, "velocity", canvas ? 120 : 2, 0, 5000);
+                float spread = Number(row, "spread", 30, 0, 180);
+                float random = Number(row, "speed_randomness", .15f, 0, 1);
+                bool directed = !canvas && row.GetValueOrDefault("shape", 0).AsInt32() == 4 &&
+                    row.GetValueOrDefault("surface_normals", false).AsBool();
+                if (directed || speed > .000001f && (spread > .000001f || random * speed > .000001f)) return true;
+            }
+            return false;
+        }
+        var pending = new HashSet<string>(validLinks
             .SelectMany(link => new[] { link.Source, link.Target }), StringComparer.Ordinal);
         int count = 0;
         while (pending.Count > 0)
@@ -136,6 +165,7 @@ internal sealed partial class ParticleEmitterStack
                     pending.Remove(other); queue.Enqueue(other);
                 }
             }
+            if (unsupportedOnly && !validLinks.Any(link => component.Contains(link.Source) && NeedsCpu(link))) continue;
             bool snapshot = component.Any(id => eligible[id] == 1);
             bool historical = component.Any(id => eligible[id] == 2);
             if (historical && (canvas || snapshot)) continue;

@@ -64,6 +64,7 @@ internal sealed partial class ParticleEmitterStack
         public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial, BlendHead;
         public readonly ParticleCustomMaterial CustomHead = new(), CustomTrail = new();
         public Material? DefaultDrawOverride;
+        public ParticleCustomMaterial.ClockBinding ShaderClock;
         public long CustomAppearanceRevision;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
@@ -1133,6 +1134,7 @@ internal sealed partial class ParticleEmitterStack
         Material? custom = nativeTrail
             ? emitter.CustomTrail.Resolve(Value(row, ParticleCustomMaterial.TrailField, "").AsString(), canvas, true, priority)
             : emitter.CustomHead.Resolve(Value(row, ParticleCustomMaterial.HeadField, "").AsString(), canvas, false, priority);
+        emitter.ShaderClock = nativeTrail ? emitter.CustomTrail.Clock : emitter.CustomHead.Clock;
         Material? desired = custom ?? emitter.DefaultDrawOverride;
         if (emitter.Node is GpuParticles2D item)
         {
@@ -1427,6 +1429,13 @@ internal sealed partial class ParticleEmitterStack
             node.Set("speed_scale", playing ? 1.0 : 0.0);
             if (emitter.IsSecondary) return;
             double elapsed = Math.Max(0, localTime - emitter.CurrentStart);
+            // Clock values belong to the requested timeline sample, never to
+            // the bounded native simulation warm-up time.
+            for (Emitter? item = emitter; item != null; item = item.Secondary)
+            {
+                item.ShaderClock.Sample(localTime, elapsed);
+                if (item != emitter) item.Node.Set("speed_scale", playing ? 1.0 : 0.0);
+            }
             double completion = GpuBurstRetention(emitter);
             bool expired = node.Get("one_shot").AsBool() && elapsed >= completion;
             if (playing)

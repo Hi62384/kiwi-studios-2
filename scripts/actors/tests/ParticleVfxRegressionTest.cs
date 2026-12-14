@@ -504,6 +504,38 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifySecondaryRouteRepair()
+    {
+        using var snapshot = ParticleEmitterStack.NewEmitter(false,"CPU parent"); snapshot["backend"]=1;
+        using var random = ParticleEmitterStack.NewEmitter(false,"Random child"); random["burst"]=true;
+        using var gpuA=ParticleEmitterStack.NewEmitter(false,"Healthy native parent");
+        using var gpuB=ParticleEmitterStack.NewEmitter(false,"Healthy native child");
+        using var unrelated=ParticleEmitterStack.NewEmitter(false,"Independent");
+        using var rows=new Settings { ["cpu"]=snapshot, ["random"]=random, ["a"]=gpuA, ["b"]=gpuB, ["unrelated"]=unrelated };
+        using var mixed=new Settings { ["kind"]=ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"]="cpu",
+            ["emitter"]="random", ["trigger"]=2, ["inherit_velocity"]=true };
+        using var native=new Settings { ["kind"]=ParticleCueGraph.NativeSubEmitterKind, ["source_emitter"]="a", ["emitter"]="b", ["trigger"]=4 };
+        using var nodes=new Settings { ["mixed"]=mixed, ["native"]=native };
+        using var graph=new Settings { ["nodes"]=nodes };
+        using var stack=new Settings { ["rows"]=rows, ["graph"]=graph, ["order"]=new[]{"cpu","random","a","b","unrelated"} };
+        string signature=ParticleCueGraph.AuthoredSignature(graph);
+        using var bake=ParticleCueGraph.Bake(graph); graph[ParticleCueGraph.BakeProperty]=bake;
+        mixed["inherit_velocity"]=false;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature&&!ParticleCueGraph.HasCurrentBake(graph),
+            "Changing native-route velocity inheritance invalidates the shared event/motion signature");
+        mixed["inherit_velocity"]=true; mixed["trigger"]=3;
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route trigger changes invalidate motion signatures");
+        mixed["trigger"]=2; mixed["source_emitter"]="unrelated";
+        Check(ParticleCueGraph.AuthoredSignature(graph)!=signature,"Native-route source edits invalidate motion signatures");
+        mixed["source_emitter"]="cpu";
+        Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,true)==1 && random["backend"].AsInt32()==1 &&
+            gpuA["backend"].AsInt32()==0 && gpuB["backend"].AsInt32()==0 && unrelated["backend"].AsInt32()==0,
+            "Targeted repair converts random inherited velocity to CPU but preserves unrelated supported native effects");
+        Check(ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,true)==0 &&
+            ParticleEmitterStack.ConvertGraphRoutesToCpu(stack,false,true,false)==2 && unrelated["backend"].AsInt32()==0,
+            "Route repair is idempotent and converts native-only chains when the renderer cannot execute them");
+    }
+
     private void VerifyUnifiedEventStackBake()
     {
         using var nodes = new Settings { ["start"] = new Settings { ["kind"]=0 },
@@ -928,8 +960,8 @@ public partial class ParticleVfxRegressionTest : Node
         const string output = "user://kiwi_custom_particle_baked.res", timePath = "user://kiwi_custom_particle_time.res";
         try
         {
-            using var canvasShader = new Shader { Code = "shader_type canvas_item; uniform float strength=0.8; void fragment(){ COLOR=vec4(0.0,strength,0.0,COLOR.a); }" };
-            using var spatialShader = new Shader { Code = "shader_type spatial; render_mode unshaded,cull_disabled; uniform float strength=0.8; void fragment(){ ALBEDO=vec3(0.0,strength,0.0); ALPHA=COLOR.a; }" };
+            using var canvasShader = new Shader { Code = "shader_type canvas_item; uniform float strength=0.8; uniform float kiwi_clip_time=0.0; uniform float kiwi_effect_time=0.0; void fragment(){ COLOR=vec4(0.0,strength*(0.5+0.5*clamp(kiwi_effect_time,0.0,1.0)),0.0,COLOR.a); }" };
+            using var spatialShader = new Shader { Code = "shader_type spatial; render_mode unshaded,cull_disabled; uniform float strength=0.8; uniform float kiwi_clip_time=0.0; uniform float kiwi_effect_time=0.0; void fragment(){ ALBEDO=vec3(0.0,strength*(0.5+0.5*clamp(kiwi_effect_time,0.0,1.0)),0.0); ALPHA=COLOR.a; }" };
             using var canvasSource = new ShaderMaterial { Shader = canvasShader };
             using var spatialSource = new ShaderMaterial { Shader = spatialShader, RenderPriority = 3 };
             canvasSource.SetShaderParameter("strength", .85f); spatialSource.SetShaderParameter("strength", .85f);
@@ -941,6 +973,17 @@ public partial class ParticleVfxRegressionTest : Node
                 Math.Abs(resolved.GetShaderParameter("strength").AsSingle()-.85f)<.001f &&
                 resolver.Resolve(spatialPath,false,false,4)==resolved,
                 "Custom material resolves to a cached independent copy with authored parameters");
+            var clock=resolver.Clock;
+            clock.Sample(3.5,1.25);
+            var independent=clock.IndependentCopy(); independent.Sample(.5,.25);
+            Check(clock.Active&&independent.Active&&clock.Material!=independent.Material&&
+                Math.Abs(clock.Material!.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()-1.25f)<.001f&&
+                Math.Abs(independent.Material!.GetShaderParameter(ParticleCustomMaterial.ClipClock).AsSingle()-.5f)<.001f&&
+                spatialSource.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()==0,
+                "Timeline shader clocks are independent per burst and never mutate authored materials");
+            clock.Sample(.1,.05);
+            Check(Math.Abs(clock.Material!.GetShaderParameter(ParticleCustomMaterial.EffectClock).AsSingle()-.05f)<.001f,
+                "Timeline shader clock rewinds without accumulating elapsed wall time");
             Check(resolver.Resolve(canvasPath,false,false,0)==null && resolver.Resolve(spatialPath,false,true,0)==null,
                 "Wrong-dimensional and unsupported native trail shaders fall back safely");
             using var timed = new ShaderMaterial { Shader = new Shader { Code = "shader_type canvas_item; void fragment(){ COLOR.r=sin(TIME); }" } };
@@ -967,7 +1010,7 @@ public partial class ParticleVfxRegressionTest : Node
                 using var fixtureRows = new Settings { ["custom"]=emitter };
                 using var fixtureStack = new Settings { ["order"]=new[] { "custom" }, ["rows"]=fixtureRows, ["base_enabled"]=false };
                 data.set_value(ParticleEmitterStack.Property,fixtureStack);
-                var options=new ParticleSpriteBakeJob.Options(.15,.25,10,64,canvas?.8f:2f,KiwiSpriteSheet.Playback.Once);
+                var options=new ParticleSpriteBakeJob.Options(.15,.55,10,64,canvas?.8f:2f,KiwiSpriteSheet.Playback.Once);
                 string error=await ParticleSpriteBakeJob.Run(this,data,options,output,()=>true,_=>{});
                 Check(error.Length==0,$"{canvas}/{backend}: custom particle shader renders ({error})");
                 if (error.Length!=0) continue;
@@ -981,6 +1024,17 @@ public partial class ParticleVfxRegressionTest : Node
                         var c=image.GetPixel(x,y); green=c.A>.2f&&c.G>c.R+.2f&&c.G>c.B+.2f;
                     }
                 Check(green,$"{canvas}/{backend}: actual baked pixels use the authored custom shader");
+                float GreenAt(int frame)
+                {
+                    if (sheet==null||image==null||frame>=sheet.FrameCount) return -1;
+                    var rect=sheet.Region(frame); float max=0;
+                    for(int y=rect.Position.Y;y<rect.End.Y;y++)
+                    for(int x=rect.Position.X;x<rect.End.X;x++)
+                    { var pixel=image.GetPixel(x,y); if(pixel.A>.2f) max=Math.Max(max,pixel.G); }
+                    return max;
+                }
+                Check(sheet!=null&&sheet.FrameCount>=3&&GreenAt(sheet.FrameCount-1)>GreenAt(0)+.015f,
+                    $"{canvas}/{backend}: shader time follows isolated capture frames instead of wall time");
             }
         }
         finally { foreach(string path in new[]{canvasPath,spatialPath,output,timePath}) DirAccess.RemoveAbsolute(path); }
@@ -2012,6 +2066,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyPresetDependencies();
             VerifyStackBakeManifest();
             VerifyUnifiedEventStackBake();
+            VerifySecondaryRouteRepair();
             await VerifyCpuAppearance();
             VerifyParticleRenderOrder();
             await VerifyParticleBlending();

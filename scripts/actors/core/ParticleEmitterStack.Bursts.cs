@@ -115,6 +115,12 @@ internal sealed partial class ParticleEmitterStack
         var material = authored.Material.Duplicate(false) as ParticleProcessMaterial;
         if (material == null) { node.Free(); return null; }
         node.Set("process_material", material);
+        var clock = authored.ShaderClock.IndependentCopy();
+        if (clock.Active)
+        {
+            if (node is GpuParticles2D canvas) canvas.Material = clock.Material;
+            else if (node is GpuParticles3D spatial) spatial.MaterialOverride = clock.Material;
+        }
         node.Set("visible", false);
         node.Set("emitting", false);
         node.Set("sub_emitter", new NodePath());
@@ -125,7 +131,7 @@ internal sealed partial class ParticleEmitterStack
         _extraBurstNodes++;
         return new Emitter(node, material, authored.Seed)
         {
-            AuthoredSeed = authored.AuthoredSeed, AuthoredEnabled = authored.AuthoredEnabled,
+            AuthoredSeed = authored.AuthoredSeed, AuthoredEnabled = authored.AuthoredEnabled, ShaderClock = clock,
             AuthoredLocal = authored.AuthoredLocal, AuthoredColor = authored.AuthoredColor,
             AuthoredOffset = authored.AuthoredOffset, AuthoredDirection = authored.AuthoredDirection,
             AuthoredSpeedMin = authored.AuthoredSpeedMin, AuthoredSpeedMax = authored.AuthoredSpeedMax,

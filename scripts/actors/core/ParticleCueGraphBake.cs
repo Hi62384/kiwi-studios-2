@@ -71,6 +71,15 @@ internal sealed partial class ParticleCueGraph
                 input.Write(node.GetValueOrDefault("b", 1.0).AsDouble());
                 input.Write(node.GetValueOrDefault("operation", 0).AsInt32());
             }
+            // CPU and historical motion caches depend on lifecycle route
+            // semantics as well as the event schedule itself. These fields
+            // were previously omitted from the shared authored signature.
+            if (kind == NativeSubEmitterKind)
+            {
+                input.Write(node.GetValueOrDefault("source_emitter", "").AsString());
+                input.Write(Math.Clamp(node.GetValueOrDefault("trigger", 4).AsInt32(), 1, 4));
+                input.Write(node.GetValueOrDefault("inherit_velocity", false).AsBool());
+            }
             if (kind == EventValueKind)
             {
                 input.Write(node.GetValueOrDefault("event_metric", 0).AsInt32());

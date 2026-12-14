@@ -14,6 +14,39 @@ internal sealed class ParticleCustomMaterial
     private bool _exists, _canvas, _nativeTrail;
     private int _sourcePriority;
     private ShaderMaterial? _material;
+    internal ClockBinding Clock { get; private set; }
+
+    // Explicit shader clocks are in actor source-clip seconds and elapsed
+    // effect seconds (a native secondary chain shares the root burst clock).
+    // No global uniforms, wall time, or per-frame resource construction.
+    internal const string ClipClock = "kiwi_clip_time", EffectClock = "kiwi_effect_time";
+    internal readonly record struct ClockBinding(ShaderMaterial? Material, bool Clip, bool Effect)
+    {
+        internal bool Active => Material != null && (Clip || Effect);
+        internal static ClockBinding Bind(ShaderMaterial? material)
+        {
+            if (material?.Shader is not { } shader) return default;
+            string code = WithoutComments(shader.Code);
+            bool Declared(string name) => Regex.IsMatch(code, @"(?<![\w])uniform\s+float\s+" + name + @"\s*(?:[;:=])") &&
+                !Regex.IsMatch(code, @"\b(?:global|instance)\s+uniform\s+float\s+" + name + @"\b");
+            bool clip = Declared(ClipClock), effect = Declared(EffectClock);
+            return clip || effect ? new(material, clip, effect) : default;
+        }
+        internal void Sample(double clipTime, double effectTime)
+        {
+            if (!Active) return;
+            static float Finite(double time) => double.IsFinite(time) ? (float)Math.Clamp(time, -1e7, 1e7) : 0;
+            if (Clip) Material!.SetShaderParameter(ClipClock, Finite(clipTime));
+            if (Effect) Material!.SetShaderParameter(EffectClock, Finite(Math.Max(0, effectTime)));
+        }
+        internal ClockBinding IndependentCopy()
+        {
+            if (!Active || Material!.Duplicate(false) is not ShaderMaterial copy) return default;
+            return new(copy, Clip, Effect);
+        }
+    }
+
+    private static string WithoutComments(string code) => Regex.Replace(code, @"/\*[\s\S]*?\*/|//[^\r\n]*", "");
 
     private static string LocalPath(string path)
     {
@@ -39,7 +72,7 @@ internal sealed class ParticleCustomMaterial
     {
         if (path.Length == 0)
         {
-            _path = _shaderPath = ""; _material = null; _exists = false; _stamp = _shaderStamp = 0;
+            _path = _shaderPath = ""; _material = null; Clock = default; _exists = false; _stamp = _shaderStamp = 0;
             return null;
         }
         ulong now = Time.GetTicksMsec();
@@ -54,7 +87,7 @@ internal sealed class ParticleCustomMaterial
             _path = path; _canvas = canvas; _nativeTrail = nativeTrail; _exists = exists; _stamp = stamp;
             if (reload)
             {
-                _material = null; _shaderPath = ""; _shaderStamp = 0;
+                _material = null; Clock = default; _shaderPath = ""; _shaderStamp = 0;
                 if (exists)
                 {
                     using var loaded = ResourceLoader.Load(local, cacheMode: ResourceLoader.CacheMode.IgnoreDeep);
@@ -64,6 +97,7 @@ internal sealed class ParticleCustomMaterial
                         _shaderPath = LocalPath(source.Shader!.ResourcePath);
                         _shaderStamp = Stamp(_shaderPath);
                         _material = source.Duplicate(false) as ShaderMaterial;
+                        Clock = ClockBinding.Bind(_material);
                     }
                 }
             }
@@ -81,9 +115,9 @@ internal sealed class ParticleCustomMaterial
         var resolver = new ParticleCustomMaterial();
         var material = resolver.Resolve(path, canvas, false, 0);
         if (material?.Shader is not { } shader) return "A custom particle shader material is missing or incompatible.";
-        string code = Regex.Replace(shader.Code, @"/\*[\s\S]*?\*/|//[^\r\n]*", "");
+        string code = WithoutComments(shader.Code);
         if (Regex.IsMatch(code, @"\b(TIME|hint_screen_texture|blend_sub|blend_mul)\b|#\s*include|\bglobal\s+uniform\b"))
-            return "This custom shader depends on wall-clock, scene background or external shader state. Use scene rendering instead of deterministic isolated capture.";
+            return "This custom shader depends on wall-clock, scene background or external shader state. Use uniform float kiwi_clip_time or kiwi_effect_time instead of TIME, or use scene rendering.";
         return "";
     }
 }

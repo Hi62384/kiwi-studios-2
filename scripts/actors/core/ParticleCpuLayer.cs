@@ -369,6 +369,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         double sampleTime = external == null ? _time : effectTime;
         double sampleStart = external == null ? _start : Start;
         float sampleAmount = external == null ? _amount : 1;
+        SampleShaderClocks(sampleTime, sampleStart);
         if (!_enabled || _motion == null || !double.IsFinite(sampleTime) || !double.IsFinite(sampleStart) || sampleTime < sampleStart ||
             sampleAmount <= 0 || external != null && !CanReceiveEvents)
         { Hide(); return; }
@@ -747,8 +748,15 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         }
     }
 
+    private void SampleShaderClocks(double time, double start)
+    {
+        _customHead.Clock.Sample(time, time - start);
+        if (_trailKind != 0) _customTrail.Clock.Sample(time, time - start);
+    }
+
     internal void RenderHistorical(byte[] frame)
     {
+        SampleShaderClocks(_time, _start);
         _eventQuery = null;
         _dissolve.Restore();
         if (_motion == null || frame.Length < sizeof(int)) { Hide(); return; }

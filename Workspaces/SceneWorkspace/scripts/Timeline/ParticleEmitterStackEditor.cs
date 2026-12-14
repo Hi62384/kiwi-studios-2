@@ -75,7 +75,8 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Load preset…", "Add an emitter or replace the stack; review missing or external dependencies", () => LoadStackPreset());
         Button(sidebar, "Review preset…", "Inspect or relink references before applying a preset copy", () => LoadStackPreset(reviewAll: true));
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
-        Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
+        Button(sidebar, "Repair unsupported routes", "Convert only unsupported connected chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(true));
+        Button(sidebar, "Use CPU graph routes", "Convert GPU members of all secondary-effect chains to an authoritative CPU backend (undoable)", () => ConvertRoutes(false));
         Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
         Button(sidebar, "Bake VFX stack…", "Capture the event schedule and all fixed-step CPU layers within a shared memory budget", () => OpenCpuBake(""));
         Button(sidebar, "Load stack bake…", "Attach a compatible saved event and motion stack manifest", LoadStackBake);
@@ -268,14 +269,16 @@ internal sealed class ParticleEmitterStackEditor
         if (rebuild) Refresh();
     }
 
-    private void ConvertRoutes()
+    private void ConvertRoutes(bool unsupportedOnly)
     {
-        if (_actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend"]))
-        { _presetStatus.Text = "Remove animated backend switches before converting graph routes."; return; }
+        if (_actor.animation_tracks.Any(track => track.path is ["emitter_stack", "rows", _, "backend" or "render_mode"] ||
+            unsupportedOnly && track.path is ["emitter_stack", "rows", _, "burst" or "spread" or "velocity" or "speed_randomness" or "shape" or "surface_normals"]))
+        { _presetStatus.Text = "Remove animated backend/type switches (and mixed-route eligibility settings for repair), or convert all graph routes."; return; }
         int changedCount = 0;
-        Change(stack => changedCount = ParticleEmitterStack.ConvertGraphRoutesToCpu(stack, _is2D), true);
+        Change(stack => changedCount = ParticleEmitterStack.ConvertGraphRoutesToCpu(stack, _is2D, unsupportedOnly), true);
         _presetStatus.Text = changedCount > 0 ? $"Converted {changedCount} GPU emitter(s). CPU capacity and lifetime limits apply." :
-            "No compatible GPU routes to convert. Snapshot and historical CPU components must use one backend.";
+            unsupportedOnly ? "No repairable unsupported GPU routes found. Cycles and incompatible CPU backend combinations still require manual edits." :
+                "No compatible GPU routes to convert. Snapshot and historical CPU components must use one backend.";
     }
 
     private void Add(bool duplicate)
@@ -1264,7 +1267,7 @@ internal sealed class ParticleEmitterStackEditor
         }
         TrailAsset(ParticleCustomMaterial.HeadField, "Custom particle shader material", image: false, shader: true);
         TrailAsset(ParticleCustomMaterial.TrailField, "Custom trail shader material", image: false, shader: true);
-        _fields.AddChild(new Label { Text = "Custom shaders replace built-in appearance and own their UVs, blending, billboard and taper logic. Use a canvas shader for 2D or spatial shader for 3D. Native GPU spatial trail shaders require particle_trails; incompatible assets fall back to built-in rendering.",
+        _fields.AddChild(new Label { Text = "Custom shaders replace built-in appearance and own their UVs, blending, billboard and taper logic. Use a canvas shader for 2D or spatial shader for 3D. Native GPU spatial trail shaders require particle_trails; incompatible assets fall back to built-in rendering. Declare uniform float kiwi_clip_time or kiwi_effect_time for seekable shader animation (seconds); avoid TIME for deterministic baking.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart });
         Toggle("sprite", "Soft sprite");
         {
