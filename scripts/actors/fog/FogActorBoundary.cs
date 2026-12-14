@@ -70,8 +70,8 @@ public partial class FogActorOperations
             pose = actorPose.Value * current.AffineInverse() * pose;
         }
         if (actorPose.HasValue && snapshots[mesh].RigPose is Transform3D sampledRigPose) pose = sampledRigPose;
-        var snapshot = snapshots[mesh].Mesh;
-        return PrepareSingleBoundary(snapshot, pose, snapshot != mesh.Mesh ? mesh.Mesh : null, motionOnly);
+        var posedMesh = snapshots[mesh].Mesh;
+        return PrepareSingleBoundary(posedMesh, pose, posedMesh != mesh.Mesh ? mesh.Mesh : null, motionOnly);
     }
 
     internal static Settings PrepareHistoricalActorBoundary(KiwiTimelinePhysics controller, string actorId, double time)
