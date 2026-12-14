@@ -27,7 +27,7 @@ internal static class ParticleRenderOrder
     // and never occlude other additive light contributions with a prepass.
     internal static bool Prepass(Settings row, bool canvas) => !canvas &&
         row.GetValueOrDefault(PrepassField, false).AsBool() &&
-        !row.GetValueOrDefault("additive", false).AsBool() &&
+        ParticleBlend.Resolve(row) == ParticleBlend.Mode.Alpha && ParticleBlend.Coverage(row) == 0 &&
         ParticleEmitterStack.Number(row, "depth_fade", 0, 0, 1000) == 0;
 
     internal static BaseMaterial3D.TransparencyEnum Transparency(bool prepass) =>

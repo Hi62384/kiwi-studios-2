@@ -9,7 +9,7 @@ internal static class ParticleRenderStyle
 {
     internal static readonly string[] Names = { "Native / realistic", "Cel shaded puff", "Anime energy", "Painterly smoke", "Pixel art", "Faceted geometry" };
     internal static readonly string[] Fields = { "style_outline", "style_outline_width", "style_detail", "style_bands", "style_pixel_grid", "style_emission" };
-    private static readonly Dictionary<(bool Canvas, bool Gpu, bool Additive, bool Lit, bool Prepass), Shader> Shaders = new();
+    private static readonly Dictionary<(bool Canvas, bool Gpu, ParticleBlend.Mode Blend, bool Lit, bool Prepass), Shader> Shaders = new();
     private static ArrayMesh? _facets;
 
     internal static int Mode(Settings row) => Math.Clamp(row.GetValueOrDefault("appearance_style", 0).AsInt32(), 0, Names.Length - 1);
@@ -18,19 +18,20 @@ internal static class ParticleRenderStyle
     {
         int mode = Mode(row);
         if (mode == 0 || !canvas && mode == 5) return null;
-        bool additive = row.GetValueOrDefault("additive", false).AsBool();
-        bool lit = !canvas && row.GetValueOrDefault("lighting", false).AsBool();
+        var blend = ParticleBlend.Resolve(row);
+        bool lit = !canvas && blend != ParticleBlend.Mode.Multiply && row.GetValueOrDefault("lighting", false).AsBool();
         bool prepass = ParticleRenderOrder.Prepass(row, canvas);
-        var key = (canvas, gpu && !canvas, additive, lit, prepass);
+        var key = (canvas, gpu && !canvas, blend, lit, prepass);
         if (!Shaders.TryGetValue(key, out var shader))
         {
-            string header = canvas ? "shader_type canvas_item;\nrender_mode " + (additive ? "blend_add" : "blend_mix") + ";\n"
-                : "shader_type spatial;\nrender_mode " + (additive ? "blend_add" : "blend_mix") + ", cull_disabled, shadows_disabled" +
+            string header = canvas ? "shader_type canvas_item;\nrender_mode " + ParticleBlend.ShaderMode(blend) + ";\n"
+                : "shader_type spatial;\nrender_mode " + ParticleBlend.ShaderMode(blend) + ", cull_disabled, shadows_disabled" +
                     (lit ? "" : ", unshaded") + (prepass ? ", depth_prepass_alpha" : "") + ";\n";
-            shader = new Shader { Code = header + (key.Item2 ? BillboardVertex : "") + ShapeCode + (canvas ? CanvasFragment : SpatialFragment) };
+            shader = new Shader { Code = header + (key.Item2 ? BillboardVertex : "") + ShapeCode + ParticleBlend.Fragment(canvas ? CanvasFragment : SpatialFragment, canvas, blend) };
             Shaders[key] = shader;
         }
         var material = previous?.Shader == shader ? previous : new ShaderMaterial { Shader = shader };
+        ParticleBlend.Configure(material, row);
         material.SetShaderParameter("appearance_style", mode);
         material.SetShaderParameter("outline_color", ParticleEmitterStack.Tint(row, "style_outline", new Color(.08f, .08f, .13f, 1)));
         material.SetShaderParameter("outline_width", ParticleEmitterStack.Number(row, "style_outline_width", .10f, 0, .4f));
@@ -71,7 +72,7 @@ internal static class ParticleRenderStyle
         }
     }
 
-    private const string BillboardVertex = """
+    internal const string BillboardVertex = """
         void vertex() {
             float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
             VERTEX.xy = mat2(vec2(c, s), vec2(-s, c)) * VERTEX.xy;

@@ -183,7 +183,7 @@ internal static class ParticleSpriteBakeJob
         return Image.CreateFromData(outWidth, outHeight, false, Image.Format.Rgbaf, output);
     }
 
-    private static string ValidateStack(Settings values)
+    private static string ValidateStack(Settings values, bool canvas)
     {
         using var stack = values.GetValueOrDefault(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
         using var rows = stack.GetValueOrDefault("rows", new Settings()).AsGodotDictionary();
@@ -194,7 +194,11 @@ internal static class ParticleSpriteBakeJob
         {
             if (++count > ParticleEmitterStack.MaximumEmitters) break;
             if (!rows.TryGetValue(id, out var value) || value.VariantType != Variant.Type.Dictionary) continue;
-            using var row = value.AsGodotDictionary();
+            using var authored = value.AsGodotDictionary();
+            using var row = ParticleAppearanceLinks.IsLinked(authored) ? ParticleAppearanceLinks.EffectiveRow(authored, canvas) : value.AsGodotDictionary();
+            if (row.GetValueOrDefault("enabled", true).AsBool() && row.GetValueOrDefault("render_mode", 0).AsInt32() == 0 &&
+                ParticleBlend.BackgroundDependent(ParticleBlend.Resolve(row)))
+                return "Subtract and multiply require the scene background; transparent sprite baking cannot preserve that blend. Render the scene instead.";
             if (row.GetValueOrDefault("backend", 0).AsInt32() == 2 ||
                 row.GetValueOrDefault("emission_actor", "").AsString().Length > 0 ||
                 row.GetValueOrDefault("bolt_start_actor", "").AsString().Length > 0 ||
@@ -278,7 +282,7 @@ internal static class ParticleSpriteBakeJob
                 if (!GodotObject.IsInstanceValid(owner) || !owner.IsInsideTree() || !current()) return "Bake cancelled; previous file preserved.";
                 double at = options.From + index / (double)options.Rate;
                 using var values = ActorAnimation.sampled_values(actor, at);
-                invalid = ValidateStack(values);
+                invalid = ValidateStack(values, canvas);
                 if (invalid.Length > 0) return invalid;
                 particles.Update(values, at);
                 particles.Seek(at, false, true);

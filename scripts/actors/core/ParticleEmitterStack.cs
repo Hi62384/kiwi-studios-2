@@ -61,7 +61,7 @@ internal sealed partial class ParticleEmitterStack
         public Texture2D? CanvasStreakTexture;
         public string SpriteSheetPath = "";
         public KiwiSpriteSheet? SpriteSheet;
-        public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial;
+        public ShaderMaterial? SpatialSheetMaterial, StylizedMaterial, BlendHead;
         public (int Kind, int Sections, float Width)? TrailMesh;
         public (float Tail, float Taper)? TrailTaper;
         public Curve? TrailCurve;
@@ -81,6 +81,7 @@ internal sealed partial class ParticleEmitterStack
         public StandardMaterial3D? TrailMaterial;
         public int TrailMaterialPriority;
         public BaseMaterial3D.TransparencyEnum TrailMaterialTransparency = BaseMaterial3D.TransparencyEnum.Alpha;
+        public BaseMaterial3D.BlendModeEnum TrailMaterialBlend = BaseMaterial3D.BlendModeEnum.Mix;
         public Texture2D? TrailMaterialTexture;
         public Vector3 TrailMaterialUvScale = Vector3.One;
         public Vector3 TrailMaterialUvOffset;
@@ -174,6 +175,7 @@ internal sealed partial class ParticleEmitterStack
         ["style_bands"] = 3.0, ["style_pixel_grid"] = 12.0, ["style_emission"] = 0.0,
         ["sprite"] = false, ["sprite_sheet"] = "", ["additive"] = false, ["gradient"] = false, ["end_color"] = Colors.White, ["color_transition_speed"] = 1.0, ["fade_start"] = -1.0,
         ["depth_fade"] = 0.0, ["lighting"] = false,
+        [ParticleBlend.BlendField] = 0, [ParticleBlend.CoverageField] = 0, [ParticleBlend.CutoffField] = .5,
         [ParticleRenderOrder.SortField] = 0, [ParticleRenderOrder.PriorityField] = 0, [ParticleRenderOrder.PrepassField] = false,
         ["trail"] = 0, ["trail_time"] = .25, ["trail_width"] = 1.0, ["trail_sections"] = 6,
         ["trail_tail_width"] = .02, ["trail_taper"] = 1.0, ["trail_ribbon_shape"] = 0,
@@ -331,6 +333,9 @@ internal sealed partial class ParticleEmitterStack
                 simulation.Remove(ParticleRenderOrder.SortField);
                 simulation.Remove(ParticleRenderOrder.PriorityField);
                 simulation.Remove(ParticleRenderOrder.PrepassField);
+                simulation.Remove(ParticleBlend.BlendField);
+                simulation.Remove(ParticleBlend.CoverageField);
+                simulation.Remove(ParticleBlend.CutoffField);
                 foreach (string key in ParticleRenderStyle.Fields) simulation.Remove(key);
                 long simulationSignature = unchecked((uint)GD.Hash(simulation)) * 4097L + amount;
                 using var appearance = new Godot.Collections.Array
@@ -352,10 +357,20 @@ internal sealed partial class ParticleEmitterStack
                 }
                 if (emitter.DrawMaterial is { } defaultMaterial)
                     ApplyParticleAppearance(emitter, row, defaultMaterial);
-                else if (emitter.Node is GpuParticles2D canvas && emitter.SpriteSheet == null && ParticleRenderStyle.Mode(row) != 0)
+                else if (emitter.Node is GpuParticles2D canvas)
                 {
-                    emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
-                    canvas.Material = emitter.StylizedMaterial;
+                    if (emitter.SpriteSheet is { } sprite)
+                    {
+                        emitter.StylizedMaterial = null;
+                        canvas.Material = sprite.ParticleMaterial(false, canvas.Material as ShaderMaterial,
+                            ParticleBlend.Resolve(row), ParticleBlend.Coverage(row), ParticleBlend.Cutoff(row));
+                    }
+                    else if (ParticleRenderStyle.Mode(row) != 0)
+                    {
+                        emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, true, true, emitter.StylizedMaterial);
+                        canvas.Material = emitter.StylizedMaterial;
+                    }
+                    else canvas.Material = ParticleBlend.CanvasHead(row, canvas.Material);
                 }
                 ParticleRenderOrder.ApplyNative(emitter.Node, row);
                 emitter.Signature = signature;
@@ -904,7 +919,7 @@ internal sealed partial class ParticleEmitterStack
                 if (changedStyle)
                 {
                     canvas.Texture = spriteSheet.Atlas;
-                    canvas.Material = spriteSheet.ParticleMaterial(additive);
+                    // Appearance is configured from the full resolved row after simulation.
                 }
                 process.ScaleMax = size / Math.Max(spriteSheet.FrameSize.X, spriteSheet.FrameSize.Y);
                 process.ScaleMin = process.ScaleMax * scaleRatio;
@@ -944,10 +959,7 @@ internal sealed partial class ParticleEmitterStack
                     process.ScaleMin = process.ScaleMax * scaleRatio;
                 }
                 else canvas.Texture = soft ? SoftSprite() : null;
-                if (changedStyle)
-                {
-                    canvas.Material = additive ? new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add } : null;
-                }
+                // Appearance is configured from the full resolved row after simulation.
                 process.AnimSpeedMin = process.AnimSpeedMax = 0;
             }
             canvas.Position = new Vector2(offset.X, offset.Y);
@@ -1039,11 +1051,11 @@ internal sealed partial class ParticleEmitterStack
         bool prepass = ParticleRenderOrder.Prepass(row, false);
         int priority = ParticleRenderOrder.Priority(row);
         basis.RenderPriority = priority;
-        basis.Transparency = ParticleRenderOrder.Transparency(prepass);
+        ParticleBlend.ApplyStandard(basis, row, prepass);
         if (material != basis)
         {
             material.RenderPriority = ParticleRenderOrder.Priority(row, emitter.TrailMaterialPriority);
-            material.Transparency = prepass ? ParticleRenderOrder.Transparency(true) : emitter.TrailMaterialTransparency;
+            ParticleBlend.ApplyStandard(material, row, prepass, emitter.TrailMaterialBlend, emitter.TrailMaterialTransparency);
         }
         float fade = Value(row, "depth_fade", 0.0).AsSingle();
         fade = float.IsFinite(fade) ? Math.Clamp(fade, 0, 1000) : 0;
@@ -1054,7 +1066,7 @@ internal sealed partial class ParticleEmitterStack
         if (emitter.Node is GpuParticles3D spatial && emitter.SpriteSheet is { } sheet)
         {
             emitter.SpatialSheetMaterial = sheet.SpatialParticleMaterial(Value(row, "additive", false).AsBool(), lit, fade,
-                emitter.SpatialSheetMaterial, prepass, priority);
+                emitter.SpatialSheetMaterial, prepass, priority, ParticleBlend.Resolve(row), ParticleBlend.Coverage(row), ParticleBlend.Cutoff(row));
             spatial.MaterialOverride = emitter.SpatialSheetMaterial;
             emitter.StylizedMaterial = null;
         }
@@ -1062,7 +1074,9 @@ internal sealed partial class ParticleEmitterStack
         {
             int style = ParticleRenderStyle.Mode(row);
             emitter.StylizedMaterial = ParticleRenderStyle.Configure(row, false, true, emitter.StylizedMaterial);
-            styled.MaterialOverride = style == 5 ? basis : emitter.StylizedMaterial;
+            emitter.BlendHead = !basis.UseParticleTrails && emitter.StylizedMaterial == null && ParticleBlend.RequiresSpatialShader(row)
+                ? ParticleBlend.SpatialHead(row, emitter.MeshKind == 1, basis.AlbedoTexture, emitter.BlendHead) : null;
+            styled.MaterialOverride = (Material?)emitter.StylizedMaterial ?? (Material?)emitter.BlendHead ?? (style == 5 ? basis : null);
             if (style == 5)
             {
                 basis.ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel;
@@ -1117,6 +1131,7 @@ internal sealed partial class ParticleEmitterStack
                         authored.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
                     emitter.TrailMaterialPriority = authored.RenderPriority;
                     emitter.TrailMaterialTransparency = authored.Transparency;
+                    emitter.TrailMaterialBlend = authored.BlendMode;
                 }
             }
         }

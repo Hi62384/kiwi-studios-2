@@ -823,6 +823,70 @@ public partial class ParticleVfxRegressionTest : Node
         finally { layer.Remove(); view.QueueFree(); }
     }
 
+    private async Task VerifyParticleBlending()
+    {
+        using var row = ParticleEmitterStack.NewEmitter(true, "Blend fixture");
+        using var before = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(before);
+        row["additive"] = true;
+        Check(ParticleBlend.Resolve(row) == ParticleBlend.Mode.Add, "Legacy additive effects keep their authored appearance");
+        row[ParticleBlend.BlendField] = (int)ParticleBlend.Mode.Alpha;
+        row[ParticleBlend.CoverageField] = 1;
+        row[ParticleBlend.CutoffField] = .4;
+        using var after = row.Duplicate();
+        ParticleCpuBakeDependencies.RemoveAppearance(after);
+        Check(GD.Hash(before) == GD.Hash(after) && ParticleEmitterPreset.IsStyleField(ParticleBlend.BlendField),
+            "Blend and alpha coverage are appearance-only preset fields");
+        using var standard = new StandardMaterial3D();
+        ParticleBlend.ApplyStandard(standard, row, false);
+        Check(standard.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor && Math.Abs(standard.Get("alpha_scissor_threshold").AsSingle() - .4f) < .001f,
+            "Standard spatial particles expose alpha clip threshold");
+        row[ParticleBlend.CoverageField] = 2;
+        ParticleBlend.ApplyStandard(standard, row, false);
+        Check(standard.Transparency == BaseMaterial3D.TransparencyEnum.AlphaHash, "Standard spatial particles expose alpha hash dithering");
+        row[ParticleBlend.CoverageField] = 0;
+        row[ParticleBlend.BlendField] = (int)ParticleBlend.Mode.Premultiplied;
+        using var spatial = ParticleBlend.SpatialHead(row, true, null, null);
+        Check(spatial.Shader!.Code.Contains("PREMUL_ALPHA_FACTOR = ALPHA") && spatial.Shader.Code.Contains("blend_premul_alpha"),
+            "Spatial particle shader premultiplies the final shaded color after depth fade");
+        if (DisplayServer.GetName() == "headless") return;
+        var view = new SubViewport { Size = new Vector2I(32,32), World2D = new World2D(), TransparentBg = false,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
+        AddChild(view);
+        var background = new ColorRect { Size = new Vector2(32,32), Color = new Color(.5f,.5f,.5f,1) };
+        var foreground = new ColorRect { Size = new Vector2(32,32), Color = new Color(.2f,.8f,.4f,.5f) };
+        view.AddChild(background); view.AddChild(foreground);
+        try
+        {
+            async Task<Image> Render(ParticleBlend.Mode mode, int coverage)
+            {
+                row[ParticleBlend.BlendField] = (int)mode; row[ParticleBlend.CoverageField] = coverage;
+                foreground.Material = ParticleBlend.CanvasHead(row, foreground.Material);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                return view.GetTexture().GetImage();
+            }
+            using var alpha = await Render(ParticleBlend.Mode.Alpha, 0);
+            using var premul = await Render(ParticleBlend.Mode.Premultiplied, 0);
+            using var multiply = await Render(ParticleBlend.Mode.Multiply, 0);
+            using var subtract = await Render(ParticleBlend.Mode.Subtract, 0);
+            var a = alpha.GetPixel(16,16); var p = premul.GetPixel(16,16);
+            Check(Math.Abs(a.R-p.R)<.025f && Math.Abs(a.G-p.G)<.025f && Math.Abs(a.B-p.B)<.025f,
+                "Rendered straight and premultiplied alpha agree on an opaque plate");
+            var m = multiply.GetPixel(16,16); var sub = subtract.GetPixel(16,16);
+            Check(m.R < .49f && m.G < .49f && m.G > m.R && sub.G < sub.R,
+                "Rendered multiply and subtract use the existing background");
+            row[ParticleBlend.CutoffField] = .75;
+            using var clip = await Render(ParticleBlend.Mode.Alpha, 1);
+            Check(Math.Abs(clip.GetPixel(16,16).R-.5f)<.025f, "Alpha clip removes pixels below the threshold");
+            using var dither = await Render(ParticleBlend.Mode.Alpha, 2);
+            int colored = 0;
+            for (int y=8;y<24;y++) for (int x=8;x<24;x++) if (dither.GetPixel(x,y).G>.65f) colored++;
+            Check(colored == 128, $"Half-opacity ordered dither covers exactly half the pixels ({colored}/256)");
+        }
+        finally { view.QueueFree(); }
+    }
+
     private async Task VerifyRenderingStyles()
     {
         Check(ParticleRenderStyle.FacetedMesh().GetFaces().Length == 24 &&
@@ -1850,6 +1914,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyStackBakeManifest();
             await VerifyCpuAppearance();
             VerifyParticleRenderOrder();
+            await VerifyParticleBlending();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })
             {

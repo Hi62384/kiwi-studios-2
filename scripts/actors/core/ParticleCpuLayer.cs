@@ -13,7 +13,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
     private readonly MultiMesh _mesh, _trails;
     private readonly StandardMaterial3D? _material, _trailMaterial;
     private readonly ParticleCpuAppearance _appearance = new();
-    private ShaderMaterial? _styled;
+    private ShaderMaterial? _styled, _blendHead;
     private ParticleCpuMotion? _motion;
     private ParticleCpuMotion.Query? _eventQuery;
     private Transform3D _eventPose;
@@ -177,13 +177,16 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         _gradient = row.GetValueOrDefault("gradient", false).AsBool();
         _fade = row.GetValueOrDefault("fade", true).AsBool();
         _sprite = row.GetValueOrDefault("sprite", false).AsBool();
-        bool additive = row.GetValueOrDefault("additive", false).AsBool();
+        var blend = ParticleBlend.Resolve(row);
+        bool additive = blend == ParticleBlend.Mode.Add;
+        int coverage = ParticleBlend.Coverage(row);
+        float cutoff = ParticleBlend.Cutoff(row);
         bool lighting = row.GetValueOrDefault("lighting", false).AsBool();
         float depth = N(row, "depth_fade", 0, 0, 1000);
         _sortMode = ParticleRenderOrder.Mode(row, _canvas);
         bool prepass = ParticleRenderOrder.Prepass(row, _canvas);
         int priority = ParticleRenderOrder.Priority(row);
-        _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth, prepass, priority);
+        _appearance.ConfigureSheet(row.GetValueOrDefault("sprite_sheet", "").AsString(), _canvas, additive, lighting, depth, prepass, priority, blend, coverage, cutoff);
         int style = _appearance.HasSheet ? 0 : ParticleRenderStyle.Mode(row);
         _styled = _appearance.HasSheet ? null : ParticleRenderStyle.Configure(row, _canvas, false, _styled);
         if (!_canvas && (_appearance.HasSheet || style != 0)) _geometry = style == 5 ? 4 : 1;
@@ -232,7 +235,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
         var simulation = _motion!.Config;
         _appearance.ConfigureTrail(_trailKind, _canvas, additive, lighting, depth,
             row.GetValueOrDefault("trail_texture", "").AsString(), N(row, "trail_repeat", 1, .1f, 64),
-            _tailWidth, _taper, _trailHead, _trailTail, row.GetValueOrDefault("trail_material", "").AsString(), prepass, priority);
+            _tailWidth, _taper, _trailHead, _trailTail, row.GetValueOrDefault("trail_material", "").AsString(), prepass, priority, blend, coverage, cutoff);
         if (_canvas)
         {
             _mesh.Mesh ??= new QuadMesh { Size = Vector2.One * 2 };
@@ -242,9 +245,7 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
             main.Texture = _appearance.HasSheet || _styled != null ? null : _sprite ? ParticleEmitterStack.SoftSprite() : null;
             if (_appearance.HasSheet) main.Material = _appearance.SheetMaterial;
             else if (_styled != null) main.Material = _styled;
-            else if (additive && main.Material is not CanvasItemMaterial)
-                main.Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
-            else if (!additive && main.Material != null) main.Material = null;
+            else main.Material = ParticleBlend.CanvasHead(row, main.Material);
             ((MultiMeshInstance2D)_trailNode).Material = _appearance.TrailMaterial;
         }
         else
@@ -263,17 +264,17 @@ internal sealed class ParticleCpuLayer : IParticleVisualLayer
                     _trailProfile == 2 ? CrossedRibbon() : new QuadMesh { Size = Vector2.One };
             _material!.AlbedoTexture = _geometry == 1 && _sprite ? ParticleEmitterStack.SoftSprite() : null;
             _material.RenderPriority = priority;
-            _material.Transparency = ParticleRenderOrder.Transparency(prepass);
+            ParticleBlend.ApplyStandard(_material, row, prepass);
             _trailMaterial!.RenderPriority = priority;
-            _trailMaterial.Transparency = ParticleRenderOrder.Transparency(prepass);
-            _material.BlendMode = additive ? BaseMaterial3D.BlendModeEnum.Add : BaseMaterial3D.BlendModeEnum.Mix;
-            _trailMaterial!.BlendMode = _material.BlendMode;
+            ParticleBlend.ApplyStandard(_trailMaterial, row, prepass);
             _material.ShadingMode = lighting || style == 5 ? BaseMaterial3D.ShadingModeEnum.PerPixel : BaseMaterial3D.ShadingModeEnum.Unshaded;
             float emission = style == 5 ? N(row, "style_emission", 0, 0, 8) : 0;
             _material.EmissionEnabled = emission > 0;
             _material.Emission = Colors.White;
             _material.EmissionEnergyMultiplier = emission;
-            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : (Material?)_styled ?? _material;
+            _blendHead = !_appearance.HasSheet && _styled == null && ParticleBlend.RequiresSpatialShader(row)
+                ? ParticleBlend.SpatialHead(row, false, _material.AlbedoTexture, _blendHead) : null;
+            ((MultiMeshInstance3D)_node).MaterialOverride = _appearance.HasSheet ? _appearance.SheetMaterial : (Material?)_styled ?? (Material?)_blendHead ?? _material;
             ((MultiMeshInstance3D)_trailNode).MaterialOverride = _appearance.TrailMaterial ?? (Material)_trailMaterial;
             _material.ProximityFadeEnabled = depth > 0;
             if (depth > 0) _material.ProximityFadeDistance = depth;

@@ -1286,7 +1286,12 @@ internal sealed class ParticleEmitterStackEditor
                 }), (uint)GodotObject.ConnectFlags.OneShot);
             };
         }
-        Toggle("additive", "Additive blend");
+        Toggle("additive", "Legacy additive blend");
+        Choice(ParticleBlend.BlendField, "Blend mode", ParticleBlend.Names);
+        Choice(ParticleBlend.CoverageField, "Alpha coverage", ParticleBlend.CoverageNames);
+        Number(ParticleBlend.CutoffField, "Alpha clip cutoff", .001, 1, .01);
+        _fields.AddChild(new Label { Text = "Subtract and multiply require a background; use scene rendering instead of transparent bake. Native GPU 3D trail meshes use alpha fallback for premultiply/multiply; choose CPU trails for those blend modes.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart });
         Choice(ParticleRenderOrder.SortField, "Particle draw order", _is2D
             ? new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front" }
             : new[] { "Backend default", "Stable slot order", "Longest remaining life in front", "Shortest remaining life in front", "Camera depth (back to front)" });
@@ -1298,7 +1303,7 @@ internal sealed class ParticleEmitterStackEditor
             Toggle("lighting", "Receive scene lighting");
             Number("depth_fade", "Surface fade distance", 0, 1000, .01);
             Toggle(ParticleRenderOrder.PrepassField, "Near-opaque alpha depth prepass");
-            _fields.AddChild(new Label { Text = "Depth order is per emitter and CPU trail segment, not global transparency sorting. Stable slot order preserves native motion-vector support. Alpha prepass is disabled with additive blend or soft surface fade.",
+            _fields.AddChild(new Label { Text = "Depth order is per emitter and CPU trail segment, not global transparency sorting. Stable slot order preserves native motion-vector support. Alpha prepass is disabled with non-alpha blend, clip/dither or soft surface fade.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart });
         }
     }

@@ -6,7 +6,7 @@ using System.Collections.Generic;
 // resources. Frame selection uses reconstructed particle age, not wall time.
 internal sealed class ParticleCpuAppearance
 {
-    private static readonly Dictionary<(bool Canvas, bool Additive, bool Lit, int Kind, bool Prepass), Shader> Shaders = new();
+    private static readonly Dictionary<(bool Canvas, ParticleBlend.Mode Blend, bool Lit, int Kind, bool Prepass), Shader> Shaders = new();
     private KiwiSpriteSheet? _sheet;
     private Texture2D? _trailTexture;
     private string _sheetPath = "", _trailPath = "", _materialPath = "";
@@ -20,7 +20,8 @@ internal sealed class ParticleCpuAppearance
     private static T? Load<T>(string path) where T : Resource =>
         path.Length > 0 && ResourceLoader.Exists(path) ? ResourceLoader.Load(path) as T : null;
 
-    internal void ConfigureSheet(string path, bool canvas, bool additive, bool lit, float depth, bool prepass = false, int priority = 0)
+    internal void ConfigureSheet(string path, bool canvas, bool additive, bool lit, float depth, bool prepass = false, int priority = 0,
+        ParticleBlend.Mode? blend = null, int coverage = 0, float cutoff = .5f)
     {
         if (path != _sheetPath)
         {
@@ -29,7 +30,8 @@ internal sealed class ParticleCpuAppearance
             if (_sheet is not { IsUsable: true }) _sheet = null;
         }
         if (_sheet == null) { SheetMaterial = null; return; }
-        SheetMaterial = MaterialFor(SheetMaterial, canvas, additive, lit, 0, prepass);
+        SheetMaterial = MaterialFor(SheetMaterial, canvas, blend ?? ParticleBlend.FromLegacy(additive), lit, 0, prepass);
+        ParticleBlend.Configure(SheetMaterial, coverage, cutoff);
         if (!canvas) SheetMaterial.RenderPriority = priority;
         SheetMaterial.SetShaderParameter("image_texture", _sheet.Atlas);
         SheetMaterial.SetShaderParameter("atlas_size", _sheet.Atlas!.GetSize());
@@ -56,7 +58,7 @@ internal sealed class ParticleCpuAppearance
 
     internal void ConfigureTrail(int kind, bool canvas, bool additive, bool lit, float depth, string path,
         float repeats, float tailWidth, float taper, Color head, Color tail, string materialPath = "",
-        bool prepass = false, int priority = 0)
+        bool prepass = false, int priority = 0, ParticleBlend.Mode? blend = null, int coverage = 0, float cutoff = .5f)
     {
         if (kind == 0) { TrailMaterial = null; _trailTexture = null; _trailPath = ""; _trailSource = null; _materialPath = ""; _materialStamp = 0; return; }
         if (path != _trailPath) { _trailPath = path; _trailTexture = Load<Texture2D>(path); }
@@ -69,7 +71,8 @@ internal sealed class ParticleCpuAppearance
                 ResourceLoader.Load(materialPath, cacheMode: ResourceLoader.CacheMode.Replace) as StandardMaterial3D;
         }
         var source = _trailSource;
-        TrailMaterial = MaterialFor(TrailMaterial, canvas, additive, lit, kind, prepass);
+        TrailMaterial = MaterialFor(TrailMaterial, canvas, blend ?? ParticleBlend.FromLegacy(additive), lit, kind, prepass);
+        ParticleBlend.Configure(TrailMaterial, coverage, cutoff);
         if (!canvas) TrailMaterial.RenderPriority = Math.Clamp(priority + (source?.RenderPriority ?? 0), -128, 127);
         TrailMaterial.SetShaderParameter("image_texture", _trailTexture ?? source?.AlbedoTexture);
         if (!canvas)
@@ -116,18 +119,19 @@ internal sealed class ParticleCpuAppearance
         shader.SetShaderParameter("emission_multiply",source != null && (int)source.EmissionOperator == 1);
     }
 
-    private static ShaderMaterial MaterialFor(ShaderMaterial? material, bool canvas, bool additive, bool lit, int kind, bool prepass)
+    private static ShaderMaterial MaterialFor(ShaderMaterial? material, bool canvas, ParticleBlend.Mode blend, bool lit, int kind, bool prepass)
     {
-        prepass = !canvas && !additive && prepass;
-        var key = (canvas, additive, !canvas && lit, kind, prepass);
+        lit = !canvas && lit && blend != ParticleBlend.Mode.Multiply;
+        prepass = !canvas && blend == ParticleBlend.Mode.Alpha && prepass;
+        var key = (canvas, blend, lit, kind, prepass);
         if (!Shaders.TryGetValue(key, out var shader))
         {
-            string mode = additive ? "blend_add" : "blend_mix";
+            string mode = ParticleBlend.ShaderMode(blend);
             string header = canvas ? "shader_type canvas_item;\nrender_mode " + mode + ";\n" :
                 "shader_type spatial;\nrender_mode " + mode + ", cull_disabled" + (lit ? "" : ", unshaded") +
                     (prepass ? ", depth_prepass_alpha" : "") + ";\n";
             string source = header + (kind == 0 ? SheetVertex(canvas) : TrailVertex(kind == 2, canvas)) +
-                (canvas ? CanvasFragment : kind == 0 ? SpatialFragment : TrailSpatialFragment);
+                ParticleBlend.Fragment(canvas ? CanvasFragment : kind == 0 ? SpatialFragment : TrailSpatialFragment, canvas, blend);
             shader = new Shader { Code = source };
             Shaders.Add(key, shader);
         }
