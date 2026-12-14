@@ -215,7 +215,7 @@ internal sealed class FootageLearnedObject : IDisposable
             var frame = frames[i];
             if (!FootageShotCuts.SameShot(cuts, frames[first].Seconds, frame.Seconds)) break;
             if (!ValidFrame(frame.Pixels, size)) throw new InvalidDataException("Malformed RGB tracking frame.");
-            if (lost > 0 && !recover) { rows.Add(new(frame.Seconds,null,0,false,Method)); break; }
+            if (lost > 0 && !recover) break;
             double dt = frame.Seconds - lastTime;
             float side = Math.Max(16, 4 * MathF.Sqrt(Area(last)));
             var predicted = last.GetCenter() + (velocity * (float)dt).LimitLength(side * .30f);
@@ -232,16 +232,17 @@ internal sealed class FootageLearnedObject : IDisposable
                 // Compare like-for-like raw responses once wide search is used.
                 accepted = Select(matches.Select(c => c with { Rank = c.Score }), .09f, out ambiguous);
             }
+            bool newTentative = false;
             if (accepted is { } found && lost >= 2)
             {
                 // A distant return needs two consecutive compatible
                 // observations; the first remains explicitly unmeasured.
                 if (pending is not { } previous || IntersectionOverUnion(previous, found.Bounds) < .25f)
-                { pending = found.Bounds; accepted = null; ambiguous = true; }
+                { pending = found.Bounds; accepted = null; ambiguous = true; newTentative = true; }
             }
             if (accepted is not { } candidate || ambiguous)
             {
-                if (!ambiguous) pending = null;
+                if (!newTentative) pending = null;
                 lost++;
                 rows.Add(new(frame.Seconds, null, 0, ambiguous, Method));
                 continue;

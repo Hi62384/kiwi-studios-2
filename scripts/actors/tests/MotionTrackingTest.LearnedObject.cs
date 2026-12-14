@@ -43,7 +43,8 @@ public partial class MotionTrackingTest
         Check(frames.Count>=16 && frames.Sum(f=>(long)f.Pixels.Length)<=FootageTrackingDecode.MemoryBudget &&
             frames.Zip(frames.Skip(1),(a,b)=>a.Seconds<b.Seconds).All(ok=>ok),
             "Annotated real footage is decoded at original timestamps inside the RGB memory budget");
-        if (frames.Count<16 || boxes.Length<frames.Count) return;
+        if (frames.Count<16) return;
+        if (frames.Count>boxes.Length) frames.RemoveRange(boxes.Length,frames.Count-boxes.Length);
         var region = new Rect2(boxes[0].Position/(Vector2)size,boxes[0].Size/(Vector2)size);
         var tracked = FootageLearnedObject.Track(model,frames,0,1,region,size,FootageObjectMotion.Model.Scale,.72,true,default,Array.Empty<double>());
         var ious = tracked.Skip(1).Select((sample,i)=>

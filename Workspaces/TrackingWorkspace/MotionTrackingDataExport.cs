@@ -111,6 +111,18 @@ public partial class MotionTrackingWorkspace
                         ? (float?)sample.ForwardBackwardError : null })
             }),
             face_geometry = FaceGeometry(project),
+            face_expressions = project.tracks.Where(track => track.ContainsKey("face_expressions")).Select(track => new
+            {
+                face_id = track.GetValueOrDefault("face_group", "").AsString(),
+                anchor_track = track["id"].AsString(), model = "MediaPipe Face Mesh V2 + face blendshapes",
+                channels = FootageFaceExpressions.Names,
+                samples = track["face_expressions"].AsGodotArray<Settings>().Select(row => new
+                {
+                    time = row["time"].AsDouble(), presence = row["presence"].AsDouble(),
+                    valid = row["valid"].AsBool(),
+                    coefficients = row["valid"].AsBool() ? row["coefficients"].AsFloat32Array() : null
+                })
+            }),
             face_head_orientation = project.tracks.Where(track => track.ContainsKey("head_pose")).Select(track => new
             {
                 face_id = track.GetValueOrDefault("face_group", "").AsString(),

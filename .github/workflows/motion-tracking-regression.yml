@@ -71,6 +71,28 @@ jobs:
           echo "KIWI_TEST_VITTRACK_MODEL=$model" >> "$GITHUB_ENV"
           echo "KIWI_TEST_VITTRACK_FOOTAGE=$sample" >> "$GITHUB_ENV"
           echo "KIWI_TEST_VITTRACK_GROUND_TRUTH=$annotations" >> "$GITHUB_ENV"
+      - name: Obtain pinned facial expression models and real RGB-D motion sample
+        shell: bash
+        run: |
+          mesh="$RUNNER_TEMP/face_landmarks.onnx"
+          blend="$RUNNER_TEMP/face_blendshapes.onnx"
+          curl -fL --retry 2 "https://huggingface.co/naklitechie/face-landmarks-onnx/resolve/main/face_landmarks.onnx" -o "$mesh"
+          curl -fL --retry 2 "https://huggingface.co/fernandotonon/QtMeshEditor-faceblendshapes-onnx/resolve/main/face_blendshapes.onnx" -o "$blend"
+          echo "f38c3321ceffbc9e95103480ad38cc3f52e7e1bde2bcee7cd9355d0b9138ac0c  $mesh" | sha256sum -c -
+          echo "37cf54d3ccf671f8936427437a1a0b627799e16f20439de3cc35aa189ad40c66  $blend" | sha256sum -c -
+          echo "KIWI_TEST_FACE_MESH_MODEL=$mesh" >> "$GITHUB_ENV"
+          echo "KIWI_TEST_FACE_EXPRESSIONS_MODEL=$blend" >> "$GITHUB_ENV"
+          archive="$RUNNER_TEMP/redwood.zip"
+          root="$RUNNER_TEMP/redwood"
+          curl -fL --retry 2 "https://github.com/isl-org/open3d_downloads/releases/download/20220301-data/SampleRedwoodRGBDImages.zip" -o "$archive"
+          echo "43971c5f690c9cfc52dda8c96a0140ee  $archive" | md5sum -c -
+          unzip -q "$archive" -d "$root"
+          first="$(find "$root" -path '*/color/00000.jpg' -print -quit)"
+          test -n "$first"
+          root="$(dirname "$(dirname "$first")")"
+          ffmpeg -hide_banner -loglevel error -framerate 10 -i "$root/color/%05d.jpg" -frames:v 5 -c:v ffv1 -pix_fmt bgr0 -threads 1 "$root/motion.mkv"
+          ffmpeg -hide_banner -loglevel error -i "$root/depth/00000.png" -frames:v 1 -f rawvideo -pix_fmt gray16le -threads 1 "$root/first-depth.bin"
+          echo "KIWI_TEST_RGBD_ROOT=$root" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

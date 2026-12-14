@@ -78,6 +78,8 @@ public partial class MotionTrackingWorkspace
             rows.AddChild(useRegion);
         }
         string headModel = TrackingLocalModels.Resolve("head");
+        string meshModel = "", expressionModel = "";
+        CheckButton? expressions = null;
         OptionButton? faceSource = null;
         if (face)
         {
@@ -98,6 +100,29 @@ public partial class MotionTrackingWorkspace
             if (faceSource.Selected < 0) faceSource.Select(0);
             Setting(rows, "Face region source", faceSource);
             rows.AddChild(new Label { Text = "Body-guided crops use visible head joints and retain gaps when the subject is lost.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            expressions = new CheckButton { Text = "Capture 52 learned facial blendshapes (optional)" };
+            rows.AddChild(expressions);
+            meshModel = TrackingLocalModels.Resolve("face_mesh");
+            expressionModel = TrackingLocalModels.Resolve("face_blendshapes");
+            void ExpressionPicker(string role, string label, Func<string> get, Action<string> set)
+            {
+                var button = new Button { Text = get().Length > 0 ? get().GetFile() : label };
+                rows.AddChild(button);
+                button.Pressed += () =>
+                {
+                    var file = new FileDialog { Title = label, FileMode = FileDialog.FileModeEnum.OpenFile,
+                        Access = FileDialog.AccessEnum.Filesystem, Filters = new[] { "*.onnx ; ONNX model" } };
+                    dialog.AddChild(file);
+                    file.FileSelected += path => { set(path); button.Text = path.GetFile(); file.QueueFree(); };
+                    file.Canceled += file.QueueFree;
+                    file.CloseRequested += file.QueueFree;
+                    file.PopupCenteredRatio(.65f);
+                };
+            }
+            ExpressionPicker("face_mesh", "Choose MediaPipe Face Mesh V2…", () => meshModel, path => meshModel = path);
+            ExpressionPicker("face_blendshapes", "Choose MediaPipe face blendshapes…", () => expressionModel, path => expressionModel = path);
+            rows.AddChild(new Label { Text = "Requires both local models. Scores are facial movement channels, not emotion or identity.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart });
             var headRow = new HBoxContainer();
             rows.AddChild(headRow);
@@ -136,10 +161,19 @@ public partial class MotionTrackingWorkspace
             {
                 TrackingLocalModels.Remember(face ? "face" : "body", model);
                 if (face) TrackingLocalModels.Remember("head", headModel);
+                bool captureExpressions = face && expressions?.ButtonPressed == true;
+                if (captureExpressions && (meshModel.Length == 0 || expressionModel.Length == 0))
+                { _status.Text = "Choose both expression models, then retry."; dialog.QueueFree(); return; }
+                if (captureExpressions)
+                {
+                    TrackingLocalModels.Remember("face_mesh", meshModel);
+                    TrackingLocalModels.Remember("face_blendshapes", expressionModel);
+                }
                 string body = faceSource != null ? faceSource.GetItemMetadata(faceSource.Selected).AsString() : "";
                 bool follow = (face && body.Length == 0) || useRegion?.ButtonPressed == true;
                 _ = TrackLandmarks(model, groups.GetItemMetadata(groups.Selected).AsString(),
-                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body);
+                    follow ? region : frame, (float)(cutoff?.Value ?? 0), face, follow ? selected : null, face ? headModel : "", body,
+                    captureExpressions ? meshModel : "", captureExpressions ? expressionModel : "");
             }
             dialog.QueueFree();
         };
@@ -158,7 +192,7 @@ public partial class MotionTrackingWorkspace
             track.GetValueOrDefault("face_group", "").AsString() == group);
 
     private async Task TrackLandmarks(string model, string group, Rect2 region, float confidence, bool face,
-        MotionObjectTrack? selected, string headModel, string bodyGroup = "")
+        MotionObjectTrack? selected, string headModel, string bodyGroup = "", string meshModel = "", string expressionModel = "")
     {
         var project = document;
         string kind = face ? "face" : "body";
@@ -223,6 +257,12 @@ public partial class MotionTrackingWorkspace
             var results = await Task.Run(() => face
                 ? FootageFaceLandmarks.Analyze(model, source, width, height, regions!, operation.Token, headModel, headSamples)
                 : FootageBodyLandmarks.Analyze(model, source, width, height, region, confidence, operation.Token, regions), operation.Token);
+            // The landmark pass disposes its sessions before expression inference.
+            // Reuse the bounded decoded frames rather than decoding footage twice.
+            var expressionSamples = face && meshModel.Length > 0 && expressionModel.Length > 0
+                ? await Task.Run(() => FootageFaceExpressions.Analyze(meshModel, expressionModel, source,
+                    width, height, regions!, operation.Token), operation.Token)
+                : Array.Empty<FootageFaceExpressions.Observation>();
             if (document != project || _work != operation) return;
             if (previous.Count == 0 && results.All(track => track.All(sample => sample.Lost)))
             {
@@ -256,7 +296,11 @@ public partial class MotionTrackingWorkspace
                 var anchors = ManualFrameAnchors(source.Select(frame => frame.Seconds).ToArray(), corrected, shotCuts);
                 samples.AddRange(results[index].Where((sample, frameIndex) => !anchors.ContainsKey(frameIndex)));
                 Store(track, samples);
-                if (face && index == 4) MergeHeadPose(track, start, end, headSamples);
+                if (face && index == 4)
+                {
+                    MergeHeadPose(track, start, end, headSamples);
+                    MergeFaceExpressions(track, start, end, expressionSamples);
+                }
                 if (!exists) project.tracks.Add(track);
                 if (index == (face ? 4 : 0)) project.selected_track = track["id"].AsString();
             }
@@ -306,6 +350,22 @@ public partial class MotionTrackingWorkspace
             if(box.Intersection(frame).HasArea())result[i]=box;
         }
         return result;
+    }
+
+    internal static void MergeFaceExpressions(Settings track, double start, double end, FootageFaceExpressions.Observation[] source)
+    {
+        if (source.Length == 0) return;
+        var rows = new Godot.Collections.Array<Settings>();
+        if (track.TryGetValue("face_expressions", out var existing))
+            foreach (var row in existing.AsGodotArray<Settings>())
+            {
+                double time = row["time"].AsDouble();
+                if (time < start - 1e-5 || time > end + 1e-5) rows.Add(row);
+            }
+        foreach (var sample in source)
+            rows.Add(new Settings { ["time"] = sample.Time, ["presence"] = sample.Presence,
+                ["valid"] = sample.Coefficients != null, ["coefficients"] = sample.Coefficients ?? Array.Empty<float>() });
+        track["face_expressions"] = new Godot.Collections.Array<Settings>(rows.OrderBy(row => row["time"].AsDouble()));
     }
 
     private static void MergeHeadPose(Settings track, double start, double end, List<FootageFaceLandmarks.HeadPose> source)
@@ -389,6 +449,21 @@ public partial class MotionTrackingWorkspace
         {
             float width = ((mouthRight - mouthLeft) * dimensions).Length();
             if (width > 1) _quality.Text += $"  ·  Lip opening {((top - bottom) * dimensions).Length() / width:P0}";
+        }
+        var expressionTrack = document.tracks.FirstOrDefault(track => track.ContainsKey("face_expressions") &&
+            track.GetValueOrDefault("face_group", "").AsString() == group);
+        if (expressionTrack != null)
+        {
+            var row = expressionTrack["face_expressions"].AsGodotArray<Settings>()
+                .MinBy(sample => Math.Abs(sample["time"].AsDouble() - document.cursor));
+            if (row != null && Math.Abs(row["time"].AsDouble() - document.cursor) <= tolerance &&
+                FootageShotCuts.SameShot(document.shot_cuts, row["time"].AsDouble(), document.cursor))
+            {
+                var scores = row["coefficients"].AsFloat32Array();
+                if (row["valid"].AsBool() && scores.Length == FootageFaceExpressions.Names.Length)
+                    _quality.Text += $" · Jaw open {scores[25]:P0} · Eye blink L/R {scores[9]:P0}/{scores[10]:P0}";
+                else _quality.Text += " · Expression observation lost";
+            }
         }
         float eyeDistance = eyeLine.Length();
         if (hasEyes && eyeDistance > 1)
