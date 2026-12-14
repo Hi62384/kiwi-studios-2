@@ -293,8 +293,6 @@ public partial class MotionTrackingWorkspace
     {
         if (_work != null || _video.Count == 0 || document.ObjectTrack() is not { } track || !track.region.HasArea())
         { _status.Text = "Draw an object region before starting learned tracking."; return; }
-        if (track.model > (int)Model.Scale)
-        { _status.Text = "ViTTrack estimates axis-aligned bounds. Choose Translation or Translation and scale first."; return; }
         var project = document;
         string selected = TrackingLocalModels.Resolve("object");
         var dialog = new ConfirmationDialog { Title = "Learned object tracking", OkButtonText = "Track locally" };
@@ -319,7 +317,7 @@ public partial class MotionTrackingWorkspace
         rows.AddChild(corrected);
         rows.AddChild(new Label
         {
-            Text = "Optional OpenCV Zoo ViTTrack 2023sep model. Uses the original region as a fixed visual template, marks uncertain returns lost, and searches wider after sustained loss. CPU inference, at most 960 px per frame; no upload or automatic model download. Rotation and perspective require the classical tracker.",
+            Text = "Optional OpenCV Zoo ViTTrack 2023sep model. Uses the original region as a fixed visual template, marks uncertain returns lost, and searches wider after sustained loss. CPU inference, at most 960 px per frame; no upload or automatic model download. Rotation, affine and perspective use measured image features inside the learned bounds; frames without geometric consensus remain lost.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         });
         dialog.Confirmed += () =>
@@ -347,8 +345,6 @@ public partial class MotionTrackingWorkspace
         }
         var model = (Model)Math.Clamp(active!.model, 0, ObjectModels.Length - 1);
         bool learned = !string.IsNullOrWhiteSpace(learnedModel);
-        if (learned && model > Model.Scale)
-        { _status.Text = "Learned object tracking requires Translation or Translation and scale."; return; }
         double at = active.reference_time, fps = FrameRate();
         double[]? anchor = null;
         Rect2 seedRegion = region;
@@ -405,6 +401,7 @@ public partial class MotionTrackingWorkspace
         _playing = false;
         _play.Text = "Play";
         _canvas.CancelRegion();
+        CancelPreview();
         _status.Text = learned ? "Tracking object with the local ViTTrack model…" : "Tracking features inside the object region…";
         try
         {
@@ -446,12 +443,13 @@ public partial class MotionTrackingWorkspace
             if (!fromCorrection) active.reference_time = referenceTime;
             double low = tracked.Min(item => item.Time), high = tracked.Max(item => item.Time);
             var manual = active.samples.Where(row => row.GetValueOrDefault("manual", false).AsBool())
-                .Select(row => row["time"].AsDouble()).ToHashSet();
+                .Select(row => row["time"].AsDouble()).Where(double.IsFinite).ToHashSet();
+            var protectedTimes = ObjectCorrectionFrames(decodedTimes, manual, shotCuts);
             var rows = active.samples.Where(row => row["time"].AsDouble() < low || row["time"].AsDouble() > high ||
                 manual.Contains(row["time"].AsDouble())).ToList();
             foreach (var sample in tracked)
             {
-                if (manual.Contains(sample.Time)) continue;
+                if (manual.Contains(sample.Time) || protectedTimes.Contains(sample.Time)) continue;
                 if (sample.Fit is not { } fit)
                 {
                     var lost = new Settings { ["time"] = sample.Time, ["valid"] = false };
@@ -488,6 +486,13 @@ public partial class MotionTrackingWorkspace
         {
             if (_work == operation && IsInsideTree()) { _work = null; Refresh(); }
         }
+    }
+
+    internal static HashSet<double> ObjectCorrectionFrames(double[] decodedTimes,IEnumerable<double> manual,double[] cuts)
+    {
+        var times=decodedTimes.Where(double.IsFinite).Distinct().OrderBy(t=>t).ToArray();
+        var anchors=ManualFrameAnchors(times,manual.Select(t=>new Sample(t,Vector2.Zero,1,true,false)).ToArray(),cuts);
+        return anchors.Keys.Select(index=>times[index]).ToHashSet();
     }
 
     internal readonly record struct ObjectSample(double Time, FootagePlanarSolver.Result? Fit, double Confidence,
@@ -690,6 +695,8 @@ public partial class MotionTrackingWorkspace
                     ? "Object corrected" : $"Object match {sample.GetValueOrDefault("confidence", 0.0).AsDouble():P0}";
                 if (sample.GetValueOrDefault("method", "").AsString() == FootageLearnedObject.Method)
                     status += " · learned score";
+                else if (sample.GetValueOrDefault("method", "").AsString() == FootageLearnedObject.GeometryMethod)
+                    status += " · learned location + measured geometry";
                 if (sample.GetValueOrDefault("smoothed", false).AsBool()) status += " · smoothed (original confidence)";
             }
             _quality.Text = _quality.Text.Length == 0 ? status : _quality.Text + " · " + status;

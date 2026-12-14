@@ -13,6 +13,7 @@ using ObjectSample = MotionTrackingWorkspace.ObjectSample;
 internal sealed class FootageLearnedObject : IDisposable
 {
     internal const string Method = "learned_vittrack";
+    internal const string GeometryMethod = "learned_vittrack_geometry";
     private const int TemplateSize = 128, SearchSize = 256, Grid = 16, Cells = Grid * Grid;
     private static readonly float[] Mean = { .485f, .456f, .406f }, Std = { .229f, .224f, .225f };
     private readonly LocalOnnxSession _session;
@@ -194,11 +195,14 @@ internal sealed class FootageLearnedObject : IDisposable
         CancellationToken token, double[] cuts)
     {
         if (first < 0 || first >= frames.Count || direction is not (1 or -1) ||
-            motion is not (Model.Translation or Model.Scale) || !double.IsFinite(confidence))
-            throw new ArgumentException("Choose a valid learned object tracking range and translation/scale model.");
+            !Enum.IsDefined(typeof(Model), motion) || !double.IsFinite(confidence))
+            throw new ArgumentException("Choose a valid learned object tracking range and motion model.");
         token.ThrowIfCancellationRequested();
         var anchor = new Rect2(region.Position * (Vector2)size, region.Size * (Vector2)size);
         using var engine = new FootageLearnedObject(modelPath, frames[first].Pixels, size, anchor, token);
+        var geometry = motion > Model.Scale ? new FootageLearnedGeometry(frames[first].Pixels, size, anchor, motion, token) : null;
+        string method = geometry == null ? Method : GeometryMethod;
+        double[] prior = {1,0,0,0,1,0,0,0,1};
         var last = anchor;
         double lastTime = frames[first].Seconds;
         Vector2 velocity = Vector2.Zero;
@@ -207,7 +211,7 @@ internal sealed class FootageLearnedObject : IDisposable
         float minimum = Math.Clamp((float)confidence * .45f, .25f, .45f);
         var rows = new List<ObjectSample>
         {
-            new(lastTime, new FootagePlanarSolver.Result(new double[] {1,0,0,0,1,0,0,0,1},0,0),1,false,Method)
+            new(lastTime, new FootagePlanarSolver.Result(prior,geometry?.FeatureCount ?? 0,0),1,false,method)
         };
         for (int i = first + direction; i >= 0 && i < frames.Count; i += direction)
         {
@@ -244,20 +248,27 @@ internal sealed class FootageLearnedObject : IDisposable
             {
                 if (!newTentative) pending = null;
                 lost++;
-                rows.Add(new(frame.Seconds, null, 0, ambiguous, Method));
+                rows.Add(new(frame.Seconds, null, 0, ambiguous, method));
                 continue;
             }
             var center = candidate.Bounds.GetCenter();
             double factor = motion == Model.Scale ? Math.Sqrt(Area(candidate.Bounds) / Area(anchor)) : 1;
-            if (!double.IsFinite(factor) || factor <= 0) { lost++; pending=null; rows.Add(new(frame.Seconds,null,0,true,Method)); continue; }
+            if (!double.IsFinite(factor) || factor <= 0) { lost++; pending=null; rows.Add(new(frame.Seconds,null,0,true,method)); continue; }
             var original = anchor.GetCenter();
             double[] projection = { factor,0,center.X-factor*original.X,0,factor,center.Y-factor*original.Y,0,0,1 };
-            if (FootagePlanarSolver.ProjectRegion(anchor, projection).Length != 4)
-            { lost++; pending=null; rows.Add(new(frame.Seconds,null,0,true,Method)); continue; }
+            FootagePlanarSolver.Result? measured = geometry == null
+                ? new FootagePlanarSolver.Result(projection,0,0)
+                : geometry.Estimate(frame.Pixels,candidate.Bounds,prior,confidence,token);
+            // Detector boxes are location evidence, not measured rotation,
+            // affine deformation or perspective. Never fabricate these terms.
+            if (measured is not { } fit || FootagePlanarSolver.ProjectRegion(anchor, fit.Matrix).Length != 4)
+            { lost++; pending=null; rows.Add(new(frame.Seconds,null,0,true,method)); continue; }
+            prior = fit.Matrix;
             velocity = lost > 0 || Math.Abs(dt) <= 1e-6 ? Vector2.Zero :
                 velocity.Lerp(((center - last.GetCenter()) / (float)dt).LimitLength(side * 10), .5f);
             last = candidate.Bounds; lastTime = frame.Seconds; lost = 0; pending = null;
-            rows.Add(new(frame.Seconds, new FootagePlanarSolver.Result(projection,0,0),candidate.Score,false,Method));
+            double quality = geometry == null ? candidate.Score : Math.Min(candidate.Score, (double)fit.Inliers / geometry.FeatureCount);
+            rows.Add(new(frame.Seconds, fit, quality,false,method));
         }
         return rows.ToArray();
     }
