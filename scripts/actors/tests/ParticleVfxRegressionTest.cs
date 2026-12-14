@@ -385,6 +385,67 @@ public partial class ParticleVfxRegressionTest : Node
         finally { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
     }
 
+    private void VerifyStackBakeManifest()
+    {
+        const double end = 1.0 / ParticleCpuBake.SampleRate;
+        ParticleCpuBake Capture(float speed, out Vector3 last)
+        {
+            var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options
+            { Capacity = 1, Burst = true, Lifetime = 2, Direction = Vector3.Right, Speed = speed, Spread = 0, SpeedVariation = 0 });
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            motion.Sample(0, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+            motion.WriteFrame(writer);
+            int middle = (int)stream.Position;
+            motion.Sample(end, double.PositiveInfinity, 1, Vector3.Zero, Vector3.Right);
+            motion.WriteFrame(writer);
+            last = motion.Particles[0].Position;
+            return new ParticleCpuBake { dependency = "fixture", from = 0, to = end,
+                payload = stream.ToArray(), offsets = new[] { 0, middle, (int)stream.Position } };
+        }
+        using var a = Capture(1, out var expectedA);
+        using var b = Capture(3, out var expectedB);
+        using var first = new Settings { ["title"] = "A", ["backend"] = 1 };
+        using var second = new Settings { ["title"] = "B", ["backend"] = 1 };
+        using var gpu = new Settings { ["title"] = "GPU", ["backend"] = 0 };
+        using var historical = new Settings { ["title"] = "Physics", ["backend"] = 2 };
+        using var wave = new Settings { ["title"] = "Ring", ["render_mode"] = 1 };
+        using var rows = new Settings { ["a"] = first, ["b"] = second, ["gpu"] = gpu, ["physics"] = historical, ["wave"] = wave };
+        using var stack = new Settings { ["order"] = new[] { "a", "b", "gpu", "physics", "wave" }, ["rows"] = rows };
+        using var manifest = ParticleStackBakeManifest.Create("actor", stack, false, "fixture", 0, end,
+            new Dictionary<string, ParticleCpuBake> { ["a"] = a, ["b"] = b });
+        Check(manifest.layers.Count == 5 && manifest.bakes.Count == 2 &&
+            ParticleStackBakeManifest.Mode(gpu, false).Contains("replay") &&
+            ParticleStackBakeManifest.Mode(historical, false).Contains("physics") &&
+            ParticleStackBakeManifest.Mode(wave, false).Contains("Procedural"),
+            "Stack manifest distinguishes actual CPU caches from native, historical and procedural modes");
+        Check(!manifest.TryAttach(stack, "actor", "stale") && !first.ContainsKey(ParticleCpuBake.Field) &&
+            !manifest.TryAttach(stack, "other", "fixture"), "Stale and different-actor manifests cannot partially attach");
+        string path = "user://particle_stack_bake_" + Guid.NewGuid().ToString("N") + ".res";
+        try
+        {
+            Check(ResourceSaver.Save(manifest, path, ResourceSaver.SaverFlags.Compress) == Error.Ok, "CPU stack manifest saves as a native resource");
+            using var loaded = ResourceLoader.Load<ParticleStackBakeManifest>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            bool attached = loaded != null && loaded.TryAttach(stack, "actor", "fixture");
+            Check(attached && !gpu.ContainsKey(ParticleCpuBake.Field) && !historical.ContainsKey(ParticleCpuBake.Field) &&
+                !wave.ContainsKey(ParticleCpuBake.Field), "Reloaded stack manifest attaches only fixed-step CPU caches");
+            if (attached)
+            {
+                var motion = new ParticleCpuMotion(new ParticleCpuMotion.Options { Capacity = 1 });
+                var ba = first[ParticleCpuBake.Field].AsGodotObject() as ParticleCpuBake;
+                var bb = second[ParticleCpuBake.Field].AsGodotObject() as ParticleCpuBake;
+                bool valid = ba != null && bb != null && ba.TryApply(motion, end) &&
+                    motion.Particles[0].Position.IsEqualApprox(expectedA) && bb.TryApply(motion, end) &&
+                    motion.Particles[0].Position.IsEqualApprox(expectedB) &&
+                    ba.TryApply(motion, 0) && motion.Particles[0].Position.IsZeroApprox();
+                Check(valid, "Independent CPU layers restore matching poses and rewind from a shared manifest");
+            }
+            b.offsets = new[] { 0, int.MaxValue, b.payload.Length };
+            Check(!b.ValidLayout() && !manifest.TryAttach(stack, "actor", "fixture"), "A malformed layer rejects the complete stack manifest");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifyPresetDependencies()
     {
         string source = "user://vfx_dependency_" + Guid.NewGuid().ToString("N") + ".res";
@@ -1441,6 +1502,7 @@ public partial class ParticleVfxRegressionTest : Node
             await VerifySpriteBake();
             VerifyAppearanceLinks();
             VerifyPresetDependencies();
+            VerifyStackBakeManifest();
             await VerifyCpuAppearance();
             await VerifyRenderingStyles();
             foreach (bool canvas in new[] { false, true })

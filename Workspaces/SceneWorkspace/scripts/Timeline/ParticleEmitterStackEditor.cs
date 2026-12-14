@@ -76,6 +76,8 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
         Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
+        Button(sidebar, "Bake CPU stack…", "Capture all fixed-step CPU layers together with a shared memory budget", () => OpenCpuBake(""));
+        Button(sidebar, "Load stack bake…", "Attach a compatible saved CPU stack manifest", LoadStackBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -537,18 +539,70 @@ internal sealed class ParticleEmitterStackEditor
         dialog.PopupCentered();
     }
 
+    private bool AttachStackBake(ParticleStackBakeManifest manifest, ActorTimelineEditor editor)
+    {
+        if (_editing || _model.actor_for_id(_actor.id) != _actor || !GodotObject.IsInstanceValid(editor)) return false;
+        using var original = Read();
+        using var changed = original.Duplicate(true);
+        if (!manifest.TryAttach(changed, _actor.id, ParticleCpuBakeDependencies.Signature(_model))) return false;
+        _editing = true;
+        try { _model.edit_property(_actor, _definition, ParticleEmitterStack.Property, changed); }
+        finally { _editing = false; }
+        Refresh();
+        return true;
+    }
+
+    private void LoadStackBake()
+    {
+        var editor = FindTimelineEditor();
+        if (editor == null) { _presetStatus.Text = "Select the scene timeline first."; return; }
+        var property = ActorProperty.create("stack_motion_bake", "CPU stack manifest", "");
+        property.options["extensions"] = new[] { "res", "tres" };
+        property.options["native_resource_types"] = new[] { nameof(ParticleStackBakeManifest) };
+        var picker = ActorProjectFilePicker.open(_dialog, property, "Load stack motion bake", false);
+        picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(path =>
+        {
+            if (!ProjectFileThumbnailRequest.Current(_dialog) || path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
+            using var loaded = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+            _presetStatus.Text = loaded is ParticleStackBakeManifest manifest && AttachStackBake(manifest, editor)
+                ? "All compatible CPU caches attached in one edit. Other layers retain their own evaluators."
+                : "Invalid, stale or different-actor stack bake; existing caches preserved.";
+        }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+    }
+
     private void OpenCpuBake(string emitterId)
     {
+        bool group = emitterId.Length == 0;
         var editor = FindTimelineEditor();
         var clip = _model.clip_for_actor_id(_actor.id);
         if (editor == null || clip == null || !double.IsFinite(clip.duration) || clip.duration <= 0 ||
             !double.IsFinite(clip.start_time) || clip.start_time < 0)
         { _presetStatus.Text = "Select an active scene clip before baking motion."; return; }
-        var interval = new AcceptDialog { Title = "Bake CPU motion", OkButtonText = "Choose save location…" };
+        if (group)
+        {
+            using var stack = Read();
+            if (ParticleStackBakeManifest.Eligible(stack).Length == 0)
+            { _presetStatus.Text = "Add a fixed-step CPU emitter before baking the stack."; return; }
+        }
+        var interval = new AcceptDialog { Title = group ? "Bake CPU stack motion" : "Bake CPU motion", OkButtonText = "Choose save location…" };
         _dialog.AddChild(interval);
         var fields = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
         interval.AddChild(fields);
-        fields.AddChild(new Label { Text = "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        fields.AddChild(new Label { Text = group
+            ? "Capture every fixed-step CPU layer from the same scene samples (30/s, up to 30 s and 8 MiB total). Other layers keep native replay, procedural or group-physics evaluation."
+            : "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+        if (group)
+        {
+            using var stack = Read();
+            using var rows = Rows(stack);
+            foreach (string id in Order(stack).Distinct().Take(ParticleEmitterStack.MaximumEmitters))
+            {
+                if (!rows.TryGetValue(id, out var raw) || raw.VariantType != Variant.Type.Dictionary) continue;
+                using var row = raw.AsGodotDictionary();
+                fields.AddChild(new Label { Text = row.GetValueOrDefault("title", id).AsString() + " · " +
+                    ParticleStackBakeManifest.Mode(row, _is2D), AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            }
+        }
         SpinBox Bound(string label, double initial)
         {
             var row = new HBoxContainer();
@@ -567,15 +621,26 @@ internal sealed class ParticleEmitterStackEditor
             interval.QueueFree();
             if (end <= start || end - start > ParticleCpuBake.MaximumDuration)
             { _presetStatus.Text = "Choose a positive interval of at most 30 seconds."; return; }
-            var save = ActorProjectResourceSaveDialog.open(_dialog, "Save CPU motion bake", _actor.display_name + " motion",
-                "res", false, Array.Empty<string>(), default);
+            var save = ActorProjectResourceSaveDialog.open(_dialog, group ? "Save CPU stack manifest" : "Save CPU motion bake",
+                _actor.display_name + (group ? " motion stack" : " motion"), "res", false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
                 if (!ProjectFileThumbnailRequest.Current(_dialog) || result.GetValueOrDefault("cancelled", true).AsBool()) return;
                 string path = result["path"].AsString();
                 _presetStatus.Text = "Baking CPU motion…";
-                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path,
-                    text => { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; });
+                void Progress(string text) { if (GodotObject.IsInstanceValid(_presetStatus)) _presetStatus.Text = text; }
+                if (group)
+                {
+                    var batch = await ParticleCpuBakeJob.RunStack(_dialog, editor, _actor, start, end, path, Progress);
+                    if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
+                    if (batch.Manifest is not { } manifest) { _presetStatus.Text = batch.Error; return; }
+                    _presetStatus.Text = AttachStackBake(manifest, editor)
+                        ? $"Saved and attached {manifest.bakes.Count} CPU layer caches; other layers remain independent."
+                        : "Manifest saved, but scene changed before attachment.";
+                    LocalProjectFilesystem.update_root_folder();
+                    return;
+                }
+                var outcome = await ParticleCpuBakeJob.Run(_dialog, editor, _actor, emitterId, start, end, path, Progress);
                 if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
                 _presetStatus.Text = outcome.Error;
                 if (outcome.Bake is not { } bake) return;
