@@ -7,6 +7,8 @@ public partial class FogMotionDefinition : RefCounted
     internal const int SlotLimit = 16;
     internal static readonly string[] SourceSlots = SlotNames("fog_source_");
     internal static readonly string[] VelocitySlots = SlotNames("fog_velocity_");
+    // Closed posed mesh occupancy is more expensive than primitive proxies.
+    internal static readonly string[] MeshObstacleSlots = { "fog_mesh_obstacle_0", "fog_mesh_obstacle_1" };
     internal const string AddSource = "fog_add_emission_source";
     internal const string AddVelocity = "fog_add_velocity_field";
 

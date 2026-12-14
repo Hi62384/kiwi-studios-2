@@ -21,6 +21,18 @@ public partial class FogMotionDefinitionOperations:RefCounted
         string type=d.Get("type_id").AsString();if(type is not ("fog_volume" or "global_fog")||_definitions.find_property(d,new StringName("fog_motion_mode"))!=null)return;bool global=type=="global_fog";var mode=Property(d,"fog_motion_mode","Movement",0);mode.Get("options").AsGodotDictionary().Merge(new Settings{["group"]="Motion & simulation",["choices"]=global?new GArray{"Static","Procedural"}:new GArray{"Static","Procedural","Simulated","Simulated + procedural detail"},["refresh_inspector"]=true,["no_keyframes"]=true});
         foreach(var item in Rows("MOTION_ROWS")){var row=item.AsGodotArray();string group=row[3].AsString();if(global&&group is not ("Wind" or "Turbulence" or "Procedural detail"))continue;var p=Property(d,row[0].AsString(),row[1].AsString(),row[2],true);var options=p.Get("options").AsGodotDictionary();options.Merge(row[4].AsGodotDictionary());options["group"]=group;options["visible_when"]=new Settings{["property"]="fog_motion_mode",["values"]=group is "Wind" or "Turbulence"?new GArray{1,2,3}:group=="Procedural detail"?new GArray{1,3}:new GArray{2,3}};}
         if (global) return;
+        for (int index = 0; index < FogMotionDefinition.MeshObstacleSlots.Length; index++)
+        {
+            var meshObstacle = Property(d, FogMotionDefinition.MeshObstacleSlots[index],
+                "Posed mesh obstacle " + (index + 1), "");
+            meshObstacle.Get("options").AsGodotDictionary().Merge(new Settings
+            {
+                ["group"] = "Obstacles", ["actor_reference"] = true, ["actor_dimension"] = "3d",
+                ["no_keyframes"] = true,
+                ["tooltip"] = "Optional closed posed mesh (including skinned and morphing meshes). Replaces this actor's collision proxies and linked rig capsules. Higher CPU cost; use simplified meshes. Local wake follows the occupancy bounds.",
+                ["visible_when"] = new Settings { ["property"] = "fog_motion_mode", ["values"] = new GArray { 2, 3 } }
+            });
+        }
         var bakeSpeed = Property(d, "fog_bake_playback_speed", "Baked playback speed", 1.0, true);
         bakeSpeed.Get("options").AsGodotDictionary().Merge(new Settings
         {
@@ -92,6 +104,11 @@ public partial class FogMotionDefinitionOperations:RefCounted
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string boundary = values.GetValueOrDefault("boundary_actor", "").AsString();
         if (boundary.Length > 0 && seen.Add(boundary)) result.Add(boundary);
+        foreach (string slot in FogMotionDefinition.MeshObstacleSlots)
+        {
+            string target = values.GetValueOrDefault(slot, "").AsString();
+            if (target.Length > 0 && seen.Add(target)) result.Add(target);
+        }
         foreach (string attachment in Attachments(values))
         {
             string target = links.GetValueOrDefault(attachment, attachment).AsString();
@@ -104,10 +121,11 @@ public partial class FogMotionDefinitionOperations:RefCounted
     {
         if (actor.Get("type_id").AsString() != "fog_volume") return;
         using var values = actor.Get("values").AsGodotDictionary();
-        if (values.TryGetValue("boundary_actor", out var boundaryValue))
+        foreach (string slot in new[] { "boundary_actor" }.Concat(FogMotionDefinition.MeshObstacleSlots))
         {
-            string boundary = boundaryValue.AsString();
-            values["boundary_actor"] = ids.GetValueOrDefault(boundary, clearExternal ? "" : boundary);
+            if (!values.TryGetValue(slot, out var raw)) continue;
+            string target = raw.AsString();
+            values[slot] = ids.GetValueOrDefault(target, clearExternal ? "" : target);
         }
         using var original = values.GetValueOrDefault("fog_motion_links", new Settings()).AsGodotDictionary();
         using var links = original.Duplicate(false);

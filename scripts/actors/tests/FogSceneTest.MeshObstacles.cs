@@ -1,0 +1,115 @@
+using Godot;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Settings = Godot.Collections.Dictionary;
+using GArray = Godot.Collections.Array;
+
+public partial class FogSceneTest
+{
+    private async Task LinkedMeshObstacleTimeline(ActorTimelineEditor editor, ActorData fog)
+    {
+        var physics = (KiwiTimelinePhysics)editor.physics;
+        using var box = new BoxMesh { Size = Vector3.One * 2 };
+        using var source = box.SurfaceGetArrays(0);
+        using var arrays = new GArray();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        var points = source[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        arrays[(int)Mesh.ArrayType.Vertex] = points;
+        arrays[(int)Mesh.ArrayType.Index] = source[(int)Mesh.ArrayType.Index];
+        using var shape = new GArray();
+        shape.Resize((int)Mesh.ArrayType.Max);
+        shape[(int)Mesh.ArrayType.Vertex] = points.Select(p => p.X > 0 ? Vector3.Right : Vector3.Zero).ToArray();
+        using var mesh = new ArrayMesh { BlendShapeMode = Mesh.BlendShapeMode.Relative };
+        mesh.AddBlendShape("Stretch");
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+            new Godot.Collections.Array<GArray> { shape });
+        string path = $"user://fog_posed_obstacle_{ActorData.new_id()}.res";
+        const string slot = "fog_mesh_obstacle_0";
+        Check(ResourceSaver.Save(mesh, path) == Error.Ok, "Closed morphing obstacle mesh saves");
+        ActorData? actor = null;
+        try
+        {
+            var clip = Create(editor, "basic_mesh", new Settings());
+            clip.start_time = 0; clip.duration = .5; clip.layer = editor.model.clips.Count - 1;
+            actor = editor.model.actor_for_id(clip.actor_id)!;
+            actor.set_value("mesh_path", path);
+            actor.values["physics"] = new Settings { ["enabled"] = false };
+            actor.values["model_shape_weights"] = new Settings { ["Stretch"] = 0.0 };
+            var track = new ActorAnimationTrack { path = new[] { "model_shape_weights", "Stretch" }, label = "Obstacle stretch" };
+            track.keys.Add(new ActorKeyframe { time = 0, value = 0.0 });
+            track.keys.Add(new ActorKeyframe { time = .25, value = 1.0 });
+            actor.animation_tracks.Add(track);
+            fog.set_value("fog_obstacles", true);
+            fog.set_value("fog_character_proxies", false);
+            fog.set_value("fog_obstacle_motion", 1.0);
+            fog.set_value(slot, actor.id);
+            fog.set_value("fog_mesh_obstacle_1", actor.id);
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            physics.mark_dirty();
+            Settings State() => physics.display_states[fog.id].AsGodotDictionary();
+            await Seek(editor, 0);
+            var initial = State()["fog_solid"].AsByteArray();
+            int n = State()["fog_n"].AsInt32();
+            var grid = FogTransportOperations.Topology(n).Positions;
+            var size = State()["fog_size"].AsVector3();
+            int center = Enumerable.Range(0, grid.Length).OrderBy(i => (grid[i]*size).DistanceSquaredTo(new Vector3(.25f,.25f,.25f))).First();
+            int extended = Enumerable.Range(0, grid.Length).OrderBy(i => (grid[i]*size).DistanceSquaredTo(new Vector3(1.25f,.25f,.25f))).First();
+            Check(initial[center] != 0 && initial[extended] == 0,
+                "A closed non-physics mesh occupies only its current interior");
+            Check(FogMotionDefinition.dependencies(fog).Count(v => v == actor.id) == 1,
+                "Repeated mesh links are deduplicated in scene dependencies");
+            using var copy = fog.copy_actor();
+            FogMotionDefinition.remap_actor(copy, new Settings { [actor.id] = "copied-obstacle" });
+            Check(copy.get_value(slot).AsString() == "copied-obstacle" &&
+                copy.get_value("fog_mesh_obstacle_1").AsString() == "copied-obstacle" &&
+                fog.get_value(slot).AsString() == actor.id, "Copied fog remaps both posed mesh obstacle links");
+            FogMotionDefinition.remap_actor(copy, new Settings(), true);
+            Check(copy.get_value(slot).AsString().Length == 0 &&
+                copy.get_value("fog_mesh_obstacle_1").AsString().Length == 0, "Copied fog clears unresolved external mesh links");
+            await Seek(editor, .2);
+            var posed = State()["fog_solid"].AsByteArray();
+            var speed = State()["fog_boundary_velocity"].AsVector3Array();
+            var density = State()["fog_density"].AsFloat32Array();
+            Check(posed[extended] != 0 && !posed.SequenceEqual(initial) &&
+                density.Where((_, i) => posed[i] != 0).All(value => value == 0),
+                "Historical blend-shape animation changes fog occupancy and displaces concentration");
+            Check(speed.Any(v => v.X > .1f), "Expanding posed mesh contributes an outward boundary wake");
+            await Seek(editor, 0);
+            await Seek(editor, .2);
+            Check(State()["fog_solid"].AsByteArray().SequenceEqual(posed) &&
+                State()["fog_density"].AsFloat32Array().SequenceEqual(density) &&
+                State()["fog_boundary_velocity"].AsVector3Array().SequenceEqual(speed),
+                "Posed obstacle occupancy and approximate wake replay deterministically");
+            string before = KiwiPhysicsSettings.fingerprint(editor.model);
+            track.keys[1].value = .1;
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            physics.mark_dirty();
+            await Seek(editor, .2);
+            Check(State()["fog_solid"].AsByteArray()[extended] == 0 &&
+                KiwiPhysicsSettings.fingerprint(editor.model) != before,
+                "Editing a linked mesh deformation invalidates fog replay");
+            track.keys[1].value = 1.0;
+            fog.set_value("fog_obstacle_motion", 0.0);
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            physics.mark_dirty();
+            await Seek(editor, .2);
+            Check(State()["fog_solid"].AsByteArray().SequenceEqual(posed) &&
+                State()["fog_boundary_velocity"].AsVector3Array().All(v=>v.IsZeroApprox()),
+                "Disabling wake influence preserves deformed occupancy");
+            await Seek(editor, .6);
+            Check(State()["fog_solid"].AsByteArray().All(v=>v==0), "An inactive linked mesh no longer blocks fog");
+        }
+        finally
+        {
+            fog.set_value(slot, "");
+            fog.set_value("fog_mesh_obstacle_1", "");
+            fog.set_value("fog_obstacle_motion", 1.0);
+            if (actor != null) actor.set_value("position", Vector3.Up * 20);
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            physics.mark_dirty();
+            await Seek(editor, .6);
+            DirAccess.RemoveAbsolute(path);
+        }
+    }
+}
