@@ -13,11 +13,55 @@ internal static class ImageDocumentImport
     internal static bool IsRasterPath(string path) => Godot.FileAccess.FileExists(path) &&
         path.GetExtension().ToLowerInvariant() is "png" or "jpg" or "jpeg" or "webp" or "bmp" or "tga" or "svg" or "hdr" or "exr";
 
-    // Kiwi's editable image and Super Clipboard snapshots are text resources.
-    // Use the existing header-only classifier; drag hover must not load textures.
-    internal static bool IsDocumentPath(string path) =>
-        path.GetExtension().Equals("tres", StringComparison.OrdinalIgnoreCase) &&
-        Godot.FileAccess.FileExists(path) && FileOperations._get_tres_type(path) == nameof(KiwiImageDocument);
+    private const string ImageDocumentScript = "res://Workspaces/ImageWorkspace/KiwiImageDocument.cs";
+    private static readonly Dictionary<string, (ulong Modified, bool Match)> BinaryHeaders = new(StringComparer.Ordinal);
+
+    // Hover reads only metadata, never the document's potentially large textures.
+    // Binary resources expose their script dependency even though they do not
+    // have the script_class field of text resources. Revalidate on actual drop.
+    internal static bool IsDocumentPath(string path)
+    {
+        if (!Godot.FileAccess.FileExists(path)) return false;
+        string extension = path.GetExtension().ToLowerInvariant();
+        if (extension == "tres")
+            return FileOperations._get_tres_type(path) == nameof(KiwiImageDocument);
+        if (extension != "res") return false;
+
+        ulong modified = Godot.FileAccess.GetModifiedTime(path);
+        if (BinaryHeaders.TryGetValue(path, out var cached) && cached.Modified == modified)
+            return cached.Match;
+        bool match = HasImageDocumentDependency(path);
+        if (BinaryHeaders.Count >= 64) BinaryHeaders.Clear();
+        BinaryHeaders[path] = (modified, match);
+        return match;
+    }
+
+    private static bool HasImageDocumentDependency(string path)
+    {
+        using var file = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
+        if (file == null || file.GetLength() < 4) return false;
+        string magic = System.Text.Encoding.ASCII.GetString(file.GetBuffer(4));
+        if (magic != "RSRC" && magic != "RSCC") return false;
+        foreach (string dependency in ResourceLoader.GetDependencies(path))
+        {
+            string target = dependency.Split("::", StringSplitOptions.None)[^1];
+            if (target.StartsWith("uid://", StringComparison.Ordinal))
+            {
+                long id = ResourceUid.TextToId(target);
+                target = ResourceUid.HasId(id) ? ResourceUid.GetIdPath(id) : "";
+            }
+            if (target == ImageDocumentScript) return true;
+        }
+        return false;
+    }
+
+    internal static bool SafeToLoadDocument(string path)
+    {
+        if (path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) &&
+            !HasImageDocumentDependency(path)) return false;
+        using var visited = new Godot.Collections.Dictionary();
+        return KiwiClipboardSnapshot.safe_resource(path, visited);
+    }
 
     internal static bool TryPrepare(KiwiImageDocument destination, KiwiImageDocument source,
         string label, Vector2 at, out Prepared? prepared, out string error)

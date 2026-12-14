@@ -33,8 +33,19 @@ public partial class ImageWorkspaceOperations
         {
             if (ImageDocumentImport.IsDocumentPath(file))
             {
-                using var source = ResourceLoader.Load<KiwiImageDocument>(file, cacheMode: ResourceLoader.CacheMode.Ignore);
-                if (source == null) { errors.Add(file.GetFile() + ": cannot read the editable image."); continue; }
+                if (!ImageDocumentImport.SafeToLoadDocument(file))
+                {
+                    errors.Add(file.GetFile() + ": missing or unsafe editable image dependencies.");
+                    continue;
+                }
+                using var loaded = ResourceLoader.Load(file, cacheMode: ResourceLoader.CacheMode.Ignore);
+                // A different resource can refer to an image document as a
+                // dependency. Metadata is only a hint; verify the root type.
+                if (loaded is not KiwiImageDocument source)
+                {
+                    errors.Add(file.GetFile() + ": cannot read the editable image.");
+                    continue;
+                }
                 if (!ImageDocumentImport.TryPrepare(document, source, file.GetFile().GetBaseName(),
                     at, out var prepared, out string error))
                 {
