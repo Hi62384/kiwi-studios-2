@@ -473,8 +473,15 @@ public partial class CgiRealFootageTest : Node
                 Math.Max(((Vector2)movingNear).DistanceTo(nearPoint), ((Vector2)movingFar).DistanceTo(farPoint)) > 2,
                 "Recorded camera odometry gives a measurable change in both authored world anchors");
             if (!nearInFrame || !farInFrame) throw new InvalidDataException("Recorded camera witnesses fell outside the image.");
+            var shotBeautySource = shot.nodes.OfType<CompositeGraphNode>().Single(n =>
+                n.kind == "Layer Source" && n.settings.GetValueOrDefault("layer_id", "").AsString() == cgiLayer.id);
+            var beautyConnection = shot.connections.OfType<CompositeGraphConnection>().Single(c =>
+                c.from_node == shotBeautySource.id && c.to_port == "image");
+            var beautyHoldout = (CompositeGraphNode)shot.node(beautyConnection.to_node)!;
             using (var actualBeauty = await Render(evaluator, document, graph, beauty, .41))
             using (var actualDepth = await Render(evaluator, document, graph, nativeDepth, .41))
+            using (var measuredMerge = await Render(evaluator, document, shot, mergeDepth, .41))
+            using (var visibility = await Render(evaluator, document, shot, beautyHoldout, .41))
             using (var realPlate = await Render(evaluator, document, shot, shotPlateNode, .41))
             using (var realComposite = await Render(evaluator, document, shot, shotOutput, .41))
             {
@@ -483,18 +490,34 @@ public partial class CgiRealFootageTest : Node
                     Math.Abs(actualDepth.image!.GetPixelv(movingNear).R - movingNearZ) < movingNearZ * .09f &&
                     Math.Abs(actualDepth.image.GetPixelv(movingFar).R - movingFarZ) < movingFarZ * .09f,
                     "Real camera movement keeps static CGI anchored in the camera projection and native metric depth");
-                bool VisibleAt(Vector2I point, float centerZ)
+                void VerifyWitness(Vector2I point, float centerZ, string label)
                 {
                     float recorded = secondValues[point.Y * size.X + point.X];
                     float nativeZ = actualDepth.image!.GetPixelv(point).R;
-                    if (nativeZ <= 0 || Math.Abs(recorded - nativeZ) < .04f) return false;
-                    float difference = Difference(realComposite.image!.GetPixelv(point), realPlate.image!.GetPixelv(point));
+                    float merged = measuredMerge.image!.GetPixelv(point).R;
+                    var nativeColor = actualBeauty.image!.GetPixelv(point);
+                    var maskedColor = visibility.image!.GetPixelv(point);
+                    var background = realPlate.image!.GetPixelv(point);
+                    var composited = realComposite.image!.GetPixelv(point);
                     bool expectedVisible = recorded > centerZ;
-                    return expectedVisible == (recorded > nativeZ) &&
-                        (expectedVisible ? difference > .1f : difference < .005f);
+                    float expectedAlpha = expectedVisible ? nativeColor.A : 0;
+                    // Both sources use straight scene-linear color and the
+                    // decoded video plate is opaque. Check the actual Over
+                    // equation, not whether two unrelated colors differ by
+                    // an arbitrary minimum contrast.
+                    Color expected = background.Lerp(nativeColor, expectedAlpha);
+                    string detail = $"{label} {point}: sensor={recorded:F4}, merged={merged:F4}, center={centerZ:F4}, native={nativeZ:F4}, " +
+                        $"expectedVisible={expectedVisible}, nativeAlpha={nativeColor.A:F4}, maskAlpha={maskedColor.A:F4}, " +
+                        $"plate={background}, nativeColor={nativeColor}, output={composited}, expected={expected}";
+                    Check(Math.Abs(merged - recorded) < .001f && nativeZ > 0 && Math.Abs(recorded - nativeZ) > .04f &&
+                        expectedVisible == (recorded > nativeZ), "Independent moving-frame metric depth matches the merged raster · " + detail);
+                    Check(beautyHoldout.kind == "Depth Compare" && Math.Abs(maskedColor.A - expectedAlpha) < .01f,
+                        "Moving-frame CGI visibility matches the sensor measurement · " + detail);
+                    Check(Difference(composited, expected) < .015f && Math.Abs(composited.A - 1) < .01f,
+                        "Moving-frame final composite matches the expected linear Over equation · " + detail);
                 }
-                Check(VisibleAt(movingNear, movingNearZ) && VisibleAt(movingFar, movingFarZ),
-                    "The moving-camera composite uses the independent second-frame RGB-D measurement for foreground occlusion");
+                VerifyWitness(movingNear, movingNearZ, "near");
+                VerifyWitness(movingFar, movingFarZ, "far");
             }
             using (var rewindCamera = await Render(evaluator, document, graph, beauty, 0))
                 Check(rewindCamera.image!.GetPixelv(nearPoint).A > .8f,
