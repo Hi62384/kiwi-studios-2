@@ -1,0 +1,13 @@
+{
+  "id": "7ae39af3bc01065cf3c2bb93e8a3dc72",
+  "category_id": "0977c8d357f0c8c2c23235d3272ea632",
+  "name": "3D physics and fluids",
+  "description": "",
+  "order": "1797217453651775307",
+  "status": "needs_testing",
+  "created_at": "2026-12-14T03:04:13.651775307Z",
+  "updated_at": "2026-12-14T03:04:13.651775307Z",
+  "branch": "",
+  "latest_commit": "",
+  "notes": ""
+}
