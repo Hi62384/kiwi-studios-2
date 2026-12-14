@@ -2,6 +2,8 @@ using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 using Settings = Godot.Collections.Dictionary;
@@ -56,7 +58,65 @@ public partial class CgiRealFootageTest : Node
     private static float Difference(Color a, Color b) =>
         Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
 
-    private static Vector2I FindDepth(float[] values, int x0, int x1)
+    // Open3D's bundled odometry.log contains camera-to-world optical poses
+    // for the same five RGB-D captures. Rebase them to the first Godot
+    // camera, which lets the existing authored scene use its original scale.
+    // These are supplied reference poses, not a Kiwi camera-tracking solve.
+    private static Transform3D[] ReadRedwoodPoses(string fixture)
+    {
+        var rows = File.ReadLines(Path.Combine(fixture, "redwood", "odometry.log"))
+            .Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith("#"))
+            .Take(26).ToArray();
+        if (rows.Length != 25) throw new InvalidDataException("Expected five recorded RGB-D camera poses.");
+        var poses = new Transform3D[5];
+        var optical = new Basis(Vector3.Right, Vector3.Down, Vector3.Forward);
+        for (int i = 0; i < poses.Length; i++)
+        {
+            var metadata = rows[i * 5].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (metadata.Length != 3 || metadata.Any(value =>
+                !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)))
+                throw new InvalidDataException("Invalid Redwood odometry record header.");
+            var matrix = new float[16];
+            for (int row = 0; row < 4; row++)
+            {
+                var fields = rows[i * 5 + row + 1].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length != 4) throw new InvalidDataException("Invalid Redwood odometry matrix row.");
+                for (int col = 0; col < 4; col++)
+                    if (!float.TryParse(fields[col], NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out matrix[row * 4 + col]) || !float.IsFinite(matrix[row * 4 + col]))
+                        throw new InvalidDataException("Invalid Redwood odometry value.");
+            }
+            var camera = new Transform3D(new Basis(
+                new Vector3(matrix[0], matrix[4], matrix[8]),
+                new Vector3(matrix[1], matrix[5], matrix[9]),
+                new Vector3(matrix[2], matrix[6], matrix[10])) * optical,
+                new Vector3(matrix[3], matrix[7], matrix[11]));
+            if (Math.Abs(matrix[12]) + Math.Abs(matrix[13]) + Math.Abs(matrix[14]) +
+                Math.Abs(matrix[15] - 1) > .0001f || !FootageCameraCalibration.ValidCamera(camera))
+                throw new InvalidDataException("Redwood odometry is not a rigid transform.");
+            poses[i] = new Transform3D(camera.Basis.Orthonormalized(), camera.Origin);
+        }
+        var inverse = poses[0].AffineInverse();
+        for (int i = 0; i < poses.Length; i++) poses[i] = inverse * poses[i];
+        poses[0] = Transform3D.Identity;
+        return poses;
+    }
+
+    private static Vector3 WorldPoint(Vector2I pixel, float z) =>
+        new((pixel.X - 319.5f) * z / 525, (239.5f - pixel.Y) * z / 525, -z);
+
+    private static bool ProjectedWitness(FootageCameraCalibration.Intrinsics lens, Transform3D pose,
+        Vector3 world, Vector2I size, out Vector2I pixel, out float viewZ)
+    {
+        viewZ = -(pose.AffineInverse() * world).Z;
+        var uv = FootageCameraCalibration.Project(lens, pose, world);
+        pixel = uv.IsFinite() ? new Vector2I((int)MathF.Floor(uv.X * size.X),
+            (int)MathF.Floor(uv.Y * size.Y)) : new Vector2I(-1, -1);
+        return uv.IsFinite() && float.IsFinite(viewZ) && viewZ > .1f &&
+            pixel.X >= 8 && pixel.X < size.X - 8 && pixel.Y >= 8 && pixel.Y < size.Y - 8;
+    }
+
+    private static Vector2I FindDepth(float[] values, int x0, int x1, Func<Vector2I, float, bool>? accept = null)
     {
         const int w = 640, h = 480;
         // Only use measured, locally consistent depth. No hole filling or
@@ -71,7 +131,7 @@ public partial class CgiRealFootageTest : Node
                     for (int dx = -3; dx <= 3; dx++)
                         if (Math.Abs(values[(y + dy) * w + x + dx] - z) > .07f)
                         { valid = false; break; }
-                if (valid) return new Vector2I(x, y);
+                if (valid && (accept == null || accept(new Vector2I(x, y), z))) return new Vector2I(x, y);
             }
         throw new InvalidDataException("The RGB-D fixture has no suitable measured depth patch.");
     }
@@ -99,7 +159,41 @@ public partial class CgiRealFootageTest : Node
             for (int i = 0; i < values.Length; i++)
                 values[i] = BinaryPrimitives.ReadUInt16LittleEndian(measured.AsSpan(i * 2, 2)) * .001f;
             System.Buffer.BlockCopy(values, 0, depthBytes, 0, depthBytes.Length);
-            Vector2I nearPoint = FindDepth(values, 140, 270), farPoint = FindDepth(values, 370, 500);
+            var poses = ReadRedwoodPoses(fixture);
+            var measuredLens = new FootageCameraCalibration.Intrinsics(
+                2 * Math.Atan(240.0 / 525) * 180 / Math.PI, 4.0 / 3, new Vector2(.5f, .5f));
+            byte[] secondMeasured = File.ReadAllBytes(Path.Combine(fixture, "depth2.raw"));
+            if (secondMeasured.Length != measured.Length)
+                throw new InvalidDataException("Expected another aligned 640x480 uint16 depth map.");
+            var secondValues = new float[values.Length];
+            int witnessIndex = -1;
+            for (int i = 0; i < values.Length; i++)
+            {
+                float z = BinaryPrimitives.ReadUInt16LittleEndian(secondMeasured.AsSpan(i * 2, 2)) * .001f;
+                secondValues[i] = z;
+                if (witnessIndex < 0 && z > 0 && values[i] > 0 && Math.Abs(z - values[i]) > .02f)
+                    witnessIndex = i;
+            }
+            // Choose independently observed witnesses that remain in frame
+            // and well separated from real depth discontinuities after camera
+            // movement. Selection uses measurements, not rendered results.
+            bool StableWitness(Vector2I point, float firstZ, float scale, Vector2I? avoid = null)
+            {
+                if (!ProjectedWitness(measuredLens, poses[2], WorldPoint(point, firstZ * scale),
+                    size, out var projected, out float z)) return false;
+                if (avoid is { } previous && ((Vector2)projected).DistanceTo(previous) < 50) return false;
+                float recorded = secondValues[projected.Y * size.X + projected.X];
+                if (recorded < .35f || Math.Abs(recorded - z) < Math.Max(.1f, z * .12f)) return false;
+                for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                    if (Math.Abs(secondValues[(projected.Y + dy) * size.X + projected.X + dx] - recorded) > .07f)
+                        return false;
+                return true;
+            }
+            Vector2I nearPoint = FindDepth(values, 140, 270, (p, z) => StableWitness(p, z, .65f));
+            ProjectedWitness(measuredLens, poses[2], WorldPoint(nearPoint,
+                values[nearPoint.Y * size.X + nearPoint.X] * .65f), size, out var nearSecond, out _);
+            Vector2I farPoint = FindDepth(values, 370, 500, (p, z) => StableWitness(p, z, 1.4f, nearSecond));
             float nearZ = values[nearPoint.Y * size.X + nearPoint.X] * .65f;
             float farZ = values[farPoint.Y * size.X + farPoint.X] * 1.4f;
             using var scene = new ActorSceneData();
@@ -120,8 +214,7 @@ public partial class CgiRealFootageTest : Node
             void AddSubject(Vector2I p, float z, Color tint, float metal, float roughness)
             {
                 var actor = new ActorData { id = ActorData.new_id(), type_id = "basic_shape", display_name = "Calibrated CGI" };
-                actor.set_value("position", new Vector3((p.X - 319.5f) * z / 525,
-                    (239.5f - p.Y) * z / 525, -z));
+                actor.set_value("position", WorldPoint(p, z));
                 actor.set_value("box_size", Vector3.One * (z * .055f));
                 // The scene owns this embedded resource until serialization.
                 // Disposing its managed wrapper here invalidates the exported reference.
@@ -214,22 +307,9 @@ public partial class CgiRealFootageTest : Node
                 Check(staleDepth.image!.GetPixelv(nearPoint).R == 0,
                     "Aligned depth never claims the first-frame geometry at a later recorded camera frame");
 
-            // Use another independently recorded RGB-D observation, not a
-            // fabricated depth edit. Pick a changed, valid measured pixel so
-            // stale frame reuse cannot accidentally satisfy the assertions.
-            byte[] secondMeasured = File.ReadAllBytes(Path.Combine(fixture, "depth2.raw"));
-            if (secondMeasured.Length != measured.Length)
-                throw new InvalidDataException("Expected another aligned 640x480 uint16 depth map.");
+            // Independently recorded second-frame sensor data, with its
+            // actual reference camera pose in the first-frame world.
             byte[] secondBytes = new byte[depthBytes.Length];
-            var secondValues = new float[values.Length];
-            int witnessIndex = -1;
-            for (int i = 0; i < values.Length; i++)
-            {
-                float z = BinaryPrimitives.ReadUInt16LittleEndian(secondMeasured.AsSpan(i * 2, 2)) * .001f;
-                secondValues[i] = z;
-                if (witnessIndex < 0 && z > 0 && values[i] > 0 && Math.Abs(z - values[i]) > .02f)
-                    witnessIndex = i;
-            }
             if (witnessIndex < 0) throw new InvalidDataException("The recorded depth frames have no changed valid witness.");
             var witness = new Vector2I(witnessIndex % size.X, witnessIndex / size.X);
             float firstWitness = values[witnessIndex], secondWitness = secondValues[witnessIndex];
@@ -241,7 +321,7 @@ public partial class CgiRealFootageTest : Node
             {
                 Samples = secondImage, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
                 FootagePath = plateLayer.source_path, SourceTime = .4, ValidFraction = .8,
-                DepthUnits = 1, HasAlignedCamera = true, CameraPose = Transform3D.Identity,
+                DepthUnits = 1, HasAlignedCamera = true, CameraPose = poses[2],
                 VerticalFov = depthAsset.VerticalFov, LensAspect = depthAsset.LensAspect,
                 Principal = depthAsset.Principal
             })
@@ -364,6 +444,62 @@ public partial class CgiRealFootageTest : Node
                     emissive.image!.GetPixelv(nearPoint).A > .5f &&
                     emissive.image.GetPixelv(farPoint).A < .02f,
                     "Measured foreground occludes the emissive contribution before shutter sampling and screen-space spill");
+            // Test off-center native camera projection independently of the
+            // photographed plate (the edited intrinsics are a test witness,
+            // not a claim about the real lens).
+            calibration.camera_principal = new Vector2(.57f, .44f);
+            var shiftedLens = MotionTrackingWorkspace.Lens(calibration);
+            ProjectedWitness(shiftedLens, Transform3D.Identity, WorldPoint(nearPoint, nearZ),
+                size, out var shifted, out _);
+            using (var offCenter = await Render(evaluator, document, graph, beauty, 0))
+            using (var offCenterDepth = await Render(evaluator, document, graph, nativeDepth, 0))
+                Check(shifted.X >= 0 && shifted.X < size.X && shifted.Y >= 0 && shifted.Y < size.Y &&
+                    offCenter.image!.GetPixelv(shifted).A > .8f &&
+                    Math.Abs(offCenterDepth.image!.GetPixelv(shifted).R - nearZ) < nearZ * .09f,
+                    "Native off-center calibrated camera aligns beauty and metric depth with the numerical projection");
+            calibration.camera_principal = measuredLens.Principal;
+
+            // Drive the same graph with the supplied real camera trajectory.
+            // Only the original source-time camera changes; virtual geometry
+            // remains fixed in the first-frame world. Reference poses and
+            // sensor depth are independent of native render results.
+            for (int i = 1; i < poses.Length; i++)
+                calibration.camera_samples.Add(new Settings { ["time"] = i / 5.0, ["pose"] = poses[i] });
+            var worldNear = WorldPoint(nearPoint, nearZ);
+            var worldFar = WorldPoint(farPoint, farZ);
+            bool nearInFrame = ProjectedWitness(measuredLens, poses[2], worldNear, size, out var movingNear, out float movingNearZ);
+            bool farInFrame = ProjectedWitness(measuredLens, poses[2], worldFar, size, out var movingFar, out float movingFarZ);
+            Check(nearInFrame && farInFrame &&
+                Math.Max(((Vector2)movingNear).DistanceTo(nearPoint), ((Vector2)movingFar).DistanceTo(farPoint)) > 2,
+                "Recorded camera odometry gives a measurable change in both authored world anchors");
+            if (!nearInFrame || !farInFrame) throw new InvalidDataException("Recorded camera witnesses fell outside the image.");
+            using (var actualBeauty = await Render(evaluator, document, graph, beauty, .41))
+            using (var actualDepth = await Render(evaluator, document, graph, nativeDepth, .41))
+            using (var realPlate = await Render(evaluator, document, shot, shotPlateNode, .41))
+            using (var realComposite = await Render(evaluator, document, shot, shotOutput, .41))
+            {
+                Check(Math.Abs(realPlate.FootageTime - .4) < .001 &&
+                    actualBeauty.image!.GetPixelv(movingNear).A > .8f && actualBeauty.image.GetPixelv(movingFar).A > .8f &&
+                    Math.Abs(actualDepth.image!.GetPixelv(movingNear).R - movingNearZ) < movingNearZ * .09f &&
+                    Math.Abs(actualDepth.image.GetPixelv(movingFar).R - movingFarZ) < movingFarZ * .09f,
+                    "Real camera movement keeps static CGI anchored in the camera projection and native metric depth");
+                bool VisibleAt(Vector2I point, float centerZ)
+                {
+                    float recorded = secondValues[point.Y * size.X + point.X];
+                    float nativeZ = actualDepth.image!.GetPixelv(point).R;
+                    if (nativeZ <= 0 || Math.Abs(recorded - nativeZ) < .04f) return false;
+                    float difference = Difference(realComposite.image!.GetPixelv(point), realPlate.image!.GetPixelv(point));
+                    bool expectedVisible = recorded > centerZ;
+                    return expectedVisible == (recorded > nativeZ) &&
+                        (expectedVisible ? difference > .1f : difference < .005f);
+                }
+                Check(VisibleAt(movingNear, movingNearZ) && VisibleAt(movingFar, movingFarZ),
+                    "The moving-camera composite uses the independent second-frame RGB-D measurement for foreground occlusion");
+            }
+            using (var rewindCamera = await Render(evaluator, document, graph, beauty, 0))
+                Check(rewindCamera.image!.GetPixelv(nearPoint).A > .8f,
+                    "Reverse seek restores the first measured camera pose without stale geometry");
+
             // Exercise larger output rasters sequentially without keeping
             // multiple high-resolution composites alive. These are 4:3
             // compositions at 720/1080 lines, not native HD source footage.
