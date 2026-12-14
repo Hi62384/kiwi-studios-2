@@ -107,7 +107,8 @@ internal sealed partial class ParticleCueGraph
         Vector3? Offset, Color? Tint, Vector3? Direction, CuePath? Path, Source? Trigger, SceneCue? Event);
     internal readonly record struct SceneQuery(Source Source, double Earliest, double Latest, bool LatestOnly);
     internal readonly record struct WaveWindow(int Route, double Start, double Lifetime, float Amount,
-        Vector3? Position, Vector3 Offset, string EventId, Color? Tint = null, Vector3? Direction = null, Vector3? ProjectionPoint = null);
+        Vector3? Position, Vector3 Offset, string EventId, Color? Tint = null, Vector3? Direction = null, Vector3? ProjectionPoint = null,
+        Vector3? InheritedVelocity = null);
 
     // Impulses need every wave intersecting the step, including one ending within it.
     internal bool TryWaveWindows(string id, double before, double after, double startOffset, double lifetime,

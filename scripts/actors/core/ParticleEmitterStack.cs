@@ -101,7 +101,7 @@ internal sealed partial class ParticleEmitterStack
         public Color AuthoredColor = Colors.White;
         public Vector3 AuthoredDirection = Vector3.Up;
         public float AuthoredSpeedMin;
-        public float AuthoredSpeedMax;
+        public float AuthoredSpeedMax, AuthoredSpread;
         public bool Enabled;
         public bool AuthoredEnabled;
         public bool AuthoredLocal;
@@ -110,7 +110,7 @@ internal sealed partial class ParticleEmitterStack
         public Vector3? GraphOffset;
         public Vector3? GraphPoint;
         public Vector3? GraphProjectionPoint;
-        public Vector3? GraphDirection;
+        public Vector3? GraphDirection, GraphInheritedVelocity;
         public string GraphEventId = "";
         public float WindInfluence;
         public Vector3 AuthoredAcceleration;
@@ -498,7 +498,8 @@ internal sealed partial class ParticleEmitterStack
     }
 
     private void ApplyCue(Emitter emitter, double localTime, double start, float amount, Vector3? point,
-        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail, bool canvasWorld = false)
+        Vector3? offset, Vector3? worldDirection, Vector3? projectionPoint, Color? tint, string eventId, bool retainTail,
+        bool canvasWorld = false, Vector3? inheritedVelocity = null)
     {
         SetAmount(emitter, amount);
         var color = emitter.AuthoredColor * (tint ?? Colors.White);
@@ -578,11 +579,36 @@ internal sealed partial class ParticleEmitterStack
             if (emitter.Material.InitialVelocityMin != minSpeed) emitter.Material.InitialVelocityMin = minSpeed;
             if (emitter.Material.InitialVelocityMax != maxSpeed) emitter.Material.InitialVelocityMax = maxSpeed;
         }
+        emitter.Material.Spread = emitter.AuthoredSpread;
+        if (inheritedVelocity is { } inherited && inherited.IsFinite() && CanInheritFixedVelocity(emitter))
+        {
+            Vector3 local = Vector3.Zero;
+            bool valid = false;
+            if (emitter.Node is GpuParticles3D spatialNode && Math.Abs(spatialNode.GlobalBasis.Determinant()) > 1e-8)
+            { local = spatialNode.GlobalBasis.Inverse() * inherited; valid = local.IsFinite(); }
+            else if (emitter.Node is GpuParticles2D canvasNode && Math.Abs(canvasNode.GlobalTransform.Determinant()) > 1e-8)
+            {
+                Vector2 v = canvasNode.ToLocal(canvasNode.GlobalPosition + new Vector2(inherited.X, inherited.Y));
+                local = new Vector3(v.X, v.Y, 0); valid = local.IsFinite();
+            }
+            if (valid)
+            {
+                var velocity = emitter.AuthoredDirection * emitter.AuthoredSpeedMax + local;
+                float speed = velocity.Length();
+                if (float.IsFinite(speed))
+                {
+                    emitter.Material.Direction = speed > .000001f ? velocity / speed : emitter.AuthoredDirection;
+                    emitter.Material.InitialVelocityMin = emitter.Material.InitialVelocityMax = Math.Min(5000, speed);
+                    emitter.Material.Spread = 0;
+                }
+            }
+        }
         emitter.PositionFromGraph = point.HasValue || offset.HasValue;
         bool enabled = emitter.AuthoredEnabled && amount > 0 && double.IsFinite(start) && localTime >= start &&
             (emitter.End < 0 || (retainTail ? start : localTime) < emitter.End);
         bool changed = emitter.CurrentStart != start || emitter.GraphOffset != offset ||
             emitter.GraphEventId != eventId || emitter.GraphPoint != point || emitter.GraphDirection != worldDirection ||
+            emitter.GraphInheritedVelocity != inheritedVelocity ||
             _is2D && emitter.GraphProjectionPoint != projectionPoint;
         if (retainTail && enabled && (changed || !emitter.Enabled)) emitter.BurstReplay = true;
         if (enabled && emitter.Enabled && changed)
@@ -595,6 +621,7 @@ internal sealed partial class ParticleEmitterStack
         emitter.GraphPoint = point;
         emitter.GraphProjectionPoint = projectionPoint;
         emitter.GraphDirection = worldDirection;
+        emitter.GraphInheritedVelocity = inheritedVelocity;
         emitter.GraphEventId = eventId;
         emitter.CurrentStart = start;
         SetEnabled(emitter, enabled);
@@ -722,7 +749,7 @@ internal sealed partial class ParticleEmitterStack
         if (_is2D) direction.Z = 0;
         emitter.AuthoredDirection = direction.IsZeroApprox() ? (_is2D ? Vector3.Down : Vector3.Up) : direction.Normalized();
         process.Direction = emitter.AuthoredDirection;
-        process.Spread = Number(row, "spread", 30, 0, 180);
+        process.Spread = emitter.AuthoredSpread = Number(row, "spread", 30, 0, 180);
         float velocity = Number(row, "velocity", _is2D ? 120 : 2, 0, 5000);
         process.InitialVelocityMin = velocity * (1 - Number(row, "speed_randomness", .15f, 0, 1));
         process.InitialVelocityMax = velocity;
@@ -1372,15 +1399,7 @@ internal sealed partial class ParticleEmitterStack
             node.Set("speed_scale", playing ? 1.0 : 0.0);
             if (emitter.IsSecondary) return;
             double elapsed = Math.Max(0, localTime - emitter.CurrentStart);
-            double lifetime = Math.Max(.05, node.Get("lifetime").AsDouble());
-            double trail = node.Get("trail_enabled").AsBool() ? Math.Max(0, node.Get("trail_lifetime").AsDouble()) : 0;
-            double completion = lifetime * 2 + trail;
-            for (var child = emitter.Secondary; child != null; child = child.Secondary)
-            {
-                completion += Math.Max(.05, child.Node.Get("lifetime").AsDouble()) * 2;
-                if (child.Node.Get("trail_enabled").AsBool())
-                    completion += Math.Max(0, child.Node.Get("trail_lifetime").AsDouble());
-            }
+            double completion = GpuBurstRetention(emitter);
             bool expired = node.Get("one_shot").AsBool() && elapsed >= completion;
             if (playing)
             {

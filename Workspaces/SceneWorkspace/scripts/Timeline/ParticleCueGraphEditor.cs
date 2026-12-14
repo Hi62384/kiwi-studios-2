@@ -1889,7 +1889,7 @@ internal sealed partial class ParticleCueGraphEditor
         if (kind == ParticleCueGraph.NativeSubEmitterKind)
         {
             Row(ParticleCueGraph.SupportsSubEmitters ? "GPU → GPU, CPU → CPU, CPU → GPU bursts" : "CPU → CPU or CPU → GPU bursts");
-            Row("Mixed CPU→GPU: terminal single burst; no inherited velocity. Use CPU conversion for other mixed chains.");
+            Row("CPU→GPU: one-shot bursts and supported native GPU tails. Inherit velocity with fixed child speed/direction (or zero speed); use CPU conversion for random/directed-mesh inheritance or GPU→CPU routes.");
             EmitterPicker("Parent emitter", "source_emitter", 17);
             EmitterPicker("Secondary emitter", "emitter", 17);
             var trigger = new OptionButton();

@@ -7,8 +7,8 @@ using Settings = Godot.Collections.Dictionary;
 internal sealed partial class ParticleEmitterStack
 {
     // Only authoritative CPU events can cross into GPU rendering. Native GPU
-    // state is not read back or fabricated. Mixed terminal GPU targets use the
-    // same bounded burst pool as scene-event overlapping bursts.
+    // state is not read back or fabricated. A CPU event can start a terminal
+    // GPU burst or a supported downstream native GPU chain.
     private readonly HashSet<string> _cpuGpuTargets = new(StringComparer.Ordinal);
     private readonly List<(ParticleCueGraph.NativeLink Link, int Index)> _cpuGpuRoutes = new();
 
@@ -20,20 +20,48 @@ internal sealed partial class ParticleEmitterStack
         {
             var link = _nativeLinks[index];
             if (!_visualLayers.TryGetValue(link.Source, out var source) || source is not ParticleCpuLayer { Historical: false } ||
-                !_emitters.TryGetValue(link.Target, out var target) || target.IsSecondary || target.Secondary != null || target.Route != null ||
-                !target.Node.Get("one_shot").AsBool() || link.InheritVelocity ||
-                _nativeLinks.Any(next => next.Source == link.Target) || _cpuGpuRoutes.Any(existing => existing.Link == link)) continue;
+                !_emitters.TryGetValue(link.Target, out var target) || target.IsSecondary ||
+                !target.Node.Get("one_shot").AsBool() ||
+                link.InheritVelocity && !CanInheritFixedVelocity(target) ||
+                !SupportedNativeTail(link.Target, target) ||
+                _cpuGpuRoutes.Any(existing => existing.Link == link)) continue;
             _cpuGpuRoutes.Add((link, index));
             _cpuGpuTargets.Add(link.Target);
             if (target.Node.Get("local_coords").AsBool()) target.Node.Set("local_coords", false);
         }
         foreach (string id in previous)
-            if (!_cpuGpuTargets.Contains(id) && _emitters.TryGetValue(id, out var prior) && !prior.IsSecondary && prior.Secondary == null)
+            if (!_cpuGpuTargets.Contains(id) && _emitters.TryGetValue(id, out var prior))
             {
                 ClearOverlap(id); RestoreBurstSeed(prior);
-                if (prior.Node.Get("local_coords").AsBool() != prior.AuthoredLocal) prior.Node.Set("local_coords", prior.AuthoredLocal);
+                if (!prior.IsSecondary && prior.Secondary == null && prior.Node.Get("local_coords").AsBool() != prior.AuthoredLocal)
+                    prior.Node.Set("local_coords", prior.AuthoredLocal);
             }
     }
+
+    // Do not turn a mixed cycle, competing native route or a GPU-to-CPU
+    // dependency into an independent, apparently valid effect chain.
+    private bool SupportedNativeTail(string id, Emitter emitter)
+    {
+        for (int depth = 0; depth < MaximumEmitters; depth++)
+        {
+            var outgoing = _nativeLinks.Where(next => next.Source == id).Distinct().ToArray();
+            if (outgoing.Length == 0) return emitter.Secondary == null && emitter.Route == null;
+            if (outgoing.Length != 1 || !ParticleCueGraph.SupportsSubEmitters ||
+                emitter.Secondary == null || emitter.Route != outgoing[0] ||
+                !_emitters.TryGetValue(outgoing[0].Target, out var next) || next != emitter.Secondary)
+                return false;
+            emitter = next; id = outgoing[0].Target;
+        }
+        return false;
+    }
+
+    // With one authored velocity vector, adding the measured CPU velocity
+    // is exact for both GPU renderers. A random cone or directed mesh needs
+    // per-particle vector addition; use the authoritative CPU route for it.
+    private static bool CanInheritFixedVelocity(Emitter emitter) =>
+        emitter.Material.EmissionShape != ParticleProcessMaterial.EmissionShapeEnum.DirectedPoints &&
+        Math.Abs(emitter.AuthoredSpeedMax - emitter.AuthoredSpeedMin) < .000001f &&
+        (emitter.AuthoredSpeedMax < .000001f || emitter.AuthoredSpread < .000001f);
 
     private void ApplyCpuGpuRoutes(double localTime)
     {
@@ -63,7 +91,7 @@ internal sealed partial class ParticleEmitterStack
                     string identity = entry.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     float amount = Math.Clamp(((int)link.Mode == 1 ? 1 : link.Count) / (float)capacity, 0, 1);
                     var candidate = new ParticleCueGraph.WaveWindow(index, at, retention, amount, entry.Position,
-                        Vector3.Zero, identity);
+                        Vector3.Zero, identity, InheritedVelocity: link.InheritVelocity ? entry.Velocity : null);
                     if (windows.Any(existing => existing.Route == index && existing.EventId == identity && existing.Start == at)) continue;
                     if (windows.Count == MaximumBurstInstances && Order(candidate, windows[^1]) >= 0) continue;
                     if (windows.Count == MaximumBurstInstances) windows.RemoveAt(windows.Count - 1);

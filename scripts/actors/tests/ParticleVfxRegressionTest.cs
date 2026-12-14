@@ -2152,6 +2152,54 @@ public partial class ParticleVfxRegressionTest : Node
                     ParticleEmitterStack.ConvertGraphRoutesToCpu(converted, canvas) == 0,
                     $"{canvas}: explicit graph conversion uses authoritative CPU backend and is idempotent");
 
+                // Fixed-vector inheritance uses measured CPU event velocity
+                // rather than multiplying the child's authored speed.
+                using var route = graphNodes["a"].AsGodotDictionary();
+                route["inherit_velocity"] = true;
+                row["velocity"] = 2.0; row["speed_randomness"] = 0.0; row["direction"] = Vector3.Right;
+                secondary["velocity"] = 1.0; secondary["speed_randomness"] = 0.0;
+                secondary["direction"] = Vector3.Up; secondary["spread"] = 0.0;
+                stack.Update(values, .65); stack.Seek(.65, false);
+                Vector3 Initial(Node node)
+                {
+                    var process = (ParticleProcessMaterial)node.Get("process_material").AsGodotObject();
+                    return process.Direction * process.InitialVelocityMax;
+                }
+                Check(gpu.Get("visible").AsBool() && MixedInstances().Length == 1 &&
+                    Initial(gpu).IsEqualApprox(new Vector3(2,1,0)) &&
+                    Initial(MixedInstances()[0]).IsEqualApprox(new Vector3(2,1,0)),
+                    $"{canvas}: CPU event velocity adds to the fixed child GPU velocity on each independent burst");
+                route["inherit_velocity"] = false; row["velocity"] = 0.0; secondary["velocity"] = 0.0;
+                stack.Update(values, .65); stack.Seek(.65, false);
+                Check(Initial(gpu).IsZeroApprox(), $"{canvas}: disabling inheritance restores the authored child velocity");
+
+                if (ParticleCueGraph.SupportsSubEmitters)
+                {
+                    descendant["backend"] = 0; descendant["burst"] = true; descendant["amount"] = 8;
+                    rows["descendant"] = descendant;
+                    arrangement["order"] = new[] { "test", "secondary", "descendant" };
+                    graphNodes["b"] = new Settings { ["kind"] = ParticleCueGraph.NativeSubEmitterKind,
+                        ["source_emitter"] = "secondary", ["emitter"] = "descendant", ["trigger"] = 4, ["count"] = 1 };
+                    stack.Update(values, .65); stack.Seek(.65, false);
+                    var nativeChild = parent.GetChildren().Single(n => n.GetMeta("kiwi_particle_emitter_id", "").AsString() == "descendant");
+                    var copies = MixedInstances();
+                    var clonedChildren = parent.GetChildren().Where(n => n.GetMeta("kiwi_particle_burst_instance", "").AsString() == "descendant").ToArray();
+                    Check(gpu.GetNodeOrNull(gpu.Get("sub_emitter").AsNodePath()) == nativeChild &&
+                        copies.Length == 1 && clonedChildren.Length == 1 &&
+                        copies[0].GetNodeOrNull(copies[0].Get("sub_emitter").AsNodePath()) == clonedChildren[0],
+                        $"{canvas}: independent mixed CPU-to-GPU bursts own their entire native secondary chain");
+                    uint childSeed = nativeChild.Get("seed").AsUInt32();
+                    stack.Update(values, .1); stack.Seek(.1, false);
+                    Check(!nativeChild.Get("visible").AsBool() && MixedInstances().Length == 0 &&
+                        !parent.GetChildren().Any(n=>n.GetMeta("kiwi_particle_burst_instance", "").AsString()=="descendant"),
+                        $"{canvas}: rewind releases every node in a pooled native chain");
+                    stack.Update(values, .65); stack.Seek(.65, false);
+                    Check(nativeChild.Get("visible").AsBool() && nativeChild.Get("seed").AsUInt32()==childSeed,
+                        $"{canvas}: mixed native chain restores deterministic descendant seed");
+                    graphNodes.Remove("b"); rows.Remove("descendant");
+                    arrangement["order"] = new[] { "test", "secondary" };
+                }
+
                 // The intermediate CPU layer expires before its GPU child.
                 // Direct seeking must still reconstruct the original births.
                 secondary["backend"] = 1; secondary["lifetime"] = .25; secondary["start"] = .1;
