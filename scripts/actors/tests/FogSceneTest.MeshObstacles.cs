@@ -42,11 +42,15 @@ public partial class FogSceneTest
             {
                 [new StringName("position")] = Vector3.Zero,
                 [new StringName("rotation")] = Vector3.Zero,
-                [new StringName("scale")] = Vector3.One,
-                [new StringName("mesh_path")] = path
+                [new StringName("scale")] = Vector3.One
             });
+            // Supplying mesh_path to create_actor imports a model hierarchy
+            // and returns its Point3D root, not a standalone mesh actor.
+            // Exercise assignment to an existing native mesh actor here.
             clip.start_time = 0; clip.duration = .5; clip.layer = editor.model.clips.Count - 1;
             actor = editor.model.actor_for_id(clip.actor_id)!;
+            Check(actor.type_id.ToString() == "basic_mesh" && !actor.scene_instance_root,
+                "Standalone obstacle fixture selects the actual Basic Mesh actor");
             actor.set_value("mesh_path", path);
             Check(actor.get_value("mesh_path", "").AsString() == path, "Mesh actor retains its authored resource path");
             actor.values["physics"] = new Settings { ["enabled"] = false };
@@ -124,6 +128,48 @@ public partial class FogSceneTest
                 (past["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X > 1 &&
                 (stretched["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X < 1,
                 $"Historical mesh occupancy is available without an active visual runtime ({pastError}; {stretchedError})");
+
+            // Normal file-drop/model insertion creates a Point3D instance
+            // root containing mesh actors. An explicit link to that root
+            // must use the actual child geometry, not an empty group.
+            int selectedLayer = editor.model.selected_layer;
+            ActorData? group = null;
+            try
+            {
+                editor.model.selected_layer = editor.model.clips.Count + 1;
+                var imported = Create(editor, "basic_mesh", new Settings { [new StringName("mesh_path")] = textPath });
+                group = editor.model.actor_for_id(imported.actor_id)!;
+                var child = editor.model.actors.FirstOrDefault(a => a.parent_id == group.id &&
+                    a.type_id.ToString() == "basic_mesh");
+                Check(group.scene_instance_root && child != null, "Native model insertion creates a group with a real mesh child");
+                if (child != null)
+                {
+                    imported.start_time = 0;
+                    imported.duration = .5;
+                    var childClip = editor.model.clip_for_actor_id(child.id)!;
+                    childClip.start_time = 0;
+                    childClip.duration = .5;
+                    // Link the hierarchy and one of its own children:
+                    // the same geometry must be rasterized only once.
+                    fog.set_value(slot, group.id);
+                    fog.set_value("fog_mesh_obstacle_1", child.id);
+                    fog.set_value("fog_obstacle_motion", 1.0);
+                    editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+                    physics.mark_dirty();
+                    await Seek(editor, 0);
+                    var importedSolid = State()["fog_solid"].AsByteArray();
+                    Check(importedSolid.SequenceEqual(initial) && importedSolid[center] != 0 && importedSolid[extended] == 0,
+                        $"Imported model hierarchy uses child mesh occupancy (cells={importedSolid.Count(v => v != 0)}, status={physics.status})");
+                    await Seek(editor, .6);
+                    Check(State()["fog_solid"].AsByteArray().All(v => v == 0),
+                        "Expired imported hierarchy no longer blocks fog");
+                }
+            }
+            finally
+            {
+                editor.model.selected_layer = selectedLayer;
+                if (group != null) group.set_value("position", Vector3.Up * 20);
+            }
         }
         finally
         {

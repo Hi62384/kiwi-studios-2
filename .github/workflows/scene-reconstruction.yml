@@ -1,7 +1,7 @@
 name: Scene reconstruction regression
 on:
   push:
-    branches: [dev/scene-reconstruction-reliability, dev/reconstruction-depth-reliability-20261213]
+    branches: [dev/scene-reconstruction-reliability, dev/reconstruction-depth-reliability-20261213, dev/reconstruction-finalization-20261213]
   workflow_dispatch:
 permissions:
   contents: read
