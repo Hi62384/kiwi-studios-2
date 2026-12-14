@@ -2070,6 +2070,34 @@ public partial class ModelGeometryTest : Node
         using var invalid = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
         Check(invalid!=null && invalid.HasMeta("boolean_error") && invalid.vertices.SequenceEqual(authored.vertices),
             "An invalid native pose leaves authored fitted geometry unchanged with an error");
+
+        rig.bones[0]["scale"] = Vector3.One;
+        binding.rigid_bone_id = bone;
+        binding.attachment_offset = new Transform3D(Basis.Identity, new Vector3(.1f,0,0));
+        ModelBlendShapeValues.Write(donor,"Shift",.5);
+        using var rigid = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(rigid != null && !rigid.HasMeta("boolean_error") &&
+            rigid.vertices.All(v => Math.Abs(v.X-.9f)<.0001f),
+            "Rigid native reference fitting combines bone pose, attachment offset and local morph");
+
+        donor.binding = null;
+        donor.geometry_source = source;
+        donor.transform = rig.transform;
+        using var hash = new Godot.Collections.Array
+        {
+            topology.vertices, topology.faces, topology.uv, topology.materials, topology.corner_colors
+        };
+        donor.geometry_source_hash = GD.Hash(hash);
+        long shapeSignature = ModelModifiers.BooleanSignature(owner,lookup);
+        using var unbound = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(unbound != null && !unbound.HasMeta("boolean_error") &&
+            unbound.vertices.All(v => Math.Abs(v.X-.2f)<.0001f),
+            "Unbound imported references follow the visible authored blend shape");
+        ModelBlendShapeValues.Write(donor,"Shift",1);
+        using var changed = modifiers.EvaluateInDocument(owner,lookup) as KiwiModelMesh;
+        Check(shapeSignature != ModelModifiers.BooleanSignature(owner,lookup) && changed != null &&
+            !changed.HasMeta("boolean_error") && changed.vertices.All(v => Math.Abs(v.X-.4f)<.0001f),
+            "Unbound shape weights invalidate dependent fitting without rewriting source topology");
     }
 
     private void TestRetopologyExistingVertexSplit()
@@ -2469,6 +2497,33 @@ public partial class ModelGeometryTest : Node
         topology.Points[3] += Vector3.Up;
         using var folded = topology.Build();
         Check(geometry.JoinTrianglePairs(folded, null) == null, "Triangle pairing preserves creased edges");
+
+        // A perfect middle square is locally cheaper than either outer
+        // trapezoid. Greedy pairing would join only the middle two triangles;
+        // the alternating-path pass must recover two valid quads instead.
+        using var strip = new KiwiModelMesh
+        {
+            vertices = new[] { new Vector3(0,0,0), new Vector3(1,0,0), new Vector3(1,0,1),
+                new Vector3(0,0,1), new Vector3(.5f,0,-1), new Vector3(.5f,0,2) }
+        };
+        void StripFace(int[] face)
+        {
+            strip.add_face(face, face.Select(i => new Vector2(strip.vertices[i].X, strip.vertices[i].Z)).ToArray(), 2);
+        }
+        StripFace(new[] { 1,0,4 });
+        StripFace(new[] { 0,1,2 });
+        StripFace(new[] { 0,2,3 });
+        StripFace(new[] { 3,2,5 });
+        var improved = geometry.JoinTrianglePairs(strip, null);
+        var repeated = geometry.JoinTrianglePairs(strip, null);
+        using var improvedMesh = improved?.Mesh as KiwiModelMesh;
+        using var repeatedMesh = repeated?.Mesh as KiwiModelMesh;
+        Check(improvedMesh != null && repeatedMesh != null && Valid(improvedMesh) &&
+            improvedMesh.faces.Count == 2 && improvedMesh.faces.All(face => face.Length == 4) &&
+            improvedMesh.vertices.SequenceEqual(strip.vertices) &&
+            improvedMesh.materials.All(material => material == 2) &&
+            Enumerable.Range(0, improvedMesh.faces.Count).All(i => improvedMesh.faces[i].SequenceEqual(repeatedMesh.faces[i])),
+            "Bounded alternating quad matching avoids a greedy trap, preserves topology and is deterministic");
 
         component.mesh = baseline;
         session.mode = "Face";

@@ -14,57 +14,55 @@ concurrency:
 jobs:
   clipboard-editable-image:
     uses: ./.github/workflows/clipboard-editable-image.yml
+  model-workspace-regression:
+    uses: ./.github/workflows/model-workspace-regression.yml
+  environment-terrain:
+    uses: ./.github/workflows/environment-terrain.yml
   architecture-world:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/architecture-world.yml
   cgi-integration:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/cgi-integration.yml
   destruction-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/destruction-regression.yml
-  environment-terrain:
-    needs: clipboard-editable-image
-    uses: ./.github/workflows/environment-terrain.yml
   environment-weather:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/environment-weather.yml
   fog-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/fog-regression.yml
   footage-compositing:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/footage-compositing.yml
   granular-physics:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/granular-physics.yml
   grooming-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/grooming-regression.yml
-  model-workspace-regression:
-    needs: clipboard-editable-image
-    uses: ./.github/workflows/model-workspace-regression.yml
   motion-tracking-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/motion-tracking-regression.yml
   project-final-review:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/project-final-review.yml
   rig-armature-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/rig-armature-regression.yml
   scene-reconstruction:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/scene-reconstruction.yml
   timeline-physics-fluids:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/timeline-physics-fluids.yml
   transformation-2d-verification:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/transformation-2d-verification.yml
   vegetation-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/vegetation-regression.yml
   vfx-regression:
-    needs: clipboard-editable-image
+    needs: [clipboard-editable-image, model-workspace-regression, environment-terrain]
     uses: ./.github/workflows/vfx-regression.yml

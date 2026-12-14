@@ -31,7 +31,7 @@ internal static class ModelRetopologyFit
     internal static KiwiModelComponent? NativeReferenceRig(Resource reference, Dictionary<string, Resource> lookup)
     {
         if (reference is not KiwiModelComponent item || item.binding is not { } binding ||
-            binding.rigid_bone_id.Length != 0 || binding.source_mesh is not ArrayMesh ||
+            binding.source_mesh is not ArrayMesh ||
             !lookup.TryGetValue(item.skeleton_id, out var candidate) || candidate == reference ||
             candidate is not KiwiModelComponent rig || !rig.is_skeleton) return null;
         return rig;
@@ -42,27 +42,48 @@ internal static class ModelRetopologyFit
         (reference.Get("skin_mesh").As<Mesh>() == null && reference.Get("binding").As<Resource>() == null ||
          NativeReferenceRig(reference, lookup) != null);
 
+    // A static imported mesh with authored morphs is rendered from its
+    // original ArrayMesh only while that source still matches its topology.
+    // Modifier-driven references use the existing evaluated topology path.
+    internal static ArrayMesh? UnboundShapeSource(Resource reference)
+    {
+        if (reference is not KiwiModelComponent { binding: null, skin_mesh: null,
+                geometry_source: ArrayMesh source, mesh: { } mesh } item ||
+            source.GetBlendShapeCount() == 0 || Active(item)) return null;
+        foreach (var modifier in item.modifiers)
+            if (modifier.GetValueOrDefault("enabled", true).AsBool()) return null;
+        using var signature = new Godot.Collections.Array
+        {
+            mesh.vertices, mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors
+        };
+        if (item.geometry_source_hash != GD.Hash(signature)) return null;
+        for (int i = 0; i < source.GetBlendShapeCount(); i++)
+            if (ModelBlendShapeValues.Read(item, source.GetBlendShapeName(i).ToString()) != 0) return source;
+        return null;
+    }
+
     // Evaluate the authored native armature and stored shape defaults, without
     // requiring a viewport skeleton or changing either source document.
     internal static KiwiModelMesh? PosedReference(Resource reference, Dictionary<string, Resource> lookup,
         out Transform3D world, out string error)
     {
         world = Transform3D.Identity;
-        error = "The native live-fit reference has no valid soft binding or armature.";
-        if (NativeReferenceRig(reference, lookup) is not { } rig ||
-            reference.Get("binding").As<KiwiRigBinding>() is not { } binding ||
-            binding.source_mesh is not ArrayMesh source) return null;
-        world = ModelDocumentOperations.WorldTransform(lookup, rig);
+        error = "The live-fit reference has no valid authored shape source or native armature.";
+        if (reference is not KiwiModelComponent item) return null;
+        var binding = item.binding;
+        var rig = NativeReferenceRig(reference, lookup);
+        var source = binding == null ? UnboundShapeSource(reference) : binding.source_mesh as ArrayMesh;
+        if (source == null || binding != null && rig == null) return null;
+        world = ModelDocumentOperations.WorldTransform(lookup, rig ?? reference);
         if (!RigBindingGeometry.ValidTransform(world))
         {
-            error = "The live-fit armature transform is invalid."; return null;
+            error = "The live-fit reference transform is invalid."; return null;
         }
         // Check the source budget before expanding native arrays or validating
         // weights. This bounds transient CPU geometry and blend-shape work.
         long vertices = 0, triangles = 0;
         int surfaces = source.GetSurfaceCount();
-        using var bones = rig.Get("bones").AsGodotArray();
-        if (surfaces is < 1 or > 64 || bones.Count is < 1 or > 1024 || source.GetBlendShapeCount() > 64)
+        if (surfaces is < 1 or > 64 || rig != null && (rig.bones.Count is < 1 or > 1024) || source.GetBlendShapeCount() > 64)
         {
             error = "The posed live-fit reference exceeds the surface, bone or shape budget."; return null;
         }
@@ -81,12 +102,32 @@ internal static class ModelRetopologyFit
                 error = "The posed live-fit reference exceeds the 50,000-vertex or 25,000-face limit."; return null;
             }
         }
-        string[] errors = binding.validate(rig);
-        if (errors.Length > 0) { error = "Invalid live-fit binding: " + errors[0]; return null; }
-        var poses = KiwiRigMath.globals(bones, true);
-        foreach (var pose in poses)
-            if (!RigBindingGeometry.ValidTransform(pose))
-            { error = "The live-fit reference contains an invalid bone pose."; return null; }
+        bool rigid = binding != null && binding.rigid_bone_id.Length > 0;
+        if (binding != null && rig != null)
+        {
+            string[] errors = binding.validate(rig);
+            if (errors.Length > 0) { error = "Invalid live-fit binding: " + errors[0]; return null; }
+            using var bones = rig.Get("bones").AsGodotArray();
+            var poses = KiwiRigMath.globals(bones, true);
+            foreach (var pose in poses)
+                if (!RigBindingGeometry.ValidTransform(pose))
+                { error = "The live-fit reference contains an invalid bone pose."; return null; }
+
+            if (rigid)
+            {
+                int boneIndex = -1;
+                for (int i = 0; i < bones.Count; i++)
+                    if (bones[i].AsGodotDictionary().GetValueOrDefault("id", "").AsString() == binding.rigid_bone_id)
+                    { boneIndex = i; break; }
+                if (boneIndex < 0 || !RigBindingGeometry.ValidTransform(binding.attachment_offset))
+                { error = "The rigid live-fit attachment is invalid."; return null; }
+                // The viewport's rigid mesh is in attachment-local space,
+                // unlike a soft binding whose output vertices are in rig space.
+                world *= poses[boneIndex] * binding.attachment_offset;
+                if (!RigBindingGeometry.ValidTransform(world))
+                { error = "The rigid live-fit transform is invalid."; return null; }
+            }
+        }
 
         var weights = new float[source.GetBlendShapeCount()];
         for (int i = 0; i < weights.Length; i++)
@@ -100,7 +141,9 @@ internal static class ModelRetopologyFit
             using var arrays = source.SurfaceGetArrays(s);
             var indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.Nil
                 ? Array.Empty<int>() : arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
-            var deformed = geometry.deformed_points(binding, rig, s, null, weights);
+            var deformed = binding == null || rigid
+                ? RigBindingGeometry.BlendPoints(source, s, weights)
+                : geometry.deformed_points(binding, rig!, s, null, weights);
             if (deformed.Length != source.SurfaceGetArrayLen(s))
             { error = "Cannot evaluate the posed reference vertices."; return null; }
             foreach (var point in deformed)

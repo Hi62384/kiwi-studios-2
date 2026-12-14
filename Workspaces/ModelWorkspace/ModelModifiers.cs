@@ -307,7 +307,8 @@ public partial class ModelModifiers : RefCounted
                     fit.SetMeta("boolean_error", "The live retopology reference is missing or no longer a supported reference surface. Choose a new reference or disable live fitting.");
                 else if (remaining-- <= 0)
                     fit.SetMeta("boolean_error", "The model modifier dependency chain exceeds 16 operations.");
-                else if (reference.Get("binding").As<KiwiRigBinding>() != null)
+                else if (reference.Get("binding").As<KiwiRigBinding>() != null ||
+                    ModelRetopologyFit.UnboundShapeSource(reference) != null)
                 {
                     using var posed = ModelRetopologyFit.PosedReference(reference,lookup,out var world,out var error);
                     if (posed != null) error = ModelRetopologyFit.Apply(component,lookup,fit,reference,posed,world);
@@ -502,6 +503,7 @@ public partial class ModelModifiers : RefCounted
             ModelDocumentOperations.WorldTransform(lookup, reference), referenceMesh.Get("vertices"),
             referenceMesh.Get("faces"), referenceMesh.Get("uv"), referenceMesh.Get("materials"),
             referenceMesh.Get("smooth"), referenceMesh.Get("hard_edges"), referenceMesh.Get("corner_normals"), referenceMesh.Get("corner_colors"), reference.Get("modifiers"),
+            reference.Get("geometry_source"), reference.Get("geometry_source_hash"), reference.Get("parameters"),
             Value(fitSettings, ModelRetopologyFit.Distance, .25f), Value(fitSettings, ModelRetopologyFit.Offset, 0f),
             Value(fitSettings, ModelRetopologyFit.Strength, 1f), Value(fitSettings, ModelRetopologyFit.Direction, 0),
             Value(fitSettings, ModelRetopologyFit.Angle, 90f)

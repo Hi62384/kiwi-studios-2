@@ -1,7 +1,7 @@
 name: Environment and terrain regressions
 on:
   push:
-    branches: [dev/environment-terrain-20261209, dev/final-integrated-acceptance-20261214]
+    branches: [dev/environment-terrain-20261209]
   workflow_dispatch:
   workflow_call:
 permissions:
