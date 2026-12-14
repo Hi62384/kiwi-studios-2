@@ -4,10 +4,10 @@
   "name": "Audio and shaders",
   "description": "",
   "order": "1797217453651775331",
-  "status": "working_on",
+  "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775331Z",
-  "updated_at": "2026-12-14T03:04:13.651775331Z",
+  "updated_at": "2026-12-14T05:13:08Z",
   "branch": "dev/project-final-review-20261213",
-  "latest_commit": "",
-  "notes": "Existing C# audio and shader implementations, including Doppler and conductor support, and 35 audio / 10 shader-material test scenes found on main. Initial exact-head automated review configured: 33 non-device audio scenes and shader/material tests in Compatibility and Forward+. Pending execution, failure triage, manual sound quality, actual hardware and Windows acceptance. No private-device capture or paid provider calls."
+  "latest_commit": "6b2de589f9a1949deb1099a6e037297bc1fd9a58",
+  "notes": "Exact-head Audio, shader and project integration review passed (49207341079): non-device audio core/workspace, Compatibility shaders and natural materials, Forward+ native rendering, and representative integration. PR #30 merged at 367c544. Manual audio listening, actual hardware/device capture and Windows acceptance remain; combined integrated revision still requires review. No private-device or paid provider calls."
 }

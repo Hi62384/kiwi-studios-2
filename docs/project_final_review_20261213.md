@@ -17,3 +17,9 @@ The new workflow runs 33 non-private-device audio scenes, 5 Compatibility shader
 Native audio capture and private-device fixtures are excluded from the cloud review: real microphone/system audio, listening quality, device latency and Windows hardware acceptance need authorized local testing. Optional provider fixtures must remain mock-only; no live billed service is requested.
 
 Successful results at this baseline cannot certify unmerged candidate branches. Re-run the workflow on the final integrated revision; review per-system CI and requirement-specific acceptance, exercise real footage, scenes, large assets and manual workflows, and resolve every failure before marking completed. This is not an exhaustive run of all 351 scene entry points or all 8,494 requirements.
+
+## Verification and merge update — 2026-12-13
+
+- Scene reconstruction exact-head run 49207121163 passed all stages, including captured and continuous moving-camera evidence; PR #29 merged at 54b1c96.
+- Audio, shaders and representative integration exact-head run 49207341079 passed all stages; PR #30 merged at 367c544. Real audio devices, listening quality and manual workflows remain outside this run.
+- Fog run 49208020889 passed 22/23 suites, with four failed assertions in the linked mesh fixture. PR #28 remains separate until the corrected hierarchy/standalone regression passes.
