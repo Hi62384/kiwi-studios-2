@@ -19,6 +19,39 @@ internal static class FootageSurfaceFusion
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float spacing, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        var coarse = BuildGrid(cloud, views, size, lens, spacing, spacing * 2.5f, false, cancellation);
+        if (!float.IsFinite(spacing) || spacing <= 0 || cloud.Geometry.Vertices.Length < 4 ||
+            coarse != null && coarse.Geometry.Indices.Length >= cloud.Geometry.Vertices.Length * 3L)
+            return coarse;
+        // Narrow measured regions can fall between coarse lattice samples.
+        // Retry once with finer cells, preserving the metric truncation band,
+        // independent-view consensus and free-space rejection. Unknown
+        // pixels never become measurements.
+        var refined = BuildGrid(cloud, views, size, lens, spacing * .5f, spacing * 2.5f, true, cancellation);
+        if (refined == null) return coarse;
+        if (coarse == null) return refined;
+        return SurfaceArea(refined, cancellation) > SurfaceArea(coarse, cancellation) ? refined : coarse;
+    }
+
+    private static double SurfaceArea(FootageDepthFusion.Cloud surface, CancellationToken cancellation)
+    {
+        var vertices = surface.Geometry.Vertices;
+        var indices = surface.Geometry.Indices;
+        double area = 0;
+        for (int i = 0; i < indices.Length; i += 3)
+        {
+            if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+            area += (vertices[indices[i + 1]] - vertices[indices[i]]).Cross(
+                vertices[indices[i + 2]] - vertices[indices[i]]).Length() * .5;
+        }
+        return area;
+    }
+
+    private static FootageDepthFusion.Cloud? BuildGrid(FootageDepthFusion.Cloud cloud,
+        FootageDepthConsistency.DepthView[] views, Vector2I size, FootageCameraCalibration.Intrinsics lens,
+        float spacing, float band, bool refinement, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
         FootageDepthFusion.CheckBudget(views, size);
         var sources = views.Where(view =>
         {
@@ -39,27 +72,32 @@ internal static class FootageSurfaceFusion
             !cloud.Geometry.Vertices.All(point => point.IsFinite())) return null;
         var bounds = new Aabb(cloud.Geometry.Vertices[0], Vector3.Zero);
         foreach (var point in cloud.Geometry.Vertices) bounds = bounds.Expand(point);
-        float band = spacing * 2.5f;
+        if (!float.IsFinite(band) || band <= 0) return null;
         bounds = bounds.Grow(band);
         var counts = (bounds.Size / spacing).Ceil() + Vector3.One;
         if (!counts.IsFinite() || counts.X > 1_000_000 || counts.Y > 1_000_000 || counts.Z > 1_000_000)
+        {
+            if (refinement) return null;
             throw new InvalidOperationException("The surface extent is too large for this voxel spacing.");
+        }
         int width = (int)counts.X, height = (int)counts.Y, depth = (int)counts.Z;
         if (width < 2 || height < 2 || depth < 2) return null;
         var tiles = new HashSet<Vector3I>();
-        void AddTile(int x, int y, int z)
+        int tileLimit = refinement ? 256 : MaxTiles;
+        bool AddTile(int x, int y, int z)
         {
-            if (tiles.Add(new Vector3I(x, y, z)) && tiles.Count > MaxTiles)
-                throw new InvalidOperationException("The active surface tile budget is exceeded. Increase voxel spacing or reconstruct smaller regions.");
+            if (!tiles.Add(new Vector3I(x, y, z)) || tiles.Count <= tileLimit) return true;
+            if (refinement) return false;
+            throw new InvalidOperationException("The active surface tile budget is exceeded. Increase voxel spacing or reconstruct smaller regions.");
         }
         long TileCount(int count) => (count - 2L) / TileSide + 1;
         if ((double)width * height * depth <= LatticeLimit &&
-            TileCount(width) * TileCount(height) * TileCount(depth) <= MaxTiles)
+            TileCount(width) * TileCount(height) * TileCount(depth) <= tileLimit)
         {
             for (int z = 0; z < depth - 1; z += TileSide)
             for (int y = 0; y < height - 1; y += TileSide)
             for (int x = 0; x < width - 1; x += TileSide)
-                AddTile(x, y, z);
+                if (!AddTile(x, y, z)) return null;
         }
         else
         {
@@ -71,16 +109,18 @@ internal static class FootageSurfaceFusion
                 if ((first++ & 1023) == 0) cancellation.ThrowIfCancellationRequested();
                 var g = (point - bounds.Position) / spacing;
                 if (!g.IsFinite()) continue;
-                int Lower(float v) => Math.Max(0, (int)Math.Floor(v - 4)) / TileSide * TileSide;
-                int Upper(float v, int count) => Math.Min(count - 2, (int)Math.Ceiling(v + 4)) / TileSide * TileSide;
+                float padding = band / spacing + 1.5f;
+                int Lower(float v) => Math.Max(0, (int)Math.Floor(v - padding)) / TileSide * TileSide;
+                int Upper(float v, int count) => Math.Min(count - 2, (int)Math.Ceiling(v + padding)) / TileSide * TileSide;
                 for (int z = Lower(g.Z); z <= Upper(g.Z, depth); z += TileSide)
                 for (int y = Lower(g.Y); y <= Upper(g.Y, height); y += TileSide)
                 for (int x = Lower(g.X); x <= Upper(g.X, width); x += TileSide)
-                    AddTile(x, y, z);
+                    if (!AddTile(x, y, z)) return null;
             }
         }
         var ordered = tiles.OrderBy(tile => tile.Z).ThenBy(tile => tile.Y).ThenBy(tile => tile.X);
-        return Triangulate(ordered, ReadSample, bounds.Position, spacing, width, height, depth, cloud.ViewsUsed, cancellation);
+        return Triangulate(ordered, ReadSample, bounds.Position, spacing, width, height, depth, cloud.ViewsUsed, cancellation,
+            refinement ? 100_000 : TriangleLimit);
 
         Sample ReadSample(Vector3 world)
         {
@@ -148,7 +188,7 @@ internal static class FootageSurfaceFusion
     }
 
     private static FootageDepthFusion.Cloud? Triangulate(IEnumerable<Vector3I> tiles, Func<Vector3, Sample> read,
-        Vector3 origin, float spacing, int width, int height, int depth, int views, CancellationToken cancellation)
+        Vector3 origin, float spacing, int width, int height, int depth, int views, CancellationToken cancellation, int triangleLimit)
     {
         var vertices = new List<Vector3>();
         var colors = new List<Color>();
@@ -167,6 +207,7 @@ internal static class FootageSurfaceFusion
             var p = Lattice(index);
             return ((long)p.Z * height + p.Y) * width + p.X;
         }
+        bool budgetExceeded = false;
         Span<int> corners = stackalloc int[8];
         foreach (var next in tiles)
         {
@@ -199,6 +240,7 @@ internal static class FootageSurfaceFusion
                     for (int i = 0; i < 4; i++) corners[i + 4] = corners[i] + slice;
                     foreach (var tetrahedron in Tetrahedra)
                         Cut(corners[tetrahedron[0]], corners[tetrahedron[1]], corners[tetrahedron[2]], corners[tetrahedron[3]]);
+                    if (budgetExceeded) return null;
                 }
             }
         }
@@ -257,8 +299,11 @@ internal static class FootageSurfaceFusion
         {
             var normal = (vertices[c] - vertices[a]).Cross(vertices[b] - vertices[a]);
             if (normal.LengthSquared() <= 1e-18f) return;
-            if (triangles.Count >= TriangleLimit * 3)
+            if (triangles.Count >= triangleLimit * 3)
+            {
+                if (triangleLimit < TriangleLimit) { budgetExceeded = true; return; }
                 throw new InvalidOperationException("The surface has too many triangles. Increase voxel spacing.");
+            }
             if (normal.Dot(towardCamera) < 0) { (b, c) = (c, b); normal = -normal; }
             triangles.Add(a);
             triangles.Add(b);
