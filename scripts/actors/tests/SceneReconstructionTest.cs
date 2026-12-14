@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 public partial class SceneReconstructionTest : Node
 {
-    private int _checks, _failures;
+    private int _checks, _failures, _trackedLearnedSuccesses;
     public override void _Ready() => Callable.From(Run).CallDeferred();
     private void Check(bool result, string message)
     {
@@ -42,8 +42,13 @@ public partial class SceneReconstructionTest : Node
             CheckLearnedMultiview();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
+            {
                 foreach (string name in new[] { "cones", "teddy" })
                     await CheckCapturedSequence(fixtures, name);
+                if (!string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MODEL")))
+                    Check(_trackedLearnedSuccesses >= 1,
+                        $"Actual learned models and footage-solved landmarks produced independently cross-checked geometry in {_trackedLearnedSuccesses}/2 captured scenes");
+            }
             else GD.Print("Captured sequence benchmarks not requested.");
             string? tum = System.Environment.GetEnvironmentVariable("KIWI_TUM_FIXTURES");
             if (!string.IsNullOrEmpty(tum)) await CheckMovingSequence(tum);
@@ -104,6 +109,16 @@ public partial class SceneReconstructionTest : Node
             balanced.Colors.All(color => Math.Abs(color.R * 255 - 120) < 1.5f) &&
             unbalanced.Colors.Any(color => color.R * 255 > 135),
             "Point fusion balances overlapping exposure without changing geometry; Off preserves source colors");
+        if (balanced != null && unbalanced != null)
+        {
+            var correctedSurface = FootageSurfaceFusion.Build(balanced, exposureViews, size, lens, .12f, default);
+            var rawSurface = FootageSurfaceFusion.Build(unbalanced, exposureViews, size, lens, .12f, default);
+            Check(correctedSurface != null && rawSurface != null &&
+                correctedSurface.Geometry.Vertices.SequenceEqual(rawSurface.Geometry.Vertices) &&
+                correctedSurface.Colors.All(color => Math.Abs(color.R * 255 - 120) < 1.5f) &&
+                rawSurface.Colors.Any(color => color.R * 255 > 132),
+                "Fused surfaces reuse point-cloud exposure gains without modifying measured geometry");
+        }
         var invalid = DepthView(singular);
         var malformed = second with { Result = new FootageDepthSweep.Result(new float[1], new byte[1], 1) };
         var verified = FootageDepthConsistency.VerifyView(first, new[] { malformed, invalid, second }, size, lens, default);
@@ -723,20 +738,20 @@ public partial class SceneReconstructionTest : Node
         // samples enter this separate test. Only the calibrated lens and a
         // chosen scalar baseline are supplied to the native camera solver.
         using var trackLimit = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        await Task.Run(() => CheckTrackedCapturedCameras(name, reference, views[2], views[3], size, lens,
+        var tracked = await Task.Run(() => CheckTrackedCapturedCameras(name, reference, views[2], views[3], size, lens,
             focal, baseline, disparity, known.Length, trackLimit.Token), trackLimit.Token);
         string? learnedModel = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MODEL");
         if (!string.IsNullOrWhiteSpace(learnedModel))
         {
             using var modelLimit = new CancellationTokenSource(TimeSpan.FromSeconds(150));
             await Task.Run(() => CheckCapturedLearnedModel(name, learnedModel, reference, views[2], size, lens,
-                focal * baseline, disparity, modelLimit.Token), modelLimit.Token);
+                focal * baseline, disparity, tracked, modelLimit.Token), modelLimit.Token);
         }
     }
 
     private void CheckCapturedLearnedModel(string name, string modelPath, FootageDepthSweep.View reference,
         FootageDepthSweep.View peer, Vector2I size, FootageCameraCalibration.Intrinsics lens, float focalBaseline,
-        float[] truth, CancellationToken token)
+        float[] truth, TrackedCapture? tracked, CancellationToken token)
     {
         using var session = new LocalOnnxSession(modelPath);
         var estimate = FootageMonocularDepth.Estimate(reference.Rgba!, size, session, token);
@@ -745,6 +760,13 @@ public partial class SceneReconstructionTest : Node
             estimate.Count(float.IsFinite) > truth.Length * .98 && second.Count(float.IsFinite) > truth.Length * .98 &&
             !estimate.SequenceEqual(second),
             $"{name}: real Depth Anything model produces two distinct finite predictions using one local session");
+        if (tracked != null)
+        {
+            var third = FootageMonocularDepth.Estimate(tracked.Views[2].Rgba!, size, session, token);
+            if (CheckTrackedLearnedFusion(name, tracked, new[] { estimate, second, third }, size, lens,
+                focalBaseline, truth, token)) _trackedLearnedSuccesses++;
+        }
+
         // Independent relative-depth ordering, without knowing the model scale.
         var test = new List<int>();
         var anchors = new List<FootageLearnedReconstruction.Observation>();
@@ -791,7 +813,59 @@ public partial class SceneReconstructionTest : Node
             $"{name}: learned scale fits {calibrated.Fit.Anchors} sparse anchors, held-out relative error {median:P1}, {errors.Length}/{test.Count} supported");
     }
 
-    private void CheckTrackedCapturedCameras(string name, FootageDepthSweep.View first,
+    private sealed record TrackedCapture(FootageDepthSweep.View[] Views, FootageLearnedReconstruction.Observation[][] Anchors);
+
+    private bool CheckTrackedLearnedFusion(string name, TrackedCapture tracked, float[][] predictions,
+        Vector2I size, FootageCameraCalibration.Intrinsics lens, float focalBaseline, float[] truth, CancellationToken token)
+    {
+        // No ground-truth depth, supplied camera poses or scale-fit reference
+        // samples are used here. The solver's observed 3D feature tracks and
+        // recovered camera poses supply each view's calibration.
+        var fitted = new List<FootageLearnedReconstruction.CalibratedView>();
+        for (int i = 0; i < tracked.Views.Length; i++)
+        {
+            var view = tracked.Views[i];
+            var result = FootageLearnedReconstruction.Calibrate(predictions[i], view.Rgba!, size, lens, view.Camera,
+                tracked.Anchors[i], null, token);
+            if (result != null) fitted.Add(result);
+        }
+        if (fitted.Count < 2)
+        {
+            GD.Print($"{name}: footage-solved learned fusion rejected scale fits ({fitted.Count}/3 views)");
+            return false;
+        }
+        var sparse = tracked.Anchors[0].Select(a => a.Depth).Order().ToArray();
+        if (sparse.Length < 6) return false;
+        float spacing = sparse[sparse.Length / 2] * .035f;
+        var verified = FootageDepthFusion.VerifyViews(fitted.Select(v => v.View).ToArray(), size, lens, token);
+        var cloud = FootageDepthFusion.Fuse(verified, size, lens, spacing, token);
+        if (cloud == null)
+        {
+            GD.Print($"{name}: footage-solved learned fusion rejected inconsistent views");
+            return false;
+        }
+        var errors = new List<float>();
+        foreach (var point in cloud.Geometry.Vertices)
+        {
+            var uv = FootageCameraCalibration.Project(lens, Transform3D.Identity, point);
+            if (!uv.IsFinite() || uv.X is < 0 or >= 1 || uv.Y is < 0 or >= 1 || point.Z >= 0) continue;
+            int slot = FootageDepthConsistency.PixelIndex(uv, size);
+            if (truth[slot] > 0) errors.Add(Math.Abs(-point.Z * truth[slot] / focalBaseline - 1));
+        }
+        errors.Sort();
+        float median = errors.Count == 0 ? float.PositiveInfinity : errors[errors.Count / 2];
+        var mesh = FootageSurfaceFusion.Build(cloud, verified, size, lens, spacing, token);
+        bool valid = cloud.ViewsUsed >= 2 && errors.Count > 100 && median < .25f &&
+            mesh is { Geometry.Indices.Length: > 120 } &&
+            mesh.Geometry.Vertices.All(point => point.IsFinite()) &&
+            mesh.Geometry.Indices.All(index => (uint)index < (uint)mesh.Geometry.Vertices.Length);
+        GD.Print($"{name}: footage-solved learned fusion {(valid ? "accepted" : "insufficient")}: {fitted.Count}/3 scale fits, " +
+            $"{cloud.Geometry.Vertices.Length} world points, {mesh?.Geometry.Indices.Length / 3 ?? 0} surface triangles, " +
+            $"held-out relative error {median:P1} ({errors.Count} evaluated points)");
+        return valid;
+    }
+
+    private TrackedCapture? CheckTrackedCapturedCameras(string name, FootageDepthSweep.View first,
         FootageDepthSweep.View middle, FootageDepthSweep.View last, Vector2I size,
         FootageCameraCalibration.Intrinsics lens, float focal, float baseline, float[] truth,
         int known, CancellationToken token)
@@ -821,7 +895,7 @@ public partial class SceneReconstructionTest : Node
         bool solved = estimate is { } pose && pose.Points.Length >= 8 &&
             FootageCameraCalibration.ValidCamera(pose.Camera);
         Check(solved, $"{name}: captured frames yielded {matches.Count} tracked correspondences and {estimate?.Points.Length ?? 0} solved static points without imported camera poses");
-        if (!solved || estimate is not { } solution) return;
+        if (!solved || estimate is not { } solution) return null;
         // The calibrated capture direction is used for evaluation only.
         var actual = first.Camera.AffineInverse() * last.Camera;
         float direction = solution.Camera.Origin.Normalized().Dot(actual.Origin.Normalized());
@@ -836,19 +910,40 @@ public partial class SceneReconstructionTest : Node
         Check(mid is { Inliers: >= 6 } recovered && recovered.Camera.Origin.DistanceTo(actualMiddle.Origin) < baseline * .3f &&
             recovered.Camera.Basis.Z.Dot(actualMiddle.Basis.Z) > .97f,
             $"{name}: tracked intermediate camera resection retained {mid?.Inliers ?? 0} measured landmarks");
-        if (mid is not { } recoveredMid || direction <= .85f || orientation <= .97f) return;
+        if (mid is not { } recoveredMid || direction <= .85f || orientation <= .97f) return null;
         var sparseDepth = solution.Points.Select(point => -point.World.Z).Where(z => float.IsFinite(z) && z > .01f).Order().ToArray();
-        if (sparseDepth.Length < 8) { Check(false, name + ": insufficient solved depth bounds"); return; }
+        if (sparseDepth.Length < 8) { Check(false, name + ": insufficient solved depth bounds"); return null; }
         float near = Math.Max(.01f, sparseDepth[sparseDepth.Length / 10] * .55f);
         float far = sparseDepth[(sparseDepth.Length - 1) * 9 / 10] * 1.8f;
         var input = first with { Camera = Transform3D.Identity };
         var supports = new[] { middle with { Camera = recoveredMid.Camera }, last with { Camera = solution.Camera } };
         var dense = FootageDepthSweep.Estimate(input, supports, size, lens, near, far, 96, token);
-        if (dense == null) { Check(false, name + ": dense solve using tracked cameras returned no result"); return; }
+        if (dense == null) { Check(false, name + ": dense solve using tracked cameras returned no result"); return null; }
         var errors = Enumerable.Range(0, truth.Length).Where(i => truth[i] > 0 && dense.Confidence[i] > 0 && dense.Depth[i] > 0)
             .Select(i => Math.Abs(focal * baseline / dense.Depth[i] - truth[i])).Order().ToArray();
         float median = errors.Length == 0 ? float.PositiveInfinity : errors[errors.Length / 2];
         Check(errors.Length > known * .025 && median < 6,
             $"{name}: camera-solved depth measured {errors.Length}/{known} pixels, median disparity error {median:F3}px");
+        var frames = supports.Prepend(input).ToArray();
+        var byId = matches.ToDictionary(pair => pair.Id);
+        var anchors = new FootageLearnedReconstruction.Observation[frames.Length][];
+        for (int i = 0; i < frames.Length; i++)
+        {
+            var list = new List<FootageLearnedReconstruction.Observation>();
+            var inverse = frames[i].Camera.AffineInverse();
+            foreach (var point in solution.Points)
+            {
+                var pair = byId[point.Id];
+                var pixel = i == 0 ? pair.First : i == 1 ? observations[point.Id] : pair.Second;
+                var local = inverse * point.World;
+                var projected = FootageCameraCalibration.ProjectCameraSpace(lens, local);
+                if (local.Z >= 0 || !projected.IsFinite() || projected.DistanceTo(pixel) > .008f ||
+                    pixel.X is < 0 or >= 1 || pixel.Y is < 0 or >= 1) continue;
+                list.Add(new FootageLearnedReconstruction.Observation(
+                    FootageDepthConsistency.PixelIndex(pixel, size), -local.Z, pixel));
+            }
+            anchors[i] = list.ToArray();
+        }
+        return new TrackedCapture(frames, anchors);
     }
 }

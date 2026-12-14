@@ -6,7 +6,13 @@ using Godot;
 
 internal static class FootageDepthFusion
 {
-    internal sealed record Cloud(FootageDepthMesher.Geometry Geometry, Color[] Colors, int ViewsUsed);
+    internal readonly record struct ColorView(Transform3D Camera, Vector2I Size, FootageCameraCalibration.Intrinsics Lens)
+    {
+        internal static ColorView From(FootageDepthConsistency.DepthView view, Vector2I fallback,
+            FootageCameraCalibration.Intrinsics lens) => new(view.Camera, view.PixelSize ?? fallback, view.Calibration ?? lens);
+    }
+    internal sealed record Cloud(FootageDepthMesher.Geometry Geometry, Color[] Colors, int ViewsUsed,
+        IReadOnlyDictionary<ColorView, Vector3>? ColorGains = null);
 
     // Explicit failure is preferable to exhausting RAM or silently dropping
     // the far end of a scene. The UI can rerun with a larger voxel spacing.
@@ -245,7 +251,11 @@ internal static class FootageDepthFusion
             color.A = Math.Clamp(sample.ColorWeight / sample.Weight, 0, 1);
             colors[output++] = color;
         }
+        // Retain only the tiny calibration/gain table, not source rasters.
+        // Surface extraction can then reuse the same exposure solution.
+        var colorGains = views.Select((view, index) => (Key: ColorView.From(view, size, lens), Gain: gains[index]))
+            .ToDictionary(pair => pair.Key, pair => pair.Gain);
         return new Cloud(new FootageDepthMesher.Geometry(points, normals, new Vector2[cells.Count],
-            Array.Empty<int>(), true, confidence), colors, used);
+            Array.Empty<int>(), true, confidence), colors, used, colorGains);
     }
 }

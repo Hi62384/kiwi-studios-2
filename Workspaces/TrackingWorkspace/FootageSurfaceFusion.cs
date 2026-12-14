@@ -29,7 +29,12 @@ internal static class FootageSurfaceFusion
                 view.View.Rgba?.Length == pixels * 4 && view.Result.Depth.LongLength == pixels &&
                 view.Result.Confidence.LongLength == pixels && view.Result.ValidPixels > 0;
         }).ToArray();
-        var independent = FootageDepthFusion.GroupCenters(sources);
+        var independent = FootageDepthFusion.GroupCenters(sources).Select(group => group.Select(view =>
+        {
+            var key = FootageDepthFusion.ColorView.From(view, size, lens);
+            return (View: view, Gain: cloud.ColorGains != null && cloud.ColorGains.TryGetValue(key, out var gain)
+                ? gain : Vector3.One);
+        }).ToArray()).ToArray();
         if (independent.Length < 2 || cloud.Geometry.Vertices.Length < 4 || !float.IsFinite(spacing) || spacing <= 0 ||
             !cloud.Geometry.Vertices.All(point => point.IsFinite())) return null;
         var bounds = new Aabb(cloud.Geometry.Vertices[0], Vector3.Zero);
@@ -88,7 +93,7 @@ internal static class FootageSurfaceFusion
                 // Rotated views can cover different parts of the scene, but
                 // overlapping views must not inflate geometric consensus.
                 Vote? strongest = null;
-                foreach (var view in group)
+                foreach (var (view, gain) in group)
                 {
                     var cameraPoint = view.Inverse * world;
                     float expected = -cameraPoint.Z;
@@ -115,6 +120,7 @@ internal static class FootageSurfaceFusion
                         ? mask[pixel] / 255f : 1;
                     float coverage = maskValue * (rgba[offset + 3] / 255f);
                     var rgb = new Color(rgba[offset] / 255f, rgba[offset + 1] / 255f, rgba[offset + 2] / 255f).SrgbToLinear();
+                    rgb = new Color(rgb.R * gain.X, rgb.G * gain.Y, rgb.B * gain.Z, 1);
                     strongest = new Vote(signed, weight, rgb, coverage);
                 }
                 if (strongest is not { } vote) continue;
