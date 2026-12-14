@@ -36,3 +36,7 @@ Development branch: `dev/fog-cloud-reliability`.
 - The group obstacle fingerprint includes descendant geometry, and changing a linked non-physics asset explicitly invalidates timeline checkpoints. The fixture checks child edits with the group as the only link, restoration and asset-save invalidation. Mesh-defined simulated domains now share the historical standalone source resolver rather than depending exclusively on display-runtime geometry.
 
 - Exact-head run 49218810413 (`45efe84`) passed the targeted CPU, native Forward+ and scene-video stages. PR #28 merged at `0534ee5`. Production hardware and the documented bounded-solver limitations remain outside this verification.
+
+## Deforming surface motion continuation
+
+Linked single native mesh obstacles now reconstruct the previous fixed-step pose and interpolate corresponding triangle vertex displacement at exposed occupied grid cells. The previous time/actor pose, not mesh vertex arrays, is stored in simulation history. Stable indexed topology, finite transforms and the existing 30,000 vertex/10,000 triangle budget are required; up to 8,192 exposed cells and 256 candidate triangles per query are evaluated. Rigid motion, composite and unsupported geometry, interior cells and exhausted queries retain the normalized-bounds approximation. Existing bakes invalidate via a fog solver revision. Added stationary-region, barycentric, topology mismatch, unchanged-bounds morph wake and rewind tests. Exact-head verification pending.

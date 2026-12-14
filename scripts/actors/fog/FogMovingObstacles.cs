@@ -61,7 +61,8 @@ public partial class FogMotionBridgeOperations
             string boundaryActor = (int)N(values, "shape", 3) == 7
                 ? values.GetValueOrDefault("boundary_actor", "").AsString() : "";
             var meshActors = RasterizeLinkedMeshObstacles(controller, id, boundaryActor, time, values,
-                domain, previousInverseDomain, dimensions, motion, points, previous, next, solid, velocities);
+                domain, previousInverseDomain, dimensions, motion, points, FogTransportOperations.Topology(n).Neighbors,
+                previous, next, solid, velocities);
             bool characterProxies = values.GetValueOrDefault("fog_character_proxies", true).AsBool();
             var handledRigs = characterProxies
                 ? RasterizeCharacters(controller, id, boundaryActor, time, values, dimensions, n, inverseDomain, previousInverseDomain,

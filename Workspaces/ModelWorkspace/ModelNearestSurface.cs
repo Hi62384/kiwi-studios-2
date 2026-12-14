@@ -89,6 +89,31 @@ internal sealed class ModelNearestSurface
         return new ModelNearestSurface(triangles.ToArray());
     }
 
+    // Geometry-only callers already have a triangle list and need stable
+    // triangle identities even when a collapsed triangle is skipped.
+    internal static ModelNearestSurface? CreateIndexedTriangles(Vector3[] vertices, int[] indices)
+    {
+        if (vertices.Length > 30_000 || indices.Length == 0 || indices.Length % 3 != 0 ||
+            indices.Length / 3 > 10_000) return null;
+        var triangles = new List<Triangle>(indices.Length / 3);
+        for (int i = 0; i < indices.Length; i += 3)
+        {
+            int ia = indices[i], ib = indices[i+1], ic = indices[i+2];
+            if ((uint)ia >= (uint)vertices.Length || (uint)ib >= (uint)vertices.Length ||
+                (uint)ic >= (uint)vertices.Length) return null;
+            var a = vertices[ia]; var b = vertices[ib]; var c = vertices[ic];
+            if (!a.IsFinite() || !b.IsFinite() || !c.IsFinite()) return null;
+            var u = b-a; var v = c-a;
+            double uu = Dot(u,u), vv = Dot(v,v);
+            if (uu <= 0 || vv <= 0) continue;
+            var cross = (v * (float)(1 / Math.Sqrt(vv))).Cross(u * (float)(1 / Math.Sqrt(uu)));
+            if (!cross.IsFinite() || cross.LengthSquared() < 1e-12f) continue;
+            triangles.Add(new Triangle(a,b,c,cross.Normalized(),a.Min(b).Min(c),a.Max(b).Max(c),
+                a/3+b/3+c/3,i/3));
+        }
+        return triangles.Count == 0 ? null : new ModelNearestSurface(triangles.ToArray());
+    }
+
     private int BuildNode(int start, int count)
     {
         var low = _triangles[start].Low; var high = _triangles[start].High;
@@ -118,22 +143,24 @@ internal sealed class ModelNearestSurface
         DistanceSquared(p,new Vector3(Math.Clamp(p.X,node.Low.X,node.High.X),
             Math.Clamp(p.Y,node.Low.Y,node.High.Y),Math.Clamp(p.Z,node.Low.Z,node.High.Z)));
 
-    internal bool Find(Vector3 point, Vector3 normal, float range, float minimumAlignment, out Hit hit)
+    internal bool Find(Vector3 point, Vector3 normal, float range, float minimumAlignment, out Hit hit,
+        int maximumTriangleTests = int.MaxValue)
     {
         hit = default;
         if (!point.IsFinite() || !float.IsFinite(range) || range <= 0 ||
             !float.IsFinite(minimumAlignment) || minimumAlignment < 0 || minimumAlignment > 1 ||
             minimumAlignment > 0 && (!normal.IsFinite() || normal.IsZeroApprox())) return false;
         Hit best = new(Vector3.Zero,Vector3.Zero,(double)range*range,int.MaxValue);
-        bool found = false;
+        bool found = false, exhausted = false;
+        int remaining = Math.Max(0, maximumTriangleTests);
         Visit(_root);
         hit = best;
-        return found;
+        return found && !exhausted;
 
         void Visit(int index)
         {
             var node = _nodes[index];
-            if (BoundsDistance(point,node) > best.DistanceSquared) return;
+            if (exhausted || BoundsDistance(point,node) > best.DistanceSquared) return;
             if (node.Count == 0)
             {
                 double l=BoundsDistance(point,_nodes[node.Left]),r=BoundsDistance(point,_nodes[node.Right]);
@@ -143,6 +170,7 @@ internal sealed class ModelNearestSurface
             }
             for (int i=node.Start;i<node.Start+node.Count;i++)
             {
+                if (remaining-- <= 0) { exhausted = true; return; }
                 var t=_triangles[i];
                 if (minimumAlignment > 0 && Math.Abs(normal.Dot(t.Normal)) + 1e-6f < minimumAlignment) continue;
                 var p=Closest(point,t);
