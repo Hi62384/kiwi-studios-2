@@ -14,7 +14,7 @@ public partial class MotionTrackingWorkspace
         var fields = new VBoxContainer { CustomMinimumSize = new Vector2(365, 0) };
         dialog.AddChild(fields);
         var paths = new string[2];
-        var presets = new string[2];
+        var presets = new[] { "", "" };
         void Source(int eye, string label)
         {
             var choose = new Button { Text = "Choose image…", TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
@@ -120,16 +120,24 @@ public partial class MotionTrackingWorkspace
         _forward.Disabled = _backward.Disabled = true;
         try
         {
+            var leftStamp = AlignedSourceStamp.Capture(leftPath);
+            var rightStamp = AlignedSourceStamp.Capture(rightPath);
+            var presetStamps = estimatePose && leftPreset.Length > 0 && rightPreset.Length > 0
+                ? new[] { AlignedSourceStamp.Capture(leftPreset), AlignedSourceStamp.Capture(rightPreset) }
+                : Array.Empty<AlignedSourceStamp>();
+            bool CurrentSources()
+            {
+                if (!leftStamp.Current() || !rightStamp.Current()) return false;
+                foreach (var stamp in presetStamps) if (!stamp.Current()) return false;
+                return true;
+            }
             using var left = Image.LoadFromFile(leftPath);
             using var right = Image.LoadFromFile(rightPath);
             if (left == null || right == null || left.IsEmpty() || right.IsEmpty() || left.GetSize() != right.GetSize())
             { _status.Text = "Choose two readable images with matching dimensions."; return; }
-        var size = left.GetSize();
+            var size = left.GetSize();
             if ((long)size.X * size.Y > FootageMonocularDepth.MaxRasterPixels)
             { _status.Text = "Use source images with at most four million pixels per image."; return; }
-            var leftStamp = AlignedSourceStamp.Capture(leftPath);
-            var rightStamp = AlignedSourceStamp.Capture(rightPath);
-            bool CurrentSources() => leftStamp.Current() && rightStamp.Current();
             FootageCameraCalibration.Intrinsics lens;
             FootageCameraCalibration.Intrinsics? peerLens = null;
             if (estimatePose)
@@ -181,9 +189,9 @@ public partial class MotionTrackingWorkspace
                         uniqueness, operation.Token), (FootageStereoPairCalibration.Fit?)null);
                 var fit = FootageStereoPairCalibration.Estimate(first, second, size, lens, other, baseline, operation.Token);
                 if (fit == null) return ((StereoDepth.Result?)null, fit);
-                var depth = FootageStereoRectification.Estimate(new FootageDepthSweep.View(Transform3D.Identity, first),
+                var rectifiedDepth = FootageStereoRectification.Estimate(new FootageDepthSweep.View(Transform3D.Identity, first),
                     new FootageDepthSweep.View(fit.RightCamera, second), size, lens, other, disparity, uniqueness, operation.Token);
-                return (depth, fit);
+                return (rectifiedDepth, fit);
             }, operation.Token);
             if (project != document || _work != operation || !IsInsideTree() || signature != ReconstructionSource(project) ||
                 !CurrentSources()) return;

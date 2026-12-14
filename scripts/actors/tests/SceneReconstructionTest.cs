@@ -766,6 +766,9 @@ public partial class SceneReconstructionTest : Node
             surface.Geometry.Normals.All(n => n.IsFinite()),
             $"{name}: real captured depth produces {surface?.Geometry.Indices.Length / 3 ?? 0} valid surface triangles");
 
+        if (surface != null && string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("KIWI_TUM_FIXTURES")))
+            await CaptureReconstruction(name, reference, surface, verified, size, lens, spacing, limit.Token);
+
         // No supplied camera direction, orientation, 3D landmarks or depth
         // samples enter this separate test. Only the calibrated lens and a
         // chosen scalar baseline are supplied to the native camera solver.

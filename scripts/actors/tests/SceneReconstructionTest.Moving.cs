@@ -167,6 +167,7 @@ public partial class SceneReconstructionTest
                 Check(mesh is { Geometry.Indices.Length: > 120 } &&
                     mesh.Geometry.Indices.All(i => (uint)i < (uint)mesh.Geometry.Vertices.Length),
                     $"{name}: measured surfaces yield {mesh?.Geometry.Indices.Length / 3 ?? 0} triangles");
+                if (mesh != null) await CaptureReconstruction(name, first, mesh, verified, size, lens, spacing, limit.Token);
             }
         }
     }
