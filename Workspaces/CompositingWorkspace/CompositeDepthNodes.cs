@@ -22,6 +22,9 @@ public partial class CompositingEvaluator
     private CompositeBuffer? EvaluateDepthNode(string kind, Settings settings, CompositeBuffer? depth,
         Func<string, CompositeBuffer?> input)
     {
+        // Native scene/decode inputs may be queued. Do not replace the
+        // upstream retryable state (or its actual failure) with a type error.
+        if (last_error.Length > 0) return null;
         if (depth?.image is not { } frame || frame.IsEmpty() || depth.depth_convention != "view_z")
             return Fail(kind + " needs view-space depth.");
 
@@ -29,9 +32,14 @@ public partial class CompositingEvaluator
         if (kind == CompositeDepthNodes.Merge)
         {
             var foreground = input("foreground_depth");
-            if (foreground?.image is not { } || foreground.depth_convention != "view_z" ||
-                !CompatibleDepth(depth, foreground) || !AlignedRaster(depth, foreground))
-                return Fail("Depth Merge needs aligned depth passes from the same view with compatible units.");
+            if (last_error.Length > 0) return null;
+            if (foreground?.image is not { } otherFrame || otherFrame.IsEmpty() ||
+                foreground.depth_convention != "view_z")
+                return Fail("Depth Merge needs two valid view-space depth passes.");
+            if (!CompatibleDepth(depth, foreground))
+                return Fail($"Depth Merge needs compatible units and camera references ({depth.depth_units}/{foreground.depth_units}, {depth.camera_reference}/{foreground.camera_reference}).");
+            if (!AlignedRaster(depth, foreground))
+                return Fail($"Depth Merge needs aligned rasters (size {size}/{otherFrame.GetSize()}, domain {depth.coordinate_domain}/{foreground.coordinate_domain}, pixel aspect {depth.pixel_aspect_ratio}/{foreground.pixel_aspect_ratio}, conflicting lens {ConflictingLens(depth, foreground)}).");
 
             var depths = ValidDepthSpan(depth, out var bytes);
             var other = ValidDepthSpan(foreground);
@@ -94,6 +102,7 @@ public partial class CompositingEvaluator
         }
 
         var source = input("image");
+        if (last_error.Length > 0) return null;
         if (depth.depth_units != "meters" || source?.image is not { } color || !AlignedRaster(depth, source))
             return Fail("Depth Fog needs an aligned image and view-space depth in meters.");
 
@@ -207,5 +216,6 @@ public partial class CompositingEvaluator
         Mathf.IsEqualApprox(first.pixel_aspect_ratio, second.pixel_aspect_ratio) && !ConflictingLens(first, second);
 
     private static bool ConflictingLens(CompositeBuffer first, CompositeBuffer second) =>
-        first.LensMapping is { } a && second.LensMapping is { } b && a != b;
+        first.LensMapping is { } a && second.LensMapping is { } b &&
+        (a.Distorted != b.Distorted || !CompositeCgiShot.SameLens(a.Lens, b.Lens));
 }

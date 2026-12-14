@@ -49,11 +49,15 @@ public partial class CompositeWorkspaceEdits : RefCounted
             var node = value.As<Resource>(); if (node == null) continue;
             string id = Guid.NewGuid().ToString("N"); nodeIds[Text(node, "id")] = id; node.Set("id", id);
             using var settings = node.Get("settings").AsGodotDictionary();
-            if (settings.TryGetValue("layer_id", out var owner))
+            foreach (string key in CompositeCgiShot.LayerReferenceKeys)
             {
-                if (layerIds.TryGetValue(owner.AsString(), out var replacement)) settings["layer_id"] = replacement;
-                else if (!preserveExternal) settings["layer_id"] = "";
+                if (!settings.TryGetValue(key, out var owner)) continue;
+                if (layerIds.TryGetValue(owner.AsString(), out var replacement)) settings[key] = replacement;
+                // Keep missing calibrated bindings explicit. Removing a shot
+                // marker could accidentally enable an uncalibrated pass.
+                else if (!preserveExternal && key == "layer_id") settings[key] = "";
             }
+            node.Set("settings", settings);
         }
         foreach (Variant value in copy.Get("connections").AsGodotArray())
         {
@@ -96,6 +100,15 @@ public partial class CompositeWorkspaceEdits : RefCounted
                     string newTiming = LayerReference(timing);
                     if (newTiming.Length == 0) settings.Remove(CompositeRotoTiming.Property);
                     else settings[CompositeRotoTiming.Property] = newTiming;
+                    copy.Set("settings", settings);
+                }
+                string trackedTiming = settings.GetValueOrDefault(CompositingEvaluator.TrackingTimingLayer, "").AsString();
+                if (trackedTiming.Length > 0)
+                {
+                    string replacement = LayerReference(trackedTiming);
+                    // An external clip that was not copied must stay missing,
+                    // not switch back to automatic timing.
+                    if (replacement.Length > 0) settings[CompositingEvaluator.TrackingTimingLayer] = replacement;
                     copy.Set("settings", settings);
                 }
             }

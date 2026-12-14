@@ -15,7 +15,7 @@ public partial class CompositingEvaluator
         private readonly Resource _graph;
         private readonly Dictionary<string, Resource> _nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SortedDictionary<string, Wire>> _inputs = new(StringComparer.Ordinal);
-        private readonly Dictionary<(string, double), Dependency?> _keys = new();
+        private readonly Dictionary<(string, double, int, string, double), Dependency?> _keys = new();
         private long? _sourceSignature;
         private (int Version, bool ImageSequences)? _linkedVersion;
         internal bool Cache { get; }
@@ -48,8 +48,11 @@ public partial class CompositingEvaluator
 
         internal Dependency? KeyAt(string id, double time)
         {
-            if (_keys.TryGetValue((id, time), out var existing)) return existing;
-            _keys[(id, time)] = null;
+            var observation = _evaluator._cgiExposureObservation;
+            var evaluation = (id, time, _evaluator._temporalDepth,
+                observation?.Plate ?? "", observation?.SourceTime ?? 0);
+            if (_keys.TryGetValue(evaluation, out var existing)) return existing;
+            _keys[evaluation] = null;
             if (Node(id) is not { } node) return null;
             string kind = Text(node, "kind");
             bool source = kind is "Image Source" or CompositeImageSequence.Kind or "Layer Source" or "Scene Depth" or "Occlusion Proxy Depth" or "Scene Normals" or
@@ -69,7 +72,8 @@ public partial class CompositingEvaluator
             {
                 "compositor node", Text(_document, "document_id"), Text(_graph, "id"), id, kind, settings,
                 Canvas(_document), Number(_document, "frame_rate"), _document.Get("pixel_aspect_ratio"), time,
-                PackPreviewCache(_document)
+                PackPreviewCache(_document), _evaluator._temporalDepth,
+                observation?.Plate ?? "", observation?.SourceTime ?? 0
             };
             if (settings.ContainsKey(CompositeCgiShot.Plate))
             {
@@ -153,6 +157,8 @@ public partial class CompositingEvaluator
             }
             if (kind == "Depth Map")
             {
+                if (Value(settings, "texture").AsGodotObject() is Texture2D texture)
+                    key.Add(CompositingDocument.TextureSignature(texture));
                 string timingId = Value(settings, "layer_id", "").AsString();
                 if (timingId.Length > 0)
                 {
@@ -166,6 +172,20 @@ public partial class CompositingEvaluator
                         var footageStamp = TrackingFileStamp(path);
                         key.Add(footageStamp.Modified);
                         key.Add(footageStamp.Length);
+                        if (_evaluator.CgiShotCalibration(depthPlate) is { } depthSolve)
+                        {
+                            key.Add(MotionTrackingWorkspace.Lens(depthSolve).GetHashCode());
+                            if (observation?.Plate == timingId)
+                                key.Add(GD.Hash(depthSolve.camera_samples));
+                        }
+                        using var depthOptions = Options(depthPlate);
+                        string solvePath = ResolveTrackingPath(Value(depthOptions, "tracking_path", "").AsString());
+                        if (solvePath.Length > 0)
+                        {
+                            var solveStamp = TrackingFileStamp(solvePath);
+                            key.Add(solveStamp.Modified);
+                            key.Add(solveStamp.Length);
+                        }
                         var index = _evaluator.FootageReader?.ReadyIndex(path);
                         key.Add(index != null);
                         if (index != null) key.Add(index.At(_evaluator.source_time_for_layer(depthPlate, time)));
@@ -220,7 +240,7 @@ public partial class CompositingEvaluator
                     key.Add(dependency.Key);
                 }
             }
-            return _keys[(id, time)] = new Dependency(GD.Hash(key), Reuse: source || local, Source: source);
+            return _keys[evaluation] = new Dependency(GD.Hash(key), Reuse: source || local, Source: source);
         }
     }
 

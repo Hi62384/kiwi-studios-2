@@ -36,6 +36,11 @@ public partial class CompositorProjectWorkflowTest
         VerifyDefocus();
         VerifyRollingShutter();
         VerifyCgiVectorShutter();
+        VerifySharedCgiShutter();
+        VerifyCgiSubframeDepth();
+        VerifyMetricDepthCameraAnchor();
+        VerifyCgiDepthEditCache();
+        VerifyEditableSnapshotOwnership();
         VerifyCgiMissingTracking();
         VerifyOutputColor();
         VerifyGraphPresets();
@@ -389,8 +394,48 @@ public partial class CompositorProjectWorkflowTest
         using var graph = CompositeGraphPresets.Build(preset, new[] { scene.id, plate.id, matte.id });
         var nodes = graph.nodes.OfType<CompositeGraphNode>().ToArray();
         Check(graph.compile_errors().Length == 0 && nodes.Count(n => n.kind == "Lens Correction") == 4 &&
-            nodes.Count(n => n.kind == "Motion Blur") == 3 && nodes.Any(n => n.kind == "Roto Matte"),
+            nodes.Count(n => n.kind == "Motion Blur") == 4 && nodes.Count(n => n.kind == "Depth Compare") == 2 &&
+            nodes.Any(n => n.kind == "Roto Matte"),
             "Calibrated shot routes beauty, shadows, reflections and light spill through the same plate lens and keeps the real foreground");
+        var controls = nodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.ShutterControl)).ToArray();
+        Check(controls.Length == 3 && controls.All(control =>
+            graph.connections.OfType<CompositeGraphConnection>().Count(c => c.from_node == control.id && c.from_port == "value") == 4),
+            "All calibrated beauty, shadow, reflection and emission shutter branches share three typed controls");
+        var lens = new FootageCameraCalibration.Intrinsics(50, 4.0 / 3, new Vector2(.5f, .5f));
+        Check(CompositeCgiShot.SameLens(lens, lens with { Aspect = (float)(4.0 / 3) }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { VerticalFov = 51 }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { Principal = new Vector2(.52f, .5f) }) &&
+            !CompositeCgiShot.SameLens(lens, lens with { K1 = .02 }),
+            "Aligned depth permits serialization rounding but rejects changed focal length, principal point and distortion");
+        var measuredPreset = CompositeGraphPresets.Library.Single(p => p.Kind == CompositeGraphPresets.Kind.CalibratedMeasuredShotMatte);
+        using var measuredGraph = CompositeGraphPresets.Build(measuredPreset, new[] { scene.id, plate.id, matte.id });
+        var measuredNodes = measuredGraph.nodes.OfType<CompositeGraphNode>().ToArray();
+        Check(measuredGraph.compile_errors().Length == 0 &&
+            measuredNodes.Count(n => n.kind == "Depth Map") == 1 &&
+            measuredNodes.Count(n => n.kind == CompositeDepthNodes.Merge) == 1 &&
+            measuredNodes.Count(n => n.kind == "Depth Compare") == 2 &&
+            measuredNodes.Count(n => n.kind == "Lens Correction") == 5 &&
+            measuredNodes.Any(n => n.kind == "Occlusion Proxy Depth"),
+            "Measured CGI preset rectifies real depth and combines it with native proxy depth in a typed graph");
+        var copyPlate = Add(document, CompositeLayer.Kind.Video, "Copied plate");
+        var copyScene = Add(document, CompositeLayer.Kind.Cgi, "Copied CGI");
+        var copyMatte = Add(document, CompositeLayer.Kind.Mask, "Copied matte");
+        using (var edits = new CompositeWorkspaceEdits())
+        using (var map = new Settings { [plate.id] = copyPlate.id, [scene.id] = copyScene.id, [matte.id] = copyMatte.id })
+        {
+            string cloneId = edits.clone_graph(document, measuredGraph, map);
+            var cloned = document.graphs.OfType<CompositeGraph>().Single(g => g.id == cloneId);
+            var clonedNodes = cloned.nodes.OfType<CompositeGraphNode>().ToArray();
+            Check(cloned.compile_errors().Length == 0 &&
+                clonedNodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.Plate)).All(n =>
+                    n.settings[CompositeCgiShot.Plate].AsString() == copyPlate.id) &&
+                clonedNodes.Where(n => n.settings.ContainsKey(CompositeCgiShot.Scene)).All(n =>
+                    n.settings[CompositeCgiShot.Scene].AsString() == copyScene.id &&
+                    n.settings["layer_id"].AsString() == copyScene.id) &&
+                clonedNodes.Single(n => n.kind == "Depth Map").settings["layer_id"].AsString() == copyPlate.id &&
+                clonedNodes.Single(n => n.kind == "Roto Matte").settings["layer_id"].AsString() == copyMatte.id,
+                "Duplicating a calibrated CGI graph remaps all hidden shot, depth and foreground layer references");
+        }
         using var gap = evaluator.evaluate_graph(document, graph, .5, false);
         Check(gap?.image?.GetPixel(4, 3).A == 0, "A shot outside the original plate interval never decodes an unrelated frame");
         var sceneDepth = nodes.Single(n => n.kind == "Scene Depth");
@@ -933,6 +978,231 @@ public partial class CompositorProjectWorkflowTest
         Check(clippedAlpha is > .4f and < .7f, "Offscreen shutter samples leave the frame instead of accumulating on its border");
     }
 
+    private void VerifySharedCgiShutter()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(2, 2), duration = 2, frame_rate = 24 };
+        using var evaluator = new CompositingEvaluator();
+        var timing = Add(document, CompositeLayer.Kind.Video, "Timing only");
+        timing.source_path = "user://shutter_clock_fixture.mp4";
+        timing.playback_speed = 2;
+        using var graph = new CompositeGraph();
+        CompositeGraphNode Node(string kind, Settings settings)
+        {
+            var node = new CompositeGraphNode { kind = kind, settings = settings };
+            graph.nodes.Add(node);
+            return node;
+        }
+        void Link(CompositeGraphNode from, string output, CompositeGraphNode to, string port) =>
+            graph.connections.Add(new CompositeGraphConnection { from_node = from.id, from_port = output, to_node = to.id, to_port = port });
+        var source = Node("Solid Color", new Settings { ["color"] = Colors.White });
+        source.SetKey("color", 0, new Color(1, 1, 1, 0));
+        source.SetKey("color", 1, Colors.White);
+        var exposure = Node(CompositeValueNodes.Scalar, new Settings { ["value"] = .4 });
+        var center = Node(CompositeValueNodes.Scalar, new Settings { ["value"] = .5 });
+        var samples = Node(CompositeValueNodes.Integer, new Settings { ["value"] = 3 });
+        CompositeGraphNode Pass()
+        {
+            var pass = Node("Motion Blur", new Settings { ["blur_mode"] = 2, ["layer_id"] = timing.id,
+                [CompositeCgiShot.SourceShutter] = true });
+            Link(source, "image", pass, "image");
+            Link(exposure, "value", pass, "exposure_seconds");
+            Link(center, "value", pass, "shutter_center");
+            Link(samples, "value", pass, "samples");
+            return pass;
+        }
+        var first = Pass();
+        var second = Pass();
+        var output = Node("Output", new Settings());
+        Link(first, "image", output, "image");
+        graph.output_node = output.id;
+        float Alpha(CompositeGraphNode node)
+        {
+            using var result = evaluator.evaluate_node_output(document, graph, node.id, .5);
+            if (result?.image is not { } image) return -1;
+            using (image) return image.GetPixel(0, 0).A;
+        }
+        Check(graph.compile_errors().Length == 0 &&
+            Math.Abs(Alpha(first) - .6f) < .001f && Math.Abs(Alpha(second) - .6f) < .001f,
+            "Both shutter passes integrate the same source exposure after a 2x clip retime");
+        document.frame_rate = 60;
+        Check(Math.Abs(Alpha(first) - .6f) < .001f,
+            "Shared physical shutter is independent of output FPS");
+        exposure.settings["value"] = .2;
+        Check(Math.Abs(Alpha(first) - .55f) < .001f && Math.Abs(Alpha(second) - .55f) < .001f,
+            "Editing a single exposure value updates both linked passes without a stale render");
+        exposure.settings["value"] = 0.0;
+        Check(Math.Abs(Alpha(first) - .5f) < .001f, "Zero shared exposure bypasses subframe blur");
+    }
+
+    private void VerifyCgiSubframeDepth()
+    {
+        var size = new Vector2I(9, 9);
+        var lens = new FootageCameraCalibration.Intrinsics(90, 1, Vector2.One * .5f);
+        var source = new float[81];
+        var projected = new float[81];
+        source[4 * 9 + 4] = 4;
+        source[4 * 9 + 5] = 2;
+        source[0] = float.NaN;
+        var moved = new Transform3D(Basis.Identity, Vector3.Right * (8f / 9));
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, lens, Transform3D.Identity, moved) &&
+            Math.Abs(projected[4 * 9 + 3] - 2) < .00001f &&
+            projected[4 * 9 + 4] == 0 && projected[4 * 9 + 5] == 0 &&
+            projected.Count(z => z > 0) == 1,
+            "Shutter camera translation reprojects metric depth, resolves collisions to the nearest surface and preserves holes");
+        Array.Clear(source);
+        source[4 * 9 + 4] = 4;
+        moved = new Transform3D(Basis.Identity, Vector3.Forward);
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, lens, Transform3D.Identity, moved) &&
+            Math.Abs(projected[4 * 9 + 4] - 3) < .00001f && projected.Count(z => z > 0) == 1,
+            "Camera translation along view Z changes the measured depth in the shutter camera");
+        var invalid = new Transform3D(Basis.FromScale(new Vector3(2, 1, 1)), Vector3.Zero);
+        Check(!CompositeCgiShot.ReprojectDepth(source, projected, size, lens, invalid, Transform3D.Identity),
+            "Shutter depth rejects non-rigid camera transforms");
+        var distorted = lens with { K1 = .08, K2 = -.01 };
+        Array.Clear(source);
+        source[2 * 9 + 6] = 3;
+        Check(CompositeCgiShot.ReprojectDepth(source, projected, size, distorted, Transform3D.Identity, Transform3D.Identity) &&
+            Math.Abs(projected[2 * 9 + 6] - 3) < .00001f && projected.Count(z => z > 0) == 1,
+            "Reprojection respects the measured distorted lens rather than interpreting its pixels as rectified rays");
+    }
+
+    private void VerifyMetricDepthCameraAnchor()
+    {
+        using var depth = Image.CreateEmpty(32, 24, false, Image.Format.Rf);
+        depth.Fill(new Color(3, 0, 0));
+        using var asset = new KiwiFootageDepthMap
+        {
+            Samples = depth, SourceMethod = KiwiFootageDepthMap.Method.Stereo,
+            FootagePath = "user://metric_anchor_fixture.mp4", SourceTime = .4,
+            DepthUnits = 1, HasAlignedCamera = true, LensAspect = 4.0 / 3,
+            CameraPose = new Transform3D(Basis.Identity, new Vector3(1, 2, 3))
+        };
+        Check(MotionTrackingWorkspace.MetricDepthAnchor(asset, Vector2.One * .5f, out var center) &&
+            center.DistanceTo(new Vector3(1, 2, 0)) < .0001f,
+            "Metric depth anchor unprojects camera-Z in the asset's calibrated world frame");
+        depth.SetPixel(16, 12, new Color(1, 0, 0));
+        Check(!MotionTrackingWorkspace.MetricDepthAnchor(asset, Vector2.One * .5f, out _),
+            "A depth discontinuity cannot seed a camera anchor");
+        depth.SetPixel(16, 12, new Color(3, 0, 0));
+        using var project = new MotionTrackingDocument { footage = asset.FootagePath, source_frame_rate = 5 };
+        int index = 0;
+        foreach (float y in new[] { .2f, .5f, .8f })
+        foreach (float x in new[] { .2f, .5f, .8f })
+            project.tracks.Add(new Settings
+            {
+                ["id"] = $"anchor-{index++}", ["times"] = new[] { .4 },
+                ["points"] = new[] { new Vector2(x, y) }, ["flags"] = new[] { 1 }
+            });
+        project.tracks[0]["exclude_camera"] = true;
+        project.tracks[1]["flags"] = new[] { 2 };
+        bool seeded = MotionTrackingWorkspace.SeedMetricDepthCamera(project, asset, .0001, out string error);
+        Check(seeded && project.metric_scale_known && project.camera_samples.Count == 1 &&
+            project.reconstructed_points.Count == 7 && project.tracks.Count == 9 &&
+            project.camera_samples[0]["pose"].AsTransform3D() == asset.CameraPose,
+            "Measured-depth camera seeding preserves authored tracks and excludes lost or non-static observations: " + error);
+        string original = asset.FootagePath;
+        asset.FootagePath = "user://different_recording.mp4";
+        Check(!MotionTrackingWorkspace.SeedMetricDepthCamera(project, asset, .0001, out _) &&
+            project.reconstructed_points.Count == 7 && project.camera_samples.Count == 1,
+            "A mismatched depth observation cannot replace the current camera solve");
+        asset.FootagePath = original;
+    }
+
+    private void VerifyEditableSnapshotOwnership()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(32, 24), duration = 2 };
+        using var image = Image.CreateEmpty(2, 2, false, Image.Format.Rgba8);
+        using var media = ImageTexture.CreateFromImage(image);
+        var parent = Add(document, CompositeLayer.Kind.Group, "Parent");
+        var plate = Add(document, CompositeLayer.Kind.Image, "Plate");
+        plate.source_image = media;
+        plate.parent_id = parent.id;
+        plate.settings["nested"] = new Settings { ["value"] = 5 };
+        parent.children.Add(plate);
+        using var graph = new CompositeGraph();
+        var source = new CompositeGraphNode { kind = "Layer Source", settings = new Settings
+            { ["layer_id"] = plate.id, ["texture"] = media } };
+        var output = new CompositeGraphNode { kind = "Output" };
+        graph.nodes.Add(source);
+        graph.nodes.Add(output);
+        graph.connections.Add(new CompositeGraphConnection { from_node = source.id, from_port = "image",
+            to_node = output.id, to_port = "image" });
+        graph.comments.Add(new CompositeGraphComment { title = "Notes", members = new[] { source.id } });
+        graph.output_node = output.id;
+        document.graphs.Add(graph);
+        document.active_graph_id = graph.id;
+        document.set_layer_key(plate.id, "position", 0, new Vector2(16, 12));
+        document.SetMeta("snapshot_fixture", new Settings { ["value"] = 7 });
+
+        using var copy = (CompositingDocument)CompositeWorkspaceHistory.CopyEditableState(document);
+        var copiedParent = (CompositeLayer)copy.layers[0];
+        var copiedPlate = (CompositeLayer)copy.layers[1];
+        var copiedGraph = (CompositeGraph)copy.graphs[0];
+        var copiedSource = (CompositeGraphNode)copiedGraph.nodes[0];
+        Check(copy.document_id == document.document_id && copy.active_graph_id == graph.id &&
+            copiedParent.children[0].GetInstanceId() == copiedPlate.GetInstanceId() &&
+            copiedPlate.GetInstanceId() != plate.GetInstanceId() &&
+            copiedPlate.source_image!.GetInstanceId() == media.GetInstanceId() &&
+            copiedSource.settings["texture"].AsGodotObject()!.GetInstanceId() == media.GetInstanceId(),
+            "Editable compositor snapshots preserve graph references and shared media without sharing layers");
+        using (var edited = copiedPlate.settings["nested"].AsGodotDictionary()) edited["value"] = 9;
+        copiedGraph.comments[0].members[0] = output.id;
+        ((CompositeGraphConnection)copiedGraph.connections[0]).from_port = "mask";
+        copiedSource.settings["layer_id"] = parent.id;
+        copy.set_layer_key(plate.id, "position", 0, new Vector2(3, 4));
+        using (var edited = copy.GetMeta("snapshot_fixture").AsGodotDictionary()) edited["value"] = 8;
+        using var originalNested = plate.settings["nested"].AsGodotDictionary();
+        using var originalMeta = document.GetMeta("snapshot_fixture").AsGodotDictionary();
+        Check(originalNested["value"].AsInt32() == 5 && originalMeta["value"].AsInt32() == 7 &&
+            graph.comments[0].members[0] == source.id &&
+            ((CompositeGraphConnection)graph.connections[0]).from_port == "image" &&
+            source.settings["layer_id"].AsString() == plate.id &&
+            document.sample_layer_value(plate.id, "position", 0, Vector2.Zero).AsVector2() == new Vector2(16, 12),
+            "Editing a compositor snapshot cannot mutate original nested settings, metadata, graph topology or animation");
+        // Exercise native workspace creation's empty-document path repeatedly
+        // under GC pressure, not just an authored document with live children.
+        bool emptyCopies = true;
+        for (int i = 0; i < 24; i++)
+        {
+            if (i % 8 == 0) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+            using var empty = new CompositingDocument();
+            using var snapshot = (CompositingDocument)CompositeWorkspaceHistory.CopyEditableState(empty);
+            emptyCopies &= snapshot.document_id == empty.document_id && snapshot.layers.Count == 0 && snapshot.graphs.Count == 0;
+        }
+        Check(emptyCopies, "Empty editable preview snapshots survive repeated construction and garbage collection");
+    }
+
+    private void VerifyCgiDepthEditCache()
+    {
+        using var document = new CompositingDocument { canvas_size = new Vector2I(2, 2) };
+        using var evaluator = new CompositingEvaluator();
+        using var pixels = Image.CreateEmpty(2, 2, false, Image.Format.Rf);
+        pixels.Fill(new Color(4, 0, 0));
+        using var texture = ImageTexture.CreateFromImage(pixels);
+        using var graph = new CompositeGraph();
+        var depth = new CompositeGraphNode { kind = "Depth Map", settings = new Settings { ["texture"] = texture } };
+        var solid = new CompositeGraphNode { kind = "Solid Color", settings = new Settings { ["color"] = Colors.Red } };
+        var compare = new CompositeGraphNode { kind = "Depth Compare", settings = new Settings
+            { ["subject_depth"] = 3.0, ["softness"] = 0.0 } };
+        var output = new CompositeGraphNode { kind = "Output" };
+        graph.nodes.Add(depth); graph.nodes.Add(solid); graph.nodes.Add(compare); graph.nodes.Add(output);
+        graph.connections.Add(new CompositeGraphConnection { from_node = depth.id, from_port = "depth",
+            to_node = compare.id, to_port = "depth" });
+        graph.connections.Add(new CompositeGraphConnection { from_node = solid.id, from_port = "image",
+            to_node = compare.id, to_port = "image" });
+        graph.connections.Add(new CompositeGraphConnection { from_node = compare.id, from_port = "image",
+            to_node = output.id, to_port = "image" });
+        graph.output_node = output.id;
+        using var before = evaluator.evaluate_graph(document, graph, 0, false);
+        pixels.Fill(new Color(1, 0, 0));
+        texture.Update(pixels);
+        using var after = evaluator.evaluate_graph(document, graph, 0, false);
+        using var direct = evaluator.evaluate_node_output(document, graph, depth.id, 0);
+        Check(before?.image?.GetPixel(0, 0).A > .99f && after?.image?.GetPixel(0, 0).A < .01f &&
+            Math.Abs((direct?.image?.GetPixel(0, 0).R ?? -1) - 1) < .00001f,
+            "Editing an embedded depth texture invalidates both its branch cache and the full CGI occlusion result");
+    }
+
     private void VerifyCgiMissingTracking()
     {
         using var document = new CompositingDocument { canvas_size = new Vector2I(12, 8), duration = 4 };
@@ -952,6 +1222,34 @@ public partial class CompositorProjectWorkflowTest
         plate.end_time = 3;
         Check(evaluator.TrackingProjection(document, overlay, 1, out bool gap) == null && gap,
             "A linked attachment does not leak into a gap before its matching footage plate");
+        tracking.object_samples.Add(new Settings { ["time"] = .5, ["valid"] = true,
+            ["matrix"] = new[] { 1d, 0, .1, 0, 1, 0, 0, 0, 1 } });
+        tracking.object_samples.Add(new Settings { ["time"] = 1.5, ["valid"] = true,
+            ["matrix"] = new[] { 1d, 0, .3, 0, 1, 0, 0, 0, 1 } });
+        var overlapping = Add(document, CompositeLayer.Kind.Video, "Another edit of the same footage");
+        overlapping.source_path = plate.source_path;
+        overlapping.start_time = 2.25;
+        overlapping.end_time = 4;
+        overlapping.source_time_offset = 1.25;
+        overlay.settings["tracking_mode"] = CompositingEvaluator.FollowObject;
+        var point = new Vector2(.5f, .5f);
+        var automatic = evaluator.TrackingProjection(document, overlay, 2.5, out bool autoHidden);
+        overlay.settings[CompositingEvaluator.TrackingTimingLayer] = plate.id;
+        var bound = evaluator.TrackingProjection(document, overlay, 2.5, out bool boundHidden);
+        Check(!autoHidden && !boundHidden && automatic != null && bound != null &&
+            Math.Abs(FootagePlanarSolver.Map(automatic, point).X - .2f) < .001 &&
+            Math.Abs(FootagePlanarSolver.Map(bound, point).X - .4f) < .001,
+            "An explicitly bound attachment follows its chosen clip's trim rather than an overlapping edit of the same footage");
+        Check(evaluator.TrackingProjection(document, overlay, 3.1, out bool expired) == null && expired,
+            "A bound attachment is hidden after its own clip ends even while another instance is active");
+        string source = plate.source_path;
+        plate.source_path = "user://unrelated_plate.mp4";
+        Check(evaluator.TrackingProjection(document, overlay, 2.5, out bool relinked) == null && relinked,
+            "Relinking a bound clip to different footage never falls back to another tracked clip");
+        plate.source_path = source;
+        document.layers.Remove(plate);
+        Check(evaluator.TrackingProjection(document, overlay, 2.5, out bool deleted) == null && deleted,
+            "Removing the bound clip preserves an explicit missing attachment rather than silently rebinding");
         overlay.settings["tracking_mode"] = 0;
         Check(evaluator.TrackingProjection(document, overlay, 1, out bool disabled) == null && !disabled,
             "Unbinding tracking restores manual placement");

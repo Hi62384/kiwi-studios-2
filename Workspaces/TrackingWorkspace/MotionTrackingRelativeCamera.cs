@@ -190,9 +190,9 @@ public partial class MotionTrackingWorkspace
             _status.Text = "Restore the original camera solve before solving additional frames.";
             return;
         }
-        if (project.camera_samples.Count < 2 || project.reconstructed_points.Count < 6)
+        if (project.camera_samples.Count == 0 || project.reconstructed_points.Count < 6)
         {
-            _status.Text = "Solve two views with at least six reconstructed points first.";
+            _status.Text = "Solve two views or anchor a metric depth frame with at least six reconstructed points first.";
             return;
         }
 

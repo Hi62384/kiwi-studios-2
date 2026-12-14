@@ -99,6 +99,16 @@ internal static class CompositeBakeDependencies
             foreach (var node in graph.nodes.OfType<CompositeGraphNode>())
             {
                 Read(node.settings, "path", "tracking_path", CompositeLinkedGroup.Path);
+                if (node.kind == "Depth Map" && CompositeDepthSequence.Enabled(node.settings))
+                {
+                    var manifest = CompositeDepthSequence.Read(node.settings);
+                    if (manifest == null) incomplete = true;
+                    else
+                    {
+                        Add(manifest.Footage);
+                        foreach (string depthFrame in manifest.Paths) Add(depthFrame);
+                    }
+                }
                 if (node.kind == "Patch Repair" && node.settings.GetValueOrDefault("mode", 0).AsInt32() == 2)
                     Read(node.settings, CompositingEvaluator.LocalInpaintPath);
                 if (CompositingEvaluator.IsLearnedFlowConsumer(node.kind))

@@ -473,7 +473,13 @@ public partial class CompositingEvaluator : RefCounted
                     {
                         copy.Set("processing_graph_id", "");
                         if (ResolveCgiCamera(document, settings, time, out var calibratedBeauty))
+                        {
                             result = LayerSource(document, copy, time, calibratedBeauty);
+                            if (result != null && kind == "Layer Source" &&
+                                Value(settings, CompositeCgiShot.Plate, "").AsString() == Text(layer, "id") &&
+                                Value(settings, CompositeCgiShot.Scene, "").AsString().Length == 0)
+                                result = AlignCgiPlate(document, copy, result);
+                        }
                     }
                     break;
                 case CompositePatternNodes.Gradient: case CompositePatternNodes.Checkerboard: case CompositePatternNodes.Shape:
@@ -602,6 +608,10 @@ public partial class CompositingEvaluator : RefCounted
                     }
                     break;
                 case "Motion Blur":
+                    // Value inputs override only this sampled settings copy,
+                    // never the saved node or its parameter tracks.
+                    if (!ResolveMotionControls(document, settings, Input, port => plan.Input(id, port) != null))
+                        break;
                     int blurMode = Value(settings, "blur_mode", 0).AsInt32();
                     bool hasMotion = plan.Input(id, "motion") != null;
                     if (Value(settings, "preserve_source_motion", false).AsBool())
@@ -625,7 +635,12 @@ public partial class CompositingEvaluator : RefCounted
                     }
                     else result = MotionBlur(document, graph, time, settings, at =>
                     {
-                        if (at == time || groupInput != null) return InputAt("image", at);
+                        // Even an exact-center calibrated subframe uses the
+                        // continuous camera clock and its held observation.
+                        // Never share a presentation-frame memo with it.
+                        if (groupInput != null || at == time &&
+                            !Value(settings, CompositeCgiShot.SourceShutter, false).AsBool())
+                            return InputAt("image", at);
                         if (plan.InputWire(id, "image") is not { } wire) return null;
                         return EvaluateOwnedGraphBranch(document, graph, plan, wire.Node, at, force, wire.Output, visiting);
                     }, groupInput == null);
@@ -730,10 +745,14 @@ public partial class CompositingEvaluator : RefCounted
                 case CompositeSurfaceNodes.Shadow: case CompositeSurfaceNodes.Reflection: case CompositeSurfaceNodes.Spill:
                     result = EvaluateSurface(kind, settings, Input, port => plan.Input(id, port) != null);
                     break;
-                case "Scene Shadows": result = SceneShadows(document, settings, time); break;
+                case "Scene Shadows":
+                    var shadowOcclusion = Input("occluder_depth");
+                    if (last_error.Length == 0) result = SceneShadows(document, settings, time, shadowOcclusion);
+                    break;
                 case "Scene Reflections":
                     var reflectionMask = Input("mask");
-                    if (last_error.Length == 0) result = SceneReflections(document, settings, time, reflectionMask?.image);
+                    var reflectionOcclusion = last_error.Length == 0 ? Input("occluder_depth") : null;
+                    if (last_error.Length == 0) result = SceneReflections(document, settings, time, reflectionMask?.image, reflectionOcclusion);
                     break;
                 case "Scene Normals": result = SceneNormals(document, settings, time); break;
                 case "Scene Specular": result = SceneSpecular(document, settings, time); break;
@@ -1064,7 +1083,7 @@ public partial class CompositingEvaluator : RefCounted
         using var settings = Options(layer);
         return ReadFieldMode(settings);
     }
-    private CompositeBuffer? SceneShadows(Resource document, Settings settings, double time)
+    private CompositeBuffer? SceneShadows(Resource document, Settings settings, double time, CompositeBuffer? occluder)
     {
         var layer = _documents.layer_resource(document, Value(settings, "layer_id", "").AsString());
         if (layer == null || SceneRenderer == null || !Value(Options(layer), "live_scene", false).AsBool())
@@ -1072,12 +1091,12 @@ public partial class CompositingEvaluator : RefCounted
         string path = Text(layer, "source_path");
         if (!ResolveCgiCamera(document, settings, time, out var calibrated)) return null;
         var frame = SceneRenderer.Frame(path, source_time_for_layer(layer, time), Canvas(document),
-            CompositeSceneRenderHost.Pass.Shadow, quality: SceneQuality(document), calibrated: calibrated);
+            CompositeSceneRenderHost.Pass.Shadow, quality: SceneQuality(document), calibrated: calibrated, receiverDepth: occluder != null);
         if (frame.Frame == null) return Fail(frame.Error);
         var result = Buffer(_pixels.normalize(frame.Frame, true, false), time, "scene_shadow:" + path, document);
         if (calibrated is { } shot && shot.Lens.HasDistortion) result.LensMapping = (shot.Lens, false);
         if (frame.Overlay is { } warning) result.InputInterpretation = warning.Summary;
-        return result;
+        return OccludeCatcher(document, settings, result, frame, occluder);
     }
     private CompositeBuffer? ImageSource(string path, double time, Settings settings)
     {

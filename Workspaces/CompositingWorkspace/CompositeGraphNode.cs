@@ -122,8 +122,9 @@ public partial class CompositeGraphNode : Resource
         ? CompositeChannelNodes.ScalarPort(port) ? "channel" : port is "image" or "mask" ? port : ""
         : nodeKind switch
     {
-        CompositeLinkedGroup.Input or CompositeLinkedGroup.Output or CompositeLinkedGroup.Kind or "Image Source" or CompositeImageSequence.Kind or "Layer Source" or "Solid Color" or "Scene Shadows" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" or "Output" => port == "image" ? "image" : "",
-        "Scene Reflections" => port is "image" ? "image" : port is "mask" ? "mask" : "",
+        CompositeLinkedGroup.Input or CompositeLinkedGroup.Output or CompositeLinkedGroup.Kind or "Image Source" or CompositeImageSequence.Kind or "Layer Source" or "Solid Color" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" or "Output" => port == "image" ? "image" : "",
+        "Scene Shadows" => port == "image" ? "image" : port == "occluder_depth" ? "depth" : "",
+        "Scene Reflections" => port == "image" ? "image" : port == "mask" ? "mask" : port == "occluder_depth" ? "depth" : "",
         "Over" or "Merge" => port is "foreground" or "background" or "image" ? "image" : "",
         "Light Wrap" => port is "foreground" or "background" or "image" ? "image" : port == "edge_mask" ? "mask" : "",
         "Color Match" => port is "image" or "reference" ? "image" : "",
@@ -200,7 +201,7 @@ public partial class CompositeGraphNode : Resource
         if (CompositeDepthNodes.Contains(nodeKind)) return System.Array.IndexOf(CompositeDepthNodes.Inputs(nodeKind), port) >= 0;
         if (CompositeChannelNodes.Contains(nodeKind)) return System.Array.IndexOf(CompositeChannelNodes.Inputs(nodeKind), port) >= 0;
         if (nodeKind is CompositeLinkedGroup.Kind or CompositeLinkedGroup.Output) return port == "image";
-        if (nodeKind is CompositeLinkedGroup.Input or "Image Source" or CompositeImageSequence.Kind or "Solid Color" or "Layer Source" or "Depth Map" or "Reference Plane Depth" or "Scene Depth" or "Occlusion Proxy Depth" or "Scene Normals" or "Scene Motion" or "Scene Shadows" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" or "Scene Object IDs" or "Scene Material IDs" or "Roto Matte") return false;
+        if (nodeKind is CompositeLinkedGroup.Input or "Image Source" or CompositeImageSequence.Kind or "Solid Color" or "Layer Source" or "Depth Map" or "Reference Plane Depth" or "Scene Depth" or "Occlusion Proxy Depth" or "Scene Normals" or "Scene Motion" or "Scene Specular" or "Scene Emission" or "Scene Volumetrics" or "Scene Object IDs" or "Scene Material IDs" or "Roto Matte") return false;
         if (nodeKind == "Object Matte") return port == "ids";
         if (nodeKind == "Alpha Extract") return port == "image";
         if (nodeKind is "Mask" or "Blur" or "Color Grade" or "Temporal Denoise" or "Spatial Denoise" or
@@ -216,7 +217,8 @@ public partial class CompositeGraphNode : Resource
         if (nodeKind == "Deflicker") return port is "image" or "mask" or "reference_mask" or "protect";
         if (nodeKind == "Normal Matte") return port == "normals";
         if (nodeKind == "Temporal Matte") return port is "mask" or "guide";
-        if (nodeKind == "Scene Reflections") return port == "mask";
+        if (nodeKind == "Scene Shadows") return port == "occluder_depth";
+        if (nodeKind == "Scene Reflections") return port is "mask" or "occluder_depth";
         return PortType(nodeKind, port).Length > 0 && port is not "output" and not "mask";
     }
 }
