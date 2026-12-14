@@ -424,6 +424,27 @@ public partial class SceneReconstructionTest : Node
             "Duplicate camera centers cannot create a two-view surface");
         var surface = FootageSurfaceFusion.Build(cloud, pair, size, lens, .15f, default);
         Check(surface is { Geometry.Indices.Length: > 100 }, "Independent views reconstruct the measured plane");
+        FootageDepthConsistency.DepthView Strip(FootageDepthConsistency.DepthView source)
+        {
+            var depth = (float[])source.Result.Depth.Clone();
+            var quality = (byte[])source.Result.Confidence.Clone();
+            int valid = 0;
+            for (int y = 0; y < size.Y; y++)
+            for (int x = 0; x < size.X; x++)
+            {
+                int i = y * size.X + x;
+                if (x >= 22 && x <= 25) { valid++; continue; }
+                depth[i] = 0;
+                quality[i] = 0;
+            }
+            return source with { Result = new FootageDepthSweep.Result(depth, quality, valid) };
+        }
+        var stripViews = new[] { Strip(View(-.015f, 4)), Strip(View(.015f, 4)) };
+        var stripCloud = FootageDepthFusion.Fuse(stripViews, size, lens, .08f, default);
+        var stripSurface = stripCloud == null ? null : FootageSurfaceFusion.Build(stripCloud, stripViews, size, lens, .4f, default);
+        Check(stripSurface is { Geometry.Indices.Length: > 0 } &&
+            stripSurface.Geometry.Vertices.All(p => Math.Abs(p.X) < .6f && Math.Abs(p.Z + 4) < .4f),
+            "Bounded sparse surface refinement preserves the measured strip and leaves unknown regions open");
         var occluded = FootageSurfaceFusion.Build(cloud, new[] { first, second, View(0, 2, 90) }, size, lens, .15f, default);
         Check(occluded is { Geometry.Indices.Length: > 100 }, "A nearer occluder does not veto a surface independently visible in two other views");
         var contradicted = FootageSurfaceFusion.Build(cloud,

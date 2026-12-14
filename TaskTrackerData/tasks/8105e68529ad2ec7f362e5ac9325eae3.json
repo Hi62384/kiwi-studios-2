@@ -7,7 +7,7 @@
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775324Z",
   "updated_at": "2026-12-14T03:18:00Z",
-  "branch": "dev/reconstruction-depth-reliability-20261213",
+  "branch": "dev/reconstruction-finalization-20261213",
   "latest_commit": "b8c0cf18144f6377de155ada00ccfb99669b0221",
-  "notes": "Latest exact-head Scene reconstruction regression FAILED (49200618284): focused reconstruction/tracking regressions and continuous moving-camera TUM Freiburg 3 RGB-D validation. Earlier verified PR #14 is merged; this newer 23-commit checkpoint is not merged. Fix failed checks and rerun before human testing."
+  "notes": "Prior b8c0cf18144f6377de155ada00ccfb99669b0221 is already an ancestor of main. Candidate: bounded finer lattice retry for sparse measured surfaces and deterministic disposal of temporary collision shape Variants. Existing real-footage and leakage assertions unchanged; exact candidate CI required before changing status."
 }
