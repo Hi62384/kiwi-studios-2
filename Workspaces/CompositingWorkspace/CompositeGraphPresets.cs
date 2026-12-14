@@ -279,9 +279,16 @@ internal static class CompositeGraphPresets
                 Wire(sceneDepth, focus, "depth", "depth");
                 var beauty = Distort(Shutter(focus));
                 var shaded = Apply(shotSource, CompositeSurfaceNodes.Shadow, new Settings { ["fit_pass"] = true });
-                Wire(Distort(Shutter(Scene("Scene Shadows"))), shaded, "shadow");
+                var shadowPass = Scene("Scene Shadows");
+                var reflectionPass = Scene("Scene Reflections");
+                if (UsesMeasuredDepth(preset.Kind))
+                {
+                    Wire(occluder, shadowPass, "occluder_depth", "depth");
+                    Wire(occluder, reflectionPass, "occluder_depth", "depth");
+                }
+                Wire(Distort(Shutter(shadowPass)), shaded, "shadow");
                 var reflected = Apply(shaded, CompositeSurfaceNodes.Reflection, new Settings { ["fit_pass"] = true });
-                Wire(Distort(Shutter(Scene("Scene Reflections"))), reflected, "reflection");
+                Wire(Distort(Shutter(reflectionPass)), reflected, "reflection");
                 var lit = Apply(reflected, CompositeSurfaceNodes.Spill, new Settings
                     { ["fit_pass"] = true, ["strength"] = 0.0, ["radius"] = 12 });
                 // Screen-space spill is a glow from the visible emissive

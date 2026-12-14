@@ -22,7 +22,8 @@ public partial class CompositeGraphView : RefCounted
         "Deflicker" => ["image", "mask", "reference_mask", "protect"],
         "Deblock" or "Sharpen" or "Stuck Pixels" => new[] { "image" },
         "Frame Repair" => new[] { "image", "replacement" },
-        "Scene Reflections" => new[] { "mask" },
+        "Scene Shadows" => new[] { "occluder_depth" },
+        "Scene Reflections" => new[] { "mask", "occluder_depth" },
         "Mask" or "Blur" => new[] { "image", "mask" },
         "Patch Repair" => ["image", "mask", "protect"],
         "Depth Compare" => ["image", "depth", "foreground_depth", "occlusion_mask", "confidence_mask", "depth_bypass_mask"],
@@ -55,7 +56,7 @@ public partial class CompositeGraphView : RefCounted
         CompositeValueNodes.SelectImage => ["image"],
         _ => System.Array.Empty<string>()
     };
-    public int port_type(string port) => CompositeChannelNodes.ScalarPort(port) ? 7 : port switch { "mask" or "shadow_mask" or "matte_b" or "edge_mask" or "occlusion_mask" or "confidence_mask" or "depth_bypass_mask" or "exclude" or "core" or "reference_mask" or "protect" or "uncertainty" => 1, "depth" or "foreground_depth" or "reference_depth" => 2, "normals" => 3, "motion" => 4, "ids" => 5, "material_ids" => 6, _ => 0 };
+    public int port_type(string port) => CompositeChannelNodes.ScalarPort(port) ? 7 : port switch { "mask" or "shadow_mask" or "matte_b" or "edge_mask" or "occlusion_mask" or "confidence_mask" or "depth_bypass_mask" or "exclude" or "core" or "reference_mask" or "protect" or "uncertainty" => 1, "depth" or "foreground_depth" or "reference_depth" or "occluder_depth" => 2, "normals" => 3, "motion" => 4, "ids" => 5, "material_ids" => 6, _ => 0 };
     private static Color PortColor(int type) => type switch
     {
         1 => new Color("#efca79"), 2 => new Color("#7faeec"), 3 => new Color("#c8a0f3"), 4 => new Color("#e59bb4"),

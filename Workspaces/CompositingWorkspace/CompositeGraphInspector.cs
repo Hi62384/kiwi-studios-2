@@ -1526,7 +1526,9 @@ public partial class CompositeGraphInspector : RefCounted
                 break;
             case "Scene Shadows":
                 LayerField("Choose a linked scene render", CompositeLayer.Kind.Cgi);
-                Note("Shadow Catcher actors receive shadows from the linked scene.");
+                Note("Shadow Catcher actors receive shadows from the linked scene. Optional metric occluder depth hides shadows behind photographed foreground surfaces.");
+                Number("Receiver depth bias (m)", "receiver_depth_bias", .05, 0, 1, .005);
+                Number("Receiver depth softness (m)", "receiver_depth_softness", .02, 0, 1, .005);
                 break;
             case "Scene Reflections":
                 LayerField("Choose a linked scene render", CompositeLayer.Kind.Cgi);
@@ -1559,6 +1561,9 @@ public partial class CompositeGraphInspector : RefCounted
                 Number("Roughness", "roughness", .1, 0, 1, .01);
                 Number("Fresnel", "fresnel", .25, 0, 1, .01);
                 ColorField("Reflection tint", "tint", Colors.White);
+                Note("Optional metric occluder depth compares with the selected planar receiver before compositing.");
+                Number("Receiver depth bias (m)", "receiver_depth_bias", .05, 0, 1, .005);
+                Number("Receiver depth softness (m)", "receiver_depth_softness", .02, 0, 1, .005);
                 break;
             case "Scene Normals":
             case "Scene Specular":

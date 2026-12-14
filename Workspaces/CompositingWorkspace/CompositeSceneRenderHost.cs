@@ -12,10 +12,10 @@ internal partial class CompositeSceneRenderHost : Node
     internal enum Quality { Final, Fast, Balanced, Detailed }
     internal readonly record struct ReflectionOptions(string Receiver, float Roughness, float Fresnel);
     internal readonly record struct CaptureResult(Image? Frame, string Error, IReadOnlyDictionary<string, int>? Identities = null,
-        CompositeShotInspection.Overlay? Overlay = null);
+        CompositeShotInspection.Overlay? Overlay = null, Image? ReceiverDepth = null);
     internal readonly record struct CalibratedCamera(Transform3D Pose, FootageCameraCalibration.Intrinsics Lens);
     private readonly record struct Request(string Path, ulong Modified, long Bytes, int SourceVersion, double Time, Vector2I Size, Pass View,
-        double Interval, ReflectionOptions Reflection, Quality RenderQuality, CalibratedCamera? Camera);
+        double Interval, ReflectionOptions Reflection, Quality RenderQuality, CalibratedCamera? Camera, bool ReceiverDepth);
     private sealed class SceneSources((ulong Modified, long Length) stamp, string[] paths)
     {
         internal readonly (ulong Modified, long Length) Stamp = stamp;
@@ -53,6 +53,7 @@ internal partial class CompositeSceneRenderHost : Node
     private readonly List<GeometryInstance3D> _reflectionDepthOnly = new();
     private bool _capturingMirror;
     private Image? _shadowed;
+    private Image? _receiverDepth;
     private CompositeShotInspection.Overlay? _shotOverlay;
     private CompositeGeometryCapture.RenderBytes? _withVolumes;
     private readonly List<Action> _restorePass = new();
@@ -107,7 +108,7 @@ internal partial class CompositeSceneRenderHost : Node
     };
 
     internal CaptureResult Frame(string path, double time, Vector2I size, Pass view = Pass.Beauty,
-        double interval = 0, ReflectionOptions reflection = default, Quality quality = Quality.Final, CalibratedCamera? calibrated = null)
+        double interval = 0, ReflectionOptions reflection = default, Quality quality = Quality.Final, CalibratedCamera? calibrated = null, bool receiverDepth = false)
     {
         try
         {
@@ -127,7 +128,7 @@ internal partial class CompositeSceneRenderHost : Node
                 return new(null, "Use sampled shutter motion for a calibrated shot.");
             var stamp = (Modified: (ulong)source.LastWriteTimeUtc.Ticks, Length: source.Length);
             var request = new Request(path, stamp.Modified, stamp.Length, SourceVersion(path, stamp),
-                time, size, view, interval, reflection, quality, calibrated);
+                time, size, view, interval, reflection, quality, calibrated, receiverDepth);
             if (_frames.TryGetValue(request, out var cached)) return cached.Capture;
             if (_active != request && !_queue.Contains(request))
             {
@@ -422,6 +423,7 @@ internal partial class CompositeSceneRenderHost : Node
                         FinishEmptyCatcher(request, warning);
                         return;
                     }
+                    if (request.ReceiverDepth) _receiverDepth = ShadowReceiverDepth(viewport, camera, request.Size);
                 }
                 if (request.View == Pass.Volumetric)
                 {
@@ -451,7 +453,7 @@ internal partial class CompositeSceneRenderHost : Node
                 {
                     if (camera == null) throw new InvalidOperationException("No camera is available for the reflection pass.");
                     if (BeginReflection(viewport, camera, request.Size, request.Reflection.Receiver,
-                        request.RenderQuality == Quality.Fast) is { } warning)
+                        request.RenderQuality == Quality.Fast, request.ReceiverDepth) is { } warning)
                     {
                         FinishEmptyCatcher(request, warning);
                         return;
@@ -595,7 +597,7 @@ internal partial class CompositeSceneRenderHost : Node
         return ready;
     }
 
-    private string? BeginReflection(SubViewport viewport, Camera3D camera, Vector2I extent, string? receiverId, bool fast)
+    private string? BeginReflection(SubViewport viewport, Camera3D camera, Vector2I extent, string? receiverId, bool fast, bool receiverDepth)
     {
         string backFacing = "";
         var meshes = viewport.FindChildren("*", "MeshInstance3D", true, false);
@@ -612,6 +614,7 @@ internal partial class CompositeSceneRenderHost : Node
                 continue;
             }
             _reflection = reflection;
+            if (receiverDepth) _receiverDepth = reflection.ReceiverDepth(extent, camera.Near, camera.Far);
             if (fast) CaptureMirror(viewport, camera, reflection);
             else AttachCapture(camera, CompositeGeometryCapture.Data.Depth);
             HideCanvasLayers(viewport);
@@ -667,9 +670,12 @@ internal partial class CompositeSceneRenderHost : Node
         _shotOverlay = null;
         if (_viewport != null) _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         ReleaseCapture();
+        var receiverDepth = image != null ? _receiverDepth : null;
+        if (receiverDepth != null) _receiverDepth = null;
         RestorePass();
         long bytes = image == null ? 0 : (long)image.GetWidth() * image.GetHeight() *
             (image.GetFormat() switch { Image.Format.Rgbaf => 16, Image.Format.Rgbah => 8, _ => 4 });
+        if (receiverDepth != null) bytes += (long)receiverDepth.GetWidth() * receiverDepth.GetHeight() * sizeof(float);
         while (_frames.Count > 0 && (_frames.Count >= 12 || _frameBytes + bytes > FrameCacheBudget))
         {
             using var cursor = _frames.Keys.GetEnumerator();
@@ -677,6 +683,7 @@ internal partial class CompositeSceneRenderHost : Node
             var key = cursor.Current;
             _frameBytes -= _frames[key].Bytes;
             _frames[key].Capture.Frame?.Dispose();
+            _frames[key].Capture.ReceiverDepth?.Dispose();
             _frames.Remove(key);
         }
         var request = _active!.Value;
@@ -696,7 +703,7 @@ internal partial class CompositeSceneRenderHost : Node
             _passTimings[request.View] = new PassTiming(request.Path, request.Time,
                 Stopwatch.GetElapsedTime(_passStarted).TotalMilliseconds);
         var identities = request.View switch { Pass.ObjectIds => _objectPalette, Pass.MaterialIds => _materialPalette, _ => null };
-        _frames[request] = (new CaptureResult(image, error, identities, shotOverlay), bytes);
+        _frames[request] = (new CaptureResult(image, error, identities, shotOverlay, receiverDepth), bytes);
         _materialPalette = null;
         _frameBytes += bytes;
         _active = null;
@@ -707,6 +714,21 @@ internal partial class CompositeSceneRenderHost : Node
         _shotOverlay = new CompositeShotInspection.Overlay(
             $"“{request.Path.GetFile()}” at {request.Time:F3} s · {warning}", []);
         Finish(Image.CreateEmpty(request.Size.X, request.Size.Y, false, Image.Format.Rgbaf), "");
+    }
+
+    private static Image ShadowReceiverDepth(SubViewport viewport, Camera3D camera, Vector2I extent)
+    {
+        byte[] bytes = new byte[checked(extent.X * extent.Y * sizeof(float))];
+        var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(bytes);
+        foreach (var child in viewport.FindChildren("*", "MeshInstance3D", true, false))
+        {
+            if (child is not MeshInstance3D { Mesh: PlaneMesh plane } catcher ||
+                !catcher.HasMeta(BasicActorOperations.ShadowCatcher) || !catcher.IsVisibleInTree() ||
+                (catcher.Layers & camera.CullMask) == 0) continue;
+            var receiver = new CompositePlanarReflection(camera, catcher, plane, viewport.Size);
+            receiver.AccumulateReceiverDepth(samples, extent, camera.Near, camera.Far);
+        }
+        return Image.CreateFromData(extent.X, extent.Y, false, Image.Format.Rf, bytes);
     }
 
     private string? ShadowPass(SubViewport viewport, Camera3D camera)
@@ -869,6 +891,8 @@ internal partial class CompositeSceneRenderHost : Node
         _occluderMaterial = null;
         _shadowed?.Dispose();
         _shadowed = null;
+        _receiverDepth?.Dispose();
+        _receiverDepth = null;
         _withVolumes = null;
         _reflection = null;
         _reflectionDepthOnly.Clear();
@@ -967,7 +991,11 @@ internal partial class CompositeSceneRenderHost : Node
 
     private void ClearCaptures()
     {
-        foreach (var frame in _frames.Values) frame.Capture.Frame?.Dispose();
+        foreach (var frame in _frames.Values)
+        {
+            frame.Capture.Frame?.Dispose();
+            frame.Capture.ReceiverDepth?.Dispose();
+        }
         _frames.Clear();
         _frameBytes = 0;
         _passTimings.Clear();

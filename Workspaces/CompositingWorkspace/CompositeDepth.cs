@@ -289,6 +289,32 @@ public partial class CompositingEvaluator
         return result;
     }
 
+    // Compare against the photographed receiver surface, not the virtual caster or reflected object.
+    // The capture owns its single-channel receiver raster; this borrowed buffer does not dispose it.
+    private CompositeBuffer? OccludeCatcher(Resource document, Settings settings, CompositeBuffer surface,
+        CompositeSceneRenderHost.CaptureResult capture, CompositeBuffer? occluder)
+    {
+        if (occluder == null || capture.ReceiverDepth == null) return surface;
+        try
+        {
+            string camera = Value(settings, "camera_reference", "").AsString().Trim();
+            if (camera.Length == 0 && _documents.layer_resource(document,
+                Value(settings, CompositeCgiShot.Plate, "").AsString()) is { } plate)
+                camera = Text(plate, "source_path");
+            using var receiver = DepthBuffer(capture.ReceiverDepth, surface.frame_time, "catcher_receiver", camera);
+            receiver.pixel_aspect_ratio = surface.pixel_aspect_ratio;
+            receiver.LensMapping = surface.LensMapping;
+            using var comparison = new Settings
+            {
+                ["bias"] = Value(settings, "receiver_depth_bias", .05f),
+                ["softness"] = Value(settings, "receiver_depth_softness", .02f),
+                ["hide_unknown"] = false
+            };
+            return DepthCompare(document, surface, occluder, receiver, null, null, null, comparison, false);
+        }
+        finally { ReleaseBuffer(surface); }
+    }
+
     private CompositeBuffer? DepthCompare(Resource document, CompositeBuffer image, CompositeBuffer depth, CompositeBuffer? foreground,
         CompositeBuffer? occlusionMask, CompositeBuffer? confidenceMask, CompositeBuffer? bypassMask, Settings settings, bool visibilityOnly)
     {
