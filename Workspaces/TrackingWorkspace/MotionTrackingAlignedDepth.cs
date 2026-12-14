@@ -303,20 +303,20 @@ public partial class MotionTrackingWorkspace
             var stamps = inputs.SelectMany(input => new[] { input.Map, input.Footage, input.ProjectionMask })
                 .Where(path => path.Length != 0).Distinct().Select(AlignedSourceStamp.Capture).ToArray();
             bool SourcesCurrent() => stamps.All(stamp => stamp.Current());
-            var (result, atlas, presentationTimes) = await Task.Run(async () =>
+            var (result, atlas, presentationTimes, verified) = await Task.Run(async () =>
             {
                 var views = new List<FootageDepthConsistency.DepthView>();
                 var times = new List<double>(inputs.Length);
                 foreach (var input in inputs)
                 {
-                    var loaded = await ReadAlignedDepth(input, decoder, probe, longest, threshold, output == 0,
+                    var loaded = await ReadAlignedDepth(input, decoder, probe, longest, threshold,
                         operation.Token, maskDepth).ConfigureAwait(false);
                     views.Add(loaded.View);
                     times.Add(loaded.Time);
                 }
-                var fused = FuseAlignedViews(views.ToArray(), voxel, output != 2, output == 0, operation.Token,
+                var fused = FuseAlignedViewsWithEvidence(views.ToArray(), voxel, output != 2, output == 0, operation.Token,
                     balance, fillGaps, frameInset, simplifyError);
-                return (fused.Cloud, fused.Atlas, times.ToArray());
+                return (fused.Cloud, fused.Atlas, times.ToArray(), fused.Verified);
             }, operation.Token);
             if (!IsInsideTree() || document != project || _work != operation || operation.IsCancellationRequested) return;
             if (sourceSignature != ReconstructionSource(project) || !SourcesCurrent())
@@ -330,15 +330,14 @@ public partial class MotionTrackingWorkspace
                 return;
             }
             if (output == 0 && atlas == null) { _status.Text = "The fused surface could not be textured."; return; }
-            var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select((input, index) =>
-                new Godot.Collections.Dictionary { ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = presentationTimes[index],
-                    ["requested_time"] = input.Time, ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits,
-                    ["projection_mask"] = input.ProjectionMask }));
+            int primary = Array.FindIndex(verified, value => value);
+            if (primary < 0) { _status.Text = "No independently verified source frame."; return; }
+            var sources = AlignedFusionSources(inputs, presentationTimes, verified);
             await SaveReconstructedMesh(project, atlas?.Geometry ?? result.Geometry,
                 atlas != null ? "Aligned Footage Surface" : output == 2 ? "Aligned Depth Points" : "Aligned Depth Surface",
-                false, presentationTimes[0], atlas == null ? result.Colors : null, operation.Token, atlas, preview,
-                expectedSource: sourceSignature, depthUnits: inputs.All(input => input.DepthUnits == 1) ? 1 : 2,
-                sources: sources, externalSourcesCurrent: SourcesCurrent);
+                false, presentationTimes[primary], atlas == null ? result.Colors : null, operation.Token, atlas, preview,
+                expectedSource: sourceSignature, depthUnits: AlignedFusionUnits(inputs),
+                sources: sources, externalSourcesCurrent: SourcesCurrent, projectionSource: inputs[primary].Footage);
         }
         catch (OperationCanceledException)
         {
@@ -360,18 +359,55 @@ public partial class MotionTrackingWorkspace
         FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
         FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
     {
-        if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null);
+        var result = FuseAlignedViewsWithEvidence(views, voxel, surface, textured, cancellation, balance,
+            fillGaps, frameInset, simplifyError);
+        return (result.Cloud, result.Atlas);
+    }
+
+    internal static (FootageDepthFusion.Cloud? Cloud, FootageTextureAtlas.Atlas? Atlas, bool[] Verified) FuseAlignedViewsWithEvidence(
+        FootageDepthConsistency.DepthView[] views, float voxel, bool surface, bool textured, CancellationToken cancellation,
+        FootageTextureAtlas.Balance balance = FootageTextureAtlas.Balance.Exposure, bool fillGaps = true, float frameInset = 0, float simplifyError = 0)
+    {
+        var contributors = new bool[views.Length];
+        if (views.Length < 2 || views.Any(view => !view.PixelSize.HasValue || !view.Calibration.HasValue)) return (null, null, contributors);
         var dimensions = views[0].PixelSize!.Value;
         var lens = views[0].Calibration!.Value;
         var verified = FootageDepthFusion.VerifyViews(views, dimensions, lens, cancellation);
         var cloud = FootageDepthFusion.Fuse(verified, dimensions, lens, voxel, cancellation, balance: balance);
-        if (cloud == null || cloud.ViewsUsed < 2) return (null, null);
+        if (cloud == null || cloud.ViewsUsed < 2) return (null, null, contributors);
         if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, dimensions, lens, voxel, cancellation);
         if (surface && cloud != null && simplifyError > 0)
             cloud = FootageSurfaceSimplifier.Simplify(cloud, simplifyError, cancellation);
         var atlas = textured && cloud != null
             ? FootageTextureAtlas.Bake(cloud, verified, dimensions, lens, voxel, cancellation, balance, fillGaps, frameInset) : null;
-        return (cloud, atlas);
+        if (cloud != null)
+        {
+            for (int i = 0; i < views.Length; i++)
+                contributors[i] = verified.Any(view => ReferenceEquals(view.View, views[i].View) &&
+                    view.Result.ValidPixels > 0 && view.View.Rgba?.LongLength == (long)view.PixelSize!.Value.X * view.PixelSize.Value.Y * 4);
+        }
+        return (cloud, atlas, contributors);
+    }
+
+    internal static int AlignedFusionUnits(AlignedDepthInput[] inputs) =>
+        inputs.Any(input => input.DepthUnits == 3) ? 3 : inputs.All(input => input.DepthUnits == 1) ? 1 : 2;
+
+    internal static Godot.Collections.Array<Godot.Collections.Dictionary> AlignedFusionSources(
+        AlignedDepthInput[] inputs, double[] times, bool[] verified)
+    {
+        if (inputs.Length != times.Length || inputs.Length != verified.Length)
+            throw new ArgumentException("Aligned source evidence does not match its inputs.");
+        int primary = Array.FindIndex(verified, value => value);
+        return new Godot.Collections.Array<Godot.Collections.Dictionary>(inputs.Select((input, index) =>
+            new Godot.Collections.Dictionary
+            {
+                ["footage"] = input.Footage, ["map"] = input.Map, ["time"] = times[index],
+                ["requested_time"] = input.Time, ["pose"] = input.Camera, ["depth_units"] = input.DepthUnits,
+                ["projection_mask"] = input.ProjectionMask, ["verified_depth"] = verified[index], ["primary"] = index == primary,
+                ["fov"] = input.Lens.VerticalFov, ["aspect"] = input.Lens.Aspect, ["principal"] = input.Lens.Principal,
+                ["radial"] = new Vector2((float)input.Lens.K1, (float)input.Lens.K2),
+                ["tangential"] = new Vector2((float)input.Lens.P1, (float)input.Lens.P2), ["projection"] = (int)input.Lens.Model
+            }));
     }
 
     private static SpinBox SurfaceSimplificationControl() => new()
@@ -410,12 +446,14 @@ public partial class MotionTrackingWorkspace
     };
 
     private static async Task<(FootageDepthConsistency.DepthView View, double Time)> ReadAlignedDepth(AlignedDepthInput input, string decoder,
-        string probe, int longest, float threshold, bool textured, CancellationToken cancellation, bool maskDepth = false)
+        string probe, int longest, float threshold, CancellationToken cancellation, bool maskDepth = false)
     {
         cancellation.ThrowIfCancellationRequested();
         var (size, depth) = ReadInputDepth(input, longest, threshold);
         if (depth.ValidPixels == 0) throw new InvalidDataException($"{Path.GetFileName(input.Map)} has no valid depth.");
-        var projectionMask = (textured || maskDepth) && input.ProjectionMask.Length > 0
+        // All color outputs (including vertex colors and point clouds) use
+        // projection masks; applying them to measured geometry is optional.
+        var projectionMask = input.ProjectionMask.Length > 0
             ? ReadProjectionMask(input.ProjectionMask, size, cancellation) : null;
         if (maskDepth && projectionMask != null)
         {

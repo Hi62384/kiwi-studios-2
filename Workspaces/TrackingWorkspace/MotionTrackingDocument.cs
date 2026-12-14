@@ -90,6 +90,15 @@ public partial class MotionTrackingDocument : Resource
             ["principal"] = camera_principal, ["radial"] = camera_radial, ["tangential"] = camera_tangential,
             ["projection"] = camera_projection, ["sources"] = sources?.Duplicate(true) ?? new Godot.Collections.Array<Settings>()
         };
+        var primary = sources?.FirstOrDefault(row => row.GetValueOrDefault("primary", false).AsBool() &&
+            row.GetValueOrDefault("verified_depth", false).AsBool());
+        if (primary != null)
+        {
+            // For aligned shots the active editor's footage and lens may be
+            // unrelated to the verified representative source of this mesh.
+            foreach (string field in new[] { "footage", "fov", "aspect", "principal", "radial", "tangential", "projection" })
+                if (primary.TryGetValue(field, out var value)) entry[field] = value;
+        }
         for (int i = 0; i < reconstruction_assets.Count; i++)
         {
             if (reconstruction_assets[i].GetValueOrDefault("id", "").AsString() != id) continue;

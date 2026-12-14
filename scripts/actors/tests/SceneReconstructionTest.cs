@@ -39,6 +39,7 @@ public partial class SceneReconstructionTest : Node
             CheckUnknownBoardIntrinsics();
             CheckSweepPresentation();
             CheckAlignedSourceIdentity();
+            CheckAlignedFusionEvidence();
             CheckDepthEditIdentity();
             CheckSimplification();
             CheckReconstructedCollisionProxy();
@@ -637,6 +638,51 @@ public partial class SceneReconstructionTest : Node
             Check(!stamp.Current(), "Changed depth or footage input invalidates an in-progress save");
         }
         finally { File.Delete(path); }
+    }
+
+    private void CheckAlignedFusionEvidence()
+    {
+        var size = new Vector2I(32, 32);
+        int count = size.X * size.Y;
+        var lens = new FootageCameraCalibration.Intrinsics(50, 1, new Vector2(.48f, .52f));
+        FootageDepthConsistency.DepthView View(float x, bool red, bool hidden)
+        {
+            var pose = new Transform3D(Basis.Identity, new Vector3(x, 0, 0));
+            var rgba = new byte[count * 4];
+            for (int i = 0; i < count; i++)
+            {
+                rgba[i * 4 + (red ? 0 : 2)] = 255;
+                rgba[i * 4 + 3] = 255;
+            }
+            return new FootageDepthConsistency.DepthView(new FootageDepthSweep.View(pose, Array.Empty<byte>(), rgba),
+                new FootageDepthSweep.Result(Enumerable.Repeat(4f, count).ToArray(),
+                    Enumerable.Repeat((byte)255, count).ToArray(), count), 0, size, lens,
+                hidden ? new byte[count] : null);
+        }
+        var views = new[] { View(100, true, false), View(-.3f, true, true), View(.3f, false, false) };
+        var fused = MotionTrackingWorkspace.FuseAlignedViewsWithEvidence(views, .15f, false, false, default,
+            FootageTextureAtlas.Balance.Off);
+        Check(fused.Cloud != null && fused.Verified.SequenceEqual(new[] { false, true, true }) &&
+            fused.Cloud.Geometry.Vertices.All(p => Math.Abs(p.X) < 3),
+            "Aligned fusion excludes nonoverlapping cameras and identifies independently verified source frames");
+        Check(fused.Cloud != null && fused.Cloud.Colors.Any(c => c.B > .9f && c.A > 0) &&
+            fused.Cloud.Colors.All(c => c.R < .01f),
+            "Projection-only masks preserve depth but exclude masked color from an aligned point cloud");
+        var inputs = views.Select((view, i) => new MotionTrackingWorkspace.AlignedDepthInput(
+            $"map-{i}.exr", $"shot-{i}.mkv", i, view.Camera, lens, DepthUnits: 1)).ToArray();
+        using var sources = MotionTrackingWorkspace.AlignedFusionSources(inputs, new[] { 0d, 1d, 2d }, fused.Verified);
+        using var project = new MotionTrackingDocument { footage = "unrelated.mkv", camera_fov = 90 };
+        project.RecordReconstructionAsset("aligned", "user://aligned.res", "Aligned", "point_cloud", 1, 42,
+            MotionTrackingWorkspace.AlignedFusionUnits(inputs), sources);
+        var entry = project.reconstruction_assets[0];
+        Check(entry["footage"].AsString() == "shot-1.mkv" && entry["fov"].AsDouble() == 50 &&
+            entry["principal"].AsVector2() == lens.Principal && !sources[0]["verified_depth"].AsBool() &&
+            sources[1]["primary"].AsBool() && !sources[2]["primary"].AsBool(),
+            "Aligned asset provenance retains the verified source camera and excludes failed inputs from primary status");
+        Check(MotionTrackingWorkspace.AlignedFusionUnits(inputs) == 1 &&
+            MotionTrackingWorkspace.AlignedFusionUnits(new[] { inputs[0] with { DepthUnits = 0 }, inputs[1] }) == 2 &&
+            MotionTrackingWorkspace.AlignedFusionUnits(new[] { inputs[0] with { DepthUnits = 3 } }) == 3,
+            "Aligned fusion does not promote approximate or unspecified depth to measured metric units");
     }
 
     private void CheckDepthEditIdentity()
