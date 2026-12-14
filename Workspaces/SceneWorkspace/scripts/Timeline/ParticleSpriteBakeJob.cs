@@ -204,7 +204,11 @@ internal static class ParticleSpriteBakeJob
                 string path = row.GetValueOrDefault(field, "").AsString();
                 if (path.Length == 0) continue;
                 if (!shaderErrors.TryGetValue(path, out var error))
+                {
+                    if (shaderErrors.Count >= ParticlePresetDependencies.MaximumReferences)
+                        return "Custom shader dependency budget exceeded; shorten the capture or reduce animated assets.";
                     shaderErrors[path] = error = ParticleCustomMaterial.BakeError(path, canvas);
+                }
                 if (error.Length > 0) return error;
             }
             if (row.GetValueOrDefault("backend", 0).AsInt32() == 2 ||

@@ -43,7 +43,7 @@ internal static class ParticleCpuBakeJob
     {
         using var stack = actor.get_value(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
         string[] ids = ParticleStackBakeManifest.Eligible(stack);
-        if (ids.Length == 0) return new(null, "Add at least one fixed-step CPU emitter before baking the stack.");
+        if (!ParticleStackBakeManifest.CanCapture(stack)) return new(null, "Add a fixed-step CPU emitter or an event graph before baking the stack.");
         if (actor.animation_tracks.Any(track => track != null &&
             track.path is ["emitter_stack", "rows", _, "backend" or "render_mode"]))
             return new(null, "Remove animated backend or layer-type switches before baking a complete stack.");
@@ -58,7 +58,7 @@ internal static class ParticleCpuBakeJob
             editor.HasMeta(ParticleCpuBake.BakingMarker) || editor.physics._baking_actor.Length > 0 ||
             editor.physics._baking_actors.Count > 0 || !double.IsFinite(from) || !double.IsFinite(to) ||
             to <= from || to - from > ParticleCpuBake.MaximumDuration ||
-            ids.Length < 1 || ids.Length > ParticleEmitterStack.MaximumEmitters)
+            !group && ids.Length < 1 || ids.Length > ParticleEmitterStack.MaximumEmitters)
             return new(null, "Stop other capture/bake operations and choose a valid interval of at most 30 seconds.");
         var model = editor.model;
         var clip = model.clip_for_actor_id(actor.id);
@@ -82,7 +82,7 @@ internal static class ParticleCpuBakeJob
         double savedTime = editor.canvas.playhead;
         bool savedPlaying = editor.playing;
         bool cancelled = false;
-        var dialog = new AcceptDialog { Title = group ? "Baking CPU stack motion" : "Baking CPU motion", OkButtonText = "Cancel" };
+        var dialog = new AcceptDialog { Title = group ? "Baking event and motion stack" : "Baking CPU motion", OkButtonText = "Cancel" };
         var message = new Label { Text = "Preparing…", CustomMinimumSize = new Vector2(330, 0) };
         dialog.AddChild(message);
         owner.AddChild(dialog);
@@ -91,9 +91,13 @@ internal static class ParticleCpuBakeJob
         dialog.PopupCentered();
         editor.playing = false;
         editor.SetMeta(ParticleCpuBake.BakingMarker, true);
-        int frames = (int)Math.Ceiling((to - from) * ParticleCpuBake.SampleRate) + 1;
+        int frames = ids.Length == 0 ? 0 : (int)Math.Ceiling((to - from) * ParticleCpuBake.SampleRate) + 1;
         try
         {
+            using var authoredStack = actor.get_value(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
+            using var graphBake = group ? ParticleStackBakeManifest.PrepareGraph(authoredStack) : new Settings();
+            long graphBytes = ParticleStackBakeManifest.GraphBytes(graphBake);
+            if (graphBytes > ParticleCpuBake.MaximumBytes) return new(null, "Event schedule exceeds the shared 8 MiB budget.");
             foreach (string id in ids) buffers.Add(id, new Buffer(frames));
             for (int index = 0; index < frames; index++)
             {
@@ -111,7 +115,7 @@ internal static class ParticleCpuBakeJob
                 }
                 if (editor._runtime_for_clip(clip.id) is not ActorRuntime { ParticleEmitters: { } effect })
                     return new(null, "The selected actor has no particle runtime at this sample.");
-                long bytes = 0;
+                long bytes = graphBytes;
                 // Sample the scene once, then capture every layer from that
                 // same evaluation. Never reconstruct separately per layer.
                 foreach (var (id, buffer) in buffers)
@@ -122,7 +126,7 @@ internal static class ParticleCpuBakeJob
                     else if (frameWorld != buffer.World)
                         return new(null, "Local/world coordinates cannot switch during a motion bake.");
                     if ((bytes += buffer.Stream.Length) > ParticleCpuBake.MaximumBytes)
-                        return new(null, "Motion bake exceeds the shared 8 MiB budget. Shorten the interval or lower particle/trail capacity.");
+                        return new(null, "Event and motion bake exceeds the shared 8 MiB budget. Shorten the interval or lower particle/trail capacity.");
                     buffer.Offsets.Add((int)buffer.Stream.Position);
                 }
                 string progress = $"Baking {index + 1}/{frames} · {ids.Length} layer(s) · {bytes / 1024} KiB";
@@ -142,7 +146,7 @@ internal static class ParticleCpuBakeJob
             {
                 using var stack = actor.get_value(ParticleEmitterStack.Property, new Settings()).AsGodotDictionary();
                 unsaved = ParticleStackBakeManifest.Create(actor.id, stack,
-                    actor.type_id.ToString() == "particles_2d", signature, from, to, captured);
+                    actor.type_id.ToString() == "particles_2d", signature, from, to, captured, graphBake);
             }
             else unsaved = captured[ids[0]];
             if (ResourceSaver.Save(unsaved, staging, ResourceSaver.SaverFlags.Compress) != Error.Ok)

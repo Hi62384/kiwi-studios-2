@@ -22,7 +22,8 @@ internal sealed class ParticleCustomMaterial
             long uid = ResourceUid.TextToId(path);
             return ResourceUid.HasId(uid) ? ResourceUid.GetIdPath(uid) : "";
         }
-        if (path.Length == 0) return "";
+        if (path.Length == 0 || path.StartsWith("res://", StringComparison.Ordinal) ||
+            path.StartsWith("user://", StringComparison.Ordinal)) return path;
         string resolved = ProjectAssetReference.Resolve(path, ProjectAssetReference.Root());
         return resolved.Length == 0 ? "" : ProjectSettings.LocalizePath(resolved);
     }

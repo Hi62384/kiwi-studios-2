@@ -504,6 +504,41 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyUnifiedEventStackBake()
+    {
+        using var nodes = new Settings { ["start"] = new Settings { ["kind"]=0 },
+            ["emit"] = new Settings { ["kind"]=3, ["emitter"]="gpu", ["seconds"]=2.0 } };
+        using var graph = new Settings { ["nodes"]=nodes };
+        ParticleEventGraphAsset.WriteEdges(graph,new List<ParticleCueGraph.Edge> { new("start",0,"emit",0) });
+        using var row = ParticleEmitterStack.NewEmitter(false,"GPU");
+        using var rows = new Settings { ["gpu"]=row };
+        using var stack = new Settings { ["rows"]=rows, ["order"]=new[]{"gpu"}, ["graph"]=graph };
+        using var manifest=ParticleStackBakeManifest.Create("graph-only",stack,false,"fixture",0,1,
+            new Dictionary<string,ParticleCpuBake>());
+        Check(ParticleStackBakeManifest.CanCapture(stack) && manifest.version==2 && manifest.bakes.Count==0 &&
+            manifest.graph_bake.Count>0 && manifest.graph_mode.Contains("Baked"),
+            "Graph-only GPU stacks can save a real compiled event schedule without inventing GPU state");
+        const string path="user://kiwi_unified_vfx_manifest.res";
+        try
+        {
+            Check(ResourceSaver.Save(manifest,path,ResourceSaver.SaverFlags.Compress)==Error.Ok,"Unified event manifest saves");
+            using var loaded=ResourceLoader.Load<ParticleStackBakeManifest>(path,cacheMode:ResourceLoader.CacheMode.Ignore);
+            Check(loaded!=null&&loaded.TryAttach(stack,"graph-only","fixture")&&ParticleCueGraph.HasCurrentBake(graph)&&
+                ParticleCueGraph.Compile(graph).TryWindow("gpu",.5,0,null,out var start,out _,out _,out var ratio)&&start==0&&ratio==1,
+                "Reloaded graph-only stack attaches and evaluates the compiled schedule");
+            graph.Remove(ParticleCueGraph.BakeProperty);
+            using var emit=nodes["emit"].AsGodotDictionary();
+            emit["seconds"]=3.0;
+            Check(loaded!=null&&!loaded.TryAttach(stack,"graph-only","fixture")&&!graph.ContainsKey(ParticleCueGraph.BakeProperty),
+                "A changed event graph rejects its saved schedule without modifying the authored graph");
+            emit["seconds"]=2.0;
+            manifest.graph_bake["version"]=-1;
+            Check(!manifest.TryAttach(stack,"graph-only","fixture")&&!graph.ContainsKey(ParticleCueGraph.BakeProperty),
+                "Malformed event schedules fail atomically");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
     private void VerifyPresetDependencies()
     {
         string source = "user://vfx_dependency_" + Guid.NewGuid().ToString("N") + ".res";
@@ -1976,6 +2011,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyAppearanceLinks();
             VerifyPresetDependencies();
             VerifyStackBakeManifest();
+            VerifyUnifiedEventStackBake();
             await VerifyCpuAppearance();
             VerifyParticleRenderOrder();
             await VerifyParticleBlending();

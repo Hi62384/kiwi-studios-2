@@ -77,8 +77,8 @@ internal sealed class ParticleEmitterStackEditor
         Button(sidebar, "Link appearance…", "Follow a shared static appearance asset while retaining local animation", () => LoadStackPreset(true));
         Button(sidebar, "Use CPU graph routes", "Convert GPU members of secondary-effect chains to an authoritative CPU backend (undoable)", ConvertRoutes);
         Button(sidebar, "Bake particle visuals…", "Render an isolated stack to a sprite sheet or transparent sequence", OpenSpriteBake);
-        Button(sidebar, "Bake CPU stack…", "Capture all fixed-step CPU layers together with a shared memory budget", () => OpenCpuBake(""));
-        Button(sidebar, "Load stack bake…", "Attach a compatible saved CPU stack manifest", LoadStackBake);
+        Button(sidebar, "Bake VFX stack…", "Capture the event schedule and all fixed-step CPU layers within a shared memory budget", () => OpenCpuBake(""));
+        Button(sidebar, "Load stack bake…", "Attach a compatible saved event and motion stack manifest", LoadStackBake);
         sidebar.AddChild(_presetStatus);
         var scroll = new ScrollContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         columns.AddChild(scroll);
@@ -564,7 +564,7 @@ internal sealed class ParticleEmitterStackEditor
     {
         var editor = FindTimelineEditor();
         if (editor == null) { _presetStatus.Text = "Select the scene timeline first."; return; }
-        var property = ActorProperty.create("stack_motion_bake", "CPU stack manifest", "");
+        var property = ActorProperty.create("stack_motion_bake", "VFX stack manifest", "");
         property.options["extensions"] = new[] { "res", "tres" };
         property.options["native_resource_types"] = new[] { nameof(ParticleStackBakeManifest) };
         var picker = ActorProjectFilePicker.open(_dialog, property, "Load stack motion bake", false);
@@ -573,7 +573,7 @@ internal sealed class ParticleEmitterStackEditor
             if (!ProjectFileThumbnailRequest.Current(_dialog) || path.Length == 0 || path == ActorProjectFilePicker.EMPTY_RESOURCE) return;
             using var loaded = ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Ignore);
             _presetStatus.Text = loaded is ParticleStackBakeManifest manifest && AttachStackBake(manifest, editor)
-                ? "All compatible CPU caches attached in one edit. Other layers retain their own evaluators."
+                ? "Compatible event and CPU caches attached in one edit. Other layers retain their own evaluators."
                 : "Invalid, stale or different-actor stack bake; existing caches preserved.";
         }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
     }
@@ -589,15 +589,15 @@ internal sealed class ParticleEmitterStackEditor
         if (group)
         {
             using var stack = Read();
-            if (ParticleStackBakeManifest.Eligible(stack).Length == 0)
-            { _presetStatus.Text = "Add a fixed-step CPU emitter before baking the stack."; return; }
+            if (!ParticleStackBakeManifest.CanCapture(stack))
+            { _presetStatus.Text = "Add a fixed-step CPU emitter or an event graph before baking the stack."; return; }
         }
-        var interval = new AcceptDialog { Title = group ? "Bake CPU stack motion" : "Bake CPU motion", OkButtonText = "Choose save location…" };
+        var interval = new AcceptDialog { Title = group ? "Bake VFX event and motion stack" : "Bake CPU motion", OkButtonText = "Choose save location…" };
         _dialog.AddChild(interval);
         var fields = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
         interval.AddChild(fields);
         fields.AddChild(new Label { Text = group
-            ? "Capture every fixed-step CPU layer from the same scene samples (30/s, up to 30 s and 8 MiB total). Other layers keep native replay, procedural or group-physics evaluation."
+            ? "Bake the graph schedule and capture every fixed-step CPU layer from the same scene samples (30/s, up to 30 s and 8 MiB total). Scene event sources remain live. Other layers keep native replay, procedural or group-physics evaluation."
             : "Scene-time interval (30 samples/s, up to 30 s and 8 MiB).", AutowrapMode = TextServer.AutowrapMode.WordSmart });
         if (group)
         {
@@ -629,7 +629,7 @@ internal sealed class ParticleEmitterStackEditor
             interval.QueueFree();
             if (end <= start || end - start > ParticleCpuBake.MaximumDuration)
             { _presetStatus.Text = "Choose a positive interval of at most 30 seconds."; return; }
-            var save = ActorProjectResourceSaveDialog.open(_dialog, group ? "Save CPU stack manifest" : "Save CPU motion bake",
+            var save = ActorProjectResourceSaveDialog.open(_dialog, group ? "Save VFX stack manifest" : "Save CPU motion bake",
                 _actor.display_name + (group ? " motion stack" : " motion"), "res", false, Array.Empty<string>(), default);
             save.Connect(ActorProjectResourceSaveDialog.SignalName.finished, Callable.From<Settings>(async result =>
             {
@@ -643,7 +643,7 @@ internal sealed class ParticleEmitterStackEditor
                     if (!ProjectFileThumbnailRequest.Current(_dialog)) return;
                     if (batch.Manifest is not { } manifest) { _presetStatus.Text = batch.Error; return; }
                     _presetStatus.Text = AttachStackBake(manifest, editor)
-                        ? $"Saved and attached {manifest.bakes.Count} CPU layer caches; other layers remain independent."
+                        ? $"Saved and attached {manifest.bakes.Count} CPU layer caches and {(manifest.graph_bake.Count > 0 ? "an event schedule" : "no event graph")}; other layers remain independent."
                         : "Manifest saved, but scene changed before attachment.";
                     LocalProjectFilesystem.update_root_folder();
                     return;
