@@ -36,9 +36,10 @@ internal static class FootagePointTracker
 
     public static Match Track(FootageLumaFrame before, FootageLumaFrame next, Vector2 position, Vector2 prediction,
         int patchRadius, int searchRadius, double minimumQuality, CancellationToken cancellation = default,
-        bool adaptScale = false, bool adaptRotation = false)
+        bool adaptScale = false, bool adaptRotation = false, float priorScale = 1, float priorAngle = 0)
     {
-        if (!before.IsValid || !next.IsValid || !position.IsFinite() || !prediction.IsFinite() ||
+        if (!float.IsFinite(priorScale) || priorScale is < .5f or > 2f || !float.IsFinite(priorAngle) ||
+            !before.IsValid || !next.IsValid || !position.IsFinite() || !prediction.IsFinite() ||
             !double.IsFinite(minimumQuality) || minimumQuality <= 0 || minimumQuality > 1 ||
             before.Width != next.Width || before.Height != next.Height)
             return new Match(position, 0, double.PositiveInfinity, false);
@@ -62,7 +63,7 @@ internal static class FootagePointTracker
                 reverse.Quality >= minimumQuality && error <= 1.5);
         }
 
-        var match = Verify(1, 0);
+        var match = Verify(priorScale, priorAngle);
         void TryGeometry(float scale, float angle)
         {
             var alternate = Verify(scale, angle);
@@ -71,19 +72,20 @@ internal static class FootagePointTracker
         }
 
         if (match.Found && match.Quality >= .985) return match;
+        if (priorScale != 1 || priorAngle != 0) TryGeometry(1, 0);
         if (adaptScale)
             foreach (float scale in RecoveryScales)
-                TryGeometry(scale, 0);
+                TryGeometry(Math.Clamp(priorScale * scale, .5f, 2f), priorAngle);
         if (adaptRotation && (!match.Found || match.Quality < .985))
             foreach (float angle in RecoveryAngles)
-                TryGeometry(1, Mathf.DegToRad(angle));
+                TryGeometry(priorScale, priorAngle + Mathf.DegToRad(angle));
         if (adaptScale && adaptRotation && (!match.Found || match.Quality < .94))
         {
             foreach (float angle in RecoveryAngles)
             {
                 foreach (float scale in RecoveryScales)
                 {
-                    TryGeometry(scale, Mathf.DegToRad(angle));
+                    TryGeometry(Math.Clamp(priorScale * scale, .5f, 2f), priorAngle + Mathf.DegToRad(angle));
                     if (match.Found && match.Quality >= .97) return match;
                 }
             }

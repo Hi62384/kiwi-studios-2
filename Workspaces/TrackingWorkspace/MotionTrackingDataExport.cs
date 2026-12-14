@@ -79,6 +79,7 @@ public partial class MotionTrackingWorkspace
                 bounds = Valid(row) ? Rect(row.GetValueOrDefault("bounds", new Rect2()).AsRect2()) : null,
                 scale = Valid(row) ? Point(row.GetValueOrDefault("scale", Vector2.One).AsVector2()) : null,
                 rotation_radians = Valid(row) ? row.GetValueOrDefault("rotation", 0.0).AsDouble() : (double?)null,
+                method = row.GetValueOrDefault("method", "").AsString(),
                 confidence = row.GetValueOrDefault("confidence", 0.0).AsDouble(), manual = row.GetValueOrDefault("manual", false).AsBool(),
                 identity_uncertain = row.GetValueOrDefault("identity_uncertain", false).AsBool(),
                 smoothed = row.GetValueOrDefault("smoothed", false).AsBool(),
@@ -110,6 +111,9 @@ public partial class MotionTrackingWorkspace
                         ? (float?)sample.ForwardBackwardError : null })
             }),
             face_geometry = FaceGeometry(project),
+            body_skeletons = BodySkeletonExport(project),
+            face_expressions = project.tracks.Where(track => track.ContainsKey("face_expressions"))
+                .Select(track => FaceExpressionCurves.Export(track, project.shot_cuts, project.source_frame_rate)),
             face_head_orientation = project.tracks.Where(track => track.ContainsKey("head_pose")).Select(track => new
             {
                 face_id = track.GetValueOrDefault("face_group", "").AsString(),
@@ -177,6 +181,29 @@ public partial class MotionTrackingWorkspace
         }, new JsonSerializerOptions { WriteIndented = true });
     }
 
+    // Stable COCO joint names and track IDs are the mapping adapter for
+    // rigs and external animation tools. These remain measured 2D landmarks,
+    // not inferred world-space bone rotations or metric skeletons.
+    private static IEnumerable<object> BodySkeletonExport(MotionTrackingDocument project)
+    {
+        foreach (var group in project.tracks.Where(track => track.GetValueOrDefault("body_group", "").AsString().Length > 0)
+            .GroupBy(track => track.GetValueOrDefault("body_group", "").AsString()))
+        {
+            var joints = group.Where(track => track.GetValueOrDefault("body_joint", -1).AsInt32() is >= 0 and < 17)
+                .GroupBy(track => track["body_joint"].AsInt32()).ToDictionary(g => g.Key, g => g.First());
+            yield return new
+            {
+                body_id = group.Key, topology = "COCO_17", space = "normalized_image_2d",
+                joints = Enumerable.Range(0, FootageBodyLandmarks.Names.Length).Select(i => new
+                {
+                    index = i, name = FootageBodyLandmarks.Names[i],
+                    track_id = joints.TryGetValue(i, out var track) ? track["id"].AsString() : null
+                }),
+                connections = FootageBodyLandmarks.Bones.Select(edge => new[] { edge.Start, edge.End })
+            };
+        }
+    }
+
     private static IEnumerable<object> FaceGeometry(MotionTrackingDocument project)
     {
         var sourceSize = project.source_frame_size;
@@ -212,7 +239,7 @@ public partial class MotionTrackingWorkspace
                 var coordinates = new Dictionary<int, Vector2>();
                 foreach (int joint in required)
                     if (points.TryGetValue(joint, out var series) && At(series, time) is { } point &&
-                        !point.Lost && point.Point.IsFinite())
+                        point.Observed)
                     {
                         var scaled = point.Point * new Vector2((float)aspect, 1);
                         if (scaled.IsFinite()) coordinates[joint] = scaled;

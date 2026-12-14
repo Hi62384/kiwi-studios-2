@@ -146,6 +146,7 @@ public partial class MotionTrackingTest
         var points = FootagePointTracker.Detect(frames[0].Image, 18)
             .Where(point => point.X > 12 && point.Y > 12 && point.X < width - 13 && point.Y < height - 13).Take(12);
         int consistent = 0;
+        List<MotionTrackingWorkspace.Sample>? measured = null;
         foreach (var point in points)
         {
             var seed = new MotionTrackingWorkspace.Sample(frames[0].Seconds, point / dimensions, 1, true, false);
@@ -155,9 +156,43 @@ public partial class MotionTrackingTest
             var backward = MotionTrackingWorkspace.TrackFrames(frames, frames.Count - 1, -1, forward[^1],
                 Array.Empty<MotionTrackingWorkspace.Sample>(), dimensions, 8, 12, .76, false, default);
             if (backward.Count == frames.Count && !backward[^1].Lost &&
-                (backward[^1].Point * dimensions).DistanceTo(point) < 2) consistent++;
+                (backward[^1].Point * dimensions).DistanceTo(point) < 2)
+            {
+                consistent++;
+                measured ??= forward;
+            }
         }
         Check(consistent >= 3, $"Real outdoor footage retains at least three cycle-consistent feature tracks ({consistent})");
+        if (measured != null)
+        {
+            // Edit a real decoded feature, rerun the tracker around the key,
+            // and restore the exact original observation and source time.
+            int middle = measured.FindIndex(1, sample => sample.Observed && sample.Time < measured[^1].Time);
+            Check(middle > 0, "Real-footage track has an observed interior correction frame");
+            if (middle > 0)
+            {
+                var original = measured[middle];
+                var track = new Godot.Collections.Dictionary
+                {
+                    ["times"] = measured.Select(sample => sample.Time).ToArray(),
+                    ["points"] = measured.Select(sample => sample.Point).ToArray(),
+                    ["quality"] = measured.Select(sample => sample.Quality).ToArray(),
+                    ["flags"] = measured.Select(sample => (sample.Manual ? 1 : 0) | (sample.Lost ? 2 : 0) |
+                        (sample.Uncertain ? 4 : 0) | (sample.Estimated ? 8 : 0)).ToArray(),
+                    ["fb_error"] = measured.Select(sample => sample.ForwardBackwardError).ToArray()
+                };
+                var correction = original with { Manual = true, Point = original.Point + new Vector2(1f / width, 0) };
+                MotionTrackingWorkspace.ApplyPointOverride(track, correction, .00001);
+                var edited = MotionTrackingWorkspace.ReadSamples(track);
+                var rerun = MotionTrackingWorkspace.TrackFrames(frames, 0, 1, measured[0],
+                    new[] { correction }, dimensions, 8, 12, .76, true, default);
+                MotionTrackingWorkspace.MergeTrackingResult(track, edited, rerun, frames.Select(frame => frame.Seconds).ToArray(), Array.Empty<double>());
+                Check(MotionTrackingWorkspace.ReadSamples(track).Contains(correction) &&
+                    MotionTrackingWorkspace.RestorePointOverride(track, original.Time, .00001) &&
+                    MotionTrackingWorkspace.ReadSamples(track).Contains(original),
+                    "Real-footage manual key survives retracking and restores the original measured observation");
+            }
+        }
         // Exercise the actual seekable decoder at non-zero source times,
         // not only the synthetic continuation state.
         var presentation = await CompositeFootageDecoder.ReadIndex(ActorVideo.executable("ffprobe"), path, default);

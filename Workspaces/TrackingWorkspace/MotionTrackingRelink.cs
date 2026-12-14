@@ -156,6 +156,8 @@ public partial class MotionTrackingWorkspace
         ResetPresentationIndex();
         var before = document.Snapshot();
         document.footage = newPath;
+        // Retain authored observations, but do not reuse appearance evidence from the old media.
+        foreach (var track in document.tracks) { track.Remove("body_association"); track.Remove("body_association_reverse"); }
         RememberMedia(newPath, info);
         _video = info;
         _offlineDuration = 0;

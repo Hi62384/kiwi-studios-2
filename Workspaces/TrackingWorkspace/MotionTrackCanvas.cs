@@ -15,6 +15,7 @@ public partial class MotionTrackCanvas : Control
     internal Rect2 FeatureRegion { get; set; }
     internal Rect2[] CameraExclusions { get; set; } = Array.Empty<Rect2>();
     internal Vector2[] Plane { get; set; } = Array.Empty<Vector2>();
+    internal Vector2[] PlaneGrid { get; set; } = Array.Empty<Vector2>();
     internal Vector2[] ProxyBoundary { get; set; } = Array.Empty<Vector2>();
     internal Rect2? ProxyOpening { get; set; }
     internal Vector2[] ObjectOutline { get; set; } = Array.Empty<Vector2>();
@@ -67,6 +68,8 @@ public partial class MotionTrackCanvas : Control
         {
             var outline = Array.ConvertAll(Plane, Project);
             DrawColoredPolygon(outline, new Color(.33f, .83f, .71f, .15f));
+            if (PlaneGrid.Length > 0)
+                DrawMultiline(Array.ConvertAll(PlaneGrid, Project), new Color(.4f, .85f, .84f, .6f), 1, true);
             DrawPolyline(new[] { outline[0], outline[1], outline[2], outline[3], outline[0] }, new Color("7adae4"), 2, true);
         }
         if (ProxyBoundary.Length > 0)
