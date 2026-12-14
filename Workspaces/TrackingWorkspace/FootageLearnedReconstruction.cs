@@ -66,16 +66,20 @@ internal static class FootageLearnedReconstruction
 
     internal static FootageDepthFusion.Cloud? Fuse(CalibratedView[] views, Vector2I size,
         FootageCameraCalibration.Intrinsics lens, float spacing, bool surface, CancellationToken cancellation)
+        => FuseWithEvidence(views, size, lens, spacing, surface, cancellation).Cloud;
+
+    internal static (FootageDepthFusion.Cloud? Cloud, Transform3D[] Verified) FuseWithEvidence(CalibratedView[] views, Vector2I size,
+        FootageCameraCalibration.Intrinsics lens, float spacing, bool surface, CancellationToken cancellation)
     {
-        if (views.Length < 2 || views.Length > FootageDepthFusion.MaxViews) return null;
-        // Pure rotation and negligible translation do not provide independent depth evidence.
+        if (views.Length < 2 || views.Length > FootageDepthFusion.MaxViews) return (null, []);
         var usable = views.Where(view => views.Any(other =>
             other.View.Camera.Origin.DistanceTo(view.View.Camera.Origin) >
             .002f * view.Fit.DepthAt((view.Fit.Minimum + view.Fit.Maximum) * .5f))).ToArray();
-        if (usable.Length < 2) return null;
+        if (usable.Length < 2) return (null, []);
         var verified = FootageDepthFusion.VerifyViews(usable.Select(v => v.View).ToArray(), size, lens, cancellation);
         var cloud = FootageDepthFusion.Fuse(verified, size, lens, spacing, cancellation);
-        if (cloud == null || !surface) return cloud;
-        return FootageSurfaceFusion.Build(cloud, verified, size, lens, spacing, cancellation);
+        if (cloud == null) return (null, []);
+        if (surface) cloud = FootageSurfaceFusion.Build(cloud, verified, size, lens, spacing, cancellation);
+        return (cloud, verified.Where(view => view.Result.ValidPixels > 0).Select(view => view.Camera).ToArray());
     }
 }

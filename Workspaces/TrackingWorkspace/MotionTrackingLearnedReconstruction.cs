@@ -83,12 +83,16 @@ public partial class MotionTrackingWorkspace
             _playing = false; _play.Text = "Play"; Refresh();
             var lens = Lens(project);
             var native = DecodeDimensions();
+            if (native.X <= 0 || native.Y <= 0) throw new InvalidOperationException("The footage stream has no readable raster.");
             int bound = FootageDepthFusion.BoundedSide(side, maxViews);
             double scale = Math.Min(1, bound / (double)Math.Max(native.X, native.Y));
             var size = new Vector2I(Math.Max(1, (int)Math.Round(native.X * scale)), Math.Max(1, (int)Math.Round(native.Y * scale)));
             double tolerance = .65 / FrameRate();
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             string path = ProjectSettings.GlobalizePath(project.footage);
+            var footageStamp = AlignedSourceStamp.Capture(path);
+            var modelStamp = AlignedSourceStamp.Capture(model);
+            bool CurrentSources() => footageStamp.Current() && modelStamp.Current();
             _status.Text = "Reading source presentation times…";
             var index = await Task.Run(async () =>
             {
@@ -102,7 +106,9 @@ public partial class MotionTrackingWorkspace
                 .Select(row => row["time"].AsDouble())
                 .Where(t => double.IsFinite(t) && Math.Abs(t - center) <= duration * .5 &&
                     FootageShotCuts.SameShot(project.shot_cuts, center, t))
-                .Select(t => index.At(t)).Distinct().OrderBy(t => t).ToArray();
+                .Select(t => (Requested: t, Decoded: ResolveAlignedPresentation(index.Times, t) ?? double.NaN))
+                .Where(pair => AcceptSweepPresentation(pair.Requested, pair.Decoded, tolerance, project.shot_cuts))
+                .Select(pair => pair.Decoded).Distinct().OrderBy(t => t).ToArray();
             // Collect a bounded set of eligible cameras before picking the
             // final views. Stopping as soon as maxViews is reached biases the
             // reconstruction toward the beginning of a long shot.
@@ -153,19 +159,23 @@ public partial class MotionTrackingWorkspace
                     if (view != null) { views.Add(view); accepted.Add((plan, view.Fit)); }
                 }
                 ((IProgress<string>)progress).Report("Cross-checking approximate depth and fusing geometry…");
-                return (Cloud: FootageLearnedReconstruction.Fuse(views.ToArray(), size, lens, spacing, surface,
-                    operation.Token), Accepted: accepted);
+                var fusion = FootageLearnedReconstruction.FuseWithEvidence(views.ToArray(), size, lens, spacing, surface, operation.Token);
+                return (Cloud: fusion.Cloud, Accepted: accepted, Verified: fusion.Verified);
             }, operation.Token);
             if (!IsInsideTree() || _work != operation || document != project || signature != ReconstructionSource(project)) return;
+            if (!CurrentSources()) { _status.Text = "The source footage or local model changed. Reconstruct again."; return; }
             if (result.Cloud == null) throw new InvalidOperationException("Learned views did not agree. Try stronger static landmarks, more overlapping views or a larger voxel spacing.");
             var sources = new Godot.Collections.Array<Settings>();
             foreach (var (plan, fit) in result.Accepted)
                 sources.Add(new Settings { ["footage"] = project.footage, ["time"] = plan.Time, ["pose"] = plan.Camera,
                     ["depth_units"] = 3, ["method"] = "learned_multiview", ["model"] = model.GetFile(),
-                    ["anchors"] = fit.Anchors, ["fit_rms"] = fit.RelativeRms });
+                    ["anchors"] = fit.Anchors, ["fit_rms"] = fit.RelativeRms,
+                    ["verified_depth"] = result.Verified.Contains(plan.Camera) });
+            double previewTime = result.Accepted.Where(view => result.Verified.Contains(view.Plan.Camera))
+                .OrderBy(view => Math.Abs(view.Plan.Time - center)).Select(view => view.Plan.Time).First();
             await SaveReconstructedMesh(project, result.Cloud.Geometry, "Approximate Learned Reconstruction", false,
-                center, result.Cloud.Colors, operation.Token, preview: true, expectedSource: signature, depthUnits: 3,
-                sources: sources);
+                previewTime, result.Cloud.Colors, operation.Token, preview: true, expectedSource: signature, depthUnits: 3,
+                sources: sources, externalSourcesCurrent: CurrentSources);
         }
         catch (OperationCanceledException) { if (!operation.IsCancellationRequested && IsInsideTree()) _status.Text = "Learned reconstruction timed out decoding footage."; }
         catch (Exception error) { if (IsInsideTree() && _work == operation) _status.Text = error.Message; }

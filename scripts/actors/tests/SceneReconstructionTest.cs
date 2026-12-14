@@ -43,6 +43,8 @@ public partial class SceneReconstructionTest : Node
             CheckMonocularCalibration();
             CheckLearnedPredictionSampling();
             CheckLearnedMultiview();
+            if (System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_HIGH_RES") == "1")
+                await CheckHighResolutionSources();
             string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
             if (!string.IsNullOrEmpty(fixtures))
             {

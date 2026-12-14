@@ -321,6 +321,9 @@ public partial class MotionTrackingWorkspace
             Refresh();
             _status.Text = "Decoding views and estimating depth…";
             string file = ProjectSettings.GlobalizePath(project.footage);
+            var footageStamp = AlignedSourceStamp.Capture(file);
+            var maskStamp = fixedMask.Length == 0 ? (AlignedSourceStamp?)null : AlignedSourceStamp.Capture(fixedMask);
+            bool CurrentSources() => footageStamp.Current() && (!maskStamp.HasValue || maskStamp.Value.Current());
             string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
             var lens = Lens(project);
             double tolerance = 1.1 / FrameRate();
@@ -348,7 +351,7 @@ public partial class MotionTrackingWorkspace
                 var cache = new Dictionary<double, FootageDepthSweep.View>();
                 async Task<FootageDepthSweep.View?> Load(SweepFrame frame)
                 {
-                    double time = index.At(frame.Time);
+                    double time = ResolveAlignedPresentation(index.Times, frame.Time) ?? double.NaN;
                     if (!AcceptSweepPresentation(frame.Time, time, tolerance * .5, cuts)) return null;
                     if (cache.TryGetValue(frame.Time, out var cached)) return cached;
                     if (!used.Add(time)) return null;
@@ -446,7 +449,7 @@ public partial class MotionTrackingWorkspace
                 return (depth, null, null);
             }, operation.Token);
             if (_work != operation || project != document || !IsInsideTree() || operation.IsCancellationRequested) return;
-            if (sourceSignature != ReconstructionSource(project))
+            if (sourceSignature != ReconstructionSource(project) || !CurrentSources())
             {
                 _status.Text = "Reconstruction inputs changed during processing. Estimate depth again.";
                 return;
@@ -464,10 +467,11 @@ public partial class MotionTrackingWorkspace
                     .Select(frame => decodedTimes[frame.Time]).DefaultIfEmpty(reference.Time).First();
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";
                 if (atlas != null) await SaveReconstructedMesh(project, atlas.Geometry, "Textured Footage Surface", false,
-                    previewTime, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature, sources: sources);
+                    previewTime, cancellation: operation.Token, atlas: atlas, expectedSource: sourceSignature, sources: sources,
+                    externalSourcesCurrent: CurrentSources);
                 else if (cloud == null) _status.Text = "The views did not agree on enough depth for this output.";
                 else await SaveReconstructedMesh(project, cloud.Geometry, title, false, previewTime, cloud.Colors, operation.Token,
-                    expectedSource: sourceSignature, sources: sources);
+                    expectedSource: sourceSignature, sources: sources, externalSourcesCurrent: CurrentSources);
                 return;
             }
             if (result == null || result.ValidPixels == 0)
@@ -490,7 +494,7 @@ public partial class MotionTrackingWorkspace
             using var image = Image.CreateFromData(size.X, size.Y, false, includeConfidence ? Image.Format.Rgbf : Image.Format.Rf, bytes);
             await SaveDepthMap(project, operation, image, "Footage Depth", (double)result.ValidPixels / result.Depth.Length,
                 KiwiFootageDepthMap.Method.Multiview, decodedTimes[reference.Time], reference.Camera, Lens(project), project.footage, includeConfidence,
-                expectedSource: sourceSignature);
+                expectedSource: sourceSignature, externalSourcesCurrent: CurrentSources);
         }
         catch (OperationCanceledException)
         {

@@ -71,6 +71,9 @@ public partial class MotionTrackingWorkspace
             _status.Text = "Estimating relative depth with the local model…";
             string decoder = ActorVideo.executable("ffmpeg"), probe = ActorVideo.executable("ffprobe");
             string path = ProjectSettings.GlobalizePath(project.footage);
+            var footageStamp = AlignedSourceStamp.Capture(path);
+            var modelStamp = AlignedSourceStamp.Capture(model);
+            bool CurrentSources() => footageStamp.Current() && modelStamp.Current();
             var result = await Task.Run(async () =>
             {
                 using var decode = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
@@ -83,6 +86,7 @@ public partial class MotionTrackingWorkspace
                 return (Depth: FootageMonocularDepth.Estimate(bytes, size, model, operation.Token), Time: frame);
             }, operation.Token);
             if (!IsInsideTree() || document != project || _work != operation || signature != ReconstructionSource(project)) return;
+            if (!CurrentSources()) { _status.Text = "The source footage or local model changed. Estimate depth again."; return; }
             var camera = CameraAt(project, result.Time, 1.1 / FrameRate());
             var anchors = MonocularAnchors(project, result.Depth, size, result.Time, camera, .65 / FrameRate());
             var calibrated = await Task.Run(() => FootageMonocularDepthCalibration.Estimate(anchors, operation.Token), operation.Token);
@@ -98,7 +102,8 @@ public partial class MotionTrackingWorkspace
             using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rf, FootageMonocularDepth.ToBytes(depth));
             await SaveDepthMap(project, operation, image, fit.HasValue ? "Landmark Calibrated Approximate Depth" : "Approximate Relative Depth",
                 coverage, KiwiFootageDepthMap.Method.Monocular, result.Time, camera, Lens(project), project.footage,
-                approximateRange: range, expectedSource: signature, monocularCalibration: fit);
+                approximateRange: range, expectedSource: signature, monocularCalibration: fit,
+                externalSourcesCurrent: CurrentSources);
         }
         catch (OperationCanceledException)
         {
