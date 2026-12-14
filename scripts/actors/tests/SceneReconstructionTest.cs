@@ -33,6 +33,7 @@ public partial class SceneReconstructionTest : Node
             CheckShotRange();
             CheckAxialShotRange();
             CheckDepthSampling();
+            CheckStereoRecoveryConsensus();
             CheckLensGeometry();
             CheckSweepPresentation();
             CheckAlignedSourceIdentity();
@@ -486,6 +487,25 @@ public partial class SceneReconstructionTest : Node
         Check(verified.ValidPixels > 0, "An empty duplicate witness cannot suppress measured depth from the same camera");
     }
 
+    private void CheckStereoRecoveryConsensus()
+    {
+        var primary = new FootageDepthSweep.Result(new[] { 3f, 0f, 0f, 0f, 0f, 0f },
+            new byte[] { 220, 0, 0, 0, 0, 0 }, 1);
+        var a = new FootageDepthSweep.Result(new[] { 9f, 4f, 4f, 4f, 4f, 4f },
+            new byte[] { 200, 180, 180, 180, 180, 180 }, 6);
+        var b = new FootageDepthSweep.Result(new[] { 9f, 4.05f, 6f, 4.05f, 4.05f, 0f },
+            new byte[] { 200, 160, 160, 160, 160, 0 }, 5);
+        var c = new FootageDepthSweep.Result(new[] { 9f, 0f, 7f, 9f, 4.04f, 9f },
+            new byte[] { 200, 0, 160, 160, 160, 160 }, 5);
+        var recovered = FootageDepthSweep.RecoverAgreement(primary, new[] { a, b, c },
+            new[] { true, true, true, true, false, true }, 1, 10, 96, default);
+        Check(recovered.Depth[0] == 3 && recovered.Confidence[0] == 220 &&
+            recovered.Depth[1] is > 3.99f and < 4.06f && recovered.Confidence[1] <= 128 &&
+            recovered.Depth[2] == 0 && recovered.Depth[3] is > 3.99f and < 4.06f &&
+            recovered.Depth[4] == 0 && recovered.Depth[5] == 0 && primary.Depth[1] == 0,
+            "Stereo recovery preserves original measured depth and accepts only textured independent consensus");
+    }
+
     private void CheckLensGeometry()
     {
         using var preset = new KiwiCameraCalibrationPreset
@@ -805,6 +825,29 @@ public partial class SceneReconstructionTest : Node
         var peers = await Task.Run(() => FootageDepthConsistency.SolvePeers(reference, supports, size, lens, near, far, 96, limit.Token), limit.Token);
         var first = new FootageDepthConsistency.DepthView(reference, solved, (1 / near - 1 / far) / 95);
         var verified = FootageDepthFusion.VerifyViews(peers.Prepend(first).ToArray(), size, lens, limit.Token);
+        // Compare recovery to the original measured sweep using the same
+        // actual captured frames and independent disparity ground truth.
+        var hybrid = await Task.Run(() =>
+        {
+            var all = peers.Prepend(first).ToArray();
+            return all.Select(view => view with
+            {
+                Result = FootageDepthSweep.SupplementStereo(view.View,
+                    views.Where(other => other.Camera != view.Camera).ToArray(),
+                    size, lens, near, far, 96, view.Result, limit.Token)
+            }).ToArray();
+        }, limit.Token);
+        var recoveredViews = FootageDepthFusion.VerifyViews(hybrid, size, lens, limit.Token);
+        var recovered = recoveredViews[0].Result;
+        var hybridErrors = Enumerable.Range(0, count).Where(i => disparity[i] > 0 && recovered.Confidence[i] > 0 && recovered.Depth[i] > 0)
+            .Select(i => Math.Abs(focal * baseline / recovered.Depth[i] - disparity[i])).Order().ToArray();
+        float hybridMedian = hybridErrors.Length == 0 ? float.PositiveInfinity : hybridErrors[hybridErrors.Length / 2];
+        float hybridP80 = hybridErrors.Length == 0 ? float.PositiveInfinity : hybridErrors[(hybridErrors.Length - 1) * 4 / 5];
+        var originalVerified = verified[0].Result;
+        int originalKnown = Enumerable.Range(0, count).Count(i => disparity[i] > 0 && originalVerified.Confidence[i] > 0 && originalVerified.Depth[i] > 0);
+        Check(hybridErrors.Length >= originalKnown && hybridMedian < 2.5f && hybridP80 < 6,
+            $"{name}: stereo-assisted verified coverage {hybridErrors.Length}/{known.Length} vs {originalKnown} original; median {hybridMedian:F3}px, p80 {hybridP80:F3}px");
+        if (hybridErrors.Length >= originalKnown && hybridMedian < 2.5f && hybridP80 < 6) verified = recoveredViews;
         float spacing = focal * baseline / known[known.Length / 2] * .05f;
         var cloud = FootageDepthFusion.Fuse(verified, size, lens, spacing, limit.Token);
         Check(cloud is { ViewsUsed: >= 2, Geometry.Vertices.Length: > 100 } &&

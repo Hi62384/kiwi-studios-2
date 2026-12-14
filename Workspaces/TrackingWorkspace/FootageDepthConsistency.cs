@@ -11,10 +11,10 @@ internal static class FootageDepthConsistency
 
     internal static FootageDepthSweep.Result Verify(FootageDepthSweep.Result estimate, FootageDepthSweep.View reference,
         FootageDepthSweep.View[] supports, Vector2I size, FootageCameraCalibration.Intrinsics lens, float near, float far,
-        int steps, CancellationToken cancellation)
+        int steps, CancellationToken cancellation, bool recoverStereo = false)
     {
         if (estimate.ValidPixels == 0) return estimate;
-        var witnesses = SolvePeers(reference, supports, size, lens, near, far, steps, cancellation);
+        var witnesses = SolvePeers(reference, supports, size, lens, near, far, steps, cancellation, recoverStereo);
         return VerifyView(estimate, reference, witnesses, size, lens, cancellation);
     }
 
@@ -88,7 +88,7 @@ internal static class FootageDepthConsistency
 
     internal static DepthView[] SolvePeers(FootageDepthSweep.View reference, FootageDepthSweep.View[] supports,
         Vector2I size, FootageCameraCalibration.Intrinsics lens, float near, float far, int steps,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool recoverStereo = false)
     {
         if (!FootageCameraCalibration.Valid(lens) || !FootageDepthSweep.ValidView(reference, size))
             return Array.Empty<DepthView>();
@@ -104,7 +104,7 @@ internal static class FootageDepthConsistency
             var peer = supports[index];
             var range = PeerRange(reference.Camera, peer.Camera.AffineInverse(), lens, near, far);
             var inputs = supports.Where((_, slot) => slot != index).Prepend(reference).ToArray();
-            if (FootageDepthSweep.Estimate(peer, inputs, size, lens, range.X, range.Y, steps, cancellation) is { ValidPixels: > 0 } solved)
+            if (FootageDepthSweep.Estimate(peer, inputs, size, lens, range.X, range.Y, steps, cancellation, recoverStereo) is { ValidPixels: > 0 } solved)
                 witnesses.Add(new DepthView(peer, solved, (1 / range.X - 1 / range.Y) / Math.Max(1, steps - 1),
                     ProjectionMask: peer.AnalysisMask));
         }
