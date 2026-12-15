@@ -4,10 +4,10 @@
   "name": "Footage editing and repair",
   "description": "",
   "order": "1797217453651775326",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775326Z",
-  "updated_at": "2026-12-15T22:02:18.260Z",
+  "updated_at": "2026-12-15T22:03:51.677Z",
   "branch": "codex/footage-editing-repair",
   "latest_commit": "6054a60d033344e1f9a7547b12d73c515996d71a",
-  "notes": "Required Actions run 49656639940 passed Compatibility, Forward+, and integrated regressions. Local editor/core passed 149 Compatibility, 185 Forward+, and 271 core checks, plus six workflow smoke scenes. On recorded footage, removal and denoise reduced selected-region error by 99% and 66%; editor peak working sets were 650 and 817 MiB. The Windows environment smoke shutdown leak reproduced on unchanged main with all 171 assertions passing. To test, correct a generated roto pose and retrack, key moving hair, then lock planar stabilization after a shot cut and remove a pedestrian with a Clean Plate range. Fine hair spill and broader production footage remain manual acceptance. Optional learned tools require local ONNX models; no application export."
+  "notes": "Follow-up real-footage acceptance for fine moving hair spill and genuine shaky handheld footage. Measure foreground and matte preservation, residual shake and crop behavior, then fix verified issues with bounded memory. No application export."
 }
