@@ -4,10 +4,10 @@
   "name": "Compositing",
   "description": "",
   "order": "1797217453651775327",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775327Z",
-  "updated_at": "2026-12-14T03:18:00Z",
-  "branch": "dev/footage-compositing-20261212",
+  "updated_at": "2026-12-15T21:29:10.679Z",
+  "branch": "codex/compositing-acceptance",
   "latest_commit": "3e8241e46c0f0981496ca0503f7b4fdc3b2abd0e",
-  "notes": "Exact-head Footage manipulation and integrated compositing regressions passed (49069060134); PR #19 merged. Follow-up matte-contact fix passed (49073741220), merged PR #20. Manually test non-destructive layers/node routing, retime/warp, passes, HDR/alpha, CGI/VFX integration and reusable bake assets. Full production footage and combined-checkout acceptance remain open."
+  "notes": "Auditing queued compositing requirements and validating an editable footage/CGI shot through layers, graph, masks, grading, render passes, timeline and video export. Prior regression coverage remains available from the previous delivery."
 }
