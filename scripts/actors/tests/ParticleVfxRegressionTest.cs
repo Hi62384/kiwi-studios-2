@@ -1328,6 +1328,19 @@ public partial class ParticleVfxRegressionTest : Node
             "Typed event payloads retain numeric and RGBA values without inventing absent components");
         Check(ParticleCueGraph.SceneEventPayload.From(new Vector3(float.NaN,1,1))==null &&
             ParticleCueGraph.SceneEventPayload.From("unsupported")==null, "Malformed and unsupported event values are rejected");
+        var t2 = new Transform2D(new Vector2(2,.25f),new Vector2(.5f,3),new Vector2(.42f,.7f));
+        var t3 = new Transform3D(new Basis(new Vector3(2,.1f,.2f),new Vector3(.3f,3,.4f),new Vector3(.5f,.6f,4)),
+            new Vector3(.42f,.7f,.8f));
+        var matrix2 = ParticleCueGraph.SceneEventPayload.From(t2);
+        var matrix3 = ParticleCueGraph.SceneEventPayload.From(t3);
+        Check(matrix2 is { } a2 && a2.Read(4)==7 && Math.Abs(a2.Read(5)-.42)<1e-6 &&
+            a2.Read(8)==2 && a2.Read(9)==.25 && double.IsNaN(a2.Read(7)) &&
+            double.IsNaN(a2.Read(10)) && double.IsNaN(a2.Read(14)) && double.IsNaN(a2.Read(0)),
+            "Transform2D payload retains affine origin/basis and missing dimensions stay missing");
+        Check(matrix3 is { } a3 && a3.Read(4)==8 && Math.Abs(a3.Read(5)-.42)<1e-6 &&
+            Math.Abs(a3.Read(13)-.4)<1e-6 && a3.Read(16)==4 && double.IsNaN(a3.Read(3)) &&
+            ParticleCueGraph.SceneEventPayload.From(new Transform3D(Basis.Identity,new Vector3(float.NaN,0,0)))==null,
+            "Transform3D payload retains its full affine basis, rejects nonfinite values and is not a color");
         using var nodes = new Settings
         {
             ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "any_keyframe" },
@@ -1344,7 +1357,8 @@ public partial class ParticleVfxRegressionTest : Node
         {
             new(1,Vector3.Zero,1,Payload:scalar),
             new(2,Vector3.One,1,Payload:ParticleCueGraph.SceneEventPayload.From(.75)),
-            new(2.5,Vector3.One,1)
+            new(2.5,Vector3.One,1),
+            new(3,Vector3.One,1,Payload:matrix3)
         };
         System.Collections.Generic.IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery query) =>
             Array.FindAll(events,e=>e.Time>=query.Earliest&&e.Time<=query.Latest);
@@ -1359,9 +1373,19 @@ public partial class ParticleVfxRegressionTest : Node
         var replay=ParticleCueGraph.Compile(graph);
         Check(ParticleCueGraph.HasCurrentBake(graph) && Evaluate(replay,2.6,2,.75f) &&
             Evaluate(replay,1.1,1,.37f), "Payload bytecode survives schedule baking and reverse seeks");
-        Check(ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,5})==null &&
-            ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,1.5})==null,
+        Check(ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,17})==null &&
+            ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,1.5})==null &&
+            ParticleCueGraph.EventNumberProgram.Read(new double[]{18,1,0,5})==null,
             "Payload bytecode validates component operands before evaluation");
+        using var payloadNode = nodes["payload"].AsGodotDictionary();
+        payloadNode["event_metric"] = 23; // transform origin X
+        Check(!ParticleCueGraph.HasCurrentBake(graph) && Evaluate(ParticleCueGraph.Compile(graph),3.1,3,.42f),
+            "Transform metrics invalidate old schedules and drive live per-event calculations");
+        using var transformBake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = transformBake;
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Evaluate(ParticleCueGraph.Compile(graph),3.1,3,.42f) &&
+            double.IsNaN(ParticleCueGraph.EventNumberProgram.Read(new double[]{18,0,0,5})!.Evaluate(1,0,events[0])),
+            "Baked transform metrics retain their meaning and do not fabricate scalar components");
     }
 
     private void VerifyEventCurves()

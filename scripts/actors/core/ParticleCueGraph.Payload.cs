@@ -3,16 +3,43 @@ using System;
 
 internal sealed partial class ParticleCueGraph
 {
-    // Four scalar components form a small immutable event value. Unlike
-    // Variant references, this payload is safe to keep in historical cues
-    // without owning a native resource or an arbitrary mutable dictionary.
-    internal enum PayloadType { Number = 1, Boolean = 2, Vector2 = 3, Vector3 = 4, Color = 5, Vector4 = 6 }
+    // Common payloads remain inline. Only a transform allocates its
+    // immutable managed matrix; no historical cue owns a native resource
+    // or an arbitrary mutable Variant dictionary.
+    internal enum PayloadType
+    {
+        Number = 1, Boolean = 2, Vector2 = 3, Vector3 = 4, Color = 5, Vector4 = 6,
+        Transform2D = 7, Transform3D = 8
+    }
 
-    internal readonly record struct SceneEventPayload(PayloadType Type, double X, double Y, double Z, double W)
+    internal sealed record TransformFields(Transform3D Matrix, bool TwoDimensional)
+    {
+        internal const int FirstField = 5, LastField = 16;
+
+        internal double Read(int field)
+        {
+            if (field is < FirstField or > LastField) return double.NaN;
+            int column = (field-FirstField)/3, component = (field-FirstField)%3;
+            // Do not fabricate a 2D Z coordinate or a third basis axis.
+            if (TwoDimensional && (component == 2 || column == 3)) return double.NaN;
+            Vector3 value = column switch
+            {
+                0 => Matrix.Origin, 1 => Matrix.Basis.X, 2 => Matrix.Basis.Y, _ => Matrix.Basis.Z
+            };
+            float number = value[component];
+            return float.IsFinite(number) ? number : double.NaN;
+        }
+    }
+
+    internal readonly record struct SceneEventPayload(PayloadType Type, double X, double Y, double Z, double W,
+        TransformFields? Transform = null)
     {
         internal double Read(int field)
         {
             if (field == 4) return (int)Type;
+            if (field >= TransformFields.FirstField)
+                return Type is PayloadType.Transform2D or PayloadType.Transform3D
+                    ? Transform?.Read(field) ?? double.NaN : double.NaN;
             int components = Type switch
             {
                 PayloadType.Number or PayloadType.Boolean => 1,
@@ -50,6 +77,18 @@ internal sealed partial class ParticleCueGraph
                     var c = value.AsColor();
                     return float.IsFinite(c.R) && float.IsFinite(c.G) && float.IsFinite(c.B) && float.IsFinite(c.A)
                         ? new(PayloadType.Color, c.R, c.G, c.B, c.A) : null;
+                case Variant.Type.Transform2D:
+                    var matrix2 = value.AsTransform2D();
+                    if (!matrix2.Origin.IsFinite() || !matrix2.X.IsFinite() || !matrix2.Y.IsFinite()) return null;
+                    var expanded = new Transform3D(
+                        new Basis(new Vector3(matrix2.X.X,matrix2.X.Y,0),
+                            new Vector3(matrix2.Y.X,matrix2.Y.Y,0),Vector3.Back),
+                        new Vector3(matrix2.Origin.X,matrix2.Origin.Y,0));
+                    return new(PayloadType.Transform2D,0,0,0,0,new TransformFields(expanded,true));
+                case Variant.Type.Transform3D:
+                    var matrix3 = value.AsTransform3D();
+                    return matrix3.IsFinite()
+                        ? new(PayloadType.Transform3D,0,0,0,0,new TransformFields(matrix3,false)) : null;
                 default:
                     return null;
             }
