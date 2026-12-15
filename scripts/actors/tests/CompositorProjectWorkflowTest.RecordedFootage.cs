@@ -17,7 +17,11 @@ public partial class CompositorProjectWorkflowTest
         if (hairDetail.Length > 0) await VerifyRecordedKey(workspace.evaluator, hairDetail, true);
         if (walking.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, walking, "walking", .51f);
         if (panning.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, panning, "pan", .43f);
-        if (shaking.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, shaking, "shake", .42f);
+        if (shaking.Length > 0)
+        {
+            await VerifyRecordedHandheld(workspace.evaluator, shaking, "shake", .42f);
+            await VerifyRecordedHandheld(workspace.evaluator, shaking, "shake_reanchored", .42f);
+        }
         if (outdoor.Length > 0) await VerifyRecordedRemoval(workspace.evaluator, outdoor);
         if (green.Length > 0 || outdoor.Length > 0 || hairDetail.Length > 0 || walking.Length > 0 || panning.Length > 0 || shaking.Length > 0)
         {

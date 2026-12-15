@@ -15,7 +15,10 @@ public partial class CompositorProjectWorkflowTest
         double duration = media.GetValueOrDefault("duration", 0.0).AsDouble();
         var sourceSize = CompositeFootageGeometry.Read(media).Size;
         var proxy = CompositeFootageGeometry.Fit(sourceSize, 320 * 180);
-        double start = label == "pan" ? 1.0 : 0.0;
+        bool severeShake = label is "shake" or "shake_reanchored";
+        // The ostrich plate has a heavily blurred jump at about 1.3 s. Evaluate the
+        // observed motion on each side with a new reference after the failed interval.
+        double start = label switch { "pan" => 1.0, "shake_reanchored" => 1.5, _ => 0.0 };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         string ffmpeg = ActorVideo.executable("ffmpeg");
         var observations = await Task.Run(async () =>
@@ -24,7 +27,9 @@ public partial class CompositorProjectWorkflowTest
                 Math.Min(duration, start + 3.2), timeout.Token, lowResource: true);
             return TrackRecordedBackdrop(frames, backgroundHeight, timeout.Token);
         }, timeout.Token);
-        bool complete = observations.Count > fps * 2.8 && observations[^1].Time - observations[0].Time > 2.8;
+        double minimumSeconds = severeShake ? 1 : 2.8;
+        bool complete = observations.Count > fps * minimumSeconds &&
+            observations[^1].Time - observations[0].Time > minimumSeconds;
         Check(complete,
             $"Recorded {label} has measured background motion on {observations.Count} source presentations");
         if (!complete) return;
@@ -42,6 +47,11 @@ public partial class CompositorProjectWorkflowTest
         video.settings["stabilize_window"] = smoothing;
         video.settings["stabilize_auto_crop"] = true;
         video.settings["stabilize_shot_crop"] = true;
+        if (label == "shake" && observations[^1].Time < 1.4)
+        {
+            Check(evaluator.TrackingProjection(document, video, 1.4) == null,
+                "Recorded severe motion reports an unobserved stabilization pose through the blurred jump");
+        }
         var model = CompositeStabilizationModel.Read(video.settings);
         var originalPath = new List<Vector2>(observations.Count);
         var stablePath = new List<Vector2>(observations.Count);
@@ -83,7 +93,7 @@ public partial class CompositorProjectWorkflowTest
             }
         }
         double before = Jitter(originalPath, presentationTimes, fps), after = Jitter(stablePath, presentationTimes, fps);
-        Check(stablePath.Count == observations.Count && before > .035 && after < before * .75 &&
+        Check(stablePath.Count == observations.Count && before > (severeShake ? 1 : .035) && after < before * .75 &&
             maximumCrop - minimumCrop < .001 && minimumCrop > .65,
             $"Recorded {label} reduces background jitter {before:F3}->{after:F3}px and holds fixed crop {minimumCrop:P2}; dynamic crop {minimumDynamicCrop:P2}–{maximumDynamicCrop:P2}");
         if (label == "pan" && stablePath.Count > 1)
