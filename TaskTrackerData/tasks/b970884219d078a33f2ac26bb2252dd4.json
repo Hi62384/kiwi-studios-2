@@ -6,8 +6,8 @@
   "order": "1797217453651775327",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775327Z",
-  "updated_at": "2026-12-15T21:49:01.855Z",
+  "updated_at": "2026-12-15T21:57:20.862Z",
   "branch": "codex/compositing-acceptance",
-  "latest_commit": "6796d993179d480e9837e9719d9dcff3f06a833d",
-  "notes": "Pushed compositor range, matte PNG and bounded-encoder fixes with a recorded-shot regression. Core, workspace and recorded-shot tests passed in Compatibility and Forward+ where applicable. Measured-depth real-footage CGI passed 46 checks, including 1440x1080. Tracking, reconstruction, handoff and particle VFX passed. Environment scene passed 171 assertions but the Compatibility runner rejected four texture-leak diagnostics at shutdown. Investigating the gate failure."
+  "latest_commit": "48a41db27b85c6b73d74a3ed10a45c08c983a0ed",
+  "notes": "Both compositor renderers pass the saved recorded-shot workflow and MP4 pixel/count checks. Compatibility core passed 271 checks with pinned models; native UI, workspace, tracking, reconstruction, handoff and particle VFX passed. Forward+ measured-depth CGI passed 46 checks, including 1440x1080 (1.29 GiB peak process RAM). Environment accumulation passed 171 assertions in both renderers but Compatibility consistently emits shutdown texture leaks, failing the required harness. Linux Actions dispatch was blocked by credential-access review. Reproduce with environment_accumulation_test on Compatibility. Production-shot and multi-plate 1080p acceptance remain open."
 }
