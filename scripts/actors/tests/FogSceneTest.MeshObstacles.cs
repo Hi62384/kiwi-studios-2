@@ -7,8 +7,40 @@ using GArray = Godot.Collections.Array;
 
 public partial class FogSceneTest
 {
+    private void SurfaceCorrespondenceFixture()
+    {
+        static ArrayMesh Triangle(Vector3[] points, int[] indices)
+        {
+            using var arrays = new GArray();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = points;
+            arrays[(int)Mesh.ArrayType.Index] = indices;
+            var mesh = new ArrayMesh();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            return mesh;
+        }
+        // Two triangles: one remains still, the other has a moving vertex.
+        var rest = new[] { Vector3.Zero, Vector3.Right, Vector3.Up,
+            new Vector3(4,0,0), new Vector3(5,0,0), new Vector3(4,1,0) };
+        var moved = (Vector3[])rest.Clone();
+        moved[5] += Vector3.Back;
+        int[] indices = { 0,1,2,3,4,5 };
+        using var before = Triangle(rest, indices);
+        using var after = Triangle(moved, indices);
+        var field = FogMeshSurfaceMotion.Create(after, Transform3D.Identity, before, Transform3D.Identity);
+        Check(field != null && field.TryVelocity(new Vector3(.2f,.2f,0), 2, out var still) && still.IsZeroApprox(),
+            "A stationary mesh region does not inherit unrelated surface deformation");
+        Vector3 middle = (moved[3]+moved[4]+moved[5])/3;
+        Check(field != null && field.TryVelocity(middle, 3, out var velocity) &&
+            velocity.DistanceTo(Vector3.Back) < .001f, "Triangle correspondence interpolates actual vertex displacement");
+        using var changed = Triangle(rest, new[] { 0,2,1,3,4,5 });
+        Check(FogMeshSurfaceMotion.Create(after, Transform3D.Identity, changed, Transform3D.Identity) == null,
+            "A topology change rejects surface correspondence");
+    }
+
     private async Task LinkedMeshObstacleTimeline(ActorTimelineEditor editor, ActorData fog)
     {
+        SurfaceCorrespondenceFixture();
         var physics = (KiwiTimelinePhysics)editor.physics;
         using var box = new BoxMesh { Size = Vector3.One * 2 };
         using var source = box.SurfaceGetArrays(0);
@@ -20,10 +52,15 @@ public partial class FogSceneTest
         using var shape = new GArray();
         shape.Resize((int)Mesh.ArrayType.Max);
         shape[(int)Mesh.ArrayType.Vertex] = points.Select(p => p.X > 0 ? Vector3.Right : Vector3.Zero).ToArray();
+        using var pinchShape = new GArray();
+        pinchShape.Resize((int)Mesh.ArrayType.Max);
+        pinchShape[(int)Mesh.ArrayType.Vertex] = points.Select(p => p.X > 0 && p.Y > 0 && p.Z > 0
+            ? Vector3.Forward * .75f : Vector3.Zero).ToArray();
         using var mesh = new ArrayMesh { BlendShapeMode = Mesh.BlendShapeMode.Relative };
         mesh.AddBlendShape("Stretch");
+        mesh.AddBlendShape("Pinch");
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
-            new Godot.Collections.Array<GArray> { shape });
+            new Godot.Collections.Array<GArray> { shape, pinchShape });
         string path = $"user://fog_posed_obstacle_{ActorData.new_id()}.res";
         string textPath = path[..^4] + ".tres";
         const string slot = "fog_mesh_obstacle_0";
@@ -35,7 +72,7 @@ public partial class FogSceneTest
             foreach (string assetPath in new[] { path, textPath })
             {
                 var loaded = KiwiModelSourceLink.load_resource(assetPath) as ArrayMesh;
-                Check(loaded != null && loaded.GetSurfaceCount() == 1 && loaded.GetBlendShapeCount() == 1,
+                Check(loaded != null && loaded.GetSurfaceCount() == 1 && loaded.GetBlendShapeCount() == 2,
                     $"Native morph source round-trips through model source cache ({assetPath}, exists={ResourceLoader.Exists(assetPath)})");
             }
             var clip = Create(editor, "basic_mesh", new Settings
@@ -128,6 +165,33 @@ public partial class FogSceneTest
                 (past["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X > 1 &&
                 (stretched["world_to_unit"].AsTransform3D() * new Vector3(1.25f, .25f, .25f)).X < 1,
                 $"Historical mesh occupancy is available without an active visual runtime ({pastError}; {stretchedError})");
+
+            // A corner pinch changes the local surface while the remaining
+            // corners hold the exact same bounds. Affine bounds motion alone
+            // would report zero wake in this case.
+            track.keys[1].value = 0.0;
+            var pinch = new ActorAnimationTrack { path = new[] { "model_shape_weights", "Pinch" }, label = "Obstacle pinch" };
+            pinch.keys.Add(new ActorKeyframe { time = 0, value = 0.0 });
+            pinch.keys.Add(new ActorKeyframe { time = .25, value = 1.0 });
+            actor.animation_tracks.Add(pinch);
+            fog.set_value("fog_obstacle_motion", 1.0);
+            editor.model.EmitSignal(ActorTimeline.SignalName.changed);
+            physics.mark_dirty();
+            await Seek(editor, .2);
+            using var pinched = FogActorOperations.PrepareHistoricalActorBoundary(actor, null, Transform3D.Identity, physics, .2);
+            var pinchSpeed = State()["fog_boundary_velocity"].AsVector3Array();
+            Check(pinched.ContainsKey("world_to_unit") && past.ContainsKey("world_to_unit") &&
+                pinched["world_to_unit"].AsTransform3D().IsEqualApprox(past["world_to_unit"].AsTransform3D()) &&
+                pinchSpeed.Any(v => v.Z < -.05f),
+                $"A non-affine deformation with unchanged bounds creates a real local surface wake (min_z={pinchSpeed.Min(v=>v.Z):F3})");
+            var pinchDensity = State()["fog_density"].AsFloat32Array();
+            await Seek(editor, 0);
+            await Seek(editor, .2);
+            Check(State()["fog_boundary_velocity"].AsVector3Array().SequenceEqual(pinchSpeed) &&
+                State()["fog_density"].AsFloat32Array().SequenceEqual(pinchDensity),
+                "Non-affine surface motion replays deterministically after rewind");
+            actor.animation_tracks.Remove(pinch);
+            track.keys[1].value = 1.0;
 
             // Normal file-drop/model insertion creates a Point3D instance
             // root containing mesh actors. An explicit link to that root

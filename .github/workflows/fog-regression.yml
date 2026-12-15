@@ -1,7 +1,7 @@
 name: Volumetric fog and cloud regression
 on:
   push:
-    branches: [dev/fog-cloud-reliability, dev/overhaul-fog-mesh-obstacles-20261213, dev/fog-cloud-finalization-20261213]
+    branches: [dev/fog-cloud-reliability, dev/overhaul-fog-mesh-obstacles-20261213, dev/fog-cloud-finalization-20261213, dev/fog-surface-motion-20261214]
   workflow_dispatch:
 permissions:
   contents: read

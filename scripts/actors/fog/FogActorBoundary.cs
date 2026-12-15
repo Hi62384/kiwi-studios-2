@@ -5,7 +5,7 @@ using Settings = Godot.Collections.Dictionary;
 
 public partial class FogActorOperations
 {
-    internal static Settings PrepareActorBoundary(ActorRuntime? target, Transform3D? actorPose = null, KiwiTimelinePhysics? controller = null, double time = 0)
+    internal static Settings PrepareActorBoundary(ActorRuntime? target, Transform3D? actorPose = null, KiwiTimelinePhysics? controller = null, double time = 0, bool motionOnly = false)
     {
         Settings Error(string message) => new() { ["error"] = message };
         if (target == null || !GodotObject.IsInstanceValid(target)) return Error("The boundary mesh actor is missing.");
@@ -19,6 +19,7 @@ public partial class FogActorOperations
         Collect(root);
         if (meshes.Count == 0) return Error("Select an actor containing closed meshes for the fog boundary.");
         if (meshes.Count > 16) return Error("Fog boundaries support at most 16 mesh components.");
+        if (motionOnly && meshes.Count != 1) return Error("Surface correspondence requires one deforming mesh.");
         using var sampled = controller != null && target.Get("actor").As<ActorData>() is ActorData data
             ? ActorAnimation.sampled_values(data, controller._local(data, time)) : null;
         var snapshots = new Dictionary<MeshInstance3D, (Mesh Mesh, Transform3D? RigPose)>();
@@ -69,7 +70,8 @@ public partial class FogActorOperations
             pose = actorPose.Value * current.AffineInverse() * pose;
         }
         if (actorPose.HasValue && snapshots[mesh].RigPose is Transform3D sampledRigPose) pose = sampledRigPose;
-        return PrepareSingleBoundary(snapshots[mesh].Mesh, pose);
+        var posedMesh = snapshots[mesh].Mesh;
+        return PrepareSingleBoundary(posedMesh, pose, posedMesh != mesh.Mesh ? mesh.Mesh : null, motionOnly);
     }
 
     internal static Settings PrepareHistoricalActorBoundary(KiwiTimelinePhysics controller, string actorId, double time)
@@ -81,7 +83,7 @@ public partial class FogActorOperations
     }
 
     internal static Settings PrepareHistoricalActorBoundary(ActorData actor, ActorRuntime? runtime,
-        Transform3D pose, KiwiTimelinePhysics controller, double time)
+        Transform3D pose, KiwiTimelinePhysics controller, double time, bool motionOnly = false)
     {
         // For a native mesh asset, use the authored source and the exact
         // clip-local animation sample, not the mesh of the display runtime.
@@ -110,21 +112,38 @@ public partial class FogActorOperations
                 {
                     if (!FogDeformedMesh.TryPrepareStandalone(source, sampled, out var snapshot, out string error) ||
                         snapshot == null) return new Settings { ["error"] = error };
-                    return PrepareSingleBoundary(snapshot, pose);
+                    return PrepareSingleBoundary(snapshot, pose, snapshot != source ? source : null, motionOnly);
                 }
-                using var fallback = PrepareActorBoundary(runtime, pose, controller, time);
+                using var fallback = PrepareActorBoundary(runtime, pose, controller, time, motionOnly);
                 string fallbackError = fallback.GetValueOrDefault("error", "").AsString();
                 if (fallbackError.Length == 0) return fallback.Duplicate();
                 return new Settings { ["error"] = $"Cannot resolve standalone mesh source ({raw.VariantType}, '{path}', exists={path.Length > 0 && ResourceLoader.Exists(path)}): {fallbackError}" };
             }
         }
-        return PrepareActorBoundary(runtime, pose, controller, time);
+        return PrepareActorBoundary(runtime, pose, controller, time, motionOnly);
     }
 
-    private static Settings PrepareSingleBoundary(Mesh mesh, Transform3D pose)
+    private static Settings PrepareSingleBoundary(Mesh mesh, Transform3D pose, Mesh? motionSource = null,
+        bool motionOnly = false)
     {
         Settings Error(string message) => new() { ["error"] = message };
         if (!UsableBoundaryTransform(pose)) return Error("The boundary mesh actor has an invalid transform.");
+        bool deforming = motionSource != null && mesh is ArrayMesh;
+        Settings Motion(Settings result)
+        {
+            if (deforming)
+            {
+                result["motion_mesh"] = mesh;
+                result["motion_pose"] = pose;
+                result["motion_source"] = unchecked((long)motionSource!.GetInstanceId());
+            }
+            return result;
+        }
+        // Previous fixed-step geometry is reconstructed without revoxelizing
+        // it or retaining vertex buffers in serialized simulation history.
+        if (motionOnly)
+            return deforming ? Motion(new Settings { ["error"] = "" }) :
+                Error("No deforming mesh correspondence is available.");
         using var prepared = FogMesh.prepare_mesh(mesh);
         string error = prepared.GetValueOrDefault("error", "").AsString();
         var texture = prepared.GetValueOrDefault("texture", default).AsGodotObject() as Texture3D;
@@ -135,7 +154,7 @@ public partial class FogActorOperations
             return Error("The selected boundary mesh has invalid bounds.");
         var toUnit = new Transform3D(Basis.FromScale(Vector3.One / bounds.Size), -bounds.Position / bounds.Size) * pose.AffineInverse();
         if (!toUnit.IsFinite()) return Error("The boundary mesh actor has an invalid transform.");
-        return new Settings { ["error"] = "", ["texture"] = texture, ["world_to_unit"] = toUnit, ["slices"] = prepared["slices"] };
+        return Motion(new Settings { ["error"] = "", ["texture"] = texture, ["world_to_unit"] = toUnit, ["slices"] = prepared["slices"] });
     }
 
     private static bool UsableBoundaryTransform(Transform3D pose)

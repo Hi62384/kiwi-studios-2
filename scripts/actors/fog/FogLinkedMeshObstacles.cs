@@ -11,7 +11,7 @@ public partial class FogMotionBridgeOperations
     // scene collider or mesh resource is changed.
     private HashSet<string>? RasterizeLinkedMeshObstacles(KiwiTimelinePhysics controller, string fogId,
         string boundaryActor, double time, Settings values, Transform3D domain, Transform3D priorInverse,
-        Vector3 dimensions, float motion, Vector3[] points, Settings previous, Settings next,
+        Vector3 dimensions, float motion, Vector3[] points, int[] neighbors, Settings previous, Settings next,
         byte[] solid, Vector3[] velocities)
     {
         if (controller._model is not ActorTimeline model) return null;
@@ -85,6 +85,15 @@ public partial class FogMotionBridgeOperations
                     (body.GetValueOrDefault("type", -1).AsInt32() is 0 or 2))
                     pose = body.GetValueOrDefault("pose", pose).AsTransform3D();
             }
+            string historyKey = "mesh-obstacle:" + id;
+            // At forward steps the previous pose is usually still in the
+            // bounded deformation cache. Sample it before the current pose.
+            using var priorGeometry = motion > 0 &&
+                previous.TryGetValue(historyKey + ":time", out var oldTime) &&
+                previous.TryGetValue(historyKey + ":pose", out var oldPose) &&
+                double.IsFinite(oldTime.AsDouble()) && oldTime.AsDouble() < time
+                ? FogActorOperations.PrepareHistoricalActorBoundary(actor, controller._runtime(id) as ActorRuntime,
+                    oldPose.AsTransform3D(), controller, oldTime.AsDouble(), true) : null;
             using var prepared = FogActorOperations.PrepareHistoricalActorBoundary(
                 actor, controller._runtime(id) as ActorRuntime, pose, controller, time);
             string error = prepared.GetValueOrDefault("error", "").AsString();
@@ -104,7 +113,6 @@ public partial class FogMotionBridgeOperations
             if (!FogExclusionVoxels.ValidSlices(slices))
             { controller._warn("Invalid posed fog obstacle voxel data."); continue; }
             var voxels = FogExclusionVoxels.Read(texture, slices);
-            string historyKey = "mesh-obstacle:" + id;
             var localToUnit = map * domain;
             Transform3D? oldUnitToLocal = null;
             if (previous.TryGetValue(historyKey, out var prior))
@@ -114,8 +122,30 @@ public partial class FogMotionBridgeOperations
                     oldUnitToLocal = priorInverse * oldMap.AffineInverse();
             }
             next[historyKey] = map;
+            FogMeshSurfaceMotion? surfaceMotion = null;
+            if (prepared.GetValueOrDefault("motion_mesh", default).AsGodotObject() is ArrayMesh currentMesh)
+            {
+                next[historyKey + ":time"] = time;
+                next[historyKey + ":pose"] = pose;
+                if (oldUnitToLocal.HasValue && priorGeometry != null &&
+                    priorGeometry.GetValueOrDefault("motion_mesh", default).AsGodotObject() is ArrayMesh priorMesh)
+                {
+                    if (prepared["motion_source"].AsInt64() != priorGeometry["motion_source"].AsInt64())
+                    {
+                        // A switched source is not a deformation of the
+                        // preceding surface; do not invent correspondence.
+                        oldUnitToLocal = null;
+                    }
+                    else if (currentMesh != priorMesh)
+                    {
+                        surfaceMotion = FogMeshSurfaceMotion.Create(currentMesh, domain.AffineInverse() *
+                            prepared["motion_pose"].AsTransform3D(), priorMesh,
+                            priorInverse * priorGeometry["motion_pose"].AsTransform3D());
+                    }
+                }
+            }
             RasterizeLinkedOccupancy(voxels, localToUnit, oldUnitToLocal, dimensions,
-                motion, points, solid, velocities);
+                motion, points, solid, velocities, surfaceMotion, neighbors);
             handled ??= new HashSet<string>(StringComparer.Ordinal);
             handled.Add(id);
             var rigValue = actor.values.GetValueOrDefault("model_skeleton_actor", default(Variant));
@@ -125,17 +155,20 @@ public partial class FogMotionBridgeOperations
         return handled;
     }
 
-    // Occupancy uses the actual posed closed shape. Motion follows its
-    // normalized bounds between steps (an approximation for local deformation,
-    // not per-vertex surface velocity). Rigid translation/rotation is preserved.
+    // Rigid motion retains the existing normalized transform. For a
+    // deforming mesh, boundary cells use matching triangle surface motion.
+    // Interior cells and exhausted/unsupported queries retain the bounded
+    // affine fallback; the pressure solver only uses exposed solid faces.
     internal static void RasterizeLinkedOccupancy(FogExclusionVoxels voxels, Transform3D localToUnit,
         Transform3D? oldUnitToLocal, Vector3 dimensions, float motion, Vector3[] points,
-        byte[] solid, Vector3[] velocities)
+        byte[] solid, Vector3[] velocities, FogMeshSurfaceMotion? surfaceMotion = null, int[]? neighbors = null)
     {
         if (!FogUsableTransform(localToUnit) || !dimensions.IsFinite() ||
             dimensions.X <= 0 || dimensions.Y <= 0 || dimensions.Z <= 0 ||
             points.Length != solid.Length || points.Length != velocities.Length) return;
         bool moving = oldUnitToLocal is { } previous && FogUsableTransform(previous) && float.IsFinite(motion) && motion > 0;
+        var localSolid = moving && surfaceMotion != null && neighbors?.Length == points.Length * 6
+            ? new byte[points.Length] : null;
         for (int i = 0; i < points.Length; i++)
         {
             var local = points[i] * dimensions;
@@ -144,7 +177,28 @@ public partial class FogMotionBridgeOperations
                 unit.X > 1 || unit.Y > 1 || unit.Z > 1 || voxels.Sample(unit) <= .5f) continue;
             solid[i] = 1;
             if (!moving) continue;
+            if (localSolid != null) { localSolid[i] = 1; continue; }
             var speed = (local - oldUnitToLocal!.Value * unit) * motion;
+            if (speed.IsFinite() && speed.LengthSquared() > velocities[i].LengthSquared()) velocities[i] = speed;
+        }
+        if (localSolid == null) return;
+        int remaining = FogMeshSurfaceMotion.MaximumCellQueries;
+        for (int i = 0; i < localSolid.Length; i++)
+        {
+            if (localSolid[i] == 0) continue;
+            var local = points[i] * dimensions;
+            var speed = (local - oldUnitToLocal!.Value * (localToUnit * local)) * motion;
+            bool exposed = false;
+            for (int side = 0; side < 6; side++)
+            {
+                int neighbor = neighbors![i * 6 + side];
+                if (neighbor < 0 || localSolid[neighbor] == 0) { exposed = true; break; }
+            }
+            if (exposed && remaining > 0)
+            {
+                remaining--;
+                if (surfaceMotion!.TryVelocity(local, motion, out var actual)) speed = actual;
+            }
             if (speed.IsFinite() && speed.LengthSquared() > velocities[i].LengthSquared()) velocities[i] = speed;
         }
     }
