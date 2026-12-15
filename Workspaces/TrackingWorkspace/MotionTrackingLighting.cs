@@ -330,7 +330,7 @@ public partial class MotionTrackingWorkspace
         dialog.PopupCentered();
     }
 
-    private void MatchLightFromSphere()
+    private void MatchLightFromSphere(bool visibleSource = false)
     {
         var project = document;
         double time = project.cursor;
@@ -342,13 +342,15 @@ public partial class MotionTrackingWorkspace
         var lens = Lens(project);
         _playing = false;
         _play.Text = "Play";
-        var dialog = new ConfirmationDialog { Name = "FootageSphereLightMatch", Title = "Match Light from a Matte Sphere",
+        var dialog = new ConfirmationDialog { Name = "FootageSphereLightMatch", Title = visibleSource ? "Estimate Light from Footage" : "Match Light from a Matte Sphere",
             OkButtonText = "Add scene light" };
         AddChild(dialog);
         var form = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
         dialog.AddChild(form);
         var help = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            Text = "Use a neutral matte sphere in the current frame. Enter its center from the top left and its radius as a percentage of frame width. Choose a small sphere with a visible outline and minimal glare." };
+            Text = visibleSource
+                ? "Looks for a single compact bright region that could be a distant light source. Check that the region is an actual emitter before adding the estimate."
+                : "Use a neutral matte sphere in the current frame. Enter its center from the top left and its radius as a percentage of frame width. Choose a small sphere with a visible outline and minimal glare." };
         form.AddChild(help);
         var x = new SpinBox { MinValue = 0, MaxValue = 100, Step = .1, Value = 50, Suffix = "%" };
         var y = new SpinBox { MinValue = 0, MaxValue = 100, Step = .1, Value = 50, Suffix = "%" };
@@ -359,6 +361,12 @@ public partial class MotionTrackingWorkspace
         Setting(form, "Center X", x);
         Setting(form, "Center Y", y);
         Setting(form, "Radius", radius);
+        if (visibleSource)
+        {
+            x.GetParent<Control>().Hide();
+            y.GetParent<Control>().Hide();
+            radius.GetParent<Control>().Hide();
+        }
         Setting(form, "Scene ambient reference", ambient);
         var estimate = new Button { Text = "Estimate from current frame" };
         form.AddChild(estimate);
@@ -407,26 +415,43 @@ public partial class MotionTrackingWorkspace
                     var index = await CompositeFootageDecoder.ReadIndex(probe, path, request.Token).ConfigureAwait(false);
                     var pixels = await CompositeFootageDecoder.Decode(decoder, path, index.At(time), size.X, size.Y,
                         request.Token, index.Color).ConfigureAwait(false);
-                    return FootageSphereLighting.Estimate(pixels, size, index.Color.LinearDecode,
-                        uv * new Vector2(size.X, size.Y), fraction * size.X, reference);
+                    var sphere = visibleSource ? null : FootageSphereLighting.Estimate(pixels, size,
+                        index.Color.LinearDecode, uv * new Vector2(size.X, size.Y), fraction * size.X, reference);
+                    var source = visibleSource ? FootageVisibleLighting.Estimate(pixels, size,
+                        index.Color.LinearDecode, reference) : null;
+                    return (Sphere: sphere, Source: source);
                 }, request.Token);
                 if (!DialogOpen() || request.IsCancellationRequested || document != project) return;
-                if (match is not { } result)
+                if (match.Sphere == null && match.Source == null)
                 {
-                    summary.Text = "No reliable single-light fit. Check the sphere outline, glare, exposure and size.";
+                    summary.Text = visibleSource ? "No single compact bright emitter candidate was found."
+                        : "No reliable single-light fit. Check the sphere outline, glare, exposure and size.";
                     return;
                 }
-                var ray = FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, uv);
+                var sourceUv = match.Source?.Source ?? uv;
+                var ray = FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, sourceUv);
                 if (!ray.IsFinite() || ray.IsZeroApprox())
                 {
                     summary.Text = "The camera lens could not map the sphere center.";
                     return;
                 }
-                var rotation = new Basis(new Quaternion(Vector3.Back, -ray.Normalized()));
-                direction = (camera.Basis * (rotation * result.CameraDirection)).Normalized();
-                tint.Color = result.Tint;
-                energy.Value = Math.Clamp(result.Energy, energy.MinValue, energy.MaxValue);
-                summary.Text = $"Fit error {result.RelativeError:P0} · elevation " +
+                if (match.Sphere is { } sphere)
+                {
+                    var rotation = new Basis(new Quaternion(Vector3.Back, -ray.Normalized()));
+                    direction = (camera.Basis * (rotation * sphere.CameraDirection)).Normalized();
+                    tint.Color = sphere.Tint;
+                    energy.Value = Math.Clamp(sphere.Energy, energy.MinValue, energy.MaxValue);
+                    summary.Text = $"Sphere fit error {sphere.RelativeError:P0}";
+                }
+                else if (match.Source is { } source)
+                {
+                    direction = (camera.Basis * ray).Normalized();
+                    tint.Color = source.Tint;
+                    energy.Value = source.Energy;
+                    summary.Text = $"Image-based estimate · bright region at {source.Source.X:P0}, {source.Source.Y:P0}";
+                }
+                if (direction == null) return;
+                summary.Text += " · elevation " +
                     $"{Mathf.RadToDeg(Mathf.Asin(Math.Clamp(direction.Value.Y, -1f, 1f))):F1}°. " +
                     "Review tint and relative energy in the scene.";
                 dialog.GetOkButton().Disabled = false;

@@ -68,8 +68,37 @@ public partial class MotionTrackingTest : Node
         Check(FootageLightPhotometry.Estimate(image,size,true,lit,shade,4,.5)==null,
             "Clipped plate samples do not produce false light estimates");
     }
-
-private void CheckSphereLighting()
+    private void CheckVisibleLighting()
+    {
+        var size = new Vector2I(96, 80);
+        var bytes = new byte[size.X * size.Y * 4];
+        void Paint(int x, int y, byte r, byte g, byte b)
+        {
+            int i = (y * size.X + x) * 4;
+            bytes[i] = r;
+            bytes[i + 1] = g;
+            bytes[i + 2] = b;
+            bytes[i + 3] = 255;
+        }
+        void Source(int x0)
+        {
+            for (int y = 18; y < 26; y++)
+            for (int x = x0; x < x0 + 8; x++) Paint(x, y, 238, 206, 147);
+        }
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++) Paint(x, y, 80, 80, 80);
+        Check(FootageVisibleLighting.Estimate(bytes, size, false, .25) == null,
+            "Visible-source estimation rejects a uniformly lit frame");
+        Source(20);
+        var estimate = FootageVisibleLighting.Estimate(bytes, size, false, .25);
+        Check(estimate is { } result && result.Source.DistanceTo(new Vector2(24f / 96, 22f / 80)) < .015f &&
+            result.Tint.R > result.Tint.G && result.Tint.G > result.Tint.B && result.Energy > .25,
+            "Image-only estimation locates a warm visible source without a sphere");
+        Source(65);
+        Check(FootageVisibleLighting.Estimate(bytes, size, false, .25) == null,
+            "Separate bright sources do not produce a fictitious midpoint light");
+    }
+    private void CheckSphereLighting()
     {
         var size = new Vector2I(96, 80);
         var center = new Vector2(47.4f, 38.8f);
@@ -259,6 +288,7 @@ private void CheckSphereLighting()
             CheckShadowLight();
             CheckLightPhotometry();
             CheckSphereLighting();
+            CheckVisibleLighting();
             CheckObjectRecovery();
             CheckLongPointRecovery();
             CheckPointEdits();

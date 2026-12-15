@@ -184,7 +184,8 @@ public partial class MotionTrackingWorkspace : Control
         Button(settings, "Detect ground…", DetectGroundDialog);
         Button(settings, "Align to shot…", ChooseReferenceShot);
         Button(settings, "Match Light to Shadow…", MatchDirectionalLight);
-        Button(settings, "Match Light from Matte Sphere…", MatchLightFromSphere);
+        Button(settings, "Match Light from Matte Sphere…", () => MatchLightFromSphere());
+        Button(settings, "Estimate Light from Footage…", () => MatchLightFromSphere(true));
         settings.AddChild(_showReconstruction);
         _showReconstruction.Toggled += _ => RefreshOverlay();
         Button(settings, "Review Reconstruction Accuracy…", OpenReprojectionReport);
