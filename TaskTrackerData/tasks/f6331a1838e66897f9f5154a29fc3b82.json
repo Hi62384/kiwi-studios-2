@@ -4,10 +4,10 @@
   "name": "VFX graph and rendering",
   "description": "",
   "order": "1797217453651775320",
-  "status": "working_on",
+  "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775320Z",
-  "updated_at": "2026-12-15T21:51:49Z",
+  "updated_at": "2026-12-15T22:05:14Z",
   "branch": "codex/vfx-graph-rendering",
   "latest_commit": "b9e72456389b2583da08acb0b718d0b078af0fc4",
-  "notes": "Typed graph and Compatibility weather teardown checks passed. Full matrix found an intermittent environment update exception during Compatibility wave playback. Pushed a live-viewport and owned-stream fix plus a detached runtime regression. Exact-revision rebuild and affected dual-renderer checks are queued serially. No application export."
+  "notes": "C# build passed. All 21 maintained renderer/test combinations have passing results. Final VFX counts: 419 Compatibility, 427 Forward+. Weather 172 and scene data 267 passed; scene Save Variant dialog needed one retry. In Scene Workspace, wire Integer/Vector2 and event references, then bake and scrub 2D/3D presets with secondary effects and trails. Native GPU replay uses renderer-dependent budgets; use CPU routes for exact lifecycle event data. No application export."
 }
