@@ -6,8 +6,8 @@
   "order": "1797217453651775320",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775320Z",
-  "updated_at": "2026-12-15T19:30:45Z",
+  "updated_at": "2026-12-15T19:38:34Z",
   "branch": "codex/vfx-graph-rendering",
-  "latest_commit": "2338e7279ab908b847462f50fa6cd06be4821f3a",
-  "notes": "Checking integrated per-event graph evaluation, rendering, presets, trails and bake replay on the existing VFX implementation."
+  "latest_commit": "537b7592fdb2f8292cbbf553c733de948569ba00",
+  "notes": "VFX branch includes historical affine payloads, integer vector and quaternion payloads, and bounded latest-keyframe pose sampling. Initial Compatibility VFX regression passed 405 assertions. Exact-branch and integration checks are in progress."
 }
