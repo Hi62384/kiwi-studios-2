@@ -18,7 +18,9 @@ internal static class FootageSubjectExclusion
             var file = new FileInfo(Model);
             if (!file.Exists || file.Length <= 0 || file.Length > 32_000_000)
                 throw new InvalidDataException("Choose an installed lightweight subject-matte ONNX model (up to 32 MB).");
-            return new LocalOnnxSession(file.FullName);
+            // Return inference scratch allocations between frames instead
+            // of retaining an ONNX arena alongside depth and surface data.
+            return new LocalOnnxSession(file.FullName, useCpuMemoryArena: false);
         }
     }
 

@@ -9,7 +9,8 @@ internal sealed class LocalOnnxSession : IDisposable
     private enum Slot
     {
         ErrorMessage = 2, CreateEnv = 3, DisableTelemetry = 6, CreateSessionFromArray = 8, Run = 9,
-        CreateSessionOptions = 10, IntraOpThreads = 24, InputCount = 30, OutputCount = 31, InputType = 33, InputName = 36,
+        CreateSessionOptions = 10, DisableCpuMemArena = 19, IntraOpThreads = 24,
+        InputCount = 30, OutputCount = 31, InputType = 33, InputName = 36,
         OutputName = 37, CreateRunOptions = 39, TerminateRun = 46, CreateTensor = 49, TensorData = 51,
         TensorInfo = 55, ElementType = 60, DimensionCount = 61, Dimensions = 62, TensorShape = 65,
         CpuMemory = 69, FreeAllocation = 76, DefaultAllocator = 78, ReleaseEnv = 92, ReleaseStatus = 93,
@@ -76,6 +77,9 @@ internal sealed class LocalOnnxSession : IDisposable
     internal LocalOnnxSession(string path, params string[] outputNames)
         : this(path, 1, 0, outputNames) { }
 
+    internal LocalOnnxSession(string path, bool useCpuMemoryArena)
+        : this(path, 1, 0, Array.Empty<string>(), useCpuMemoryArena) { }
+
     // Explicit indexed output selection for models with multiple image inputs
     // and intermediate outputs. Existing single-image callers are unchanged.
     internal LocalOnnxSession(string path, int expectedInputs, int outputIndex)
@@ -84,7 +88,8 @@ internal sealed class LocalOnnxSession : IDisposable
     internal LocalOnnxSession(string path, int expectedInputs, params string[] outputNames)
         : this(path, expectedInputs, 0, outputNames) { }
 
-    private LocalOnnxSession(string path, int expectedInputs, int outputIndex, string[] outputNames)
+    private LocalOnnxSession(string path, int expectedInputs, int outputIndex, string[] outputNames,
+        bool useCpuMemoryArena = true)
     {
         if (expectedInputs is < 1 or > 2 || outputIndex < 0 || outputIndex >= 64)
             throw new ArgumentException("Unsupported local ONNX input/output contract.");
@@ -103,6 +108,7 @@ internal sealed class LocalOnnxSession : IDisposable
             try
             {
                 Check(Function<SetInt>(Slot.IntraOpThreads)(options, Math.Clamp(System.Environment.ProcessorCount / 2, 1, 4)));
+                if (!useCpuMemoryArena) Check(Function<Operation>(Slot.DisableCpuMemArena)(options));
                 var file = new FileInfo(path);
                 if (!file.Exists || file.Length is < 1 or > 512 * 1024 * 1024)
                     throw new InvalidDataException("Choose a self-contained ONNX model under 512 MB.");

@@ -425,6 +425,7 @@ public partial class MotionTrackingWorkspace
                             else if (candidate.Result.ValidPixels > solved[existing].Result.ValidPixels) solved[existing] = clean;
                         }
                     }
+                    subjectSession?.Dispose();
                     ((IProgress<string>)progress).Report("Cross-checking depth and fusing points…");
                     var verified = FootageDepthFusion.VerifyViews(solved.ToArray(), size, lens, operation.Token);
                     foreach (var view in verified)
@@ -444,6 +445,7 @@ public partial class MotionTrackingWorkspace
                 var views = new List<FootageDepthSweep.View>(3);
                 foreach (var frame in supporting)
                     if (await Load(frame).ConfigureAwait(false) is { } view) views.Add(view);
+                subjectSession?.Dispose();
                 var matches = views.ToArray();
                 var initial = FootageDepthSweep.Estimate(first, matches, size, lens, near, far, levels, operation.Token, recoverStereo);
                 if (voxelSize > 0 && initial != null)
