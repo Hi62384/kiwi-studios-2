@@ -1065,6 +1065,16 @@ public partial class EnvironmentAccumulationTest : Node
             ["overrides"] = new Settings { ["wind_velocity"] = Vector3.Left * 6 }
         });
         var runtime = new KiwiEnvironmentRuntime();
+        try
+        {
+            runtime._process(.25);
+            Check(runtime._stream_time == 0, "A detached environment skips stream processing until it has a viewport");
+        }
+        catch
+        {
+            runtime.Free();
+            throw;
+        }
         AddChild(runtime);
         runtime.SetProcess(false);
         using var document = new KiwiEnvironmentDocument { climate = climate };

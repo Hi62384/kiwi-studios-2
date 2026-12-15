@@ -24,7 +24,8 @@ public partial class EnvironmentRuntimeOperations : RefCounted
         var document = owner is KiwiEnvironmentRuntime runtime ? runtime.document : owner.Get("document").As<Resource>();
         return Live(document) ? document : null;
     }
-    private static RefCounted Stream(Node3D owner)=>owner.Get("building_stream").As<RefCounted>();
+    private static RefCounted Stream(Node3D owner) => owner is KiwiEnvironmentRuntime runtime
+        ? runtime.building_stream : owner.Get("building_stream").As<RefCounted>();
     private static CSharpScript Assets()=>GD.Load<CSharpScript>("res://Workspaces/EnvironmentWorkspace/KiwiEnvironmentAssets.cs");
     private static bool Live(GodotObject? value)=>value!=null&&GodotObject.IsInstanceValid(value);
     private static long Hash(Variant value)=>unchecked((uint)GD.Hash(value));
@@ -102,13 +103,27 @@ public partial class EnvironmentRuntimeOperations : RefCounted
     }
     public void process(Node3D owner,double delta)
     {
+        if (!owner.IsInsideTree() || owner.IsQueuedForDeletion() || owner.GetViewport() is not { } viewport) return;
         if(owner is KiwiEnvironmentRuntime roadRuntime)
         {
             roadRuntime.BeginUploadFrame(delta);
             roadRuntime.RoadAssets.Refresh(roadRuntime,roadRuntime.RoadAssets.PhysicsFull);
         }
-        var building=Stream(owner);if(building.Get("entries").AsGodotDictionary().Count>0)_buildings.process(building);double streamTime=owner.Get("_stream_time").AsDouble()+delta;owner.Set("_stream_time",streamTime);
-        var camera=owner.GetViewport().GetCamera3D();var priority=owner.Get("priority_camera").As<Camera3D>();if(camera==null&&Live(priority))camera=priority;var pose=camera?.GlobalTransform??Transform3D.Identity;bool visible=owner.IsVisibleInTree();
+        var building = Stream(owner);
+        if (Live(building))
+        {
+            if (building is WorldBuildingStream stream)
+            {
+                if (stream.entries.Count > 0) _buildings.process(stream);
+            }
+            else
+            {
+                using var entries = building.Get("entries").AsGodotDictionary();
+                if (entries.Count > 0) _buildings.process(building);
+            }
+        }
+        double streamTime=owner.Get("_stream_time").AsDouble()+delta;owner.Set("_stream_time",streamTime);
+        var camera=viewport.GetCamera3D();var priority=owner.Get("priority_camera").As<Camera3D>();if(camera==null&&Live(priority))camera=priority;var pose=camera?.GlobalTransform??Transform3D.Identity;bool visible=owner.IsVisibleInTree();
         if(streamTime>=.2||camera!=owner.Get("_stream_camera").As<Camera3D>()||pose!=owner.Get("_stream_pose").AsTransform3D()||owner.GlobalTransform!=owner.Get("_stream_root").AsTransform3D()||visible!=owner.Get("_stream_visible").AsBool())
         {
             owner.Set("_stream_time",0.0);owner.Set("_stream_camera",camera!=null?Variant.From(camera):default);owner.Set("_stream_pose",pose);owner.Set("_stream_root",owner.GlobalTransform);owner.Set("_stream_visible",visible);var streams=State(owner,"stream_nodes");foreach(var key in streams.Keys.ToArray()){var node=streams[key].As<Node3D>();if(!Live(node)||!node.HasMeta("scatter_stream")){streams.Remove(key);continue;}_instances.refresh(owner,node);}
