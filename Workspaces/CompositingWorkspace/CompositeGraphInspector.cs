@@ -551,6 +551,13 @@ public partial class CompositeGraphInspector : RefCounted
                     Number("Zoom", "zoom", 1, 1, 8, .01);
                     var cropWarp = _controls.check(parent, "Crop to stable area", Value("auto_crop", false).AsBool());
                     cropWarp.Toggled += value => Set("auto_crop", value);
+                    if (cropWarp.ButtonPressed)
+                    {
+                        var fixedCrop = _controls.check(parent, "Keep crop fixed across shot",
+                            Value("stabilize_shot_crop", false).AsBool());
+                        fixedCrop.Toggled += value => Set("stabilize_shot_crop", value);
+                        Number("Max crop zoom (0 = unlimited)", "stabilize_crop_max_zoom", 0, 0, 8, .01);
+                    }
                 }
                 break;
             case CompositeWarpNodes.Mesh:

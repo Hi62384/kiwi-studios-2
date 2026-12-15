@@ -553,18 +553,36 @@ public partial class CompositePixelFilters : RefCounted
     internal enum KeyView { Color, Distance, Spill, Uncertainty }
     internal const string ChromaSamples = "key_samples";
     internal const int MaximumChromaSamples = 8;
-    private readonly record struct KeySample(Vector3 Color, Vector3 Hue, Vector3 SpillDirection, float Peak)
+    private readonly record struct KeySample(Vector3 Color, Vector3 Hue, Vector3 SpillDirection, float Peak, int Primary)
     {
         internal static KeySample From(Vector3 color)
         {
             float peak = Math.Max(.00001f, Math.Max(color.X, Math.Max(color.Y, color.Z)));
             var hue = color / peak;
-            return new(color, hue, (hue - Vector3.One * ((hue.X + hue.Y + hue.Z) / 3)).Normalized(), peak);
+            int primary = hue.X > hue.Y && hue.X > hue.Z ? 0 : hue.Y > hue.Z ? 1 : 2;
+            if (hue[primary] - Math.Max(hue[(primary + 1) % 3], hue[(primary + 2) % 3]) < .2f) primary = -1;
+            return new(color, hue, (hue - Vector3.One * ((hue.X + hue.Y + hue.Z) / 3)).Normalized(), peak, primary);
         }
 
         internal float Distance(Vector3 color, Vector3 hue, float peak, float lumaWeight, float chromaWeight) =>
             SpillDirection.IsZeroApprox() ? color.DistanceTo(Color)
                 : hue.DistanceTo(Hue) * chromaWeight + Math.Abs(peak - Peak) * lumaWeight;
+
+        internal float SpillConfidence(Vector3 color, float peak, float dominance, float distance,
+            float keyBoundary, float spillRange)
+        {
+            float match = 1 - Mathf.SmoothStep(keyBoundary, keyBoundary + spillRange, distance);
+            if (match >= 1 || Primary < 0 || dominance <= 0) return match;
+            float competing = Math.Max(color[(Primary + 1) % 3], color[(Primary + 2) % 3]);
+            float excess = (color[Primary] - competing) / peak;
+            if (excess <= 0) return match;
+            // Mixed hair pixels can be far from the screen sample in saturation and brightness,
+            // while the dominant color still points toward the screen in opponent color space.
+            var chroma = color - Vector3.One * ((color.X + color.Y + color.Z) / 3);
+            float angleDistance = 1 - Math.Clamp(dominance / Math.Max(.00001f, chroma.Length()), 0, 1);
+            float hueMatch = 1 - Mathf.SmoothStep(.1f, .1f + spillRange, angleDistance);
+            return Math.Max(match, hueMatch * Mathf.SmoothStep(0, .12f, excess));
+        }
     }
 
     internal Image ChromaKey(Image source, Godot.Collections.Dictionary settings, Image? exclude, Image? protect,
@@ -658,8 +676,8 @@ public partial class CompositePixelFilters : RefCounted
             float available = 1 - (holes?[pixel] ?? 0);
             float dominance = Math.Max(0, rgb.Dot(direction));
             float boundary = 4 * alpha * (1 - alpha);
-            float spillWeight = (1 - Mathf.SmoothStep(tolerance + softness, tolerance + softness + spillRange, distance)) *
-                (1 - keep) * range;
+            float spillWeight = spill > 0 ? keys[nearest].SpillConfidence(rgb, peak, dominance, distance,
+                tolerance + softness, spillRange) * (1 - keep) * range : 0;
             spillWeight *= Mathf.Lerp(1, boundary, edgeOnly);
             if (protectWarm > 0)
             {

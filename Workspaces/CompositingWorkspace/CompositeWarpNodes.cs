@@ -123,14 +123,18 @@ public partial class CompositingEvaluator
             double fps = TrackingFrameRate(track);
             double zoom = Value(settings, "zoom", 1d).AsDouble();
             double window = Value(settings, "smoothing", 0d).AsDouble();
+            window = double.IsFinite(window) ? Math.Clamp(window, 0, 4) : 0;
+            double strength = Value(settings, "strength", 1d).AsDouble();
+            double maximum = Value(settings, "stabilize_crop_max_zoom", 0d).AsDouble();
+            bool autoCrop = stabilize && Value(settings, "auto_crop", false).AsBool();
             var shot = timingLayer != null && timingLayer.Get("kind").AsInt32() == (int)CompositeLayer.Kind.Video &&
                 CompositeFootageRelink.SameSource(track.footage, Text(timingLayer, "source_path"))
                 ? SourceShotBounds(timingLayer, at)
                 : (Start: double.NegativeInfinity, End: double.PositiveInfinity);
-            var projection = StabilizedProjection(track, at, fps, stabilize ? 2 : 1,
-                double.IsFinite(window) ? Math.Clamp(window, 0, 4) : 0, zoom,
-                stabilize && Value(settings, "auto_crop", false).AsBool(),
-                shotStart: shot.Start, shotEnd: shot.End, strength: Value(settings, "strength", 1d).AsDouble(), model: model);
+            var projection = autoCrop && Value(settings, "stabilize_shot_crop", false).AsBool()
+                ? ShotProjection(track, at, fps, window, zoom, maximum, shot.Start, shot.End, strength, model)
+                : StabilizedProjection(track, at, fps, stabilize ? 2 : 1, window, zoom, autoCrop,
+                    cropMaxZoom: maximum, shotStart: shot.Start, shotEnd: shot.End, strength: strength, model: model);
             if (projection == null) return MissingWarpFrame();
             mapping = center => FootagePlanarSolver.Map(projection, center / outputExtent) * (Vector2)sourceSize;
         }

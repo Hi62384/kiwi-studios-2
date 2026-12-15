@@ -9,9 +9,17 @@ public partial class CompositorProjectWorkflowTest
     {
         string green = OS.GetEnvironment("KIWI_KEY_REAL_FOOTAGE");
         string outdoor = OS.GetEnvironment("KIWI_MATTE_REAL_FOOTAGE");
+        string hairDetail = OS.GetEnvironment("KIWI_KEY_HAIR_DETAIL_FOOTAGE");
+        string walking = OS.GetEnvironment("KIWI_HANDHELD_WALK_FOOTAGE");
+        string panning = OS.GetEnvironment("KIWI_HANDHELD_PAN_FOOTAGE");
+        string shaking = OS.GetEnvironment("KIWI_HANDHELD_SHAKE_FOOTAGE");
         if (green.Length > 0) await VerifyRecordedKey(workspace.evaluator, green);
+        if (hairDetail.Length > 0) await VerifyRecordedKey(workspace.evaluator, hairDetail, true);
+        if (walking.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, walking, "walking", .51f);
+        if (panning.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, panning, "pan", .43f);
+        if (shaking.Length > 0) await VerifyRecordedHandheld(workspace.evaluator, shaking, "shake", .42f);
         if (outdoor.Length > 0) await VerifyRecordedRemoval(workspace.evaluator, outdoor);
-        if (green.Length > 0 || outdoor.Length > 0)
+        if (green.Length > 0 || outdoor.Length > 0 || hairDetail.Length > 0 || walking.Length > 0 || panning.Length > 0 || shaking.Length > 0)
         {
             using var process = System.Diagnostics.Process.GetCurrentProcess();
             GD.Print($"Recorded footage test process peak working set: {process.PeakWorkingSet64 / (1024 * 1024)} MiB");
@@ -58,7 +66,7 @@ public partial class CompositorProjectWorkflowTest
             throw new InvalidOperationException("Could not save the recorded footage verification still.");
     }
 
-    private async Task VerifyRecordedKey(CompositingEvaluator evaluator, string path)
+    private async Task VerifyRecordedKey(CompositingEvaluator evaluator, string path, bool hairDetail = false)
     {
         // Kaltura's recorded hair stress plate has an unoccluded key margin and a gray shirt.
         using var document = new CompositingDocument { canvas_size = new Vector2I(640, 360), frame_rate = 24, duration = 2 };
@@ -74,28 +82,57 @@ public partial class CompositorProjectWorkflowTest
         var output = AddRecordedFootageNode(graph, "Output");
         graph.output_node = output.id;
         ConnectRecordedFootage(graph, source, key);
-        ConnectRecordedFootage(graph, key, output);
-        foreach (double time in new[] { 0.0, .5, 1.0 })
+        ConnectRecordedFootage(graph, source, output);
+        if (hairDetail)
         {
+            using var original = await EvaluateRecordedFootage(evaluator, document, graph, 0);
+            if (original?.image is not { } plate)
+            {
+                Check(false, "Recorded hair detail plate: " + evaluator.last_error);
+                return;
+            }
+            key.settings["key_color"] = plate.GetPixel(plate.GetWidth() / 12, plate.GetHeight() / 4).LinearToSrgb();
+        }
+        graph.connections.RemoveAt(graph.connections.Count - 1);
+        ConnectRecordedFootage(graph, key, output);
+        string label = hairDetail ? "hair_detail" : "windblown_hair";
+        foreach (double time in hairDetail ? new[] { 0.0, .3, .6 } : new[] { 0.0, .5, 1.0 })
+        {
+            key.settings["spill"] = 0f;
+            using var untreated = await EvaluateRecordedFootage(evaluator, document, graph, time);
+            key.settings["spill"] = .8f;
             using var keyed = await EvaluateRecordedFootage(evaluator, document, graph, time);
-            if (keyed?.image is not { } image)
+            if (keyed?.image is not { } image || untreated?.image is not { } withoutSpill)
             {
                 Check(false, "Recorded green-screen decode and key: " + evaluator.last_error);
                 return;
             }
             var size = image.GetSize();
-            float back = image.GetPixel(size.X / 8, size.Y / 3).A;
-            float shirt = image.GetPixel(size.X / 2, size.Y * 9 / 10).A;
+            float back = image.GetPixel(size.X / 12, size.Y / 4).A;
+            int coreX = size.X / 2;
+            int coreY = hairDetail ? size.Y * 2 / 3 : size.Y * 9 / 10;
+            var core = image.GetPixel(coreX, coreY);
+            var originalCore = withoutSpill.GetPixel(coreX, coreY);
             int edge = 0;
-            for (int y = size.Y / 5; y < size.Y * 3 / 4; y += 2)
-            for (int x = size.X / 4; x < size.X * 3 / 4; x += 2)
+            int changedAlpha = 0;
+            double originalSpill = 0, remainingSpill = 0;
+            static float GreenExcess(Color color) => color.A * Math.Max(0, color.G - Math.Max(color.R, color.B));
+            for (int y = 0; y < size.Y * 4 / 5; y += 2)
+            for (int x = size.X / 8; x < size.X * 7 / 8; x += 2)
             {
-                float alpha = image.GetPixel(x, y).A;
-                if (alpha is > .03f and < .97f) edge++;
+                var adjusted = image.GetPixel(x, y);
+                var raw = withoutSpill.GetPixel(x, y);
+                if (adjusted.A is > .03f and < .97f) edge++;
+                if (adjusted.A != raw.A) changedAlpha++;
+                originalSpill += GreenExcess(raw);
+                remainingSpill += GreenExcess(adjusted);
             }
-            Check(back < .05f && shirt > .95f && edge > 20,
-                $"Recorded chroma key at {time:F2}s clears the backdrop, holds the shirt and preserves {edge} fractional edge samples ({back:F3}/{shirt:F3})");
-            if (time == 0) SaveRecordedFootageStill("recorded_key", image);
+            Check(back < .05f && core.A > .95f && edge > 20 && changedAlpha == 0 &&
+                Math.Abs(core.R - originalCore.R) + Math.Abs(core.G - originalCore.G) + Math.Abs(core.B - originalCore.B) < .02f,
+                $"Recorded {label} at {time:F2}s preserves opaque color and {edge} fractional edge samples ({back:F3}/{core.A:F3})");
+            Check(originalSpill > 1 && remainingSpill < originalSpill * .22,
+                $"Recorded {label} despill at {time:F2}s reduces visible green excess {originalSpill:F3}->{remainingSpill:F3}");
+            if (time == 0) SaveRecordedFootageStill("recorded_key_" + label, image);
         }
     }
 
