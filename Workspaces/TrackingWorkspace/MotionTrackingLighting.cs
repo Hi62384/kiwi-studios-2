@@ -329,4 +329,129 @@ public partial class MotionTrackingWorkspace
         Update();
         dialog.PopupCentered();
     }
+
+    private void MatchLightFromSphere()
+    {
+        var project = document;
+        double time = project.cursor;
+        if (CameraAt(project, time, .75 / FrameRate()) is not { } camera)
+        {
+            _status.Text = "Move to a frame with a calibrated camera to place the estimated light.";
+            return;
+        }
+        var lens = Lens(project);
+        _playing = false;
+        _play.Text = "Play";
+        var dialog = new ConfirmationDialog { Name = "FootageSphereLightMatch", Title = "Match Light from a Matte Sphere",
+            OkButtonText = "Add scene light" };
+        AddChild(dialog);
+        var form = new VBoxContainer { CustomMinimumSize = new Vector2(390, 0) };
+        dialog.AddChild(form);
+        var help = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "Use a neutral matte sphere in the current frame. Enter its center from the top left and its radius as a percentage of frame width. Choose a small sphere with a visible outline and minimal glare." };
+        form.AddChild(help);
+        var x = new SpinBox { MinValue = 0, MaxValue = 100, Step = .1, Value = 50, Suffix = "%" };
+        var y = new SpinBox { MinValue = 0, MaxValue = 100, Step = .1, Value = 50, Suffix = "%" };
+        var radius = new SpinBox { MinValue = .1, MaxValue = 50, Step = .1, Value = 10, Suffix = "%" };
+        var ambient = new SpinBox { MinValue = .001, MaxValue = 16, Step = .01, Value = .25 };
+        var tint = new ColorPickerButton { Color = Colors.White };
+        var energy = new SpinBox { MinValue = 0, MaxValue = 16, Step = .01, Value = 1 };
+        Setting(form, "Center X", x);
+        Setting(form, "Center Y", y);
+        Setting(form, "Radius", radius);
+        Setting(form, "Scene ambient reference", ambient);
+        var estimate = new Button { Text = "Estimate from current frame" };
+        form.AddChild(estimate);
+        var summary = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        form.AddChild(summary);
+        Setting(form, "Light tint", tint);
+        Setting(form, "Light energy", energy);
+
+        Vector3? direction = null;
+        CancellationTokenSource? pending = null;
+        void Invalidate()
+        {
+            pending?.Cancel();
+            direction = null;
+            dialog.GetOkButton().Disabled = true;
+            summary.Text = "";
+        }
+
+        x.ValueChanged += _ => Invalidate();
+        y.ValueChanged += _ => Invalidate();
+        radius.ValueChanged += _ => Invalidate();
+        ambient.ValueChanged += _ => Invalidate();
+        dialog.TreeExiting += () => pending?.Cancel();
+        dialog.GetOkButton().Disabled = true;
+        estimate.Pressed += async () =>
+        {
+            if (pending != null || document != project) return;
+            Invalidate();
+            var uv = new Vector2((float)x.Value / 100, (float)y.Value / 100);
+            float fraction = (float)radius.Value / 100;
+            double reference = ambient.Value;
+            var size = DecodeDimensions();
+            double scale = Math.Min(1, 640.0 / Math.Max(1, Math.Max(size.X, size.Y)));
+            size = new Vector2I(Math.Max(1, (int)Math.Round(size.X * scale)),
+                Math.Max(1, (int)Math.Round(size.Y * scale)));
+            string path = ProjectSettings.GlobalizePath(project.footage);
+            string probe = ActorVideo.executable("ffprobe"), decoder = ActorVideo.executable("ffmpeg");
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            pending = request;
+            estimate.Disabled = true;
+            summary.Text = "Measuring the presentation frame…";
+            try
+            {
+                var match = await Task.Run(async () =>
+                {
+                    var index = await CompositeFootageDecoder.ReadIndex(probe, path, request.Token).ConfigureAwait(false);
+                    var pixels = await CompositeFootageDecoder.Decode(decoder, path, index.At(time), size.X, size.Y,
+                        request.Token, index.Color).ConfigureAwait(false);
+                    return FootageSphereLighting.Estimate(pixels, size, index.Color.LinearDecode,
+                        uv * new Vector2(size.X, size.Y), fraction * size.X, reference);
+                }, request.Token);
+                if (!DialogOpen() || request.IsCancellationRequested || document != project) return;
+                if (match is not { } result)
+                {
+                    summary.Text = "No reliable single-light fit. Check the sphere outline, glare, exposure and size.";
+                    return;
+                }
+                var ray = FootageCameraCalibration.WorldRay(lens, Transform3D.Identity, uv);
+                if (!ray.IsFinite() || ray.IsZeroApprox())
+                {
+                    summary.Text = "The camera lens could not map the sphere center.";
+                    return;
+                }
+                var rotation = new Basis(new Quaternion(Vector3.Back, -ray.Normalized()));
+                direction = (camera.Basis * (rotation * result.CameraDirection)).Normalized();
+                tint.Color = result.Tint;
+                energy.Value = Math.Clamp(result.Energy, energy.MinValue, energy.MaxValue);
+                summary.Text = $"Fit error {result.RelativeError:P0} · elevation " +
+                    $"{Mathf.RadToDeg(Mathf.Asin(Math.Clamp(direction.Value.Y, -1f, 1f))):F1}°. " +
+                    "Review tint and relative energy in the scene.";
+                dialog.GetOkButton().Disabled = false;
+            }
+            catch (Exception error)
+            {
+                if (DialogOpen())
+                    summary.Text = error is OperationCanceledException ? "Plate measurement canceled or timed out." : error.Message;
+            }
+            finally
+            {
+                pending = null;
+                if (DialogOpen()) estimate.Disabled = false;
+            }
+        };
+        dialog.Confirmed += () =>
+        {
+            if (document == project && direction is { } light)
+                EmitSignal(SignalName.use_light_in_scene, project, light, tint.Color, energy.Value);
+            dialog.QueueFree();
+        };
+        dialog.Canceled += dialog.QueueFree;
+        dialog.CloseRequested += dialog.QueueFree;
+        dialog.PopupCentered();
+
+        bool DialogOpen() => GodotObject.IsInstanceValid(dialog) && !dialog.IsQueuedForDeletion();
+    }
 }

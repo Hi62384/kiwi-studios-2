@@ -69,6 +69,46 @@ public partial class MotionTrackingTest : Node
             "Clipped plate samples do not produce false light estimates");
     }
 
+private void CheckSphereLighting()
+    {
+        var size = new Vector2I(96, 80);
+        var center = new Vector2(47.4f, 38.8f);
+        const float radius = 30;
+        var expected = new Vector3(.62f, .45f, .65f).Normalized();
+        var strength = new Vector3(.42f, .28f, .13f);
+        const float floor = .12f;
+        var image = new byte[size.X * size.Y * 4];
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++)
+        {
+            Vector2 q = (new Vector2(x + .5f, y + .5f) - center) / radius;
+            var normal = new Vector3(q.X, -q.Y, MathF.Sqrt(Math.Max(0, 1 - q.LengthSquared())));
+            var rgb = Vector3.One * floor + strength * Math.Max(0, normal.Dot(expected));
+            var srgb = new Color(rgb.X, rgb.Y, rgb.Z).LinearToSrgb();
+            int offset = (y * size.X + x) * 4;
+            image[offset] = (byte)MathF.Round(srgb.R * 255);
+            image[offset + 1] = (byte)MathF.Round(srgb.G * 255);
+            image[offset + 2] = (byte)MathF.Round(srgb.B * 255);
+            image[offset + 3] = 255;
+        }
+
+        var estimate = FootageSphereLighting.Estimate(image, size, false, center, radius, .25);
+        double expectedEnergy = .25 * strength.Dot(new Vector3(.2126f, .7152f, .0722f)) / floor;
+        Check(estimate is { } match && match.CameraDirection.DistanceTo(expected) < .04f &&
+            Math.Abs(match.Energy - expectedEnergy) < .06 &&
+            match.Tint.R > match.Tint.G && match.Tint.G > match.Tint.B && match.RelativeError < .06,
+            "Matte sphere plate pixels recover image-only direction, warm tint and relative energy");
+        Check(FootageSphereLighting.Estimate(image, size, false, new Vector2(0, 0), radius, .25) == null,
+            "Sphere measurement rejects a cropped silhouette");
+        Array.Fill(image, (byte)255);
+        Check(FootageSphereLighting.Estimate(image, size, false, center, radius, .25) == null,
+            "Clipped sphere pixels cannot produce a light estimate");
+        for (int i = 0; i < image.Length; i += 4)
+            image[i] = image[i + 1] = image[i + 2] = 120;
+        Check(FootageSphereLighting.Estimate(image, size, false, center, radius, .25) == null,
+            "A uniformly lit plate cannot identify a dominant light direction");
+    }
+
     private void CheckShadowLight()
     {
         var calibration = new FootageCameraCalibration.Intrinsics(54, 1.5, new Vector2(.47f, .53f), -.03, .01, .002, -.003);
@@ -218,6 +258,7 @@ public partial class MotionTrackingTest : Node
         {
             CheckShadowLight();
             CheckLightPhotometry();
+            CheckSphereLighting();
             CheckObjectRecovery();
             CheckLongPointRecovery();
             CheckPointEdits();
