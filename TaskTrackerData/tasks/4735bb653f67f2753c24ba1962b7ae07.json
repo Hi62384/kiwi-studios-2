@@ -4,10 +4,10 @@
   "name": "Footage editing and repair",
   "description": "",
   "order": "1797217453651775326",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775326Z",
-  "updated_at": "2026-12-14T03:18:00Z",
-  "branch": "dev/overhaul-acceptance-20261212",
+  "updated_at": "2026-12-15T21:18:31.666Z",
+  "branch": "codex/footage-editing-repair",
   "latest_commit": "69fb35a35c981c8ead66a360028ff72997c20d6d",
-  "notes": "Footage manipulation and integrated compositing regressions passed on overhaul head 3e8241e (49069060134) and latest matte-contact fix 69fb35a (49073741220); PRs #19/#20 merged. Manually test roto/keying, stabilization, tracked removal, clean plates, temporal repair and editable learned mattes on varied footage. Optional local models and media dependencies required for learned paths; ambiguous identity contact rejected."
+  "notes": "Review queued footage requirements and finish remaining C# gaps in editable roto, tracking and repair. Validate on decoded real footage with bounded RAM; application export is out of scope."
 }
