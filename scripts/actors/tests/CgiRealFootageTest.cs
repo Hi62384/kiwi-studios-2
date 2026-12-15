@@ -239,6 +239,7 @@ public partial class CgiRealFootageTest : Node
         var clock = Stopwatch.StartNew();
         CompositeSceneRenderHost? host = null;
         string scenePath = "user://cgi_real_fixture_" + ActorData.new_id() + ".tres";
+        string surfaceScenePath = scenePath.Replace(".tres", "_catchers.tres");
         string depthPath = scenePath.Replace(".tres", "_depth.res");
         string secondDepthPath = scenePath.Replace(".tres", "_depth2.res");
         try
@@ -622,6 +623,44 @@ public partial class CgiRealFootageTest : Node
                 Check(rewindCamera.image!.GetPixelv(nearPoint).A > .8f,
                     "Reverse seek restores the first measured camera pose without stale geometry");
 
+            // Compare a real plate composite with and without an authored
+            // exposure while the solved camera moves. Retain only the small
+            // witness patch while rendering the second result.
+            var exposureControl = shot.nodes.OfType<CompositeGraphNode>().Single(n =>
+                n.settings.GetValueOrDefault(CompositeCgiShot.ShutterControl, "").AsString() == "exposure");
+            const int radius = 24;
+            const int diameter = radius * 2 + 1;
+            var patchOrigin = new Vector2I(Math.Clamp(movingNear.X - radius, 0, size.X - diameter),
+                Math.Clamp(movingNear.Y - radius, 0, size.Y - diameter));
+            var unblurred = new Color[diameter * diameter];
+            using (var sharp = await Render(evaluator, document, shot, shotOutput, .41))
+            {
+                for (int y = 0; y < diameter; y++)
+                for (int x = 0; x < diameter; x++)
+                    unblurred[y * diameter + x] = sharp.image!.GetPixel(patchOrigin.X + x, patchOrigin.Y + y);
+            }
+            exposureControl.settings["value"] = .18;
+            try
+            {
+                using var blurred = await Render(evaluator, document, shot, shotOutput, .41);
+                float largestChange = 0;
+                for (int y = 0; y < diameter; y++)
+                for (int x = 0; x < diameter; x++)
+                    largestChange = Math.Max(largestChange, Difference(unblurred[y * diameter + x],
+                        blurred.image!.GetPixel(patchOrigin.X + x, patchOrigin.Y + y)));
+                using var plateFrame = await Render(evaluator, document, shot, shotPlateNode, .41);
+                Check(largestChange > .01f &&
+                    Difference(blurred.image!.GetPixel(4, 4), plateFrame.image!.GetPixel(4, 4)) < .005f &&
+                    Math.Abs(plateFrame.FootageTime - .4) < .001,
+                    $"Active physical shutter changes the CGI on a moving real plate and preserves the indexed background ({largestChange:F4})");
+            }
+            finally
+            {
+                exposureControl.settings["value"] = 0.0;
+                evaluator.clear_cache();
+                host.InvalidateSceneCaptures();
+            }
+
             // Exercise larger output rasters sequentially without keeping
             // multiple high-resolution composites alive. These are 4:3
             // compositions at 720/1080 lines, not native HD source footage.
@@ -668,6 +707,49 @@ public partial class CgiRealFootageTest : Node
             using (var seekBack = await Render(evaluator, document, graph, plate, 0))
                 Check(Math.Abs(seekBack.FootageTime) < .001, "Reverse seek restores the first recorded frame");
 
+            // Author a receiving surface and a visible subject on this
+            // calibrated real plate, then render the native surface passes
+            // and the preset output from the same scene and source frame.
+            float receiverZ = nearZ * .70f;
+            var receiverSubject = new Vector2I(370, 232);
+            AddSubject(receiverSubject, receiverZ, new Color(.12f, .8f, .3f), .25f, .42f);
+            foreach (string kind in new[] { "shadow_catcher", "reflection_catcher" })
+            {
+                var receiver = new ActorData { id = ActorData.new_id(), type_id = kind, display_name = kind };
+                // Include both the contact shadow below the subject and the
+                // reflected ray intersection roughly halfway to the camera.
+                receiver.set_value("position", new Vector3(receiverZ * .1f, -receiverZ * .10f, -receiverZ * .76f));
+                receiver.set_value("plane_size", new Vector2(receiverZ * .75f, receiverZ * 1.25f));
+                AddActor(receiver);
+            }
+            lamp.set_value("shadows", true);
+            lamp.set_value("rotation", new Vector3(-63, -20, 0));
+            lamp.set_value("shadow_normal_bias", 0.0);
+            lamp.set_value("shadow_bias", .001);
+            if (ResourceSaver.Save(scene, surfaceScenePath) != Error.Ok)
+                throw new IOException("Could not save the real-plate catcher fixture.");
+            cgiLayer.source_path = surfaceScenePath;
+            evaluator.clear_cache();
+            host.InvalidateSceneCaptures();
+            bool HasContribution(Image image)
+            {
+                var extent = image.GetSize();
+                for (int y = 0; y < extent.Y; y++)
+                for (int x = 0; x < extent.X; x++)
+                    if (image.GetPixel(x, y).A > .025f) return true;
+                return false;
+            }
+            foreach (string kind in new[] { "Scene Shadows", "Scene Reflections" })
+            {
+                var pass = shot.nodes.OfType<CompositeGraphNode>().Single(n => n.kind == kind);
+                using var contribution = await Render(evaluator, document, shot, pass, 0);
+                Check(HasContribution(contribution.image!), $"{kind} contributes pixels in the calibrated recorded shot");
+            }
+            using (var inserted = await Render(evaluator, document, shot, shotOutput, 0))
+            using (var original = await Render(evaluator, document, shot, shotPlateNode, 0))
+                Check(Difference(inserted.image!.GetPixelv(receiverSubject), original.image!.GetPixelv(receiverSubject)) > .03f,
+                    "The recorded-shot preset combines native surfaces and the inserted material over the real plate");
+
             // A separately recorded outdoor pedestrian clip exercises source
             // trim and retime independently of the RGB-D capture.
             plateLayer.source_path = Path.Combine(fixture, "outdoor.avi");
@@ -706,6 +788,7 @@ public partial class CgiRealFootageTest : Node
             }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(scenePath));
+            Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(surfaceScenePath));
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(depthPath));
             Godot.DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(secondDepthPath));
             GD.Print($"CGI_REAL checks={_checks} failures={_failures}");

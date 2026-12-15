@@ -46,6 +46,7 @@ internal partial class CompositeSceneRenderHost : Node
     internal ActorFootagePlayback ActorFootage => _actorFootage ??= new ActorFootagePlayback(this);
     private SubViewport? _viewport;
     private ActorTimelineEditor? _editor;
+    private ActorRegistry? _registry;
     private Camera3D? _fallback, _shotCamera;
     private string _depthCameraLabel = "";
     private Camera3D? _depthCamera;
@@ -275,16 +276,32 @@ internal partial class CompositeSceneRenderHost : Node
         _fallback = new Camera3D { Rotation = scene.editor_camera_lens_rotation, CullMask = 1 };
         head.AddChild(_fallback);
         _fallback.MakeCurrent();
+        // Scene and viewport reloads share the same registered actor definitions.
+        // Reloading the catalog during capture can race Godot's resource handle cleanup.
+        if (_registry == null)
+        {
+            using var definitions = new ActorDefinitionOperations();
+            var registry = new ActorRegistry();
+            try
+            {
+                definitions.register_basic_actors(registry);
+                _registry = registry;
+            }
+            catch
+            {
+                registry.Dispose();
+                throw;
+            }
+        }
         _editor = new ActorTimelineEditor
         {
             canvas = new ActorTimelineCanvas { playhead = 0 },
             audio_recorder = new ActorAudioRecorder(),
             screen_recorder = new ActorScreenRecorder(),
             runtime_holder = holder,
+            registry = _registry,
             exporting = true
         };
-        using var registry = new ActorDefinitionOperations();
-        registry.register_basic_actors(_editor.registry);
         foreach (var actor in scene.actors) _editor.model.actors.Add((ActorData)actor.Duplicate(true));
         foreach (var clip in scene.clips) _editor.model.clips.Add((ActorClip)clip.Duplicate(true));
         _loaded = request;
@@ -993,6 +1010,8 @@ internal partial class CompositeSceneRenderHost : Node
     public override void _ExitTree()
     {
         ReleaseScene(false);
+        _registry?.Dispose();
+        _registry = null;
         _captureResources.Close();
         ClearCaptures();
         _actorFootage?.Dispose();

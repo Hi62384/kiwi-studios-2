@@ -1,7 +1,7 @@
 name: CGI integration regressions
 on:
   push:
-    branches: [dev/cgi-integration-20261212]
+    branches: [dev/cgi-integration-20261212, codex/cgi-image-lighting]
   workflow_dispatch:
 permissions:
   contents: read
