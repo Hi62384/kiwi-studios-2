@@ -716,8 +716,10 @@ public partial class CgiRealFootageTest : Node
             foreach (string kind in new[] { "shadow_catcher", "reflection_catcher" })
             {
                 var receiver = new ActorData { id = ActorData.new_id(), type_id = kind, display_name = kind };
-                receiver.set_value("position", new Vector3(receiverZ * .1f, -receiverZ * .10f, -receiverZ));
-                receiver.set_value("plane_size", new Vector2(receiverZ * .75f, receiverZ * .45f));
+                // Include both the contact shadow below the subject and the
+                // reflected ray intersection roughly halfway to the camera.
+                receiver.set_value("position", new Vector3(receiverZ * .1f, -receiverZ * .10f, -receiverZ * .76f));
+                receiver.set_value("plane_size", new Vector2(receiverZ * .75f, receiverZ * 1.25f));
                 AddActor(receiver);
             }
             lamp.set_value("shadows", true);
