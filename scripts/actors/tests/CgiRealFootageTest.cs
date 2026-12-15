@@ -622,6 +622,44 @@ public partial class CgiRealFootageTest : Node
                 Check(rewindCamera.image!.GetPixelv(nearPoint).A > .8f,
                     "Reverse seek restores the first measured camera pose without stale geometry");
 
+            // Compare a real plate composite with and without an authored
+            // exposure while the solved camera moves. Retain only the small
+            // witness patch while rendering the second result.
+            var exposureControl = shot.nodes.OfType<CompositeGraphNode>().Single(n =>
+                n.settings.GetValueOrDefault(CompositeCgiShot.ShutterControl, "").AsString() == "exposure");
+            const int radius = 24;
+            const int diameter = radius * 2 + 1;
+            var patchOrigin = new Vector2I(Math.Clamp(movingNear.X - radius, 0, size.X - diameter),
+                Math.Clamp(movingNear.Y - radius, 0, size.Y - diameter));
+            var unblurred = new Color[diameter * diameter];
+            using (var sharp = await Render(evaluator, document, shot, shotOutput, .41))
+            {
+                for (int y = 0; y < diameter; y++)
+                for (int x = 0; x < diameter; x++)
+                    unblurred[y * diameter + x] = sharp.image!.GetPixel(patchOrigin.X + x, patchOrigin.Y + y);
+            }
+            exposureControl.settings["value"] = .18;
+            try
+            {
+                using var blurred = await Render(evaluator, document, shot, shotOutput, .41);
+                float largestChange = 0;
+                for (int y = 0; y < diameter; y++)
+                for (int x = 0; x < diameter; x++)
+                    largestChange = Math.Max(largestChange, Difference(unblurred[y * diameter + x],
+                        blurred.image!.GetPixel(patchOrigin.X + x, patchOrigin.Y + y)));
+                using var plateFrame = await Render(evaluator, document, shot, shotPlateNode, .41);
+                Check(largestChange > .01f &&
+                    Difference(blurred.image!.GetPixel(4, 4), plateFrame.image!.GetPixel(4, 4)) < .005f &&
+                    Math.Abs(plateFrame.FootageTime - .4) < .001,
+                    $"Active physical shutter changes the CGI on a moving real plate and preserves the indexed background ({largestChange:F4})");
+            }
+            finally
+            {
+                exposureControl.settings["value"] = 0.0;
+                evaluator.clear_cache();
+                host.InvalidateSceneCaptures();
+            }
+
             // Exercise larger output rasters sequentially without keeping
             // multiple high-resolution composites alive. These are 4:3
             // compositions at 720/1080 lines, not native HD source footage.
