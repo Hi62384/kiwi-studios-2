@@ -4,10 +4,10 @@
   "name": "VFX graph and rendering",
   "description": "",
   "order": "1797217453651775320",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775320Z",
-  "updated_at": "2026-12-14T03:31:00Z",
-  "branch": "dev/overhaul-vfx-event-ranges-20261213",
+  "updated_at": "2026-12-15T19:30:45Z",
+  "branch": "codex/vfx-graph-rendering",
   "latest_commit": "2338e7279ab908b847462f50fa6cd06be4821f3a",
-  "notes": "Exact-head Particle and VFX regression passed (49200511319). Includes typed deterministic random ranges, GPU capture replay and stale bake rejection. Merged into main via PR #24 (3130a00b51197d06a28dbbf8e3c71c8aef215331). Manually test typed event graphs, randomization, secondary effects, trails and deterministic bake/seek in 2D/3D. Combined-main and broad GPU/production acceptance remain open."
+  "notes": "Checking integrated per-event graph evaluation, rendering, presets, trails and bake replay on the existing VFX implementation."
 }
