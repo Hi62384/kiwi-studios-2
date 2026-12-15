@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T19:38:39.409Z",
+  "updated_at": "2026-12-15T19:44:35.017Z",
   "branch": "codex/cgi-image-lighting",
-  "latest_commit": "f5f531f116e7faf5a6e0f42386d059beead9f0bb",
-  "notes": "Reopened to implement image-only lighting estimation, audit remaining C# gaps, and verify the full CGI workflow with real footage and varied materials. Prior CGI regression checkpoint passed (49193209497)."
+  "latest_commit": "76da926dd5d275eb1f0f78d29b5a20b1a9644bf3",
+  "notes": "Added single-frame matte-sphere directional light estimation with relative energy, tint and fit rejection. Local C# build passed. Recorded-footage and compositor CI run 49630696232 is in progress. Arbitrary probe-free lighting and production-shot acceptance remain open."
 }
