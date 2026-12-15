@@ -252,6 +252,12 @@ public partial class CompositingEvaluator
             : MotionTrackingWorkspace.ProjectionAt(document, at, tolerance, shotStart, shotEnd);
         if (projection == null || mode == 1) return projection == null ? null : FootagePlanarSolver.Inverse(projection);
         strength = ReadStabilizationStrength(strength);
+        if (!camera && model.Locked && double.IsFinite(shotStart))
+        {
+            var reference = LockedPlanarReference(document, shotStart, shotEnd);
+            if (reference == null || FootagePlanarSolver.Inverse(reference) is not { } inverse) return null;
+            projection = FootagePlanarSolver.Multiply(projection, inverse);
+        }
         if (!camera && !model.Locked && strength > 0 && double.IsFinite(window) && window > 0)
         {
             var corners = new[] { Vector2.Zero, Vector2.Right, Vector2.One, Vector2.Down };
@@ -305,6 +311,27 @@ public partial class CompositingEvaluator
         if (strength < 1) projection = BlendCorrection(projection, (float)strength);
         double half = double.IsFinite(zoom) && zoom > 1 ? .5 / zoom : .5;
         return ApplyCrop(projection, manualCenter ?? Vector2.One * .5f, half);
+    }
+
+    private static double[]? LockedPlanarReference(MotionTrackingDocument document, double start, double end)
+    {
+        var samples = document.planar_samples;
+        int first = 0, last = samples.Count;
+        while (first < last)
+        {
+            int middle = (first + last) / 2;
+            using var sample = samples[middle];
+            if (sample["time"].AsDouble() < start) first = middle + 1;
+            else last = middle;
+        }
+        for (int i = first; i < samples.Count; i++)
+        {
+            using var sample = samples[i];
+            double time = sample["time"].AsDouble();
+            if (time >= end) break;
+            if (MotionTrackingWorkspace.ProjectionAt(document, time, 0, start, end) is { } reference) return reference;
+        }
+        return null;
     }
 
     private static double ReadStabilizationStrength(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 1;

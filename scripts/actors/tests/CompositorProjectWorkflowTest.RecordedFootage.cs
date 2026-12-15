@@ -43,6 +43,21 @@ public partial class CompositorProjectWorkflowTest
         graph.connections.Add(new CompositeGraphConnection { from_node = from.id, to_node = to.id,
             from_port = output, to_port = input });
 
+    private static void SaveRecordedFootageStill(string name, Image source)
+    {
+        string folder = OS.GetEnvironment("KIWI_FOOTAGE_EVIDENCE_DIR");
+        if (folder.Length == 0) return;
+        using var resized = (Image)source.Duplicate();
+        Vector2I size = CompositeFootageGeometry.Fit(source.GetSize(), 640 * 360);
+        resized.Resize(size.X, size.Y, Image.Interpolation.Bilinear);
+        using var display = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgba8);
+        for (int y = 0; y < size.Y; y++)
+        for (int x = 0; x < size.X; x++)
+            display.SetPixel(x, y, resized.GetPixel(x, y).LinearToSrgb().Clamp());
+        if (display.SavePng(folder.PathJoin(name + ".png")) != Error.Ok)
+            throw new InvalidOperationException("Could not save the recorded footage verification still.");
+    }
+
     private async Task VerifyRecordedKey(CompositingEvaluator evaluator, string path)
     {
         // Kaltura's recorded hair stress plate has an unoccluded key margin and a gray shirt.
@@ -80,13 +95,14 @@ public partial class CompositorProjectWorkflowTest
             }
             Check(back < .05f && shirt > .95f && edge > 20,
                 $"Recorded chroma key at {time:F2}s clears the backdrop, holds the shirt and preserves {edge} fractional edge samples ({back:F3}/{shirt:F3})");
+            if (time == 0) SaveRecordedFootageStill("recorded_key", image);
         }
     }
 
     private async Task VerifyRecordedRemoval(CompositingEvaluator evaluator, string path)
     {
         // The first visible pedestrian in OpenCV vtest clears this corner of the footpath.
-        using var document = new CompositingDocument { canvas_size = new Vector2I(384, 288), frame_rate = 10, duration = 4 };
+        using var document = new CompositingDocument { canvas_size = new Vector2I(768, 576), frame_rate = 10, duration = 4 };
         var video = Add(document, CompositeLayer.Kind.Video, "Recorded pedestrians");
         video.source_path = path;
         var mask = Add(document, CompositeLayer.Kind.Mask, "Editable pedestrian mask");
@@ -94,8 +110,11 @@ public partial class CompositorProjectWorkflowTest
         var outline = new[] { new Vector2(.33f, .36f), new Vector2(.40f, .36f),
             new Vector2(.40f, .55f), new Vector2(.33f, .55f) };
         var pose = CompositeRoto.At(shape, 0) with { Points = outline };
-        CompositeRoto.SetPose(shape, pose, 0);
-        CompositeRoto.SetPose(shape, pose with { Points = Array.ConvertAll(outline, p => p + new Vector2(.045f, -.015f)) }, .5);
+        CompositeRoto.SetPose(shape, pose, 0, insertKey: true);
+        CompositeRoto.SetPose(shape, pose with
+        {
+            Points = Array.ConvertAll(outline, p => p + new Vector2(.045f, -.015f))
+        }, .5, insertKey: true);
         mask.settings[CompositeRoto.Property] = new Godot.Collections.Array { shape };
         using var graph = new CompositeGraph();
         var source = AddRecordedFootageNode(graph, "Layer Source", new Settings { ["layer_id"] = video.id });
@@ -123,16 +142,18 @@ public partial class CompositorProjectWorkflowTest
         for (int y = 109; y < 146; y++)
         for (int x = 131; x < 150; x++)
         {
-            float background = reference.GetPixel(x, y).Luminance;
-            originalError += Math.Abs(before.GetPixel(x, y).Luminance - background);
-            repairedError += Math.Abs(after.GetPixel(x, y).Luminance - background);
+            float background = reference.GetPixel(2 * x, 2 * y).Luminance;
+            originalError += Math.Abs(before.GetPixel(2 * x, 2 * y).Luminance - background);
+            repairedError += Math.Abs(after.GetPixel(2 * x, 2 * y).Luminance - background);
         }
         Check(originalError > 4 && repairedError < originalError * .4 && before.GetPixel(200, 100) == after.GetPixel(200, 100),
             $"Recorded temporal removal restores the obscured footpath and preserves a pixel outside the editable matte ({originalError:F2} to {repairedError:F2})");
+        SaveRecordedFootageStill("recorded_removal_before", before);
+        SaveRecordedFootageStill("recorded_removal_after", after);
         using var early = evaluator.evaluate_node_output(document, graph, matte.id, 0);
         using var late = evaluator.evaluate_node_output(document, graph, matte.id, .5);
-        var earlyMatte = early?.image?.GetPixel(129, 121);
-        var lateMatte = late?.image?.GetPixel(129, 121);
+        var earlyMatte = early?.image?.GetPixel(258, 242);
+        var lateMatte = late?.image?.GetPixel(258, 242);
         Check(earlyMatte is { } open && open.R * open.A > .9f && lateMatte is { } closed && closed.R * closed.A < .1f,
             "Editable roto keys move the removal matte through recorded footage");
 
