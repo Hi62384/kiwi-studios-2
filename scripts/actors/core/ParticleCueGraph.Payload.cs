@@ -9,7 +9,7 @@ internal sealed partial class ParticleCueGraph
     internal enum PayloadType
     {
         Number = 1, Boolean = 2, Vector2 = 3, Vector3 = 4, Color = 5, Vector4 = 6,
-        Transform2D = 7, Transform3D = 8
+        Transform2D = 7, Transform3D = 8, Quaternion = 9
     }
 
     internal sealed record TransformFields(Transform3D Matrix, bool TwoDimensional)
@@ -45,7 +45,7 @@ internal sealed partial class ParticleCueGraph
                 PayloadType.Number or PayloadType.Boolean => 1,
                 PayloadType.Vector2 => 2,
                 PayloadType.Vector3 => 3,
-                PayloadType.Color or PayloadType.Vector4 => 4,
+                PayloadType.Color or PayloadType.Vector4 or PayloadType.Quaternion => 4,
                 _ => 0
             };
             if (field < 0 || field >= components) return double.NaN;
@@ -66,13 +66,26 @@ internal sealed partial class ParticleCueGraph
                 case Variant.Type.Vector2:
                     var v2 = value.AsVector2();
                     return v2.IsFinite() ? new(PayloadType.Vector2, v2.X, v2.Y, 0, 0) : null;
+                case Variant.Type.Vector2I:
+                    var grid2 = value.AsVector2I();
+                    return new(PayloadType.Vector2, grid2.X, grid2.Y, 0, 0);
                 case Variant.Type.Vector3:
                     var v3 = value.AsVector3();
                     return v3.IsFinite() ? new(PayloadType.Vector3, v3.X, v3.Y, v3.Z, 0) : null;
+                case Variant.Type.Vector3I:
+                    var grid3 = value.AsVector3I();
+                    return new(PayloadType.Vector3, grid3.X, grid3.Y, grid3.Z, 0);
                 case Variant.Type.Vector4:
                     var v4 = value.AsVector4();
                     return float.IsFinite(v4.X) && float.IsFinite(v4.Y) && float.IsFinite(v4.Z) && float.IsFinite(v4.W)
                         ? new(PayloadType.Vector4, v4.X, v4.Y, v4.Z, v4.W) : null;
+                case Variant.Type.Vector4I:
+                    var grid4 = value.AsVector4I();
+                    return new(PayloadType.Vector4, grid4.X, grid4.Y, grid4.Z, grid4.W);
+                case Variant.Type.Quaternion:
+                    var rotation = value.AsQuaternion();
+                    return rotation.IsFinite()
+                        ? new(PayloadType.Quaternion, rotation.X, rotation.Y, rotation.Z, rotation.W) : null;
                 case Variant.Type.Color:
                     var c = value.AsColor();
                     return float.IsFinite(c.R) && float.IsFinite(c.G) && float.IsFinite(c.B) && float.IsFinite(c.A)

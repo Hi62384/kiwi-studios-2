@@ -1328,6 +1328,18 @@ public partial class ParticleVfxRegressionTest : Node
             "Typed event payloads retain numeric and RGBA values without inventing absent components");
         Check(ParticleCueGraph.SceneEventPayload.From(new Vector3(float.NaN,1,1))==null &&
             ParticleCueGraph.SceneEventPayload.From("unsupported")==null, "Malformed and unsupported event values are rejected");
+        var grid2 = ParticleCueGraph.SceneEventPayload.From(new Vector2I(-4, 7));
+        var grid3 = ParticleCueGraph.SceneEventPayload.From(new Vector3I(16777217, -8, 2));
+        var grid4 = ParticleCueGraph.SceneEventPayload.From(new Vector4I(1, 2, 3, -9));
+        var rotation = ParticleCueGraph.SceneEventPayload.From(new Quaternion(0, .6f, 0, .8f));
+        Check(grid2 is { } g2 && g2.Read(4) == 3 && g2.Read(0) == -4 && double.IsNaN(g2.Read(2)) &&
+            grid3 is { } g3 && g3.Read(4) == 4 && g3.Read(0) == 16777217 && g3.Read(2) == 2 &&
+            grid4 is { } g4 && g4.Read(4) == 6 && g4.Read(3) == -9,
+            "Integer vector payloads preserve exact coordinates and the corresponding vector type");
+        Check(rotation is { } r && r.Read(4) == 9 && Math.Abs(r.Read(1) - .6) < 1e-6 &&
+            Math.Abs(r.Read(3) - .8) < 1e-6 &&
+            ParticleCueGraph.SceneEventPayload.From(new Quaternion(float.NaN, 0, 0, 1)) == null,
+            "Rotation payloads retain quaternion components and reject nonfinite values");
         var t2 = new Transform2D(new Vector2(2,.25f),new Vector2(.5f,3),new Vector2(.42f,.7f));
         var t3 = new Transform3D(new Basis(new Vector3(2,.1f,.2f),new Vector3(.3f,3,.4f),new Vector3(.5f,.6f,4)),
             new Vector3(.42f,.7f,.8f));

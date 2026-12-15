@@ -369,18 +369,30 @@ public partial class TimelineEditorOperations:RefCounted
                     if (track.keys[middle].time < firstKeyTime) low = middle + 1;
                     else high = middle;
                 }
-                for (int keyIndex = low; keyIndex < track.keys.Count; keyIndex++)
+                int first = low;
+                high = track.keys.Count;
+                while (low < high)
                 {
-                    var key = track.keys[keyIndex];
-                    if (key.time > lastKeyTime) break;
+                    int middle = low + (high - low) / 2;
+                    if (track.keys[middle].time <= lastKeyTime) low = middle + 1;
+                    else high = middle;
+                }
+                int end = low;
+                bool descending = query.LatestOnly && (source.playback_speed > 0) == (effect.playback_speed > 0);
+                for (int offset = 0; offset < end - first; offset++)
+                {
+                    var key = track.keys[descending ? end - 1 - offset : first + offset];
                     double at = source.start_time + (key.time - source.source_offset) / source.playback_speed;
                     if (!double.IsFinite(at) || !source.contains_time(at) || at < effect.start_time ||
                         at >= effect.start_time + effect.duration) continue;
                     double local = effect.local_time(at);
+                    // The remaining keys are older in effect-local time. Keep
+                    // visiting equal times so the stable event ID breaks ties.
+                    if (query.LatestOnly && latest.HasValue && local < latest.Value.Time) break;
                     string eventId = source.id + ":" + key.id;
                     if (!double.IsFinite(local) || local < query.Earliest - 1e-9 || local > query.Latest + 1e-9 ||
-                        query.LatestOnly && latest.HasValue && (local < latest.Value.Time ||
-                            local == latest.Value.Time && string.CompareOrdinal(eventId, latest.Value.Info?.Id) <= 0)) continue;
+                        query.LatestOnly && latest.HasValue && local == latest.Value.Time &&
+                        string.CompareOrdinal(eventId, latest.Value.Info?.Id) <= 0) continue;
                     if (CueAt(at, eventId) is not { } sampledCue) continue;
                     sampledCue = sampledCue with { Payload = ParticleCueGraph.SceneEventPayload.From(key.value) };
                     if (query.LatestOnly)
