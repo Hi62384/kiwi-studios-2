@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T20:01:02.784Z",
+  "updated_at": "2026-12-15T21:28:50.325Z",
   "branch": "codex/cgi-image-lighting",
-  "latest_commit": "2283ad5fa3d914c66433861322de8c13f812e6b5",
-  "notes": "CI 49633137998 passed all seven suites, including 47 recorded-footage assertions with two CGI materials, moving-camera alignment, measured depth/occlusion, seeking and active shutter. Native shadow/reflection checks passed separately. At 1440x1080, scene cache was 68,428,800 bytes and software-renderer peak process RSS was 1,649,799,168 bytes. Matte-sphere matching estimates direction, tint and relative energy. Probe-free estimation and single-shot production acceptance with tracked insertion, matched lighting, shadow and reflection remain open. No application export."
+  "latest_commit": "4ff7ce8b7211cb27d8eef26c8330e114d42e12ae",
+  "notes": "Added an assisted image-only mode for a single visible emitter without a sphere. Expanded the calibrated recorded shot with active shadow and reflection catchers and a third material. Verification run 49650957676 is in progress. The estimator uses a visible bright region and requires artist confirmation that it is an emitter."
 }
