@@ -4,10 +4,10 @@
   "name": "Real-world scene reconstruction",
   "description": "",
   "order": "1797217453651775324",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775324Z",
-  "updated_at": "2026-12-14T05:13:08Z",
-  "branch": "dev/reconstruction-finalization-20261213",
+  "updated_at": "2026-12-15T19:37:32.012Z",
+  "branch": "codex/reconstruction-footage-validation-20261215",
   "latest_commit": "b51b4995c257d572b8ce61aa355fa3615bda0884",
-  "notes": "Exact-head Scene reconstruction regression passed (49207121163), including focused tests, captured Middlebury sequences, continuous TUM Freiburg 3 RGB-D validation, native reconstructed collision and integration. PR #29 merged at 54b1c96. Manual real production footage/scene quality and combined-main acceptance remain open."
+  "notes": "Reopened at user request. Auditing integrated reconstruction, closing real-footage validation and bounded-memory gaps, and measuring peak RAM. Previous verified reconstruction commit b51b4995 remains the baseline."
 }
