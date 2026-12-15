@@ -104,6 +104,11 @@ internal sealed partial class ParticleCueGraph
                 foreach (char field in color ? "abcd" : "abc")
                     input.Write(node.GetValueOrDefault(field.ToString(), color ? 1.0 : 0.0).AsDouble());
             }
+            if (kind is IntegerKind or IntegerInputKind or NumberToIntegerKind or CombineVector2Kind or Vector2InputKind)
+                input.Write(node.GetValueOrDefault("a", 0.0).AsDouble());
+            if (kind is CombineVector2Kind or Vector2InputKind)
+                input.Write(node.GetValueOrDefault("b", 0.0).AsDouble());
+            if (kind == Vector2ToVector3Kind) input.Write(node.GetValueOrDefault("c", 0.0).AsDouble());
             if (kind == ClampKind) input.Write(node.GetValueOrDefault("c", 1.0).AsDouble());
             if (kind is CombineVectorKind or VectorInputKind)
             {
@@ -328,7 +333,7 @@ internal sealed partial class ParticleCueGraph
             if (kind == 3 && node.TryGetValue("amount_ratio", out var amount)) input.Write(amount.AsDouble());
             if (kind == 6 && node.TryGetValue("maximum_energy", out var maximum)) input.Write(maximum.AsDouble());
             if (kind == 6 && node.GetValueOrDefault("keyframe_path", "").AsString() is { Length: > 0 } keyPath) input.Write(keyPath);
-            if (kind == GraphResourceReferenceKind) input.Write(node.GetValueOrDefault("resource_path", "").AsString());
+            if (kind is GraphResourceReferenceKind or EventResourceMatchesKind) input.Write(node.GetValueOrDefault("resource_path", "").AsString());
             if (kind == LinkedGraphKind)
             {
                 // Linked random streams now include their full call path. Old

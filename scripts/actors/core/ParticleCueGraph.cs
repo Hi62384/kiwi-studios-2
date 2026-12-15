@@ -8,9 +8,8 @@ using GArray = Godot.Collections.Array;
 internal sealed partial class ParticleCueGraph
 {
     internal const int MaximumNodes = 64;
-    // A linked graph exposes fifteen independent input ports; two edges per node
-    // can silently discard valid connections in data-heavy graphs.
-    internal const int MaximumEdges = MaximumNodes * 16;
+    // A linked graph has the highest input count, including its resource connection.
+    internal const int MaximumEdges = MaximumNodes * 18;
     internal const int NativeSubEmitterKind = 7;
     internal const int LinkedGraphKind = 8, GraphInputKind = 9, GraphOutputKind = 10,
         SecondsInputKind = 11, SecondsOutputKind = 12, ScalarKind = 13, MathKind = 14,
@@ -44,7 +43,14 @@ internal sealed partial class ParticleCueGraph
         EventSelectNumberKind = 123, EventSelectVectorKind = 124, EventSelectColorKind = 125,
         StaticToEventVectorKind = 126, StaticToEventColorKind = 127, EventGradientKind = 128,
         MaterialGateKind = 129, EventWeightedChoiceKind = 130,
+        IntegerKind = 131, NumberToIntegerKind = 132, IntegerToNumberKind = 133, IntegerRerouteKind = 134,
+        CombineVector2Kind = 135, SplitVector2Kind = 136, Vector2ToVector3Kind = 137, Vector3ToVector2Kind = 138,
+        Vector2RerouteKind = 139, IntegerInputKind = 140, IntegerOutputKind = 141,
+        Vector2InputKind = 142, Vector2OutputKind = 143,
+        EventActorReferenceKind = 144, EventResourceReferenceKind = 145,
+        EventActorMatchesKind = 146, EventResourceMatchesKind = 147,
         MaximumLinkedNodes = 512;
+    internal const int IntegerPort = 19, Vector2Port = 20, EventActorPort = 21, EventResourcePort = 22;
     internal static readonly string[] Names = { "Clip start", "Delay", "Repeat", "Emit", "Seconds", "Gate", "Scene event",
         "GPU Sub-emitter", "Linked subgraph", "Subgraph event input", "Subgraph event output",
         "Subgraph seconds input", "Subgraph seconds output", "Number", "Math", "Scale time", "Compare", "Branch", "Clamp",
@@ -58,7 +64,11 @@ internal sealed partial class ParticleCueGraph
         "Combine Event Vector", "Combine Event Color", "Reroute Event Vector", "Reroute Event Color",
         "Subgraph event vector input", "Subgraph event vector output", "Subgraph event color input", "Subgraph event color output",
         "Number to Event Number", "Split Event Vector", "Split Event Color", "Once", "Cooldown", "Counter", "Rate Limit", "Actor Reference", "Emitter Reference",
-        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient", "Material Event Gate", "Weighted Event Number Choice" };
+        "Reroute Actor", "Reroute Emitter", "Transform Event Vector", "VFX Graph Resource", "Reroute Resource", "Evaluate Event Curve", "Remap Event Value", "Random Event Number Range", "Random Event Vector Range", "Random Event Color Range", "Event Vector Math", "Measure Event Vector", "Event Color Math", "Select Per-event Number", "Select Per-event Vector", "Select Per-event Color", "Vector to Event Vector", "Color to Event Color", "Sample Event Gradient", "Material Event Gate", "Weighted Event Number Choice",
+        "Integer", "Number to Integer", "Integer to Number", "Reroute Integer",
+        "Combine Vector2", "Split Vector2", "Vector2 to Vector3", "Vector3 to Vector2", "Reroute Vector2",
+        "Subgraph integer input", "Subgraph integer output", "Subgraph Vector2 input", "Subgraph Vector2 output",
+        "Event Source Actor", "Event Resource", "Event Actor Matches", "Event Resource Matches" };
     internal static readonly string[] MathOperations = { "Add", "Subtract", "Multiply", "Divide", "Minimum", "Maximum", "Power", "Absolute A",
         "Modulo", "Square root A", "Natural logarithm A", "Sine A (radians)", "Cosine A (radians)", "Floor A", "Ceiling A", "Round A",
         "Tangent A (radians)", "Arctangent2 A, B (radians)", "Exponential A", "Fractional part A", "Sign A",
@@ -443,14 +453,25 @@ internal sealed partial class ParticleCueGraph
     private (DirectionSource Source, RandomCone? Cone)? _directionOutput;
     private Transform3D? _transformOutput;
     private EnergyMapping? _energyOutput;
+    private int? _integerOutput;
+    private Vector2? _vector2Output;
     private EventNumberProgram? _eventNumberOutput;
     private EventTupleProgram? _eventVectorOutput, _eventColorOutput;
 
-    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind or ActorRerouteKind or EmitterRerouteKind or ResourceRerouteKind;
+    internal static bool IsReroute(int kind) => kind is >= EventRerouteKind and <= LastRerouteKind || kind is RandomTintRerouteKind or RandomOffsetRerouteKind or EventNumberRerouteKind or EventVectorRerouteKind or EventColorRerouteKind or ActorRerouteKind or EmitterRerouteKind or ResourceRerouteKind or IntegerRerouteKind or Vector2RerouteKind;
 
     internal static int InputType(int kind, int port) => (kind, port) switch
     {
-        (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) => 18,
+        (ResourceRerouteKind, 0) or (LinkedGraphKind, 15) or (EventResourceMatchesKind, 1) => 18,
+        (EventActorMatchesKind, 0) => EventActorPort,
+        (EventActorMatchesKind, 1) => 16,
+        (EventResourceMatchesKind, 0) => EventResourcePort,
+        (IntegerToNumberKind or IntegerRerouteKind or IntegerOutputKind, 0) or
+            (2 or RateLimitKind, 2) or (CounterKind, 1) or (LinkedGraphKind, 16) => IntegerPort,
+        (SplitVector2Kind or Vector2RerouteKind or Vector2OutputKind or Vector2ToVector3Kind, 0) or
+            (LinkedGraphKind, 17) => Vector2Port,
+        (NumberToIntegerKind, 0) or (CombineVector2Kind, 0 or 1) or (Vector2ToVector3Kind, 1) => 3,
+        (Vector3ToVector2Kind, 0) => 5,
         (EventWeightedChoiceKind, >= 0 and <= 7) => 13,
         (EventCurveKind, 0) or (EventRemapKind, >= 0 and <= 4) or (EventRandomNumberKind, 0 or 1) => 13,
         (EventRandomVectorKind, 0 or 1) => 14,
@@ -530,6 +551,17 @@ internal sealed partial class ParticleCueGraph
     internal static int OutputType(int kind, int port) => (kind, port) switch
     {
         (GraphResourceReferenceKind or ResourceRerouteKind, 0) => 18,
+        (EventActorReferenceKind, 0) => EventActorPort,
+        (EventResourceReferenceKind, 0) => EventResourcePort,
+        (EventActorMatchesKind or EventResourceMatchesKind, 0) => 13,
+        (>= EventActorReferenceKind and <= EventResourceMatchesKind, _) => 0,
+        (IntegerKind or NumberToIntegerKind or IntegerRerouteKind or IntegerInputKind, 0) or
+            (LinkedGraphKind, 15) => IntegerPort,
+        (CombineVector2Kind or Vector3ToVector2Kind or Vector2RerouteKind or Vector2InputKind, 0) or
+            (LinkedGraphKind, 16) => Vector2Port,
+        (IntegerToNumberKind, 0) or (SplitVector2Kind, 0 or 1) => 3,
+        (Vector2ToVector3Kind, 0) => 5,
+        (>= IntegerKind and <= Vector2OutputKind, _) => 0,
         (EventCurveKind or EventRemapKind or EventRandomNumberKind or EventWeightedChoiceKind, 0) => 13,
         (EventRandomVectorKind, 0) => 14,
         (EventRandomColorKind or EventColorMathKind, 0) => 15,
@@ -687,7 +719,7 @@ internal sealed partial class ParticleCueGraph
     private static ParticleCueGraph CompileLive(Settings graph, Cue[] inlet, double? secondsInlet, RandomTint? tintInlet, RandomOffset? offsetInlet, RandomAmount? amountInlet, double? numberInlet, Vector3? vectorInlet, Color? colorInlet, bool? booleanInlet, (DirectionSource Source, RandomCone? Cone)? directionInlet, Transform3D? transformInlet, EnergyMapping? energyInlet, Compilation compilation,
         Func<string, string> emitterId, Func<string, string> sourceId, Func<string, string> markerId,
         EventNumberProgram? eventNumberInlet = null, EventTupleProgram? eventVectorInlet = null,
-        EventTupleProgram? eventColorInlet = null, string eventSeedScope = "")
+        EventTupleProgram? eventColorInlet = null, string eventSeedScope = "", int? integerInlet = null, Vector2? vector2Inlet = null)
     {
         using var authored = Nodes(graph);
         using var nodes = new Settings();
@@ -705,6 +737,10 @@ internal sealed partial class ParticleCueGraph
             if (CanConnect(nodes, edges, edge)) edges.Add(edge);
         var inputs = edges.ToDictionary(edge => (edge.To, edge.Input));
         var cached = new Dictionary<(string Id, int Port), Cue[]>();
+        var integers = new Dictionary<string, int?>(StringComparer.Ordinal);
+        var vectors2 = new Dictionary<string, Vector2?>(StringComparer.Ordinal);
+        var linkedIntegers = new Dictionary<string, int?>(StringComparer.Ordinal);
+        var linkedVectors2 = new Dictionary<string, Vector2?>(StringComparer.Ordinal);
         var numbers = new Dictionary<(string Id, int Port), double?>();
         var vectors = new Dictionary<string, Vector3?>(StringComparer.Ordinal);
         var transforms = new Dictionary<string, Transform3D>(StringComparer.Ordinal);
@@ -761,6 +797,19 @@ internal sealed partial class ParticleCueGraph
         {
             switch (kind)
             {
+                case EventActorMatchesKind:
+                case EventResourceMatchesKind:
+                    bool matchResource = kind == EventResourceMatchesKind;
+                    int reader = matchResource ? EventResourceReferenceKind : EventActorReferenceKind;
+                    if (!TryDataInput(source.From, 0, out var context)) return EventNumberProgram.Missing;
+                    using (var contextNode = nodes[context.From].AsGodotDictionary())
+                        if (contextNode.GetValueOrDefault("kind", -1).AsInt32() != reader)
+                            return EventNumberProgram.Missing;
+                    string reference = matchResource
+                        ? ResourceIdentity(Reference(source.From, 1, GraphResourceReferenceKind, "resource_path",
+                            node.GetValueOrDefault("resource_path", "").AsString()))
+                        : sourceId(Reference(source.From, 1, ActorReferenceKind, "source_actor", ""));
+                    return EventNumberProgram.CompareReference(reference, matchResource);
                 case EventNumberInputKind:
                     return eventNumberInlet ?? EventNumberProgram.Constant(Finite(node.GetValueOrDefault("event_value", 0.0).AsDouble(), 0));
                 case StaticToEventNumberKind:
@@ -927,7 +976,7 @@ internal sealed partial class ParticleCueGraph
                 return [];
             }
             var plan = new StatePlan((StateMode)(kind - OnceKind), Math.Clamp(Seconds(id, node, 1), .016, 86400),
-                Math.Clamp(node.GetValueOrDefault("count", 1).AsInt32(), 1, 4096), input);
+                Count(id, node, 1, 4096, kind == CounterKind ? 1 : 2), input);
             int index = compilation.StatePlans.Count;
             compilation.StatePlans.Add(plan);
             compilation.StateRoutes += input.Length;
@@ -1239,6 +1288,59 @@ internal sealed partial class ParticleCueGraph
             return x * x * (3 - 2 * x);
         }
 
+        int? ConnectedInteger(string id, int port)
+        {
+            if (!TryDataInput(id, port, out var input)) return null;
+            if (integers.TryGetValue(input.From, out var known)) return known;
+            using var producer = nodes[input.From].AsGodotDictionary();
+            int kind = producer.GetValueOrDefault("kind", -1).AsInt32();
+            int? value;
+            if (kind == LinkedGraphKind)
+            {
+                _ = Evaluate(input.From);
+                value = linkedIntegers.GetValueOrDefault(input.From);
+            }
+            else if (kind == IntegerInputKind && integerInlet.HasValue) value = integerInlet;
+            else
+            {
+                double number = kind == NumberToIntegerKind ? Operand(input.From, 0, producer, "a", 0) :
+                    producer.GetValueOrDefault("a", 0).AsDouble();
+                value = double.IsFinite(number)
+                    ? (int)Math.Clamp(Math.Truncate(number), int.MinValue, int.MaxValue) : null;
+            }
+            if (portValues != null) portValues[(input.From, input.Output)] = value;
+            return integers[input.From] = value;
+        }
+
+        int Count(string id, Settings node, int fallback, int maximum, int port = 2) =>
+            Math.Clamp(ConnectedInteger(id, port) ?? node.GetValueOrDefault("count", fallback).AsInt32(), 1, maximum);
+
+        Vector2? ConnectedVector2(string id, int port)
+        {
+            if (!TryDataInput(id, port, out var input)) return null;
+            if (vectors2.TryGetValue(input.From, out var known)) return known;
+            using var producer = nodes[input.From].AsGodotDictionary();
+            Vector2? value = producer.GetValueOrDefault("kind", -1).AsInt32() switch
+            {
+                LinkedGraphKind => ReadLinkedVector2(input.From),
+                Vector2InputKind => vector2Inlet ?? new Vector2(producer.GetValueOrDefault("a", 0).AsSingle(),
+                    producer.GetValueOrDefault("b", 0).AsSingle()),
+                Vector3ToVector2Kind => ConnectedVector(input.From, 0) is { } v ? new Vector2(v.X, v.Y) : null,
+                _ => new Vector2((float)Operand(input.From, 0, producer, "a", 0),
+                    (float)Operand(input.From, 1, producer, "b", 0))
+            };
+            value = value is { } vector && vector.IsFinite()
+                ? vector.Clamp(Vector2.One * -100000, Vector2.One * 100000) : null;
+            if (portValues != null) portValues[(input.From, input.Output)] = value;
+            return vectors2[input.From] = value;
+        }
+
+        Vector2? ReadLinkedVector2(string id)
+        {
+            _ = Evaluate(id);
+            return linkedVectors2.GetValueOrDefault(id);
+        }
+
         double? Number(string id, int port)
         {
             if (numbers.TryGetValue((id, port), out var cachedValue)) return cachedValue;
@@ -1281,6 +1383,8 @@ internal sealed partial class ParticleCueGraph
                 double last = Operand(id, 2, node, "c", 1);
                 value = Math.Clamp(x, Math.Min(first, last), Math.Max(first, last));
             }
+            else if (kind == IntegerToNumberKind) value = ConnectedInteger(id, 0) is { } integer ? integer : double.NaN;
+            else if (kind == SplitVector2Kind) value = ConnectedVector2(id, 0) is { } vector ? vector[port] : double.NaN;
             else if (kind == SplitVectorKind)
                 value = (ConnectedVector(id, 0) ?? Vector3.Zero)[port];
             else if (kind == VectorMeasureKind)
@@ -1392,6 +1496,11 @@ internal sealed partial class ParticleCueGraph
                 value = ConnectedVector(id, chooseFirst ? 1 : 2) ?? new Vector3(
                     node.GetValueOrDefault(field + "_x", 0f).AsSingle(), node.GetValueOrDefault(field + "_y", 0f).AsSingle(),
                     node.GetValueOrDefault(field + "_z", 0f).AsSingle());
+            }
+            else if (kind == Vector2ToVector3Kind)
+            {
+                if (ConnectedVector2(id, 0) is not { } plane) return vectors[id] = null;
+                value = new Vector3(plane.X, plane.Y, (float)Operand(id, 1, node, "c", 0));
             }
             else if (kind == CombineVectorKind)
                 value = new Vector3((float)Operand(id, 0, node, "a", 0), (float)Operand(id, 1, node, "b", 0),
@@ -1538,6 +1647,8 @@ internal sealed partial class ParticleCueGraph
             var suppliedEventNumber = ConnectedEventNumber(id, 12);
             var suppliedEventVector = ConnectedEventTuple(id, 13);
             var suppliedEventColor = ConnectedEventTuple(id, 14);
+            int? suppliedInteger = ConnectedInteger(id, 16);
+            Vector2? suppliedVector2 = ConnectedVector2(id, 17);
             string path = ParticleLinkedSubgraph.EffectivePath(nodes, inputs, id, node.GetValueOrDefault("graph_path", "").AsString());
             string identity = ParticleLinkedSubgraph.Identity(path);
             var parents = compilation.Parents;
@@ -1554,7 +1665,7 @@ internal sealed partial class ParticleCueGraph
                     original => original.Length == 0 ? "" : sourceId(sources.GetValueOrDefault(original,
                         ParticleLinkedSubgraph.MissingSource).AsString()),
                     original => original.Length == 0 ? "" : markerId(markers.GetValueOrDefault(original, original).AsString()),
-                    suppliedEventNumber, suppliedEventVector, suppliedEventColor, eventSeedScope + "/" + id);
+                    suppliedEventNumber, suppliedEventVector, suppliedEventColor, eventSeedScope + "/" + id, suppliedInteger, suppliedVector2);
                 foreach (var (mapped, schedule) in child._emitters)
                 {
                     if (!cues.TryGetValue(mapped, out var merged)) cues[mapped] = merged = new List<Cue>();
@@ -1574,6 +1685,8 @@ internal sealed partial class ParticleCueGraph
                 linkedEventNumbers[id] = child._eventNumberOutput;
                 linkedEventVectors[id] = child._eventVectorOutput;
                 linkedEventColors[id] = child._eventColorOutput;
+                linkedIntegers[id] = child._integerOutput;
+                linkedVectors2[id] = child._vector2Output;
                 return child._output;
             }
             finally { parents.Remove(identity); }
@@ -1603,7 +1716,7 @@ internal sealed partial class ParticleCueGraph
                 2 when prior.Length > 0 => prior.Where(cue => cue.Interval == 0).Select(cue => cue with
                 {
                     Interval = Math.Clamp(Seconds(id, node, 1), .016, 86400),
-                    Count = Math.Clamp(node.GetValueOrDefault("count", 8).AsInt32(), 1, 16384)
+                    Count = Count(id, node, 8, 16384)
                 }).ToArray(),
                 5 when node.GetValueOrDefault("enabled", true).AsBool() => prior,
                 BranchKind when Condition(id, node) == (port == 0) => prior,
@@ -1643,6 +1756,8 @@ internal sealed partial class ParticleCueGraph
             if (kind == TintOutputKind) { result._tintOutput ??= ConnectedTintVariation(id, 0); continue; }
             if (kind == OffsetOutputKind) { result._offsetOutput ??= ConnectedOffsetVariation(id, 0); continue; }
             if (kind == AmountOutputKind) { result._amountOutput ??= ConnectedVariation(id, 0); continue; }
+            if (kind == IntegerOutputKind) { result._integerOutput ??= ConnectedInteger(id, 0); continue; }
+            if (kind == Vector2OutputKind) { result._vector2Output ??= ConnectedVector2(id, 0); continue; }
             if (kind == NumberOutputKind) { result._numberOutput ??= ConnectedNumber(id, 0); continue; }
             if (kind == VectorOutputKind) { result._vectorOutput ??= ConnectedVector(id, 0); continue; }
             if (kind == ColorOutputKind) { result._colorOutput ??= ConnectedColor(id, 0); continue; }

@@ -1596,6 +1596,115 @@ public partial class ParticleVfxRegressionTest : Node
         finally { DirAccess.RemoveAbsolute(path); }
     }
 
+    private void VerifyIntegerAndVector2Ports()
+    {
+        const string path = "user://vfx_integer_vector2.res";
+        using var childNodes = new Settings
+        {
+            ["integer"] = new Settings { ["kind"] = ParticleCueGraph.IntegerInputKind },
+            ["integer_out"] = new Settings { ["kind"] = ParticleCueGraph.IntegerOutputKind },
+            ["vector"] = new Settings { ["kind"] = ParticleCueGraph.Vector2InputKind },
+            ["vector_out"] = new Settings { ["kind"] = ParticleCueGraph.Vector2OutputKind }
+        };
+        using var child = new Settings { ["nodes"] = childNodes };
+        ParticleEventGraphAsset.WriteEdges(child, [new("integer", 0, "integer_out", 0), new("vector", 0, "vector_out", 0)]);
+        using var asset = new ParticleEventGraphAsset { graph_id = "integer-vector-2", graph = child };
+        Check(asset.IsValid() && ResourceSaver.Save(asset, path) == Error.Ok, "Integer and Vector2 subgraph ports save and reopen");
+        try
+        {
+            using var nodes = new Settings
+            {
+                ["start"] = new Settings { ["kind"] = 0 },
+                ["repeat"] = new Settings { ["kind"] = 2, ["seconds"] = 1.0 },
+                ["count"] = new Settings { ["kind"] = ParticleCueGraph.NumberToIntegerKind, ["a"] = 2.9 },
+                ["vector"] = new Settings { ["kind"] = ParticleCueGraph.CombineVector2Kind, ["a"] = 4.0, ["b"] = -8.0 },
+                ["call"] = new Settings { ["kind"] = ParticleCueGraph.LinkedGraphKind, ["graph_path"] = path },
+                ["expand"] = new Settings { ["kind"] = ParticleCueGraph.Vector2ToVector3Kind, ["c"] = 2.0 },
+                ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .1 }
+            };
+            using var graph = new Settings { ["nodes"] = nodes };
+            List<ParticleCueGraph.Edge> edges =
+            [
+                new("start", 0, "repeat", 0), new("count", 0, "call", 16), new("call", 15, "repeat", 2),
+                new("vector", 0, "call", 17), new("call", 16, "expand", 0), new("expand", 0, "emit", 3),
+                new("repeat", 0, "emit", 0)
+            ];
+            Check(!ParticleCueGraph.CanConnect(nodes, [], new("count", 0, "emit", 2)) &&
+                !ParticleCueGraph.CanConnect(nodes, [], new("vector", 0, "emit", 3)),
+                "Integer and Vector2 cannot wire directly to Number and Vector3 inputs");
+            ParticleEventGraphAsset.WriteEdges(graph, edges);
+            bool Valid(ParticleCueGraph plan) =>
+                plan.TryWindow("effect", 1.05, 0, null, out var start, out _, out _, out var active, out var offset) &&
+                start == 1 && active > 0 && offset == new Vector3(4, -8, 2) &&
+                plan.TryWindow("effect", 2.05, 0, null, out _, out _, out _, out var inactive) && inactive == 0;
+            Check(Valid(ParticleCueGraph.Compile(graph)), "Linked Integer controls repeat count and explicit Vector2 expansion positions the effect");
+            using var baked = ParticleCueGraph.Bake(graph);
+            graph[ParticleCueGraph.BakeProperty] = baked;
+            Check(ParticleCueGraph.HasCurrentBake(graph) && Valid(ParticleCueGraph.Compile(graph)),
+                "Baked schedules reproduce typed count and offset");
+            using var vector = nodes["vector"].AsGodotDictionary();
+            vector["b"] = 7;
+            Check(!ParticleCueGraph.HasCurrentBake(graph), "Vector2 edits invalidate the old schedule");
+        }
+        finally { DirAccess.RemoveAbsolute(path); }
+    }
+
+    private void VerifyEventReferences()
+    {
+        const string path = "user://vfx_reference_fixture.tres";
+        const string otherPath = "user://vfx_reference_fixtur\u00e9.tres";
+        using var asset = new StandardMaterial3D();
+        using var other = new StandardMaterial3D();
+        asset.TakeOverPath(path);
+        other.TakeOverPath(otherPath);
+        var payload = ParticleCueGraph.SceneEventPayload.From(asset);
+        var otherPayload = ParticleCueGraph.SceneEventPayload.From(other);
+        var events = new ParticleCueGraph.SceneCue[]
+        {
+            new(1, Vector3.Zero, 1, Info: new("1", "actor-one", "", "any_keyframe", null), Payload: payload),
+            new(2, Vector3.Zero, 1, Info: new("2", "actor-two", "", "any_keyframe", null), Payload: payload),
+            new(3, Vector3.Zero, 1, Info: new("3", "actor-one", "", "any_keyframe", null), Payload: otherPayload),
+            new(4, Vector3.Zero, 1, Info: new("4", "actor-one", "", "any_keyframe", null))
+        };
+        using var nodes = new Settings
+        {
+            ["event"] = new Settings { ["kind"] = 6, ["event_kind"] = "any_keyframe" },
+            ["actor"] = new Settings { ["kind"] = ParticleCueGraph.EventActorReferenceKind },
+            ["resource"] = new Settings { ["kind"] = ParticleCueGraph.EventResourceReferenceKind },
+            ["expected"] = new Settings { ["kind"] = ParticleCueGraph.ActorReferenceKind, ["source_actor"] = "actor-one" },
+            ["actor_match"] = new Settings { ["kind"] = ParticleCueGraph.EventActorMatchesKind },
+            ["resource_match"] = new Settings { ["kind"] = ParticleCueGraph.EventResourceMatchesKind, ["resource_path"] = path },
+            ["and"] = new Settings { ["kind"] = ParticleCueGraph.EventMathKind, ["operation"] = 2 },
+            ["branch"] = new Settings { ["kind"] = ParticleCueGraph.EventBranchKind },
+            ["emit"] = new Settings { ["kind"] = 3, ["emitter"] = "effect", ["seconds"] = .1 }
+        };
+        using var graph = new Settings { ["nodes"] = nodes };
+        ParticleEventGraphAsset.WriteEdges(graph,
+        [
+            new("event", 0, "branch", 0), new("actor", 0, "actor_match", 0), new("expected", 0, "actor_match", 1),
+            new("resource", 0, "resource_match", 0), new("actor_match", 0, "and", 0), new("resource_match", 0, "and", 1),
+            new("and", 0, "branch", 1), new("branch", 0, "emit", 0)
+        ]);
+        IReadOnlyList<ParticleCueGraph.SceneCue> Query(ParticleCueGraph.SceneQuery q) =>
+            Array.FindAll(events, e => e.Time >= q.Earliest && e.Time <= q.Latest);
+        bool Emitting(ParticleCueGraph plan, double at) =>
+            plan.TryWindow("effect", at, 0, Query, out _, out _, out _, out var amount) && amount > 0;
+        bool Valid(ParticleCueGraph plan) =>
+            !Emitting(plan, 4.05) && !Emitting(plan, 3.05) && !Emitting(plan, 2.05) && Emitting(plan, 1.05);
+        Check(payload?.Read(4) == 10 && Valid(ParticleCueGraph.Compile(graph)),
+            "Event references select the expected actor and exact asset, including Unicode differences and missing values");
+        using var bake = ParticleCueGraph.Bake(graph);
+        graph[ParticleCueGraph.BakeProperty] = bake;
+        Check(ParticleCueGraph.HasCurrentBake(graph) && Valid(ParticleCueGraph.Compile(graph)),
+            "Composed reference comparisons survive bake validation and reverse seeks");
+        Check(ParticleCueGraph.EventNumberProgram.Read([25, 0, 1, 0]) == null &&
+            ParticleCueGraph.EventNumberProgram.Read([24, 0, 0, 0, 25, 0, 385, 1]) == null,
+            "Baked reference instructions reject forward pointers and excessive lengths");
+        using var match = nodes["resource_match"].AsGodotDictionary();
+        match["resource_path"] = otherPath;
+        Check(!ParticleCueGraph.HasCurrentBake(graph), "Changing the expected asset invalidates the schedule");
+    }
+
     private void VerifyEventTuples()
     {
         const string path = "user://vfx_event_data_subgraph.res";
@@ -2164,6 +2273,8 @@ public partial class ParticleVfxRegressionTest : Node
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
             VerifyEventTuples();
+            VerifyIntegerAndVector2Ports();
+            VerifyEventReferences();
             VerifyDynamicRandomRanges();
             VerifyEventTupleArithmetic();
             VerifyEventSelection();

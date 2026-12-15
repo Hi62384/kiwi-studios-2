@@ -15,7 +15,12 @@ internal sealed partial class ParticleCueGraph
         // evaluation instruction references the input and first data row.
         private const int CurveData = 16, CurveLookup = 17, PayloadRead = 18, SelectValue = 19, MaterialRead = 20;
         private const int OriginalMetrics = 16, FirstMaterialMetric = 21, FirstTransformMetric = 23;
+        private const int ReferenceData = 24, ReferenceMatch = 25;
+        private const int ReferenceCharactersPerOperand = 3, ReferenceCharactersPerRow = 9;
+        private const double MaximumReferenceWord = (1UL << 48) - 1;
         private const int CurveSamples = 65;
+        private static bool IsData(double opcode) => opcode is CurveData or ReferenceData;
+        private static bool HasFirstRegisterOperand(int op) => HasRegisterOperands(op) || op == ReferenceMatch;
         private static bool HasRegisterOperands(int op) => op >= 32 || op is CurveLookup or SelectValue;
         internal const int MaximumInstructions = MaximumNodes * 3;
         internal const int MaximumConditionInstructions = MaximumNodes * 4;
@@ -32,17 +37,31 @@ internal sealed partial class ParticleCueGraph
                 double op = code[index], a = code[index + 1], b = code[index + 2], value = code[index + 3];
                 if (!double.IsFinite(op) || !double.IsFinite(a) || !double.IsFinite(b) || !double.IsFinite(value) ||
                     op != Math.Truncate(op)) return null;
+                if (op == ReferenceData)
+                {
+                    if (!ReferenceWord(a) || !ReferenceWord(b) || !ReferenceWord(value)) return null;
+                    continue;
+                }
                 if (op == CurveData)
                 {
                     if (a is < 0 or > 1 || b is < 0 or > 1 || value is < 0 or > 1) return null;
                     continue;
                 }
                 if (a != Math.Truncate(a) || b != Math.Truncate(b)) return null;
-                if (op == CurveLookup)
+                if (op == ReferenceMatch)
+                {
+                    int rows = ((int)Math.Clamp(b, 0, MaximumEventReferenceLength) + ReferenceCharactersPerRow - 1) /
+                        ReferenceCharactersPerRow;
+                    if (a < 0 || b < 1 || b > MaximumEventReferenceLength || a + rows > index / Stride || value is not (0 or 1))
+                        return null;
+                    for (int row = 0; row < rows; row++)
+                        if (code[((int)a + row) * Stride] != ReferenceData) return null;
+                }
+                else if (op == CurveLookup)
                 {
                     int count = index / Stride, rows = (CurveSamples + 2) / 3;
                     if (value != CurveSamples || a < 0 || a >= count || b < 0 || b + rows > count ||
-                        code[(int)a * Stride] == CurveData) return null;
+                        IsData(code[(int)a * Stride])) return null;
                     for (int k = 0; k < rows; k++)
                         if (code[((int)b + k) * Stride] != CurveData) return null;
                 }
@@ -51,8 +70,8 @@ internal sealed partial class ParticleCueGraph
                     int count = index / Stride;
                     if (value != Math.Truncate(value) || a < 0 || a >= count ||
                         b < 0 || b >= count || value < 0 || value >= count ||
-                        code[(int)a * Stride] == CurveData || code[(int)b * Stride] == CurveData ||
-                        code[(int)value * Stride] == CurveData) return null;
+                        IsData(code[(int)a * Stride]) || IsData(code[(int)b * Stride]) ||
+                        IsData(code[(int)value * Stride])) return null;
                 }
                 else if (op is PayloadRead or MaterialRead)
                 {
@@ -63,7 +82,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int count = index / Stride;
                     if (a < 0 || a >= count || b < 0 || b >= count ||
-                        code[(int)a * Stride] == CurveData || code[(int)b * Stride] == CurveData) return null;
+                        IsData(code[(int)a * Stride]) || IsData(code[(int)b * Stride])) return null;
                 }
                 else if (op == 5)
                 {
@@ -71,7 +90,43 @@ internal sealed partial class ParticleCueGraph
                 }
                 else if (op < 0 || op >= OriginalMetrics || a != 0 || b != 0) return null;
             }
-            return code[^Stride] == CurveData ? null : new EventNumberProgram((double[])code.Clone());
+            return IsData(code[^Stride]) ? null : new EventNumberProgram((double[])code.Clone());
+        }
+
+        private static bool ReferenceWord(double value) =>
+            value >= 0 && value <= MaximumReferenceWord && value == Math.Truncate(value);
+
+        internal static EventNumberProgram CompareReference(string reference, bool resource)
+        {
+            if (string.IsNullOrEmpty(reference) || reference == ParticleLinkedSubgraph.MissingSource ||
+                reference.Length > MaximumEventReferenceLength) return Missing;
+            int rows = (reference.Length + ReferenceCharactersPerRow - 1) / ReferenceCharactersPerRow;
+            var code = new double[(rows + 1) * Stride];
+            for (int row = 0; row < rows; row++) code[row * Stride] = ReferenceData;
+            for (int i = 0; i < reference.Length; i++)
+            {
+                int operand = i / ReferenceCharactersPerOperand;
+                int slot = operand / 3 * Stride + 1 + operand % 3;
+                code[slot] += (ulong)reference[i] << (16 * (i % ReferenceCharactersPerOperand));
+            }
+            code[^Stride] = ReferenceMatch;
+            code[^2] = reference.Length;
+            code[^1] = resource ? 1 : 0;
+            return new EventNumberProgram(code);
+        }
+
+        private double MatchReference(int row, int length, string? actual)
+        {
+            if (string.IsNullOrEmpty(actual)) return double.NaN;
+            if (actual.Length != length) return 0;
+            for (int i = 0; i < length; i++)
+            {
+                int operand = i / ReferenceCharactersPerOperand;
+                int slot = (row + operand / 3) * Stride + 1 + operand % 3;
+                char expected = (char)((ulong)_code[slot] >> (16 * (i % ReferenceCharactersPerOperand)));
+                if (expected != actual[i]) return 0;
+            }
+            return 1;
         }
 
         internal static readonly EventNumberProgram Missing = new([0, 0, 0, 0, 35, 0, 0, 0]);
@@ -86,7 +141,10 @@ internal sealed partial class ParticleCueGraph
             {
                 int at = index * Stride, op = (int)_code[at];
                 double value;
-                if (op == CurveData) value = double.NaN;
+                if (IsData(op)) value = double.NaN;
+                else if (op == ReferenceMatch)
+                    value = MatchReference((int)_code[at + 1], (int)_code[at + 2],
+                        _code[at + 3] == 0 ? scene?.Info?.Actor : scene?.Payload?.ResourceId);
                 else if (op == CurveLookup)
                 {
                     double input = registers[(int)_code[at + 1]];
@@ -164,7 +222,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + start : a,
+                    Append(op, HasFirstRegisterOperand(op) ? a + start : a,
                         HasRegisterOperands(op) ? b + start : b, program._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 return _imports[program] = start + program.Count - 1;
@@ -251,7 +309,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + start : a,
+                    Append(op, HasFirstRegisterOperand(op) ? a + start : a,
                         HasRegisterOperands(op) ? b + start : b, program._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 return start + program.Count - 1;
@@ -295,7 +353,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)part._code[i];
                     double a = part._code[i + 1], b = part._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + start : a, HasRegisterOperands(op) ? b + start : b, part._code[i + 3] + (op == SelectValue ? start : 0));
+                    Append(op, HasFirstRegisterOperand(op) ? a + start : a, HasRegisterOperands(op) ? b + start : b, part._code[i + 3] + (op == SelectValue ? start : 0));
                 }
                 int term = start + part.Count - 1;
                 int multiplier = Append(0, literal: coefficients[axis]);
@@ -325,7 +383,7 @@ internal sealed partial class ParticleCueGraph
                 {
                     int op = (int)program._code[i];
                     double a = program._code[i + 1], b = program._code[i + 2];
-                    Append(op, HasRegisterOperands(op) ? a + first : a, HasRegisterOperands(op) ? b + first : b, program._code[i + 3] + (op == SelectValue ? first : 0));
+                    Append(op, HasFirstRegisterOperand(op) ? a + first : a, HasRegisterOperands(op) ? b + first : b, program._code[i + 3] + (op == SelectValue ? first : 0));
                 }
                 return first + program.Count - 1;
             }

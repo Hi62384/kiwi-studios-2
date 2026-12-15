@@ -16,7 +16,9 @@ internal sealed partial class ParticleCueGraphEditor
     {
         1 => EventColor, 3 => ScalarColor, 4 => BooleanColor, 5 => new Color("#bb98f5"),
         6 => new Color("#f6bd83"), 7 => new Color("#f29dbe"), 8 => new Color("#e5db83"),
-        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), 18 => new Color("#d4b2ff"), _ => NumberColor
+        9 => new Color("#8fd4b1"), 10 => new Color("#7fbadf"), 11 => new Color("#ed8bd0"), 12 => new Color("#c6a1ed"), 13 => new Color("#88dfef"), 14 => new Color("#a7b4ff"), 15 => new Color("#ff9ec8"), 16 => new Color("#ffd2a0"), 17 => new Color("#a4e5ac"), 18 => new Color("#d4b2ff"), ParticleCueGraph.IntegerPort => new Color("#f8cb84"),
+        ParticleCueGraph.Vector2Port => new Color("#83d0be"), ParticleCueGraph.EventActorPort => new Color("#f0a679"),
+        ParticleCueGraph.EventResourcePort => new Color("#bba2eb"), _ => NumberColor
     };
 
     private readonly ActorTimeline _model;
@@ -930,6 +932,39 @@ internal sealed partial class ParticleCueGraphEditor
             picker.ItemSelected += index => Set(id, key, picker.GetItemMetadata((int)index).AsString());
         }
 
+        if (kind is ParticleCueGraph.EventActorReferenceKind or ParticleCueGraph.EventResourceReferenceKind)
+        {
+            Row(kind == ParticleCueGraph.EventActorReferenceKind ? "Recorded source actor" : "Recorded asset reference",
+                0, ParticleCueGraph.OutputType(kind, 0));
+            return;
+        }
+        if (kind is ParticleCueGraph.EventActorMatchesKind or ParticleCueGraph.EventResourceMatchesKind)
+        {
+            bool asset = kind == ParticleCueGraph.EventResourceMatchesKind;
+            Row(asset ? "Event resource / Matches" : "Event actor / Matches", ParticleCueGraph.InputType(kind, 0), 13);
+            var expected = Row(asset ? "Expected asset" : "Expected scene actor", ParticleCueGraph.InputType(kind, 1));
+            if (asset)
+            {
+                string path = data.GetValueOrDefault("resource_path", "").AsString();
+                var pick = new Button { Text = path.Length == 0 ? "Choose asset…" : path.GetFile() };
+                expected.AddChild(pick);
+                pick.Pressed += () =>
+                {
+                    using var property = ActorProperty.create("event_resource", "Event resource", "");
+                    property.options["extensions"] = ParticlePresetDependencies.Extensions(ParticlePresetDependencies.Kind.EventResource);
+                    var picker = ActorProjectFilePicker.open(_dialog, property, "Choose the asset to match", false);
+                    picker.Connect(ActorProjectFilePicker.SignalName.finished, Callable.From<string>(selected =>
+                    {
+                        if (!ProjectFileThumbnailRequest.Current(_dialog) || selected.Length == 0) return;
+                        string next = selected == ActorProjectFilePicker.EMPTY_RESOURCE ? "" :
+                            ProjectAssetReference.Encode(selected, ProjectAssetReference.Root());
+                        Set(id, "resource_path", next);
+                        if (GodotObject.IsInstanceValid(pick)) pick.Text = next.Length == 0 ? "Choose asset…" : next.GetFile();
+                    }), (uint)(GodotObject.ConnectFlags.OneShot | GodotObject.ConnectFlags.Deferred));
+                };
+            }
+            return;
+        }
         if (kind == ParticleCueGraph.GraphResourceReferenceKind)
         {
             string path = data.GetValueOrDefault("resource_path", "").AsString();
@@ -977,6 +1012,8 @@ internal sealed partial class ParticleCueGraphEditor
             var replace = new Button { Text = path.Length == 0 ? "Choose graph…" : path.GetFile(), Disabled = wired,
                 TooltipText = wired ? "The resource input overrides the authored file. Disconnect to choose a local source." : "Choose a different shared graph" };
             Row("Shared file / resource", 18).AddChild(replace);
+            Row("Integer input / output", ParticleCueGraph.IntegerPort, ParticleCueGraph.IntegerPort);
+            Row("Vector2 input / output", ParticleCueGraph.Vector2Port, ParticleCueGraph.Vector2Port);
             replace.Pressed += () => ChooseLinkedGraph(id);
             var open = new Button { Text = "Edit Source" };
             var unique = new Button { Text = "Make Unique", Disabled = wired };
@@ -1469,13 +1506,42 @@ internal sealed partial class ParticleCueGraphEditor
             if (kind is ParticleCueGraph.CooldownKind or ParticleCueGraph.RateLimitKind)
                 Number(Row("Interval (seconds)", 2), "seconds", 1, .016, 86400, .016);
             if (kind is ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind)
-                Number(Row(kind == ParticleCueGraph.CounterKind ? "Every N events" : "Max events per interval", 0), "count", 1, 1, 4096, 1);
+            {
+                Number(Row(kind == ParticleCueGraph.CounterKind ? "Every N events" : "Max events per interval",
+                    ParticleCueGraph.IntegerPort), "count", 1, 1, 4096, 1);
+            }
             return;
         }
         if (kind == ParticleCueGraph.EventBranchKind)
         {
             Row("Event / true (> 0)", 1, 1);
             Number(Row("Condition / false (≤ 0)", 13, 1), "event_value", 1, -100000, 100000, .001);
+            return;
+        }
+        if (kind is ParticleCueGraph.IntegerKind or ParticleCueGraph.IntegerInputKind or ParticleCueGraph.NumberToIntegerKind)
+        {
+            Number(Row(kind == ParticleCueGraph.NumberToIntegerKind ? "Number (truncate toward zero)" : "Integer",
+                ParticleCueGraph.InputType(kind, 0), ParticleCueGraph.IntegerPort), "a", 0, int.MinValue, int.MaxValue,
+                kind == ParticleCueGraph.NumberToIntegerKind ? .001 : 1);
+            return;
+        }
+        if (kind is ParticleCueGraph.CombineVector2Kind or ParticleCueGraph.Vector2InputKind)
+        {
+            Number(Row("X", ParticleCueGraph.InputType(kind, 0), ParticleCueGraph.Vector2Port), "a", 0, -100000, 100000, .001);
+            Number(Row("Y", ParticleCueGraph.InputType(kind, 1)), "b", 0, -100000, 100000, .001);
+            return;
+        }
+        if (kind == ParticleCueGraph.SplitVector2Kind)
+        {
+            Row("Vector2 / X", ParticleCueGraph.Vector2Port, 3);
+            Row("Y", 0, 3);
+            return;
+        }
+        if (kind is ParticleCueGraph.IntegerToNumberKind or ParticleCueGraph.IntegerOutputKind or ParticleCueGraph.Vector2OutputKind or
+            ParticleCueGraph.Vector2ToVector3Kind or ParticleCueGraph.Vector3ToVector2Kind)
+        {
+            Row(ParticleCueGraph.Names[kind], ParticleCueGraph.InputType(kind, 0), ParticleCueGraph.OutputType(kind, 0));
+            if (kind == ParticleCueGraph.Vector2ToVector3Kind) Number(Row("Z", 3), "c", 0, -100000, 100000, .001);
             return;
         }
         if (kind == ParticleCueGraph.ScalarKind)
@@ -2067,7 +2133,7 @@ internal sealed partial class ParticleCueGraphEditor
         if (kind == 2)
         {
             Number(Row("Interval (s)", 2), "seconds", 1, .016, 86400, .01);
-            Number(Row("Times"), "count", 8, 1, 16384, 1);
+            Number(Row("Times", ParticleCueGraph.IntegerPort), "count", 8, 1, 16384, 1);
         }
         if (kind == 3)
         {

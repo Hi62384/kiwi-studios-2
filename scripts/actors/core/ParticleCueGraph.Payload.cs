@@ -3,13 +3,30 @@ using System;
 
 internal sealed partial class ParticleCueGraph
 {
-    // Common payloads remain inline. Only a transform allocates its
-    // immutable managed matrix; no historical cue owns a native resource
+    // Common payloads remain inline. Transforms and references keep
+    // immutable managed snapshots. No historical cue owns a native resource
     // or an arbitrary mutable Variant dictionary.
     internal enum PayloadType
     {
         Number = 1, Boolean = 2, Vector2 = 3, Vector3 = 4, Color = 5, Vector4 = 6,
-        Transform2D = 7, Transform3D = 8, Quaternion = 9
+        Transform2D = 7, Transform3D = 8, Quaternion = 9, ResourceReference = 10
+    }
+
+    internal const int MaximumEventReferenceLength = 384;
+
+    private static string ResourceIdentity(string path)
+    {
+        if (path.Length == 0 || path.Length > MaximumEventReferenceLength || path.Contains("::", StringComparison.Ordinal)) return "";
+        string identity = ParticleLinkedSubgraph.Identity(path);
+        if (identity.Length == 0 || identity.StartsWith("uid://", StringComparison.Ordinal)) return "";
+        identity = ProjectAssetReference.Encode(identity, ProjectAssetReference.Root());
+        if (!ProjectAssetReference.IsProjectRelative(identity))
+        {
+            string userRoot = ProjectAssetReference.Normalize("user://").TrimEnd('/') + "/";
+            identity = identity.StartsWith(userRoot, ProjectAssetReference.Comparison)
+                ? "user://" + identity[userRoot.Length..] : ProjectSettings.LocalizePath(identity);
+        }
+        return identity.Length <= MaximumEventReferenceLength ? identity : "";
     }
 
     internal sealed record TransformFields(Transform3D Matrix, bool TwoDimensional)
@@ -32,7 +49,7 @@ internal sealed partial class ParticleCueGraph
     }
 
     internal readonly record struct SceneEventPayload(PayloadType Type, double X, double Y, double Z, double W,
-        TransformFields? Transform = null)
+        TransformFields? Transform = null, string? ResourceId = null)
     {
         internal double Read(int field)
         {
@@ -57,6 +74,9 @@ internal sealed partial class ParticleCueGraph
         {
             switch (value.VariantType)
             {
+                case Variant.Type.Object when value.AsGodotObject() is Resource resource:
+                    string identity = ResourceIdentity(resource.ResourcePath);
+                    return identity.Length == 0 ? null : new(PayloadType.ResourceReference, 0, 0, 0, 0, ResourceId: identity);
                 case Variant.Type.Float:
                 case Variant.Type.Int:
                     double number = value.AsDouble();

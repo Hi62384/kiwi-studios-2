@@ -10,7 +10,7 @@ using Settings = Godot.Collections.Dictionary;
 internal static class ParticlePresetDependencies
 {
     internal const int MaximumReferences = 256;
-    internal enum Kind { Texture, SpriteSheet, TrailMaterial, Graph, Appearance, Mesh, SceneActor, ShaderMaterial }
+    internal enum Kind { Texture, SpriteSheet, TrailMaterial, Graph, Appearance, Mesh, SceneActor, ShaderMaterial, EventResource }
     internal enum State { Available, Embedded, External, Missing, SceneUnbound }
     internal readonly record struct Reference(Kind Type, string Path, string Location, State Status)
     {
@@ -44,6 +44,7 @@ internal static class ParticlePresetDependencies
     {
         Kind.Texture => new[] { "png", "jpg", "jpeg", "webp", "bmp", "tga", "tres", "res" },
         Kind.Mesh => new[] { "mesh", "tres", "res" },
+        Kind.EventResource => new[] { "tres", "res", "png", "webp", "jpg", "jpeg", "svg", "glb", "gltf", "obj", "tscn" },
         _ => new[] { "tres", "res" }
     };
 
@@ -135,6 +136,12 @@ internal static class ParticlePresetDependencies
                         graph.Remove(ParticleCueGraph.BakeProperty);
                     })) return false;
                 }
+                if (kind == ParticleCueGraph.EventResourceMatchesKind && !inputs.ContainsKey((id.AsString(), 1)) &&
+                    !Value(Kind.EventResource, node.GetValueOrDefault("resource_path", ""), location + " / expected asset", replacement =>
+                    {
+                        node["resource_path"] = replacement;
+                        graph.Remove(ParticleCueGraph.BakeProperty);
+                    })) return false;
                 if (kind == 6 || kind == ParticleCueGraph.ActorReferenceKind)
                 {
                     // Timeline markers and graph inlet bindings are not actor IDs.
@@ -191,6 +198,12 @@ internal static class ParticlePresetDependencies
         value = default;
         if (path.Length == 0 || type == Kind.SceneActor || Inspect(path, type, null) == State.Missing) return false;
         string resolved = Resolve(path), localized = ProjectSettings.LocalizePath(resolved);
+        if (type == Kind.EventResource)
+        {
+            if (!ResourceLoader.Exists(localized)) return false;
+            value = ProjectAssetReference.Encode(localized, ProjectAssetReference.Root());
+            return true;
+        }
         if (type == Kind.Texture && !ResourceLoader.Exists(localized))
         {
             string ext = path.GetExtension().ToLowerInvariant();

@@ -135,16 +135,19 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.SelectTintVariationKind or ParticleCueGraph.SelectOffsetVariationKind
             or ParticleCueGraph.OnceKind or ParticleCueGraph.CooldownKind or ParticleCueGraph.CounterKind or ParticleCueGraph.RateLimitKind => "Timing and Flow",
         >= ParticleCueGraph.EventRerouteKind and <= ParticleCueGraph.LastRerouteKind => "Reroutes",
-        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind or ParticleCueGraph.ActorRerouteKind or ParticleCueGraph.EmitterRerouteKind or ParticleCueGraph.ResourceRerouteKind => "Reroutes",
+        ParticleCueGraph.RandomTintRerouteKind or ParticleCueGraph.RandomOffsetRerouteKind or ParticleCueGraph.EventNumberRerouteKind or ParticleCueGraph.EventVectorRerouteKind or ParticleCueGraph.EventColorRerouteKind or ParticleCueGraph.ActorRerouteKind or ParticleCueGraph.EmitterRerouteKind or ParticleCueGraph.ResourceRerouteKind or ParticleCueGraph.IntegerRerouteKind or ParticleCueGraph.Vector2RerouteKind => "Reroutes",
         ParticleCueGraph.EventValueKind or ParticleCueGraph.EventMathKind or ParticleCueGraph.EventBranchKind or ParticleCueGraph.EventVectorKind or ParticleCueGraph.EventColorKind or
             ParticleCueGraph.StaticToEventNumberKind or ParticleCueGraph.SplitEventVectorKind or ParticleCueGraph.SplitEventColorKind or ParticleCueGraph.TransformEventVectorKind or ParticleCueGraph.EventCurveKind or ParticleCueGraph.EventRemapKind or
             ParticleCueGraph.EventRandomNumberKind or ParticleCueGraph.EventRandomVectorKind or ParticleCueGraph.EventRandomColorKind or ParticleCueGraph.EventWeightedChoiceKind or
             ParticleCueGraph.EventVectorMathKind or ParticleCueGraph.EventVectorMeasureKind or ParticleCueGraph.EventColorMathKind or
             ParticleCueGraph.EventSelectNumberKind or ParticleCueGraph.EventSelectVectorKind or ParticleCueGraph.EventSelectColorKind or
-            ParticleCueGraph.StaticToEventVectorKind or ParticleCueGraph.StaticToEventColorKind or ParticleCueGraph.EventGradientKind => "Per-event Logic",
+            ParticleCueGraph.StaticToEventVectorKind or ParticleCueGraph.StaticToEventColorKind or ParticleCueGraph.EventGradientKind
+            or ParticleCueGraph.EventActorReferenceKind or ParticleCueGraph.EventResourceReferenceKind
+            or ParticleCueGraph.EventActorMatchesKind or ParticleCueGraph.EventResourceMatchesKind => "Per-event Logic",
         ParticleCueGraph.EventNumberInputKind or ParticleCueGraph.EventNumberOutputKind or ParticleCueGraph.EventVectorInputKind or
             ParticleCueGraph.EventVectorOutputKind or ParticleCueGraph.EventColorInputKind or ParticleCueGraph.EventColorOutputKind => "Subgraphs",
-        ParticleCueGraph.GraphResourceReferenceKind => "Subgraphs",
+        ParticleCueGraph.GraphResourceReferenceKind or ParticleCueGraph.IntegerInputKind or ParticleCueGraph.IntegerOutputKind
+            or ParticleCueGraph.Vector2InputKind or ParticleCueGraph.Vector2OutputKind => "Subgraphs",
         >= ParticleCueGraph.LinkedGraphKind and <= ParticleCueGraph.SecondsOutputKind => "Subgraphs",
         ParticleCueGraph.TintInputKind or ParticleCueGraph.TintOutputKind or ParticleCueGraph.OffsetInputKind or ParticleCueGraph.OffsetOutputKind
             or ParticleCueGraph.AmountInputKind or ParticleCueGraph.AmountOutputKind or ParticleCueGraph.NumberInputKind or ParticleCueGraph.NumberOutputKind
@@ -155,7 +158,8 @@ internal sealed partial class ParticleCueGraphEditor
             or ParticleCueGraph.EnergyInputKind or ParticleCueGraph.EnergyOutputKind => "Subgraphs",
         ParticleCueGraph.ColorKind or ParticleCueGraph.MixColorKind or ParticleCueGraph.RandomTintKind or ParticleCueGraph.GradientSampleKind
             or ParticleCueGraph.CurveSampleKind => "Color and Curves",
-        ParticleCueGraph.CombineVectorKind or ParticleCueGraph.SplitVectorKind or ParticleCueGraph.VectorMathKind
+        ParticleCueGraph.CombineVector2Kind or ParticleCueGraph.SplitVector2Kind or ParticleCueGraph.Vector2ToVector3Kind or ParticleCueGraph.Vector3ToVector2Kind
+            or ParticleCueGraph.CombineVectorKind or ParticleCueGraph.SplitVectorKind or ParticleCueGraph.VectorMathKind
             or ParticleCueGraph.ScaleVectorKind or ParticleCueGraph.EventDirectionKind or ParticleCueGraph.RandomDirectionKind
             or ParticleCueGraph.RotateVectorKind or ParticleCueGraph.VectorMeasureKind or ParticleCueGraph.ComposeTransformKind
             or ParticleCueGraph.TransformVectorKind or ParticleCueGraph.RandomOffsetKind => "Vectors and Transforms",
