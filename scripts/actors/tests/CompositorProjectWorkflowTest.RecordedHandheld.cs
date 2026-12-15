@@ -26,7 +26,7 @@ public partial class CompositorProjectWorkflowTest
         }, timeout.Token);
         bool complete = observations.Count > fps * 2.8 && observations[^1].Time - observations[0].Time > 2.8;
         Check(complete,
-            $"Recorded {label} has measured background motion on {observations.Count} consecutive presentations");
+            $"Recorded {label} has measured background motion on {observations.Count} source presentations");
         if (!complete) return;
 
         var canvas = CompositeFootageGeometry.Fit(sourceSize, 640 * 360);
@@ -45,44 +45,44 @@ public partial class CompositorProjectWorkflowTest
         var model = CompositeStabilizationModel.Read(video.settings);
         var originalPath = new List<Vector2>(observations.Count);
         var stablePath = new List<Vector2>(observations.Count);
+        var presentationTimes = new List<double>(observations.Count);
         var probe = new Vector2(.52f, .3f);
         var pixels = (Vector2)canvas;
         double minimumCrop = double.PositiveInfinity, maximumCrop = 0;
         double minimumDynamicCrop = double.PositiveInfinity, maximumDynamicCrop = 0;
         double difference = 0, previewTime = observations[0].Time;
-        double[]? previewProjection = null;
         foreach (var (time, observed) in observations)
         {
             var uncropped = CompositingEvaluator.StabilizedProjection(track, time, fps, 2, smoothing, 1, model: model);
-            var dynamic = CompositingEvaluator.StabilizedProjection(track, time, fps, 2, smoothing, 1, true, model: model);
+            var perFrameCrop = CompositingEvaluator.StabilizedProjection(track, time, fps, 2, smoothing, 1, true, model: model);
             var fixedCrop = evaluator.TrackingProjection(document, video, time);
-            if (uncropped == null || dynamic == null || fixedCrop == null ||
+            if (uncropped == null || perFrameCrop == null || fixedCrop == null ||
                 FootagePlanarSolver.Inverse(uncropped) is not { } inverse ||
                 FootagePlanarSolver.Inverse(fixedCrop) is not { } renderToOutput)
                 continue;
             var point = FootagePlanarSolver.Map(observed, probe);
             originalPath.Add(point * pixels);
             stablePath.Add(FootagePlanarSolver.Map(renderToOutput, point) * pixels);
+            presentationTimes.Add(time);
             var fixedFraming = FootagePlanarSolver.Multiply(inverse, fixedCrop);
             double fixedScale = FootagePlanarSolver.Map(fixedFraming, Vector2.Right)
                 .DistanceTo(FootagePlanarSolver.Map(fixedFraming, Vector2.Zero));
-            var dynamicCrop = FootagePlanarSolver.Multiply(inverse, dynamic);
+            var dynamicCrop = FootagePlanarSolver.Multiply(inverse, perFrameCrop);
             double dynamicScale = FootagePlanarSolver.Map(dynamicCrop, Vector2.Right)
                 .DistanceTo(FootagePlanarSolver.Map(dynamicCrop, Vector2.Zero));
             minimumCrop = Math.Min(minimumCrop, fixedScale);
             maximumCrop = Math.Max(maximumCrop, fixedScale);
             minimumDynamicCrop = Math.Min(minimumDynamicCrop, dynamicScale);
             maximumDynamicCrop = Math.Max(maximumDynamicCrop, dynamicScale);
-            double distance = FootagePlanarSolver.Map(dynamic, Vector2.Right)
+            double distance = FootagePlanarSolver.Map(perFrameCrop, Vector2.Right)
                 .DistanceTo(FootagePlanarSolver.Map(fixedCrop, Vector2.Right));
             if (distance > difference)
             {
                 difference = distance;
                 previewTime = time;
-                previewProjection = fixedCrop;
             }
         }
-        double before = Jitter(originalPath), after = Jitter(stablePath);
+        double before = Jitter(originalPath, presentationTimes, fps), after = Jitter(stablePath, presentationTimes, fps);
         Check(stablePath.Count == observations.Count && before > .035 && after < before * .75 &&
             maximumCrop - minimumCrop < .001 && minimumCrop > .65,
             $"Recorded {label} reduces background jitter {before:F3}->{after:F3}px and holds fixed crop {minimumCrop:P2}; dynamic crop {minimumDynamicCrop:P2}–{maximumDynamicCrop:P2}");
@@ -105,7 +105,11 @@ public partial class CompositorProjectWorkflowTest
         var output = AddRecordedFootageNode(graph, "Output");
         graph.output_node = output.id;
         ConnectRecordedFootage(graph, source, output);
+        // showinfo rounds proxy timestamps. Seek just inside the presentation, then
+        // compare with the layer's indexed source time once the exact decoder is ready.
+        previewTime += .0002;
         using var original = await EvaluateRecordedFootage(evaluator, document, graph, previewTime);
+        var previewProjection = evaluator.TrackingProjection(document, video, previewTime);
         graph.connections.RemoveAt(0);
         ConnectRecordedFootage(graph, source, warp);
         ConnectRecordedFootage(graph, warp, output);
@@ -147,26 +151,40 @@ public partial class CompositorProjectWorkflowTest
         var region = new Rect2I(0, 0, previous.Width, (int)(previous.Height * backgroundHeight));
         var model = new CompositeStabilizationModel(3, 1, 1, 1, 0, 0, false);
         double aspect = previous.Width / (double)previous.Height;
+        int previousIndex = 0;
         observations.Add((frames[0].Seconds, cumulative));
         for (int i = 1; i < frames.Count; i++)
         {
             cancellation.ThrowIfCancellationRequested();
             var frame = frames[i];
             var points = FootagePointTracker.Detect(previous, 32, region);
-            if (CompositeTemporalAlignment.Match(previous, points, frame.Image, 16) is not { } pair) break;
+            var pair = CompositeTemporalAlignment.Match(previous, points, frame.Image, 16) ??
+                CompositeTemporalAlignment.Match(previous, points, frame.Image, 36);
+            if (pair == null)
+            {
+                // A blurred frame has no usable geometry. Try the next observation
+                // against the last reliably measured frame without inventing a pose.
+                if (i - previousIndex < 3) continue;
+                break;
+            }
             cumulative = FootagePlanarSolver.Multiply(model.Simplify(pair, aspect), cumulative);
             observations.Add((frame.Seconds, cumulative));
             previous = frame.Image;
+            previousIndex = i;
         }
         return observations;
     }
 
-    private static double Jitter(IReadOnlyList<Vector2> path)
+    private static double Jitter(IReadOnlyList<Vector2> path, IReadOnlyList<double> times, double fps)
     {
-        if (path.Count < 3) return double.NaN;
         double total = 0;
+        int count = 0;
         for (int i = 2; i < path.Count; i++)
+        {
+            if (times[i] - times[i - 1] > 1.5 / fps || times[i - 1] - times[i - 2] > 1.5 / fps) continue;
             total += (path[i] - 2 * path[i - 1] + path[i - 2]).LengthSquared();
-        return Math.Sqrt(total / (path.Count - 2));
+            count++;
+        }
+        return count == 0 ? double.NaN : Math.Sqrt(total / count);
     }
 }
