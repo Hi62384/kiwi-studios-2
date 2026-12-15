@@ -21,11 +21,12 @@ public partial class CompositorProjectWorkflowTest
         double start = label switch { "pan" => 1.0, "shake_reanchored" => 2.4, _ => 0.0 };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         string ffmpeg = ActorVideo.executable("ffmpeg");
+        var cadence = await CompositeFootageDecoder.ReadIndex(ActorVideo.executable("ffprobe"), path, timeout.Token);
         var observations = await Task.Run(async () =>
         {
             var frames = await FootageTrackingDecode.Read(ffmpeg, path, proxy.X, proxy.Y, start,
                 Math.Min(duration, start + 3.2), timeout.Token, lowResource: true);
-            return TrackRecordedBackdrop(frames, backgroundHeight, timeout.Token);
+            return TrackRecordedBackdrop(frames, cadence, backgroundHeight, timeout.Token);
         }, timeout.Token);
         double minimumSeconds = severeShake ? 1 : 2.8;
         bool complete = observations.Count > fps * minimumSeconds &&
@@ -117,9 +118,6 @@ public partial class CompositorProjectWorkflowTest
         var output = AddRecordedFootageNode(graph, "Output");
         graph.output_node = output.id;
         ConnectRecordedFootage(graph, source, output);
-        // showinfo rounds proxy timestamps. Seek just inside the presentation, then
-        // compare with the layer's indexed source time once the exact decoder is ready.
-        previewTime += .0002;
         using var original = await EvaluateRecordedFootage(evaluator, document, graph, previewTime);
         var previewProjection = evaluator.TrackingProjection(document, video, previewTime);
         graph.connections.RemoveAt(0);
@@ -171,7 +169,8 @@ public partial class CompositorProjectWorkflowTest
     }
 
     private static List<(double Time, double[] Matrix)> TrackRecordedBackdrop(
-        IReadOnlyList<FootageTrackingDecode.TimedFrame> frames, float backgroundHeight, CancellationToken cancellation)
+        IReadOnlyList<FootageTrackingDecode.TimedFrame> frames, CompositeFootageDecoder.Index cadence,
+        float backgroundHeight, CancellationToken cancellation)
     {
         var observations = new List<(double Time, double[] Matrix)>(frames.Count);
         if (frames.Count == 0) return observations;
@@ -181,7 +180,7 @@ public partial class CompositorProjectWorkflowTest
         var model = new CompositeStabilizationModel(3, 1, 1, 1, 0, 0, false);
         double aspect = previous.Width / (double)previous.Height;
         int previousIndex = 0;
-        observations.Add((frames[0].Seconds, cumulative));
+        observations.Add((Presentation(frames[0].Seconds), cumulative));
         for (int i = 1; i < frames.Count; i++)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -197,11 +196,20 @@ public partial class CompositorProjectWorkflowTest
                 break;
             }
             cumulative = FootagePlanarSolver.Multiply(model.Simplify(pair, aspect), cumulative);
-            observations.Add((frame.Seconds, cumulative));
+            observations.Add((Presentation(frame.Seconds), cumulative));
             previous = frame.Image;
             previousIndex = i;
         }
         return observations;
+
+        double Presentation(double rounded)
+        {
+            // FFmpeg showinfo can round a presentation down. Match the proxy to the
+            // nearest indexed presentation before measuring the corresponding warp.
+            double previous = cadence.At(rounded);
+            double next = cadence.Offset(rounded, 1);
+            return double.IsFinite(next) && Math.Abs(next - rounded) < Math.Abs(rounded - previous) ? next : previous;
+        }
     }
 
     private static double Jitter(IReadOnlyList<Vector2> path, IReadOnlyList<double> times, double fps)
