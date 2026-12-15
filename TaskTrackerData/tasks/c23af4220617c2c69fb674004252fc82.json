@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T21:28:50.325Z",
+  "updated_at": "2026-12-15T21:30:38.871Z",
   "branch": "codex/cgi-image-lighting",
-  "latest_commit": "4ff7ce8b7211cb27d8eef26c8330e114d42e12ae",
-  "notes": "Added an assisted image-only mode for a single visible emitter without a sphere. Expanded the calibrated recorded shot with active shadow and reflection catchers and a third material. Verification run 49650957676 is in progress. The estimator uses a visible bright region and requires artist confirmation that it is an emitter."
+  "latest_commit": "532ba0e39c04cd57ca54c9d8e60267ec943118c0",
+  "notes": "Probe-free visible-source estimation and all compatibility tests passed in CI 49650957676. Real footage passed 49 of 50 assertions; the reflection fixture's receiver missed the reflected ray. Extended the receiver to include that intersection. Full rerun 49652176173 is pending. No application export."
 }
