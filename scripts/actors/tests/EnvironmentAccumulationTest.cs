@@ -217,9 +217,9 @@ public partial class EnvironmentAccumulationTest : Node
             PresetsSeasonsAndWater();
             MovingWeatherAndTransport();
             PaintedWeatherRegions();
-            CelestialAndInheritedWeather();
+            await CelestialAndInheritedWeather();
             SeasonalProfilesAndVariableWeather();
-            CustomSkyAndPortableClimate();
+            await CustomSkyAndPortableClimate();
             FieldDiagnostics();
             DustAndHailImpacts();
             RegionalMixedWeatherAndCurves();
@@ -230,7 +230,15 @@ public partial class EnvironmentAccumulationTest : Node
         GetTree().Quit(_failures == 0 ? 0 : 1);
     }
 
-    private void CustomSkyAndPortableClimate()
+    // Compatibility queues radiance initialization. A temporary sky must
+    // survive a drawn frame before this fixture switches or releases it.
+    private async System.Threading.Tasks.Task DrawSkyFrame()
+    {
+        if (DisplayServer.GetName() != "headless")
+            await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+    }
+
+    private async System.Threading.Tasks.Task CustomSkyAndPortableClimate()
     {
         using var shader=new Shader{Code="shader_type sky; uniform float kiwi_env_time=7.0; uniform float kiwi_env_cloud_coverage=0.25; uniform vec3 kiwi_env_sun_direction=vec3(0.0,1.0,0.0); uniform float untouched=0.2; void sky(){ COLOR=vec3(kiwi_env_cloud_coverage,abs(kiwi_env_sun_direction.y),fract(kiwi_env_time+untouched)); }"};
         using var original=new ShaderMaterial{Shader=shader};
@@ -251,12 +259,14 @@ public partial class EnvironmentAccumulationTest : Node
         using var rewind=climate.apply_environment(world,1,Vector3.Zero);
         Check(compatible==world.Sky?.SkyMaterial&&Math.Abs(compatible!.GetShaderParameter("kiwi_env_time").AsDouble()-1)<.001,
             "Compatible sky reuses the same private material while seeking");
+        await DrawSkyFrame();
         climate.sky_control_mode=2;
         using var preserved=climate.apply_environment(world,3,Vector3.Zero);
         Check(world.Sky==originalSky&&world.Sky.SkyMaterial==original,"Preserve mode restores the exact authored sky");
         climate.sky_control_mode=1;climate.sky_palette_enabled=true;climate.sky_zenith=Colors.Purple;
         using var dynamicState=climate.apply_environment(world,4,Vector3.Zero);
         Check(world.Sky!=originalSky&&EnvironmentCelestialSky.Procedural(world)!=null,"Dynamic mode explicitly substitutes a procedural sky");
+        await DrawSkyFrame();
         climate.sky_control_mode=0;
         using var automatic=climate.apply_environment(world,5,Vector3.Zero);
         Check(world.Sky==originalSky&&world.Sky.SkyMaterial==original,"Automatic mode restores and protects a custom sky");
@@ -347,7 +357,7 @@ public partial class EnvironmentAccumulationTest : Node
         Check(climate.validate().Length>0,"Invalid procedural duration bounds are rejected");
     }
 
-    private void CelestialAndInheritedWeather()
+    private async System.Threading.Tasks.Task CelestialAndInheritedWeather()
     {
         using var climate = new EnvironmentClimate {time_mode=0,time_of_day=12,night_sky_enabled=true,
             star_twinkle=.8,star_seed=7,star_color_variation=.3,moon_brightness=2,
@@ -376,6 +386,7 @@ public partial class EnvironmentAccumulationTest : Node
             !program.GetShaderParameter("show_moon").AsBool() && program.GetShaderParameter("show_stars").AsBool(),
             "Moon disk and light disable independently of stars");
         Check(climate.validate().Length==0,"Extended celestial settings validate");
+        await DrawSkyFrame();
 
         climate.weather=2;climate.weather_intensity=1;climate.ground_wetness_enabled=true;
         climate.ground_wetting_rate=.5;climate.ground_drying_rate=0;
