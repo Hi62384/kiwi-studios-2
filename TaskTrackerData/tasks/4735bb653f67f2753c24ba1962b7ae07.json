@@ -4,10 +4,10 @@
   "name": "Footage editing and repair",
   "description": "",
   "order": "1797217453651775326",
-  "status": "working_on",
+  "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775326Z",
-  "updated_at": "2026-12-15T22:41:00.968Z",
+  "updated_at": "2026-12-15T22:51:01.217Z",
   "branch": "codex/footage-editing-repair",
-  "latest_commit": "002904aab493bee1d9e5fb6434e23e268ba35953",
-  "notes": "Native Compatibility (173 checks), Forward+ (209), core and motion-tracking suites passed on the finished C# changes. Five recorded clips verified; hair spill fell 68%/76% versus the previous keyer, sampled alpha was unchanged, and the strongest shake fell from 14.846 to 2.036 px with original coverage preserved at the blurred tracking gap. Native peaks 662/846 MiB. Mendeley returned 403 to hosted CI; replaced that input with the locally verified and hash-pinned public VidStab example. Required exact-head workflow 49665362015 is running. No application export."
+  "latest_commit": "22bbf39cc83b501e726e20eaf588d7e1a39939b6",
+  "notes": "Required Actions run 49666611482 passed Compatibility, Forward+, and integration. Local native editor passed 173 Compatibility and 209 Forward+ checks, plus compositor core and real tracking. Two recorded hair plates show 68% and 76% less residual green versus the prior keyer, with identical sampled alpha. Three handheld clips verified fixed framing and preserved pan; severe RMS jitter was 14.846 to 2.036 px and 3.745 to 0.618 px after a new anchor. The blurred tracking gap retains full source coverage. Indexed source presentations verified across platforms. Recorded editor peak working sets 667 and 848 MiB. To review, key fine hair, then enable Tracked Warp stabilization with Keep crop fixed across shot and check a missing pose and re-anchor. Severe blur still needs a clear tracking anchor. No application export."
 }
