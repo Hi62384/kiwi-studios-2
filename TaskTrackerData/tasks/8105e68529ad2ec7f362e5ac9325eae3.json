@@ -6,8 +6,8 @@
   "order": "1797217453651775324",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775324Z",
-  "updated_at": "2026-12-15T19:37:32.012Z",
+  "updated_at": "2026-12-15T19:48:23.670Z",
   "branch": "codex/reconstruction-footage-validation-20261215",
-  "latest_commit": "b51b4995c257d572b8ce61aa355fa3615bda0884",
-  "notes": "Reopened at user request. Auditing integrated reconstruction, closing real-footage validation and bounded-memory gaps, and measuring peak RAM. Previous verified reconstruction commit b51b4995 remains the baseline."
+  "latest_commit": "1344dcbd69b6e164e3d5f357709cd820cf53a8a3",
+  "notes": "Pushed direct depth-image sampling, earlier shot-range raster release, exact verified-frame provenance, and safe stereo-local/near-plane overlay handling. Windows build, focused regressions, Middlebury and TUM runs, and peak-RAM measurement in progress."
 }
