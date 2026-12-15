@@ -142,9 +142,11 @@ internal sealed class CompositeOutputColor
 
     internal void SavePng(CompositeBuffer buffer, string path, bool matteOnly = false)
     {
-        using var source = (Image)buffer.image!.Duplicate();
-        if (source.HasMipmaps()) source.ClearMipmaps();
-        source.Convert(Image.Format.Rgbaf);
+        Image input = buffer.image!;
+        using var converted = input.GetFormat() == Image.Format.Rgbaf && !input.HasMipmaps() ? null : (Image)input.Duplicate();
+        if (converted?.HasMipmaps() == true) converted.ClearMipmaps();
+        converted?.Convert(Image.Format.Rgbaf);
+        Image source = converted ?? input;
         int width = source.GetWidth(), height = source.GetHeight();
         int channels = matteOnly ? 1 : _matte ? 3 : 4;
         int bytesPerSample = _depth / 8;
@@ -167,7 +169,10 @@ internal sealed class CompositeOutputColor
                     {
                         float coverage = samples[i + 3];
                         if (maskInput)
-                            coverage *= .2126f * samples[i] + .7152f * samples[i + 1] + .0722f * samples[i + 2];
+                        {
+                            float luminance = .2126f * samples[i] + .7152f * samples[i + 1] + .0722f * samples[i + 2];
+                            coverage = premultiplied ? (coverage > 0 ? luminance : 0) : coverage * luminance;
+                        }
                         int gray = float.IsFinite(coverage) ? Mathf.RoundToInt(Math.Clamp(coverage, 0, 1) * max) : 0;
                         if (_depth == 16) row[offset++] = (byte)(gray >> 8);
                         row[offset++] = (byte)gray;

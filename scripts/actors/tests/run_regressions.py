@@ -107,6 +107,8 @@ def main() -> int:
     if missing:
         parser.error("Unknown regression script(s): " + ", ".join(missing))
     cases = [names[name] for name in args.tests] if args.tests else available
+    if not args.tests and not os.environ.get("KIWI_MATTE_REAL_FOOTAGE"):
+        cases = [case for case in cases if case.stem != "compositing_recorded_shot_test"]
     # The restart fixture must observe a previous process's saved library.
     restart, persistence = names["super_clipboard_restart_test"], names["super_clipboard_test"]
     if restart in cases and (persistence not in cases or cases.index(restart) < cases.index(persistence)):

@@ -8,6 +8,7 @@ using GArray = Godot.Collections.Array;
 public partial class CompositorProjectWorkflowTest : Node
 {
     [Export] public bool Core { get; set; }
+    [Export] public bool RecordedShot { get; set; }
     private int _checks;
     private int _failures;
     public override void _Ready() => Callable.From(Run).CallDeferred();
@@ -31,7 +32,13 @@ public partial class CompositorProjectWorkflowTest : Node
         CompositingWorkspace? workspace = null;
         try
         {
-            if (Core)
+            if (RecordedShot)
+            {
+                workspace = new CompositingWorkspace();
+                AddChild(workspace);
+                await VerifyRecordedShot(workspace);
+            }
+            else if (Core)
             {
                 VerifyCore();
                 VerifyNativeSnapshotOwnership();

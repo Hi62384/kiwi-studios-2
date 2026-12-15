@@ -97,7 +97,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
             --godot "$GODOT" --renderer gl_compatibility --timeout 420 --report footage_core \
-            compositing_core_test compositing_workspace_test
+            compositing_core_test compositing_workspace_test compositing_recorded_shot_test
       - name: Merged tracking, reconstruction and timeline interoperability
         if: always() && steps.targeted.outcome != 'skipped' && !cancelled()
         run: |
@@ -119,7 +119,8 @@ jobs:
           trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
           set +e
           xvfb-run -a -s "-screen 0 1600x1200x24" python3 scripts/actors/tests/run_regressions.py \
-            --godot "$GODOT" --renderer forward_plus --timeout 420 --report footage_forward compositing_workspace_test
+            --godot "$GODOT" --renderer forward_plus --timeout 420 --report footage_forward \
+            compositing_workspace_test compositing_recorded_shot_test
           result=$?
           set -e
           for log in .godot/verification/footage_forward*.log; do

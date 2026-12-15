@@ -19,6 +19,17 @@ public partial class CompositeWorkspaceExporter : Node
     private CancellationTokenSource? _cancellation;
     private CompositingEvaluator? _renderEvaluator;
     internal readonly record struct RenderRange(double Start, double End, double FrameRate, int MaxAxis, int VideoQuality);
+
+    internal static int CountFrames(double start, double end, double rate)
+    {
+        double count = (end - start) * rate;
+        double nearest = Math.Round(count);
+        // Ranges are half-open. A boundary on the frame grid must not give the encoder
+        // an extra frame when the subtraction or multiplication rounds upward.
+        double tolerance = Math.Min(1e-6, 4 * (Math.BitIncrement(end) - end) * rate);
+        if (Math.Abs(count - nearest) <= tolerance) count = nearest;
+        return Math.Max(1, (int)Math.Ceiling(count));
+    }
     public override void _ExitTree() => Cancel();
     internal void Cancel()
     {
@@ -110,7 +121,7 @@ public partial class CompositeWorkspaceExporter : Node
             {
                 rate = sprite.Rate;
             }
-            int frames = atlas?.Sheet.FrameCount ?? Math.Max(1, (int)Math.Ceiling(span * rate));
+            int frames = atlas?.Sheet.FrameCount ?? CountFrames(startTime, range?.End ?? duration, rate);
             string absolute = ProjectSettings.GlobalizePath(destination);
             string safeTitle = document.Get("title").AsString().Trim();
             foreach (char invalid in ":/\\?*\"|%<>") safeTitle = safeTitle.Replace(invalid, '_');
@@ -217,10 +228,12 @@ public partial class CompositeWorkspaceExporter : Node
             }
             if (format == "mp4")
             {
+                evaluator.clear_cache();
                 // Encode beside the destination; replace it only after a successful encode.
                 encodedFile = absolute + "." + Guid.NewGuid().ToString("N") + ".mp4";
                 var start = new ProcessStartInfo(encoder) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
-                foreach (string argument in new[] { "-nostdin", "-v", "error", "-y", "-framerate", rate.ToString(CultureInfo.InvariantCulture),
+                foreach (string argument in new[] { "-nostdin", "-v", "error", "-y", "-filter_threads", "2",
+                    "-filter_complex_threads", "2", "-threads", "2", "-framerate", rate.ToString(CultureInfo.InvariantCulture),
                     "-start_number", "0", "-i", Path.Combine(directory, "frame_%06d.png") }) start.ArgumentList.Add(argument);
                 includesAudio = CompositeAudioPlan.From(document, directory, startTime, span)
                     .Append(start.ArgumentList, frames / rate, directory);
@@ -232,18 +245,25 @@ public partial class CompositeWorkspaceExporter : Node
                 string filter = "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=in_range=pc:out_range=tv:out_color_matrix=" + matrix +
                     ",format=" + pixelFormat + ",setsar=sar=" + sar + ":max=10000";
                 foreach (string argument in new[] { "-t", (frames / rate).ToString("R", CultureInfo.InvariantCulture),
-                    "-vf", filter, "-c:v", outputColor.HdrVideo ? "libx265" : "libx264", "-pix_fmt", pixelFormat, "-color_range", "tv",
+                    "-vf", filter, "-c:v", outputColor.HdrVideo ? "libx265" : "libx264", "-threads:v", "2",
+                    "-pix_fmt", pixelFormat, "-color_range", "tv",
                     "-colorspace", outputColor.HdrVideo ? "bt2020nc" : "bt709",
                     "-color_trc", outputColor.VideoTransfer, "-color_primaries", matrix })
                     start.ArgumentList.Add(argument);
                 if (outputColor.HdrVideo)
                     foreach (string argument in new[] { "-profile:v", "main10", "-tag:v", "hvc1", "-crf",
-                                 (range?.VideoQuality ?? 18).ToString(CultureInfo.InvariantCulture), "-x265-params", "log-level=error" })
+                                 (range?.VideoQuality ?? 18).ToString(CultureInfo.InvariantCulture), "-x265-params",
+                                 "log-level=error:pools=2:frame-threads=2:rc-lookahead=12" })
                         start.ArgumentList.Add(argument);
                 else if (range is { } videoRange)
                 {
                     start.ArgumentList.Add("-crf");
                     start.ArgumentList.Add(videoRange.VideoQuality.ToString(CultureInfo.InvariantCulture));
+                }
+                if (!outputColor.HdrVideo)
+                {
+                    start.ArgumentList.Add("-x264-params");
+                    start.ArgumentList.Add("rc-lookahead=12");
                 }
                 foreach (string argument in new[] { "-movflags", "+faststart", encodedFile })
                     start.ArgumentList.Add(argument);

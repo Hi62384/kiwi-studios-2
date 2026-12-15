@@ -13,6 +13,7 @@ public partial class CompositorProjectWorkflowTest
         string linearPath = ProjectSettings.GlobalizePath($"user://linear_{name}.png");
         string ditherPath = ProjectSettings.GlobalizePath($"user://dither_{name}.png");
         string pqPath = ProjectSettings.GlobalizePath($"user://pq_{name}.png");
+        string mattePath = ProjectSettings.GlobalizePath($"user://matte_{name}.png");
         using var document = new CompositingDocument();
         document.output_color_settings["transform"] = "Linear";
         document.output_color_settings["png_depth"] = 16;
@@ -75,12 +76,21 @@ public partial class CompositorProjectWorkflowTest
             float code = BinaryPrimitives.ReadUInt16BigEndian(pqPixels.AsSpan(1, 2)) / 65535f;
             Check(Chunk(pq, "IHDR")[8] == 16 && Chunk(pq, "cICP").SequenceEqual(new byte[] { 9, 16, 0, 1 }) &&
                 code is > .57f and < .59f, $"The PQ intermediate encodes 203-nit reference white with BT.2020 primaries ({code:F4})");
+
+            buffer.channel_layout = "mask_coverage";
+            buffer.alpha_association = "premultiplied";
+            source.Fill(new Color(.25f, .25f, .25f, .5f));
+            new CompositeOutputColor(document, false).SavePng(buffer, mattePath, matteOnly: true);
+            byte[] matte = File.ReadAllBytes(mattePath);
+            Check(Chunk(matte, "IHDR")[9] == 0 && Decompress(matte)[1] == 64,
+                "Grayscale PNG export preserves premultiplied mask coverage");
         }
         finally
         {
             File.Delete(linearPath);
             File.Delete(ditherPath);
             File.Delete(pqPath);
+            File.Delete(mattePath);
         }
     }
 }

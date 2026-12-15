@@ -15,6 +15,11 @@ public partial class CompositorProjectWorkflowTest
 
     private void VerifyCore()
     {
+        Check(CompositeWorkspaceExporter.CountFrames(.1, .4, 10) == 3 &&
+            CompositeWorkspaceExporter.CountFrames(.1, .40001, 10) == 4 &&
+            CompositeWorkspaceExporter.CountFrames(.1, .4, 30) == 9 &&
+            CompositeWorkspaceExporter.CountFrames(0, 1d / 60, 60) == 1,
+            "Half-open export ranges count only samples before the end, even at floating-point frame boundaries");
         VerifyRoto();
         VerifyMatteControls();
         VerifyTemporalReferenceAgreement();
