@@ -4,10 +4,10 @@
   "name": "Real-world scene reconstruction",
   "description": "",
   "order": "1797217453651775324",
-  "status": "working_on",
+  "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775324Z",
-  "updated_at": "2026-12-15T19:56:45.285Z",
+  "updated_at": "2026-12-15T20:02:33.986Z",
   "branch": "codex/reconstruction-footage-validation-20261215",
   "latest_commit": "9e9c83da426d63df777df5be5c22570fbbae2506",
-  "notes": "First checkpoint passed Windows build, all 10 regression scripts and 5 captured scenes. 4K depth meshing peak fell 408 to 312 MiB. Pushed a lower-memory ONNX configuration for reconstruction subject masks after measuring 966 MiB on moving-person footage. Exact-head build and benchmark reruns are in progress."
+  "notes": "Windows Godot 4.6.1 .NET build and all 10 focused/integration regressions passed. Middlebury Cones/Teddy and 3 continuous TUM Freiburg3 recordings passed, including local subject masking. Peak Godot RAM: 308 vs 403 MiB for direct vs buffered 4K meshing; 652 vs 966 MiB for walking_xyz after the subject allocator change. To accept, run Scene reconstruction regression on this branch, then compare calibrated mesh overlays against representative production shots, checking coverage, motion exclusions and shot boundaries. Captured meshes remain sparse in places; TUM uses reference poses. No app export."
 }
