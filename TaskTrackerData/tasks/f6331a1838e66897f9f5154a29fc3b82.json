@@ -6,8 +6,8 @@
   "order": "1797217453651775320",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775320Z",
-  "updated_at": "2026-12-15T19:38:34Z",
+  "updated_at": "2026-12-15T19:55:50Z",
   "branch": "codex/vfx-graph-rendering",
   "latest_commit": "537b7592fdb2f8292cbbf553c733de948569ba00",
-  "notes": "VFX branch includes historical affine payloads, integer vector and quaternion payloads, and bounded latest-keyframe pose sampling. Initial Compatibility VFX regression passed 405 assertions. Exact-branch and integration checks are in progress."
+  "notes": "C# build passed. VFX regression passed 410 Compatibility and 418 Forward+ assertions. Historical replay, waves, GPU and scene/physics/fog checks passed except Compatibility environment accumulation. All 171 of its assertions pass, but four shutdown texture leaks reproduced on the unchanged base. Dedicated Integer/Vector2 ports, arbitrary dynamic references, and broader production acceptance remain open. To verify, seek 2D/3D graph effects forward and backward with baked schedules, secondary routes, presets and trails. No application export."
 }
