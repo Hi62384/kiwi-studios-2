@@ -4,10 +4,10 @@
   "name": "CGI integration with footage",
   "description": "",
   "order": "1797217453651775325",
-  "status": "working_on",
+  "status": "needs_testing",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T21:30:38.871Z",
+  "updated_at": "2026-12-15T21:36:23.331Z",
   "branch": "codex/cgi-image-lighting",
   "latest_commit": "532ba0e39c04cd57ca54c9d8e60267ec943118c0",
-  "notes": "Probe-free visible-source estimation and all compatibility tests passed in CI 49650957676. Real footage passed 49 of 50 assertions; the reflection fixture's receiver missed the reflected ray. Extended the receiver to include that intersection. Full rerun 49652176173 is pending. No application export."
+  "notes": "All seven suites passed in CI 49652176173 (50 recorded-footage assertions, three CGI materials, calibrated camera tracking, metric occlusion, native shadow/reflection contributions, seeking and active shutter). Software-rendered 1440x1080 fixture peaked at 1.70 GiB process RSS with 65 MiB scene cache. Draft PR #36. For manual acceptance, estimate light from a visible emitter or matte sphere on calibrated footage, verify the candidate in Scene Workspace, then scrub the shot with catchers, an occluder and physical shutter enabled. The visible-source mode needs a single identifiable emitter; the fixture uses an authored receiver. No application export."
 }
