@@ -216,3 +216,7 @@ The unsupported capabilities listed in the sections above remain unsupported.
 
 
 Source update (granular development branch): static triangle-mesh colliders can opt into Erodible Surface. Contact work is accumulated as bounded sparse actor-local displacement cells; matching visual and native collision triangles are rebuilt at quantized depth changes. Original geometry is retained. A source-time Restore eroded surface control clears that powder actor's wear contribution. The field is included in physics snapshots and bakes. Use subdivided unskinned static meshes; dynamic, skinned and topology-changing surfaces are not supported. Runtime verification is pending.
+
+## Nested closed solids and concave enclosed carving continuation
+
+Closed concave plane fracture and annular caps were already covered by native regressions. Enclosed convex cutters now classify source material and voids using bounded triangle/convex-volume intersection before creating an intact cavity; a cutter in empty space leaves the source unchanged. Nested non-intersecting, alternately wound shells classify against original geometry before attaching cavities, retaining independent solid islands and their own holes regardless of source face order. The existing 48-piece and closed-volume conservation checks remain. General overlapping/nonmanifold shells and arbitrary concave cutter Booleans remain unsupported. Added concave torus cavity, central void and nested-shell volume/winding regressions; exact-head verification pending.

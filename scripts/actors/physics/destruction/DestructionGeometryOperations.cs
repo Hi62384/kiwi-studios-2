@@ -189,15 +189,28 @@ public partial class DestructionGeometryOperations:RefCounted
         if(!_meshes.bounds(mesh).Intersects(_meshes.bounds(cutter)))return new List<Resource>{mesh};var result=new List<Resource>();var inside=mesh;var used=new HashSet<string>();
         double initial=volume(mesh);
         var data=new ModelMeshOperations.Snapshot(cutter);
-        // An entirely enclosed convex cutter is a cavity, not dozens of separately clipped solids.
-        if(StrictlyInsideConvex(mesh,data.Vertices))
+        if(data.Faces.Length == 0 || data.Faces.Length > 4096 ||
+            (long)data.Faces.Length * data.Vertices.Length > 2_000_000 ||
+            !closed(mesh) || !closed(cutter) || !_geometry.convex(cutter))
+            throw new InvalidOperationException("Carving requires a closed source and a bounded, outward-wound convex cutter.");
+        // A convex cutter can be entirely inside a concave solid, or inside
+        // an existing empty cavity. Neither case needs to partition the body.
+        int enclosed = ClassifyEnclosedCutter(mesh, data, _meshes.bounds(cutter));
+        if(enclosed < 0) return new List<Resource>{_meshes.copy_mesh(mesh)};
+        if(enclosed > 0)
         {
             var cavity=new ModelGeometryOperations.Topology(new ModelMeshOperations.Snapshot(mesh),true);
             var outer=new ModelMeshOperations.Snapshot(mesh);
             for(int f=0;f<outer.Faces.Length;f++)cavity.AddFace(outer.Faces[f],outer.Uv[f],outer.Materials[f],normalSourceFace:f,colors:f<outer.CornerColors.Length?outer.CornerColors[f]:null);
             int offset=cavity.Points.Count;
             cavity.Points.AddRange(data.Vertices);
-            for(int f=0;f<data.Faces.Length;f++)cavity.AddFace(data.Faces[f].Reverse().Select(v=>v+offset).ToArray(),data.Uv[f].Reverse().ToArray(),interior);
+            bool reverse = SignedVolume(mesh) * SignedVolume(cutter) > 0;
+            for(int f=0;f<data.Faces.Length;f++)
+            {
+                var face = reverse ? data.Faces[f].Reverse() : data.Faces[f].AsEnumerable();
+                var uv = reverse ? data.Uv[f].Reverse().ToArray() : data.Uv[f];
+                cavity.AddFace(face.Select(v=>v+offset).ToArray(),uv,interior);
+            }
             var hollow=cavity.Build();
             if(closed(hollow)&&Math.Abs(volume(hollow)-(initial-volume(cutter)))<=Math.Max(1e-12,initial*.002))return new List<Resource>{hollow};
         }
@@ -274,16 +287,86 @@ public partial class DestructionGeometryOperations:RefCounted
         return areas.Count==0?-1:areas.OrderByDescending(pair=>pair.Value).ThenBy(pair=>pair.Key).First().Key;
     }
 
-    private bool StrictlyInsideConvex(Resource mesh,Vector3[] points)
+    // Classify only when the convex cutter is separated from every source
+    // boundary triangle. Testing its vertices alone is insufficient for a
+    // concave solid: a cutter edge may cross a hole, or surround a void.
+    // 1 = enclosed material, -1 = disjoint material, 0 = intersecting or
+    // inconclusive. Inconclusive cases retain the existing clipping path.
+    private static int ClassifyEnclosedCutter(Resource mesh,ModelMeshOperations.Snapshot cutter,Aabb bounds)
     {
-        if(!_geometry.convex(mesh)||points.Length==0)return false;
+        if(cutter.Vertices.Length==0||!bounds.Position.IsFinite()||!bounds.Size.IsFinite())return 0;
         var outer=new ModelMeshOperations.Snapshot(mesh);
+        double scale=Math.Max(bounds.Size.Length(),1e-6);
+        double epsilon=Math.Max(scale*2e-6,1e-8);
+        var planes=new (Vector3 Normal,Vector3 Point)[cutter.Faces.Length];
+        static double Distance(Vector3 normal,Vector3 point,Vector3 origin) =>
+            normal.X*((double)point.X-origin.X)+normal.Y*((double)point.Y-origin.Y)+normal.Z*((double)point.Z-origin.Z);
+        for(int f=0;f<planes.Length;f++)
+        {
+            var normal=cutter.Normal(f);var origin=cutter.Vertices[cutter.Faces[f][0]];
+            if(!normal.IsFinite()||normal.IsZeroApprox())return 0;
+            foreach(var point in cutter.Vertices)
+                if(Distance(normal,point,origin)>epsilon)return 0;
+            foreach(int index in cutter.Faces[f])
+                if(Math.Abs(Distance(normal,cutter.Vertices[index],origin))>epsilon)return 0;
+            planes[f]=(normal,origin);
+        }
+        var expanded=bounds.Grow((float)epsilon);
+        var low=expanded.Position;var high=expanded.End;
+        // Reuse small polygon buffers; clipping a triangle by n half-spaces
+        // needs at most n+3 corners. The work budget applies to tested
+        // triangle-plane pairs rather than allocating intermediate meshes.
+        var first=new Vector3[planes.Length+4];var second=new Vector3[first.Length];
+        int remaining=2_000_000;
         for(int f=0;f<outer.Faces.Length;f++)
         {
-            var n=outer.Normal(f);var center=outer.Center(f);
-            foreach(var point in points)if(n.Dot(point-center)>=-1e-6f)return false;
+            var face=outer.Faces[f];var triangles=outer.Triangles(f);
+            if(triangles.Length==0||triangles.Length%3!=0)return 0;
+            for(int t=0;t<triangles.Length;t+=3)
+            {
+                var a=outer.Vertices[face[triangles[t]]];var b=outer.Vertices[face[triangles[t+1]]];var c=outer.Vertices[face[triangles[t+2]]];
+                var minimum=a.Min(b).Min(c);var maximum=a.Max(b).Max(c);
+                if(maximum.X<low.X||maximum.Y<low.Y||maximum.Z<low.Z||
+                    minimum.X>high.X||minimum.Y>high.Y||minimum.Z>high.Z)continue;
+                first[0]=a;first[1]=b;first[2]=c;int count=3;
+                var input=first;var output=second;
+                foreach(var plane in planes)
+                {
+                    if(count==0)break;
+                    if(--remaining<0)return 0;
+                    int written=0;
+                    var previous=input[count-1];double previousDistance=Distance(plane.Normal,previous,plane.Point)-epsilon;
+                    for(int i=0;i<count;i++)
+                    {
+                        var current=input[i];double currentDistance=Distance(plane.Normal,current,plane.Point)-epsilon;
+                        bool previousInside=previousDistance<=0,currentInside=currentDistance<=0;
+                        if(previousInside!=currentInside)
+                        {
+                            double fraction=previousDistance/(previousDistance-currentDistance);
+                            if(!double.IsFinite(fraction)||written>=output.Length)return 0;
+                            output[written++]=previous.Lerp(current,(float)Math.Clamp(fraction,0,1));
+                        }
+                        if(currentInside)
+                        {
+                            if(written>=output.Length)return 0;
+                            output[written++]=current;
+                        }
+                        previous=current;previousDistance=currentDistance;
+                    }
+                    count=written;(input,output)=(output,input);
+                }
+                // A surviving triangle portion, even a point or edge,
+                // means the cutter touches the source boundary or a cavity.
+                if(count>0)return 0;
+            }
         }
-        return true;
+        // The mean of convex cutter vertices is inside its volume. Since
+        // the source boundary does not intersect the cutter, a single
+        // winding classification describes the complete connected cutter.
+        double x=0,y=0,z=0;
+        foreach(var point in cutter.Vertices){x+=point.X;y+=point.Y;z+=point.Z;}
+        var center=new Vector3((float)(x/cutter.Vertices.Length),(float)(y/cutter.Vertices.Length),(float)(z/cutter.Vertices.Length));
+        return center.IsFinite() ? (ContainsPoint(mesh,center,epsilon)?1:-1) : 0;
     }
     // Sheet mass is proportional to surface area; closed solids use volume.
     internal List<Resource> CollisionPieces(Resource mesh,int budget,out bool approximate)
@@ -360,23 +443,39 @@ public partial class DestructionGeometryOperations:RefCounted
     private List<Resource> SolidComponents(Resource source)
     {
         var islands=Islands(source);if(islands.Count<2||islands.Count>48)return islands;
-        var signed=islands.Select(SignedVolume).ToArray();var keep=new List<Resource>();
-        var attached=new HashSet<int>();
-        for(int i=0;i<islands.Count;i++)
+        int count=islands.Count;
+        var signed=islands.Select(SignedVolume).ToArray();
+        var sizes=signed.Select(Math.Abs).ToArray();
+        var bounds=islands.Select(_meshes.bounds).ToArray();
+        var points=islands.Select(part=>part.Get("vertices").AsVector3Array()).ToArray();
+        var parents=new int[count];Array.Fill(parents,-1);
+        // Classify against the ORIGINAL shells. Appending a cavity before
+        // resolving its children changes the winding test and can swallow an
+        // independent material island inside that cavity.
+        for(int i=0;i<count;i++)
         {
-            var vertices=islands[i].Get("vertices").AsVector3Array();if(vertices.Length==0||signed[i]==0)continue;
-            int parent=-1;double size=double.MaxValue;
-            for(int j=0;j<islands.Count;j++)
+            if(points[i].Length==0||sizes[i]<=0||!double.IsFinite(sizes[i]))continue;
+            double smallest=double.MaxValue;
+            for(int j=0;j<count;j++)
             {
-                if(i==j||signed[i]*signed[j]>=0||Math.Abs(signed[j])<=Math.Abs(signed[i])||Math.Abs(signed[j])>=size)continue;
-                var box=_meshes.bounds(islands[j]);if(vertices.Any(v=>!box.HasPoint(v)))continue;
-                if(!ContainsPoint(islands[j],vertices[0],1e-6))continue;
-                parent=j;size=Math.Abs(signed[j]);
+                if(i==j||sizes[j]<=sizes[i]||sizes[j]>=smallest||!double.IsFinite(sizes[j]))continue;
+                if(points[i].Any(v=>!bounds[j].HasPoint(v)))continue;
+                if(!ContainsPoint(islands[j],points[i][0],1e-6))continue;
+                parents[i]=j;smallest=sizes[j];
             }
-            if(parent>=0){_meshes.append_mesh(islands[parent],islands[i],Transform3D.Identity,0);attached.Add(i);}
         }
-        for(int i=0;i<islands.Count;i++)if(!attached.Contains(i))keep.Add(islands[i]);
-        return keep;
+        var cavity=new bool[count];
+        foreach(int i in Enumerable.Range(0,count).OrderByDescending(i=>sizes[i]).ThenBy(i=>i))
+        {
+            int parent=parents[i];
+            // Alternating winding means material -> void -> independent
+            // material -> void. Attach only a void to its immediate solid.
+            // Same-wound or ambiguous shells remain independent.
+            cavity[i]=parent>=0&&!cavity[parent]&&Math.Sign(signed[i])!=Math.Sign(signed[parent]);
+        }
+        for(int i=0;i<count;i++)
+            if(cavity[i])_meshes.append_mesh(islands[parents[i]],islands[i],Transform3D.Identity,0);
+        return islands.Where((_,i)=>!cavity[i]).ToList();
     }
     private static int Root(int[] parents,int index){while(parents[index]!=index){parents[index]=parents[parents[index]];index=parents[index];}return index;}
     private List<Resource> Islands(Resource source)
