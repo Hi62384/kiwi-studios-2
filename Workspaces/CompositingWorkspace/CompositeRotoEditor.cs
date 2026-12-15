@@ -964,7 +964,8 @@ internal static class CompositeRotoEditor
                     if (samples.Count == 0) continue;
                     var shape = trackedShapes[job];
                     CompositeRoto.SetPose(shape, jobs[job].Pose, KeyTime(start), true);
-                    foreach (var item in samples) CompositeRoto.SetPose(shape, item.Pose, KeyTime(item.Time), true);
+                    foreach (var item in samples)
+                        CompositeRoto.SetPose(shape, item.Pose, KeyTime(item.Time), insertKey: true, tracked: true);
                     updated++;
                     if (samples.Count > longest)
                     {

@@ -169,9 +169,15 @@ public partial class CompositingEvaluator
         return Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, bytes);
     }
 
-    private static float[] ReadTemporalCoverage(Image image, bool premultiplied = false)
+    internal static float[] ReadTemporalCoverage(Image image, bool premultiplied = false)
     {
         var result = new float[checked(image.GetWidth() * image.GetHeight())];
+        if (image.GetFormat() == Image.Format.L8)
+        {
+            var bytes = image.GetData();
+            for (int i = 0; i < result.Length; i++) result[i] = bytes[i] / 255f;
+            return result;
+        }
         if (image.GetFormat() == Image.Format.Rgba8)
         {
             var bytes = image.GetData();

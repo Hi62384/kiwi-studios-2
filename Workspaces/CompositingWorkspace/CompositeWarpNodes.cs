@@ -123,10 +123,14 @@ public partial class CompositingEvaluator
             double fps = TrackingFrameRate(track);
             double zoom = Value(settings, "zoom", 1d).AsDouble();
             double window = Value(settings, "smoothing", 0d).AsDouble();
+            var shot = timingLayer != null && timingLayer.Get("kind").AsInt32() == (int)CompositeLayer.Kind.Video &&
+                CompositeFootageRelink.SameSource(track.footage, Text(timingLayer, "source_path"))
+                ? SourceShotBounds(timingLayer, at)
+                : (Start: double.NegativeInfinity, End: double.PositiveInfinity);
             var projection = StabilizedProjection(track, at, fps, stabilize ? 2 : 1,
                 double.IsFinite(window) ? Math.Clamp(window, 0, 4) : 0, zoom,
                 stabilize && Value(settings, "auto_crop", false).AsBool(),
-                strength: Value(settings, "strength", 1d).AsDouble(), model: model);
+                shotStart: shot.Start, shotEnd: shot.End, strength: Value(settings, "strength", 1d).AsDouble(), model: model);
             if (projection == null) return MissingWarpFrame();
             mapping = center => FootagePlanarSolver.Map(projection, center / outputExtent) * (Vector2)sourceSize;
         }

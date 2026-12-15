@@ -42,6 +42,7 @@ public partial class CompositorProjectWorkflowTest : Node
             {
                 workspace = new CompositingWorkspace();
                 AddChild(workspace);
+                await VerifyRecordedFootageEditing(workspace);
                 VerifyDeflickerInspector(workspace);
                 await Verify(workspace);
                 if (DisplayServer.GetName() != "headless")

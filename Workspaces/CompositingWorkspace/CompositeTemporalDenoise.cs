@@ -60,11 +60,13 @@ public partial class CompositingEvaluator
             using var linear = StraightLinearCopy(reference, frame);
             var source = linear ?? frame;
             byte[] bytes = TemporalPixels(source);
-            byte[]? sumBytes = null;
             var pixels = MemoryMarshal.Cast<byte, float>(bytes);
-            Span<float> sums = Span<float>.Empty;
-            float[]? weights = null;
+            Vector4[]? accumulators = null;
             int pixelCount=pixels.Length/4;
+            Span<double> sourceTimes = stackalloc double[2 * radius + 1];
+            int sourceCount = 0;
+            if (reference.FootagePath.Length > 0 && double.IsFinite(reference.FootageTime))
+                sourceTimes[sourceCount++] = reference.FootageTime;
             var size = source.GetSize();
             var motionGuide = alignmentMode >= 2 && !learned ? CompositeTemporalAlignment.Proxy(source) : null;
             var featurePoints = motionGuide != null ? FootagePointTracker.Detect(motionGuide, 22) : Array.Empty<Vector2>();
@@ -88,6 +90,13 @@ public partial class CompositingEvaluator
                     {
                         if (lastPath.Length > 0 && !CompositeFootageRelink.SameSource(lastPath, other.FootagePath)) break;
                         lastPath = other.FootagePath;
+                        if (sourceCount > 0 && double.IsFinite(other.FootageTime))
+                        {
+                            // Repeated presentation frames are one observation, even when the
+                            // composition samples them at several different timeline times.
+                            if (sourceTimes[..sourceCount].Contains(other.FootageTime)) continue;
+                            sourceTimes[sourceCount++] = other.FootageTime;
+                        }
                     }
                     using var neighborLinear = StraightLinearCopy(other, otherImage);
                     var neighborSource = neighborLinear ?? otherImage;
@@ -188,22 +197,16 @@ public partial class CompositingEvaluator
                             weight *= 1 - edgeProtection * Mathf.SmoothStep(tolerance * .55f, tolerance * 1.5f, drift);
                         }
                         if(!float.IsFinite(weight)||weight<=0)continue;
-                        if(weights==null)
-                        {
-                            weights=new float[pixelCount];
-                            sumBytes=(byte[])bytes.Clone();
-                            sums=MemoryMarshal.Cast<byte,float>(sumBytes);
-                        }
-                        weights[p] += weight;
-                        sums[i] += candidate[i] * weight;
-                        sums[i + 1] += candidate[i + 1] * weight;
-                        sums[i + 2] += candidate[i + 2] * weight;
+                        accumulators ??= new Vector4[pixelCount];
+                        accumulators[p] += new Vector4(candidate[i], candidate[i + 1], candidate[i + 2], 1) * weight;
                     }
                 }
             }
-            if(weights==null || sumBytes==null)return reference;
-            for (int p = 0; p < weights.Length; p++)
+            if (accumulators == null) return reference;
+            for (int p = 0; p < accumulators.Length; p++)
             {
+                var sum = accumulators[p];
+                if (sum.W <= 0) continue;
                 float blend = 1;
                 if (coverage != null)
                 {
@@ -213,11 +216,11 @@ public partial class CompositingEvaluator
                 for (int channel = 0; channel < 3; channel++)
                 {
                     int i = p * 4 + channel;
-                    float average = sums[i] / (1 + weights[p]);
-                    sums[i] = blend >= 1 ? average : blend <= 0 ? pixels[i] : Mathf.Lerp(pixels[i], average, blend);
+                    float average = (pixels[i] + sum[channel]) / (1 + sum.W);
+                    pixels[i] = Mathf.Lerp(pixels[i], average, blend);
                 }
             }
-            var result = ProcessStraightColor(reference, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, sumBytes), "denoise:" + reference.source_identity);
+            var result = ProcessStraightColor(reference, Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbaf, bytes), "denoise:" + reference.source_identity);
             result.color_space = "linear_srgb";
             if (learned) result.InputInterpretation = "Temporal denoise · learned bidirectional optical flow";
             return result;

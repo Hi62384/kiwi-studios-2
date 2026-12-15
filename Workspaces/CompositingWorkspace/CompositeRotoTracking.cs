@@ -73,14 +73,18 @@ internal static class CompositeRotoTracking
         CompositeRotoTiming? timing = null, CompositeFootageDecoder.Index? cadence = null)
     {
         if (!double.IsFinite(start) || !double.IsFinite(duration) || !double.IsFinite(fps) || fps <= 0 ||
-            direction is not (1 or -1) || start < 0 || start > duration) return Array.Empty<double>();
+            direction is not (1 or -1) || start < 0 || start > duration ||
+            timing is { } clip && !clip.Contains(start)) return Array.Empty<double>();
         double limit = direction > 0 ? Math.Min(duration, timing?.End ?? duration) : Math.Max(0, timing?.Start ?? 0);
         bool boundaryKey = false;
         using var keys = shape.GetValueOrDefault("keys", new GArray()).AsGodotArray();
+        var keyedTimes = new List<double>(keys.Count);
         foreach (var marker in keys)
         {
             using var key = marker.AsGodotDictionary();
             double stored = key["time"].AsDouble();
+            keyedTimes.Add(stored);
+            if (key.GetValueOrDefault(CompositeRoto.TrackedKey, false).AsBool()) continue;
             double at = timing?.CompositionTime(stored) ?? stored;
             if (direction * (at - start) > 1e-6 && direction * (at - limit) <= 0)
             {
@@ -88,20 +92,26 @@ internal static class CompositeRotoTracking
                 boundaryKey = true;
             }
         }
+        bool HasKey(double time)
+        {
+            double stored = timing?.SourceTime(time) ?? time;
+            return keyedTimes.Exists(key => Math.Abs(key - stored) < .000001);
+        }
+        int freeKeys = 2048 - keys.Count - (HasKey(start) ? 0 : 1);
+        if (freeKeys < 0) return Array.Empty<double>();
         var frames = new List<double>();
-        for (int index = 1; index <= Math.Min(MaximumFrames, 2048 - keys.Count - 1); index++)
+        for (int index = 1; index <= MaximumFrames; index++)
         {
             double time = timing is { } source && cadence != null
                 ? source.CompositionTime(cadence.Offset(source.SourceTime(start), direction * index))
                 : start + direction * index / fps;
             if (!double.IsFinite(time)) break;
-            if (direction < 0 && !boundaryKey && Math.Abs(time - limit) < 1e-6)
-            {
-                frames.Add(limit);
-                break;
-            }
-            if (direction * (time - limit) >= -1e-6) break;
+            bool firstFrame = direction < 0 && !boundaryKey && Math.Abs(time - limit) < 1e-6;
+            if (firstFrame) time = limit;
+            else if (direction * (time - limit) >= -1e-6) break;
+            if (!HasKey(time) && freeKeys-- <= 0) break;
             frames.Add(time);
+            if (firstFrame) break;
         }
         return frames.ToArray();
     }

@@ -215,6 +215,10 @@ public partial class CompositorProjectWorkflowTest
         Check(despilled.GetPixel(0, 0).G < untreated.GetPixel(0, 0).G - .1f &&
             Mathf.IsEqualApprox(despilled.GetPixel(0, 0).A, untreated.GetPixel(0, 0).A) && despilled.GetPixel(1, 0).IsEqualApprox(Colors.Red),
             "Despill reduces a green fringe while preserving its alpha and the red subject");
+        using var hiddenEdge = Buffer(new Color(1, 0, 0, 0), Colors.Lime, Colors.Lime);
+        keySettings["matte_expansion"] = 1;
+        using var expandedEdge = keyer.ChromaKey(hiddenEdge.image!, keySettings, null, null);
+        Check(expandedEdge.GetPixel(1, 0).A == 0, "Key expansion ignores hidden RGB on fully transparent source pixels");
         using var lumaSource = Buffer(Colors.Black, new Color(0.5f, 0.5f, 0.5f, 1), Colors.White);
         using var luma = evaluator._luma_key(lumaSource, new Settings { ["low"] = 0.2, ["high"] = 0.8, ["softness"] = 0.05 });
         Check(luma.image!.GetPixel(0, 0).A < 0.01f && luma.image.GetPixel(1, 0).A > 0.99f && luma.image.GetPixel(2, 0).A < 0.01f,

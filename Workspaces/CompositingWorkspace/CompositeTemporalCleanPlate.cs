@@ -19,7 +19,8 @@ public partial class CompositingEvaluator
         double duration = Value(format, "duration", 0.0).AsDouble();
         if (!double.IsFinite(end) || end <= start || start >= duration || end > duration + 1e-5)
             return Fail("Set a clean reference range inside the source video.");
-        if (!CleanPlateWithinShot(video, original, time, start, end))
+        double lastRequest = Math.Min(duration - .000001, end);
+        if (!CleanPlateWithinShot(video, original, time, start, lastRequest))
             return Fail("Set the clean reference range inside the current shot.");
 
         bool align = Value(settings, "align", false).AsBool();
@@ -48,119 +49,116 @@ public partial class CompositingEvaluator
         long sourcePixels = (long)Value(format, "width", 0).AsInt32() * Value(format, "height", 0).AsInt32();
         long remaining = CompositeFootageFrames.Budget - Math.Min(CompositeFootageFrames.Budget - 4_000_000, sourcePixels * 8);
         int limit = (int)Math.Clamp(remaining / (8 * (count + 1)), 1, 4_000_000);
-        var frames = new List<(Image Image, double Time)>(count);
+        var frames = new List<double>(count);
         var fields = LayerFieldMode(video);
         var inputColor = LayerInputColor(video);
         var used = new HashSet<double>();
         string pending = "";
         string unavailable = "";
-        try
+        for (int i = 0; i < count; i++)
         {
-            for (int i = 0; i < count; i++)
+            double at = Math.Min(lastRequest, start + (end - start) * i / (count - 1));
+            var decoded = reader.Frame(path, at, limit, fields, inputColor);
+            if (decoded.Image == null)
             {
-                double at = Math.Min(duration - .000001, start + (end - start) * i / (count - 1));
-                var decoded = reader.Frame(path, at, limit, fields, inputColor);
-                if (decoded.Image == null)
+                if (CompositeSceneRenderHost.Pending(decoded.Error)) pending = decoded.Error;
+                else unavailable = decoded.Error;
+                continue;
+            }
+            if (!used.Add(decoded.Time)) continue;
+            if (!CleanPlateWithinShot(video, original, time, decoded.Time, decoded.Time)) continue;
+            frames.Add(decoded.Time);
+        }
+        if (pending.Length > 0) return Fail(pending);
+        if (frames.Count < 3)
+        {
+            if (view == RepairOutput.MissingCoverage)
+            {
+                using var local = coverage.GetRegion(crop);
+                return MissingRepairCoverage(original, size, crop, local, null);
+            }
+            return Fail(unavailable.Length > 0 ? unavailable : "Choose a range with three different, usable reference frames.");
+        }
+        var crops = new List<byte[]>(frames.Count);
+        // The current matte identifies a known obstruction in the target
+        // presentation frame. That frame is not a clean observation at
+        // those pixels. Do not infer source identity from composition time,
+        // and do not apply the target mask to a manually relocated donor.
+        bool sameTarget = double.IsFinite(original.FootageTime) &&
+            original.FootagePath.Length > 0 &&
+            CompositeFootageRelink.SameSource(original.FootagePath, path) &&
+            !Value(settings, "transform_reference_patch", false).AsBool();
+        int currentReference = -1;
+        double speed = Number(video, "playback_speed");
+        if (referenceMask != null && (!double.IsFinite(speed) || speed <= 0))
+            return Fail("The reference video speed must be positive.");
+        // The decoder owns the full frames. Borrow one only after computing its alignment,
+        // which can request other frames and evict entries from the cache.
+        foreach (double sourceTime in frames)
+        {
+            var mapping = projection?.Invoke(sourceTime);
+            if (last_error.Length > 0) return null;
+            if (align && mapping == null) continue;
+            var decoded = reader.Frame(path, sourceTime, limit, fields, inputColor);
+            if (decoded.Image is not { } frame) return Fail(decoded.Error);
+            using var warped = PlaceRepairSource(frame, size, settings, frame.GetFormat() != Image.Format.Rgbah, mapping, crop);
+            byte[] pixels = warped.GetData();
+            if (referenceMask != null)
+            {
+                double timelineTime = Number(video, "start_time") + (sourceTime - Number(video, "source_time_offset")) / speed;
+                using var obstruction = referenceMask(timelineTime);
+                if (obstruction == null)
                 {
-                    if (CompositeSceneRenderHost.Pending(decoded.Error)) pending = decoded.Error;
-                    else unavailable = decoded.Error;
+                    if (last_error.Length > 0) return null;
                     continue;
                 }
-                if (!used.Add(decoded.Time)) continue;
-                if (!CleanPlateWithinShot(video, original, time, decoded.Time, decoded.Time)) continue;
-                frames.Add(((Image)decoded.Image.Duplicate(), decoded.Time));
+                using var alignedMask = PlaceRepairSource(obstruction, size, settings, false, mapping, crop);
+                var removed = ReadTemporalCoverage(alignedMask);
+                var candidate = MemoryMarshal.Cast<byte, Vector4>(pixels);
+                for (int pixel = 0; pixel < candidate.Length; pixel++)
+                    if (removed[pixel] > .08f) candidate[pixel].W = 0;
             }
-            if (pending.Length > 0) return Fail(pending);
-            if (frames.Count < 3)
-            {
-                if (view == RepairOutput.MissingCoverage)
-                {
-                    using var local = coverage.GetRegion(crop);
-                    return MissingRepairCoverage(original, size, crop, local, null);
-                }
-                return Fail(unavailable.Length > 0 ? unavailable : "Choose a range with three different, usable reference frames.");
-            }
-            var crops = new List<byte[]>(frames.Count);
-            // The current matte identifies a known obstruction in the target
-            // presentation frame. That frame is not a clean observation at
-            // those pixels. Do not infer source identity from composition time,
-            // and do not apply the target mask to a manually relocated donor.
-            bool sameTarget = double.IsFinite(original.FootageTime) &&
-                original.FootagePath.Length > 0 &&
-                CompositeFootageRelink.SameSource(original.FootagePath, path) &&
-                !Value(settings, "transform_reference_patch", false).AsBool();
-            int currentReference = -1;
-            double speed = Number(video, "playback_speed");
-            if (referenceMask != null && (!double.IsFinite(speed) || speed <= 0))
-                return Fail("The reference video speed must be positive.");
-            foreach (var (frame, sourceTime) in frames)
-            {
-                var mapping = projection?.Invoke(sourceTime);
-                if (last_error.Length > 0) return null;
-                if (align && mapping == null) continue;
-                using var warped = PlaceRepairSource(frame, size, settings, frame.GetFormat() != Image.Format.Rgbah, mapping, crop);
-                byte[] pixels = warped.GetData();
-                if (referenceMask != null)
-                {
-                    double timelineTime = Number(video, "start_time") + (sourceTime - Number(video, "source_time_offset")) / speed;
-                    using var obstruction = referenceMask(timelineTime);
-                    if (obstruction == null)
-                    {
-                        if (last_error.Length > 0) return null;
-                        continue;
-                    }
-                    using var alignedMask = PlaceRepairSource(obstruction, size, settings, false, mapping, crop);
-                    var removed = ReadTemporalCoverage(alignedMask);
-                    var candidate = MemoryMarshal.Cast<byte, Vector4>(pixels);
-                    for (int pixel = 0; pixel < candidate.Length; pixel++)
-                        if (removed[pixel] > .08f) candidate[pixel].W = 0;
-                }
-                if (sameTarget && Math.Abs(sourceTime - original.FootageTime) <= .0000005)
-                    currentReference = crops.Count;
-                crops.Add(pixels);
-            }
-            int minimum = referenceMask == null ? 3 : 2;
-            if (crops.Count < minimum && view != RepairOutput.MissingCoverage)
-                return Fail("The repair range has too few unoccluded reference frames.");
-            float tolerance = Value(settings, "reference_agreement", .15f).AsSingle();
-            tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
-            // Use the authored obstruction rather than its feathered/protected
-            // output, which can include clear background around the edge.
-            using var obstructionRegion = currentReference >= 0 && tolerance > 0
-                ? (resized ?? matte).GetRegion(crop) : null;
-            var knownOcclusion = obstructionRegion == null ? null : ReadTemporalCoverage(obstructionRegion);
-            var selected = SelectTemporalColors(crops, crop.Size, minimum, tolerance, currentReference, knownOcclusion);
-            using var patch = Image.CreateFromData(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf, selected);
-            using var localMatte = coverage.GetRegion(crop);
-            if (view == RepairOutput.MissingCoverage)
-                return MissingRepairCoverage(original, size, crop, localMatte, patch);
-            using var sourceLinear = StraightLinearCopy(original, target);
-            var linearTarget = sourceLinear ?? target;
-            using var originalRegion = linearTarget.GetRegion(crop);
-            using var matched = MatchRepairColor(originalRegion, patch, localMatte, settings);
-            string detail = TemporalCoverageReport(patch, localMatte);
-            if (view == RepairOutput.Plate)
-            {
-                using var blank = Image.CreateEmpty(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf);
-                using var maskedPatch = _pixels.blend(blank, matched ?? patch, (int)CompositeLayer.Blend.Over, 1, localMatte, false);
-                var plate = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgbaf);
-                plate.BlitRect(maskedPatch, new Rect2I(Vector2I.Zero, crop.Size), crop.Position);
-                var extracted = ProcessStraightColor(original, plate, "temporal plate");
-                extracted.InputInterpretation = detail;
-                return extracted;
-            }
-            using var blended = BlendRepairPatch(originalRegion, matched ?? patch, localMatte, settings);
-            var output = (Image)linearTarget.Duplicate();
-            if (output.GetFormat() != Image.Format.Rgbaf) output.Convert(Image.Format.Rgbaf);
-            output.BlitRect(blended, new Rect2I(Vector2I.Zero, crop.Size), crop.Position);
-            var result = ProcessStraightColor(original, output, "temporal-clean:" + original.source_identity + ":" + start + ":" + end + ":" + count);
-            result.InputInterpretation = detail;
-            return result;
+            if (sameTarget && Math.Abs(sourceTime - original.FootageTime) <= .0000005)
+                currentReference = crops.Count;
+            crops.Add(pixels);
         }
-        finally
+        int minimum = referenceMask == null ? 3 : 2;
+        if (crops.Count < minimum && view != RepairOutput.MissingCoverage)
+            return Fail("The repair range has too few unoccluded reference frames.");
+        float tolerance = Value(settings, "reference_agreement", .15f).AsSingle();
+        tolerance = float.IsFinite(tolerance) ? Math.Clamp(tolerance, 0, 1) : .15f;
+        // Use the authored obstruction rather than its feathered/protected
+        // output, which can include clear background around the edge.
+        using var obstructionRegion = currentReference >= 0 && tolerance > 0
+            ? (resized ?? matte).GetRegion(crop) : null;
+        var knownOcclusion = obstructionRegion == null ? null : ReadTemporalCoverage(obstructionRegion);
+        var selected = SelectTemporalColors(crops, crop.Size, minimum, tolerance, currentReference, knownOcclusion);
+        using var patch = Image.CreateFromData(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf, selected);
+        using var localMatte = coverage.GetRegion(crop);
+        if (view == RepairOutput.MissingCoverage)
+            return MissingRepairCoverage(original, size, crop, localMatte, patch);
+        using var sourceLinear = StraightLinearCopy(original, target);
+        var linearTarget = sourceLinear ?? target;
+        using var originalRegion = linearTarget.GetRegion(crop);
+        using var matched = MatchRepairColor(originalRegion, patch, localMatte, settings);
+        string detail = TemporalCoverageReport(patch, localMatte);
+        if (view == RepairOutput.Plate)
         {
-            foreach (var frame in frames) frame.Image.Dispose();
+            using var blank = Image.CreateEmpty(crop.Size.X, crop.Size.Y, false, Image.Format.Rgbaf);
+            using var maskedPatch = _pixels.blend(blank, matched ?? patch, (int)CompositeLayer.Blend.Over, 1, localMatte, false);
+            var plate = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgbaf);
+            plate.BlitRect(maskedPatch, new Rect2I(Vector2I.Zero, crop.Size), crop.Position);
+            var extracted = ProcessStraightColor(original, plate, "temporal plate");
+            extracted.InputInterpretation = detail;
+            return extracted;
         }
+        using var blended = BlendRepairPatch(originalRegion, matched ?? patch, localMatte, settings);
+        var output = (Image)linearTarget.Duplicate();
+        if (output.GetFormat() != Image.Format.Rgbaf) output.Convert(Image.Format.Rgbaf);
+        output.BlitRect(blended, new Rect2I(Vector2I.Zero, crop.Size), crop.Position);
+        var result = ProcessStraightColor(original, output, "temporal-clean:" + original.source_identity + ":" + start + ":" + end + ":" + count);
+        result.InputInterpretation = detail;
+        return result;
     }
 
     internal static byte[] SelectTemporalColors(IReadOnlyList<byte[]> frames, Vector2I size, int minimum = 3, float tolerance = .15f,

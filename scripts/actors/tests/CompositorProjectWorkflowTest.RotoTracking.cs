@@ -40,6 +40,14 @@ public partial class CompositorProjectWorkflowTest
         Check(forward.Length == 2 && Math.Abs(forward[^1] - .4) < 1e-6 &&
             backward.Length == 2 && Math.Abs(backward[^1] - .1) < 1e-6,
             "Generated roto key ranges stop before existing correction keys in either direction");
+        CompositeRoto.SetPose(shape, initial, .3, insertKey: true, tracked: true);
+        CompositeRoto.SetPose(shape, initial, .4, insertKey: true, tracked: true);
+        var retrack = CompositeRotoTracking.Range(shape, .2, 1, 10, 1);
+        CompositeRoto.SetPose(shape, initial with { Opacity = .7f }, .4);
+        var afterCorrection = CompositeRotoTracking.Range(shape, .2, 1, 10, 1);
+        Check(retrack.Length == 2 && afterCorrection.Length == 1 && Math.Abs(afterCorrection[0] - .3) < 1e-6 &&
+            Mathf.IsEqualApprox(CompositeRoto.At(shape, .4).Opacity, .7f),
+            "Retracking replaces automatic poses and stops at a manually corrected pose");
     }
 
     private async Task VerifyRotoTrackingDialog()

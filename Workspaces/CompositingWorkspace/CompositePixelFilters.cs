@@ -588,18 +588,10 @@ public partial class CompositePixelFilters : RefCounted
         var replacement = new Vector3(tint.R, tint.G, tint.B) * tintMix;
         float[]? Coverage(Image? sourceMask)
         {
-            if (sourceMask == null) return null;
+            if (sourceMask == null || sourceMask.IsEmpty()) return null;
             using var aligned = sourceMask.GetSize() != extent ? (Image)sourceMask.Duplicate() : null;
             aligned?.Resize(extent.X, extent.Y, Image.Interpolation.Bilinear);
-            var channels = MemoryMarshal.Cast<byte, float>(FloatRaster(aligned ?? sourceMask).AsSpan());
-            var coverage = new float[channels.Length / 4];
-            for (int i = 0; i < coverage.Length; i++)
-            {
-                int at = i * 4;
-                float weighted = channels[at + 3] * (.2126f * channels[at] + .7152f * channels[at + 1] + .0722f * channels[at + 2]);
-                coverage[i] = float.IsFinite(weighted) ? Math.Clamp(weighted, 0, 1) : 0;
-            }
-            return coverage;
+            return CompositingEvaluator.ReadTemporalCoverage(aligned ?? sourceMask);
         }
         var holes = Coverage(exclude);
         var core = Coverage(protect);
@@ -635,6 +627,8 @@ public partial class CompositePixelFilters : RefCounted
         for (int i = 0; i < pixels.Length; i += 4)
         {
             int pixel = i / 4;
+            // Hidden RGB must not seed expansion or feathering into visible pixels.
+            if (view == KeyView.Color && pixels[i + 3] <= 0) continue;
             var rgb = new Vector3(pixels[i], pixels[i + 1], pixels[i + 2]);
             float peak = Math.Max(.00001f, Math.Max(rgb.X, Math.Max(rgb.Y, rgb.Z)));
             var hue = rgb / peak;

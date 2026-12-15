@@ -1,7 +1,7 @@
 name: Footage manipulation and integrated compositing regressions
 on:
   push:
-    branches: [dev/footage-compositing-20261212, dev/overhaul-acceptance-20261212]
+    branches: [dev/footage-compositing-20261212, dev/overhaul-acceptance-20261212, codex/footage-editing-repair]
   workflow_dispatch:
 permissions:
   contents: read
@@ -75,6 +75,10 @@ jobs:
           test "$(git hash-object "$sample")" = 965ab12bdb5e498297cefb476e4efb8204c6a29a
           echo "KIWI_MATTE_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
           echo "KIWI_TRACKING_REAL_FOOTAGE=$sample" >> "$GITHUB_ENV"
+          green="$RUNNER_TEMP/greenscreen-hair.mp4"
+          curl -fL --retry 2 --max-time 60 --max-filesize 18000000 https://raw.githubusercontent.com/kaltura/chroma-key-video/5363f66077b9fae496840cf872cff2c6216f960c/test/assets/greenscreen-hair.mp4 -o "$green"
+          echo "874f6ad952abecf3a9bf1ef867bf7a339374a97b4143dd46e2d85c114713f683  $green" | sha256sum -c -
+          echo "KIWI_KEY_REAL_FOOTAGE=$green" >> "$GITHUB_ENV"
       - name: Obtain pinned pretrained vision models and recorded indoor footage
         shell: bash
         run: |

@@ -235,7 +235,9 @@ internal static class CompositeRoto
             a.Placement.Interpolate(b.Placement, t), a.Visible, a.Easing);
     }
 
-    internal static void SetPose(Settings shape, PathPose pose, double time, bool insertKey = false)
+    internal const string TrackedKey = "tracked_pose";
+
+    internal static void SetPose(Settings shape, PathPose pose, double time, bool insertKey = false, bool tracked = false)
     {
         if (!ValidIds(pose.PointIds, pose.Points.Length))
         {
@@ -244,11 +246,19 @@ internal static class CompositeRoto
         }
         using var keys = shape.GetValueOrDefault("keys", new GArray()).AsGodotArray();
         if (!insertKey && keys.Count == 0) { Write(shape, pose); return; }
-        int index = 0;
-        while (index < keys.Count && keys[index].AsGodotDictionary()["time"].AsDouble() < time - .000001) index++;
+        int index = 0, end = keys.Count;
+        while (index < end)
+        {
+            int middle = (index + end) / 2;
+            using var marker = keys[middle].AsGodotDictionary();
+            if (marker["time"].AsDouble() < time - .000001) index = middle + 1;
+            else end = middle;
+        }
         using var entry = new Settings { ["time"] = time };
+        if (tracked) entry[TrackedKey] = true;
         Write(entry, pose);
-        if (index < keys.Count && Math.Abs(keys[index].AsGodotDictionary()["time"].AsDouble() - time) < .000001) keys[index] = entry;
+        using var existing = index < keys.Count ? keys[index].AsGodotDictionary() : null;
+        if (existing != null && Math.Abs(existing["time"].AsDouble() - time) < .000001) keys[index] = entry;
         else if (keys.Count < 2048) keys.Insert(index, entry);
         shape["keys"] = keys;
     }
