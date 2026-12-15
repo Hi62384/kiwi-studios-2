@@ -77,6 +77,11 @@ public partial class MotionTrackingWorkspace
                     status.Text = "Choose a saved triangle mesh from this reconstruction.";
                     return;
                 }
+                if (IsLocalReconstructionMesh(mesh))
+                {
+                    status.Text = "This mesh uses the stereo pair's local coordinates. Align it to the shot before using it as an overlay.";
+                    return;
+                }
                 var edges = GetOverlayEdges(mesh);
                 if (edges.Length == 0) { status.Text = "The mesh has no usable triangle edges."; return; }
                 _geometryEdges = edges;
@@ -98,6 +103,23 @@ public partial class MotionTrackingWorkspace
         dialog.CloseRequested += dialog.QueueFree;
         AddChild(dialog);
         dialog.PopupCentered();
+    }
+
+    internal static bool IsLocalReconstructionMesh(ArrayMesh mesh)
+    {
+        // Read metadata written by the existing depth-mesh path, including
+        // meshes already saved from independent pairs.
+        if (!mesh.HasMeta("reconstruction_sources")) return false;
+        using var metadata = mesh.GetMeta("reconstruction_sources");
+        if (metadata.VariantType != Variant.Type.Array) return false;
+        using var sources = metadata.AsGodotArray();
+        foreach (var value in sources)
+        {
+            if (value.VariantType != Variant.Type.Dictionary) continue;
+            using var source = value.AsGodotDictionary();
+            if (source.GetValueOrDefault("local_pair_frame", false).AsBool()) return true;
+        }
+        return false;
     }
 
     private static long CollisionTriangleCount(ArrayMesh mesh)
@@ -166,6 +188,7 @@ public partial class MotionTrackingWorkspace
         {
             var start = inverse * edge.Start;
             var end = inverse * edge.End;
+            if (!ClipOverlayNearPlane(ref start, ref end)) continue;
             var last = FootageCameraCalibration.ProjectCameraSpace(lens, start);
             for (int i = 1; i <= segments; i++)
             {
@@ -179,6 +202,23 @@ public partial class MotionTrackingWorkspace
             }
         }
         _canvas.GeometryLines = lines.ToArray();
+    }
+
+    internal static bool ClipOverlayNearPlane(ref Vector3 start, ref Vector3 end)
+    {
+        const float nearZ = -.0001f;
+        if (!start.IsFinite() || !end.IsFinite() || start.Z > nearZ && end.Z > nearZ) return false;
+        if (start.Z > nearZ)
+        {
+            start = start.Lerp(end, (nearZ - start.Z) / (end.Z - start.Z));
+            start.Z = nearZ;
+        }
+        else if (end.Z > nearZ)
+        {
+            end = end.Lerp(start, (nearZ - end.Z) / (start.Z - end.Z));
+            end.Z = nearZ;
+        }
+        return true;
     }
 
     private static bool ClipFrame(Vector2 start, Vector2 end, out Vector2 a, out Vector2 b)

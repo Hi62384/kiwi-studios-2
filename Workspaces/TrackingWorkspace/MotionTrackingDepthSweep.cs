@@ -335,7 +335,7 @@ public partial class MotionTrackingWorkspace
             // The worker owns these collections until its awaited result
             // completes. Record only actual decoded frames and verified views.
             var decodedTimes = new Dictionary<double, double>();
-            var verifiedCameras = new HashSet<Transform3D>();
+            var verifiedTimes = new HashSet<double>();
             var exclusions = excludeMoving ? needed.ToDictionary(frame => frame.Time,
                 frame => SweepExclusionPolygons(project, frame.Time, tolerance)) : null;
             var progress = new Progress<string>(message =>
@@ -374,7 +374,8 @@ public partial class MotionTrackingWorkspace
                     else if (baseMask != null)
                         for (int i = 0; i < mask.Length; i++) mask[i] = Math.Min(mask[i], baseMask[i]);
                     mask = FootageSubjectExclusion.Predict(subjectSession, subject, rgba, size, mask, operation.Token);
-                    var view = new FootageDepthSweep.View(frame.Camera, pixels, voxelSize > 0 ? rgba : null, mask);
+                    var view = new FootageDepthSweep.View(frame.Camera, pixels, voxelSize > 0 ? rgba : null, mask)
+                        { PresentationTime = time };
                     cache.Add(frame.Time, view);
                     decodedTimes.Add(frame.Time, time);
                     return view;
@@ -382,23 +383,37 @@ public partial class MotionTrackingWorkspace
                 if (range)
                 {
                     var solved = new List<FootageDepthConsistency.DepthView>(needed.Length);
-                    int completed = 0;
-                    foreach (var plan in plans)
+                    var lastUse = new Dictionary<double, int>(needed.Length);
+                    for (int region = 0; region < plans.Length; region++)
+                        foreach (var frame in plans[region])
+                            lastUse[frame.Time] = region;
+                    for (int region = 0; region < plans.Length; region++)
                     {
                         operation.Token.ThrowIfCancellationRequested();
-                        ((IProgress<string>)progress).Report($"Estimating region {++completed}/{plans.Length} · {plan[0].Time:F2}s");
+                        var plan = plans[region];
+                        ((IProgress<string>)progress).Report($"Estimating region {region + 1}/{plans.Length} · {plan[0].Time:F2}s");
+                        await SolveRegion(plan).ConfigureAwait(false);
+                        // Depth results retain their color and mask, but the
+                        // solver's grayscale raster is needed only until the
+                        // frame's last use in an overlapping region.
+                        foreach (var frame in plan)
+                            if (lastUse[frame.Time] == region) cache.Remove(frame.Time);
+                    }
+
+                    async Task SolveRegion(SweepFrame[] plan)
+                    {
                         // The plan's depth interval and source identity refer
                         // to its anchor. Do not silently substitute a peer if
                         // the exact anchor could not be decoded.
                         var anchor = await Load(plan[0]).ConfigureAwait(false);
-                        if (anchor == null) continue;
+                        if (anchor == null) return;
                         var group = new List<FootageDepthSweep.View>(plan.Length - 1);
                         foreach (var frame in plan.Skip(1))
                             if (await Load(frame).ConfigureAwait(false) is { } view) group.Add(view);
-                        if (group.Count < 2) continue;
+                        if (group.Count < 2) return;
                         var neighbors = group.ToArray();
                         var measured = FootageDepthSweep.Estimate(anchor, neighbors, size, lens, near, far, levels, operation.Token, recoverStereo);
-                        if (measured == null || measured.ValidPixels == 0) continue;
+                        if (measured == null || measured.ValidPixels == 0) return;
                         var witnesses = FootageDepthConsistency.SolvePeers(anchor, neighbors, size, lens, near, far, levels, operation.Token, recoverStereo);
                         var measuredViews = witnesses.Prepend(new FootageDepthConsistency.DepthView(anchor, measured,
                             (1 / near - 1 / far) / Math.Max(1, levels - 1), ProjectionMask: anchor.AnalysisMask));
@@ -410,11 +425,10 @@ public partial class MotionTrackingWorkspace
                             else if (candidate.Result.ValidPixels > solved[existing].Result.ValidPixels) solved[existing] = clean;
                         }
                     }
-                    cache.Clear();
                     ((IProgress<string>)progress).Report("Cross-checking depth and fusing points…");
                     var verified = FootageDepthFusion.VerifyViews(solved.ToArray(), size, lens, operation.Token);
                     foreach (var view in verified)
-                        if (view.Result.ValidPixels > 0) verifiedCameras.Add(view.Camera);
+                        if (view.Result.ValidPixels > 0) verifiedTimes.Add(view.View.PresentationTime);
                     var fused = FootageDepthFusion.Fuse(verified, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, verified, size, lens, voxelSize, operation.Token);
@@ -439,7 +453,7 @@ public partial class MotionTrackingWorkspace
                     var peers = FootageDepthConsistency.SolvePeers(first, matches, size, lens, near, far, levels, operation.Token, recoverStereo);
                     var solvedViews = FootageDepthFusion.VerifyViews(peers.Prepend(referenceDepth).ToArray(), size, lens, operation.Token);
                     foreach (var view in solvedViews)
-                        if (view.Result.ValidPixels > 0) verifiedCameras.Add(view.Camera);
+                        if (view.Result.ValidPixels > 0) verifiedTimes.Add(view.View.PresentationTime);
                     var fused = FootageDepthFusion.Fuse(solvedViews, size, lens, voxelSize, operation.Token, balance: balance);
                     if (surfaceMesh && fused != null)
                         fused = FootageSurfaceFusion.Build(fused, solvedViews, size, lens, voxelSize, operation.Token);
@@ -465,11 +479,11 @@ public partial class MotionTrackingWorkspace
                 var decoded = needed.Where(frame => decodedTimes.ContainsKey(frame.Time)).ToArray();
                 var sources = new Godot.Collections.Array<Godot.Collections.Dictionary>(decoded.Select(frame =>
                     new Godot.Collections.Dictionary { ["footage"] = project.footage, ["time"] = decodedTimes[frame.Time],
-                        ["pose"] = frame.Camera, ["verified_depth"] = verifiedCameras.Contains(frame.Camera),
+                        ["pose"] = frame.Camera, ["verified_depth"] = verifiedTimes.Contains(decodedTimes[frame.Time]),
                         ["subject_model"] = subject.Enabled ? subject.Model.GetFile() : "", ["subject_threshold"] = subject.Enabled ? subject.Threshold : 0f }));
                 // Preview from an actually measured camera near the playhead,
                 // not a failed or skipped planned region.
-                double previewTime = decoded.Where(frame => verifiedCameras.Contains(frame.Camera))
+                double previewTime = decoded.Where(frame => verifiedTimes.Contains(decodedTimes[frame.Time]))
                     .OrderBy(frame => Math.Abs(decodedTimes[frame.Time] - reference.Time))
                     .Select(frame => decodedTimes[frame.Time]).DefaultIfEmpty(reference.Time).First();
                 string title = surfaceMesh ? "Fused Footage Surface" : "Fused Footage Points";

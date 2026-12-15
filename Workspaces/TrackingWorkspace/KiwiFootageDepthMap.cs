@@ -80,11 +80,13 @@ public partial class KiwiFootageDepthMap : Resource
         path.GetExtension().Equals("res", StringComparison.OrdinalIgnoreCase) ||
         path.GetExtension().Equals("tres", StringComparison.OrdinalIgnoreCase);
 
-    internal static KiwiFootageDepthMap? LoadAsset(string path)
+    internal static KiwiFootageDepthMap? LoadAsset(string path, ResourceLoader.CacheMode cacheMode = ResourceLoader.CacheMode.Replace)
     {
         if (!IsResourcePath(path) || !ResourceLoader.Exists(path)) return null;
-        return ResourceLoader.Load(path, cacheMode: ResourceLoader.CacheMode.Replace) is
-            KiwiFootageDepthMap { IsUsable: true } asset ? asset : null;
+        var resource = ResourceLoader.Load(path, cacheMode: cacheMode);
+        if (resource is KiwiFootageDepthMap { IsUsable: true } asset) return asset;
+        if (cacheMode == ResourceLoader.CacheMode.IgnoreDeep) resource?.Dispose();
+        return null;
     }
 
     internal Image? CopySamples() => IsUsable && Samples is { } image ? (Image)image.Duplicate() : null;

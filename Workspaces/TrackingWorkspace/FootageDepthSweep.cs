@@ -4,7 +4,10 @@ using System.Threading;
 
 internal static class FootageDepthSweep
 {
-    internal sealed record View(Transform3D Camera, byte[] Pixels, byte[]? Rgba = null, byte[]? AnalysisMask = null);
+    internal sealed record View(Transform3D Camera, byte[] Pixels, byte[]? Rgba = null, byte[]? AnalysisMask = null)
+    {
+        internal double PresentationTime { get; init; } = double.NaN;
+    }
     internal sealed record Result(float[] Depth, byte[] Confidence, int ValidPixels);
     private const int Radius = 2, Width = 2 * Radius + 1, Area = Width * Width;
 

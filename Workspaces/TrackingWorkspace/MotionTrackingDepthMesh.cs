@@ -103,7 +103,7 @@ public partial class MotionTrackingWorkspace
         if (file.Length == 0 || _work != null) return;
         try
         {
-            var asset = KiwiFootageDepthMap.LoadAsset(file);
+            using var asset = KiwiFootageDepthMap.LoadAsset(file, ResourceLoader.CacheMode.IgnoreDeep);
             if (asset == null && KiwiFootageDepthMap.IsResourcePath(file))
             {
                 _status.Text = "Choose a valid Kiwi depth resource.";
@@ -129,15 +129,19 @@ public partial class MotionTrackingWorkspace
             string projectionSource = savedCamera ? asset!.FootagePath : project.footage;
             if (!Godot.FileAccess.FileExists(projectionSource)) textured = false;
             if (normalized && far <= near) { _status.Text = "Far depth must exceed near depth."; return; }
-            using var data = asset != null ? asset.CopySamples() : Image.LoadFromFile(file);
-            if (data == null || data.IsEmpty()) { _status.Text = "The depth image could not be read."; return; }
+            // The worker owns this uncached image for the duration of the solve.
+            // Sample the original depth raster without expanding it to RGB float
+            // or copying all its pixels into a second, managed raster.
+            using var data = asset?.Samples ?? Image.LoadFromFile(file);
+            if (data == null || data.IsEmpty() || data.IsCompressed())
+            {
+                _status.Text = "Choose a readable, uncompressed depth image.";
+                return;
+            }
             var size = data.GetSize();
             if ((long)size.X * size.Y > 32_000_000) { _status.Text = "Use a depth map with at most 32 million pixels."; return; }
-            if (data.HasMipmaps()) data.ClearMipmaps();
             bool includeConfidence = pointCloud && asset?.HasConfidence == true;
             bool readConfidence = asset?.HasConfidence == true || minimumConfidence > 0;
-            data.Convert(readConfidence ? Image.Format.Rgbf : Image.Format.Rf);
-            byte[] channels = data.GetData();
             byte[]? provenance = asset?.Provenance is { } origins &&
                 origins.GetSize() == size && origins.GetFormat() == Image.Format.L8 && !origins.HasMipmaps()
                 ? origins.GetData() : null;
@@ -155,10 +159,9 @@ public partial class MotionTrackingWorkspace
             {
                 var meshData = await Task.Run(() =>
                 {
-                    var raw = MemoryMarshal.Cast<byte, float>(channels);
                     var raster = new FootageDepthMesher.RasterOptions(readConfidence, minimumConfidence, includeConfidence,
                         normalized, reversed, near, far, provenance, preserveNarrowHoles);
-                    return FootageDepthMesher.Build(raw, size, lens, camera, density, jump, pointCloud, rayDistance,
+                    return FootageDepthMesher.Build(data, lens, camera, density, jump, pointCloud, rayDistance,
                         raster, minimumIslandFaces, operation.Token);
                 }, operation.Token);
                 if (_work != operation || project != document || signature != ReconstructionSource(project) ||

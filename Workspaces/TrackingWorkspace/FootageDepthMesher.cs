@@ -29,13 +29,66 @@ internal static class FootageDepthMesher
     internal readonly record struct RasterOptions(bool Interleaved, float Cutoff, bool PreserveConfidence,
         bool Normalized, bool Reversed, float Near, float Far, byte[]? Provenance, bool PreserveNarrowHoles = false);
 
+    private readonly ref struct DepthRaster
+    {
+        private readonly ReadOnlySpan<float> _samples;
+        private readonly Image? _image;
+        private readonly int _width, _stride;
+
+        internal DepthRaster(ReadOnlySpan<float> samples, int stride)
+        {
+            _samples = samples;
+            _image = null;
+            _width = 0;
+            _stride = stride;
+        }
+
+        internal DepthRaster(Image image, int width, int stride)
+        {
+            _samples = default;
+            _image = image;
+            _width = width;
+            _stride = stride;
+        }
+
+        internal Vector2 Sample(int index)
+        {
+            if (_image != null)
+            {
+                Color pixel = _image.GetPixel(index % _width, index / _width);
+                return new Vector2(pixel.R, _stride == 3 ? pixel.G : 0);
+            }
+
+            int offset = index * _stride;
+            return new Vector2(_samples[offset], _stride == 3 ? _samples[offset + 1] : 0);
+        }
+    }
+
+    internal static Geometry? Build(Image image, FootageCameraCalibration.Intrinsics lens,
+        Transform3D camera, int density, float maximumJump, bool pointCloud, bool rayDistance,
+        RasterOptions raster, int minimumIslandFaces, CancellationToken cancellation)
+    {
+        if (image.IsEmpty() || image.IsCompressed()) return null;
+        var size = image.GetSize();
+        return Build(new DepthRaster(image, size.X, raster.Interleaved ? 3 : 1), size, lens, camera,
+            density, maximumJump, pointCloud, rayDistance, raster, minimumIslandFaces, cancellation);
+    }
+
     internal static Geometry? Build(ReadOnlySpan<float> depth, Vector2I size, FootageCameraCalibration.Intrinsics lens,
         Transform3D camera, int density, float maximumJump, bool pointCloud = false, bool rayDistance = false,
         RasterOptions raster = default, int minimumIslandFaces = 0, CancellationToken cancellation = default)
     {
         int stride = raster.Interleaved ? 3 : 1;
-        if (size.X < 2 || size.Y < 2 || depth.Length != (long)size.X * size.Y * stride ||
-            !float.IsFinite(maximumJump) || maximumJump <= 0 || !FootageCameraCalibration.Valid(lens) || !camera.IsFinite() ||
+        if (depth.Length != (long)size.X * size.Y * stride) return null;
+        return Build(new DepthRaster(depth, stride), size, lens, camera, density, maximumJump,
+            pointCloud, rayDistance, raster, minimumIslandFaces, cancellation);
+    }
+
+    private static Geometry? Build(DepthRaster depth, Vector2I size, FootageCameraCalibration.Intrinsics lens,
+        Transform3D camera, int density, float maximumJump, bool pointCloud, bool rayDistance,
+        RasterOptions raster, int minimumIslandFaces, CancellationToken cancellation)
+    {
+        if (size.X < 2 || size.Y < 2 || !float.IsFinite(maximumJump) || maximumJump <= 0 || !FootageCameraCalibration.Valid(lens) || !camera.IsFinite() ||
             camera.Basis.Determinant() <= 1e-8f) return null;
         // Camera-Z depth describes a rigid camera frame. A saved camera may
         // inherit scale from a scene parent; it must not distort the rays or
@@ -57,9 +110,9 @@ internal static class FootageDepthMesher
           {
             int x = Math.Min(col * step, size.X - 1), y = Math.Min(row * step, size.Y - 1);
             int sample = y * size.X + x;
-            int at = sample * stride;
-            float score = raster.Interleaved ? depth[at + 1] : 0;
-            float z = DepthSample(depth, sample, stride, raster);
+            var measured = depth.Sample(sample);
+            float score = measured.Y;
+            float z = DepthSample(measured, sample, raster);
             if (!float.IsFinite(z) || z <= .00001f) continue;
             var pixel = new Vector2((x + .5f) / size.X, (y + .5f) / size.Y);
             var ray = FootageCameraCalibration.WorldRay(lens, camera, pixel);
@@ -90,7 +143,7 @@ internal static class FootageDepthMesher
                 int slot = row * columns + col, vertex = grid[slot];
                 if (vertex < 0) continue;
                 Vector3 position = vertices[vertex];
-                bool Neighbor(int x, int y, ReadOnlySpan<float> samples, out Vector3 point)
+                bool Neighbor(int x, int y, DepthRaster samples, out Vector3 point)
                 {
                     point = Vector3.Zero;
                     if ((uint)x >= (uint)columns || (uint)y >= (uint)rows) return false;
@@ -117,7 +170,7 @@ internal static class FootageDepthMesher
 
         var index = new List<int>();
         var normals = new Vector3[vertices.Count];
-        void Triangle(int a, int b, int c, ReadOnlySpan<float> samples)
+        void Triangle(int a, int b, int c, DepthRaster samples)
         {
             if (grid[a] < 0 || grid[b] < 0 || grid[c] < 0) return;
             float difference = Math.Max(meters[a], Math.Max(meters[b], meters[c])) - Math.Min(meters[a], Math.Min(meters[b], meters[c]));
@@ -130,7 +183,7 @@ internal static class FootageDepthMesher
             index.Add(a); index.Add(b); index.Add(c);
             normals[a] += face; normals[b] += face; normals[c] += face;
         }
-        bool Connect(int a, int b, ReadOnlySpan<float> samples)
+        bool Connect(int a, int b, DepthRaster samples)
         {
             int x0 = Math.Min(a % columns * step, size.X - 1), y0 = Math.Min(a / columns * step, size.Y - 1);
             int x1 = Math.Min(b % columns * step, size.X - 1), y1 = Math.Min(b / columns * step, size.Y - 1);
@@ -141,7 +194,8 @@ internal static class FootageDepthMesher
                 if ((i & 255) == 0) cancellation.ThrowIfCancellationRequested();
                 float t = (float)i / count;
                 int x = Mathf.RoundToInt(Mathf.Lerp(x0, x1, t)), y = Mathf.RoundToInt(Mathf.Lerp(y0, y1, t));
-                float z = DepthSample(samples, y * size.X + x, stride, raster);
+                int sample = y * size.X + x;
+                float z = DepthSample(samples.Sample(sample), sample, raster);
                 if (!float.IsFinite(z) || z <= .00001f) return false;
                 if (rayDistance)
                 {
@@ -182,19 +236,18 @@ internal static class FootageDepthMesher
         return Compact(vertices, normals, uv, index, camera.Basis.Z, cancellation);
     }
 
-    private static float DepthSample(ReadOnlySpan<float> samples, int index, int stride, RasterOptions raster)
+    private static float DepthSample(Vector2 sample, int index, RasterOptions raster)
     {
-        int start = index * stride;
         byte provenance = raster.Provenance != null && raster.Provenance.Length > index
             ? raster.Provenance[index] : FootageDepthEdits.Measured;
         if (provenance == FootageDepthEdits.Invalid) return float.NaN;
         bool authored = provenance == FootageDepthEdits.Authored;
         bool filled = provenance == FootageDepthEdits.Interpolated;
-        if (stride > 1 && !authored && !filled &&
-            (!float.IsFinite(samples[start + 1]) || samples[start + 1] <= 0)) return float.NaN;
-        if (raster.Cutoff > 0 && (stride == 1 || !(samples[start + 1] >= raster.Cutoff)) && !authored)
+        if (raster.Interleaved && !authored && !filled &&
+            (!float.IsFinite(sample.Y) || sample.Y <= 0)) return float.NaN;
+        if (raster.Cutoff > 0 && (!raster.Interleaved || !(sample.Y >= raster.Cutoff)) && !authored)
             return float.NaN;
-        float depth = samples[start];
+        float depth = sample.X;
         return raster.Normalized && float.IsFinite(depth)
             ? Mathf.Lerp(raster.Near, raster.Far, Math.Clamp(raster.Reversed ? 1 - depth : depth, 0, 1)) : depth;
     }

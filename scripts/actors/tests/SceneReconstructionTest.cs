@@ -2,6 +2,8 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,52 +21,149 @@ public partial class SceneReconstructionTest : Node
 
     private async void Run()
     {
+        var elapsed = Stopwatch.StartNew();
         try
         {
-            CheckValidation();
-            CheckStereoPrecision();
-            CheckCalibratedStereo();
-            CheckIndependentStereoPose();
-            CheckStereoDepthProvenance();
-            CheckConfidenceSurface();
-            CheckExposure();
-            CheckLargeRegistration();
-            CheckSurfaceConsensus();
-            CheckShotRange();
-            CheckAxialShotRange();
-            CheckDepthSampling();
-            CheckStereoRecoveryConsensus();
-            CheckSubjectExclusion();
-            CheckLensGeometry();
-            CheckUnknownBoardIntrinsics();
-            CheckSweepPresentation();
-            CheckAlignedSourceIdentity();
-            CheckAlignedFusionEvidence();
-            CheckDepthEditIdentity();
-            CheckSimplification();
-            CheckReconstructedCollisionProxy();
-            CheckReconstructionPersistence();
-            CheckMonocularCalibration();
-            CheckLearnedPredictionSampling();
-            CheckLearnedMultiview();
-            if (System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_HIGH_RES") == "1")
-                await CheckHighResolutionSources();
-            string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
-            if (!string.IsNullOrEmpty(fixtures))
-            {
-                foreach (string name in new[] { "cones", "teddy" })
-                    await CheckCapturedSequence(fixtures, name);
-                if (!string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MODEL")))
-                    Check(_trackedLearnedSuccesses >= 1,
-                        $"Actual learned models and footage-solved landmarks produced independently cross-checked geometry in {_trackedLearnedSuccesses}/2 captured scenes");
-            }
-            else GD.Print("Captured sequence benchmarks not requested.");
-            string? tum = System.Environment.GetEnvironmentVariable("KIWI_TUM_FIXTURES");
-            if (!string.IsNullOrEmpty(tum)) await CheckMovingSequence(tum);
+            string? meshMemory = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MESH_MEMORY");
+            if (meshMemory is "direct" or "buffered")
+                CheckDepthMeshMemory(meshMemory == "buffered");
+            else await RunChecks();
         }
         catch (Exception error) { Check(false, error.ToString()); }
+        using var process = Process.GetCurrentProcess();
+        GD.Print($"Reconstruction metrics: elapsed_ms={elapsed.ElapsedMilliseconds} peak_working_set_bytes={process.PeakWorkingSet64}");
         GD.Print($"Scene reconstruction checks={_checks} failures={_failures}");
         GetTree().Quit(_failures == 0 ? 0 : 1);
+    }
+
+    private async Task RunChecks()
+    {
+        CheckValidation();
+        CheckStereoPrecision();
+        CheckCalibratedStereo();
+        CheckIndependentStereoPose();
+        CheckStereoDepthProvenance();
+        CheckConfidenceSurface();
+        CheckDirectDepthRaster();
+        CheckReconstructionOverlay();
+        CheckExposure();
+        CheckLargeRegistration();
+        CheckSurfaceConsensus();
+        CheckShotRange();
+        CheckAxialShotRange();
+        CheckDepthSampling();
+        CheckStereoRecoveryConsensus();
+        CheckSubjectExclusion();
+        CheckLensGeometry();
+        CheckUnknownBoardIntrinsics();
+        CheckSweepPresentation();
+        CheckAlignedSourceIdentity();
+        CheckAlignedFusionEvidence();
+        CheckDepthEditIdentity();
+        CheckSimplification();
+        CheckReconstructedCollisionProxy();
+        CheckReconstructionPersistence();
+        CheckMonocularCalibration();
+        CheckLearnedPredictionSampling();
+        CheckLearnedMultiview();
+        if (System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_HIGH_RES") == "1")
+            await CheckHighResolutionSources();
+        string? fixtures = System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_FIXTURES");
+        if (!string.IsNullOrEmpty(fixtures))
+        {
+            foreach (string name in new[] { "cones", "teddy" })
+                await CheckCapturedSequence(fixtures, name);
+            if (!string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("KIWI_RECONSTRUCTION_MODEL")))
+                Check(_trackedLearnedSuccesses >= 1,
+                    $"Actual learned models and footage-solved landmarks produced independently cross-checked geometry in {_trackedLearnedSuccesses}/2 captured scenes");
+        }
+        else GD.Print("Captured sequence benchmarks not requested.");
+        string? tum = System.Environment.GetEnvironmentVariable("KIWI_TUM_FIXTURES");
+        if (!string.IsNullOrEmpty(tum)) await CheckMovingSequence(tum);
+    }
+
+    private void CheckDepthMeshMemory(bool buffered)
+    {
+        var size = new Vector2I(3840, 2160);
+        using var image = Image.CreateEmpty(size.X, size.Y, false, Image.Format.Rgbf);
+        image.Fill(new Color(3, .95f, 0));
+        var lens = new FootageCameraCalibration.Intrinsics(55, size.Aspect(), Vector2.One * .5f);
+        var options = new FootageDepthMesher.RasterOptions(true, .25f, false, false, false, 0, 0, null, true);
+        var elapsed = Stopwatch.StartNew();
+        FootageDepthMesher.Geometry? mesh;
+        if (buffered)
+        {
+            using var copy = (Image)image.Duplicate();
+            byte[] bytes = copy.GetData();
+            mesh = FootageDepthMesher.Build(MemoryMarshal.Cast<byte, float>(bytes), size, lens,
+                Transform3D.Identity, 160, .2f, raster: options);
+            GC.KeepAlive(bytes);
+        }
+        else
+        {
+            mesh = FootageDepthMesher.Build(image, lens, Transform3D.Identity, 160, .2f, false, false, options, 0, default);
+        }
+        Check(mesh is { Vertices.Length: > 0, Indices.Length: > 0 },
+            $"{(buffered ? "Buffered" : "Direct")} depth mesh at 3840×2160 · {mesh?.Vertices.Length} points · " +
+            $"{mesh?.Indices.Length / 3} triangles · meshing_ms={elapsed.ElapsedMilliseconds}");
+    }
+
+    private void CheckDirectDepthRaster()
+    {
+        var size = new Vector2I(29, 23);
+        var lens = new FootageCameraCalibration.Intrinsics(52, 1.3, new Vector2(.42f, .56f));
+        var samples = new float[size.X * size.Y * 3];
+        var provenance = new byte[size.X * size.Y];
+        Array.Fill(provenance, FootageDepthEdits.Measured);
+        for (int i = 0; i < provenance.Length; i++)
+        {
+            samples[3 * i] = 3 + i % size.X * .005f;
+            samples[3 * i + 1] = i % size.X == 11 ? 0 : .75f;
+        }
+        samples[0] = float.NaN;
+        provenance[11] = FootageDepthEdits.Authored;
+        byte[] bytes = new byte[samples.Length * sizeof(float)];
+        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+        using var image = Image.CreateFromData(size.X, size.Y, false, Image.Format.Rgbf, bytes);
+        var options = new FootageDepthMesher.RasterOptions(true, .25f, true, false, false, 0, 0, provenance, true);
+        foreach (bool points in new[] { false, true })
+        {
+            var span = FootageDepthMesher.Build(samples, size, lens, Transform3D.Identity, 13, .2f,
+                points, false, options);
+            var direct = FootageDepthMesher.Build(image, lens, Transform3D.Identity, 13, .2f,
+                points, false, options, 0, default);
+            Check(span != null && direct != null && direct.Vertices.SequenceEqual(span.Vertices) &&
+                direct.UV.SequenceEqual(span.UV) && direct.Indices.SequenceEqual(span.Indices) &&
+                direct.Normals.SequenceEqual(span.Normals) &&
+                (direct.Confidence ?? []).SequenceEqual(span.Confidence ?? []),
+                $"Direct depth image sampling matches buffered {(points ? "points" : "surface")} with confidence, invalid pixels, and narrow holes");
+        }
+    }
+
+    private void CheckReconstructionOverlay()
+    {
+        var behind = new Vector3(-1, 0, 1);
+        var visible = new Vector3(1, 0, -1);
+        var start = behind;
+        var end = visible;
+        var lens = new FootageCameraCalibration.Intrinsics(52, 1.3, new Vector2(.42f, .56f));
+        Check(MotionTrackingWorkspace.ClipOverlayNearPlane(ref start, ref end) && end == visible &&
+            FootageCameraCalibration.Project(lens, Transform3D.Identity, start).IsFinite() && start.X > 0,
+            "Overlay retains the visible portion of an edge crossing the calibrated camera");
+        start = behind;
+        end = behind + Vector3.Right;
+        Check(!MotionTrackingWorkspace.ClipOverlayNearPlane(ref start, ref end),
+            "Overlay rejects edges entirely behind the camera");
+
+        using var mesh = new ArrayMesh();
+        using var source = new Godot.Collections.Dictionary { ["local_pair_frame"] = true };
+        using var sources = new Godot.Collections.Array { source };
+        mesh.SetMeta("reconstruction_sources", sources);
+        Check(MotionTrackingWorkspace.IsLocalReconstructionMesh(mesh),
+            "Overlay rejects a saved depth mesh in local stereo coordinates");
+        source["local_pair_frame"] = false;
+        Check(!MotionTrackingWorkspace.IsLocalReconstructionMesh(mesh),
+            "World-aligned depth meshes remain eligible for the overlay");
     }
 
     private void CheckValidation()
