@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T19:44:35.017Z",
+  "updated_at": "2026-12-15T19:48:28.595Z",
   "branch": "codex/cgi-image-lighting",
-  "latest_commit": "76da926dd5d275eb1f0f78d29b5a20b1a9644bf3",
-  "notes": "Added single-frame matte-sphere directional light estimation with relative energy, tint and fit rejection. Local C# build passed. Recorded-footage and compositor CI run 49630696232 is in progress. Arbitrary probe-free lighting and production-shot acceptance remain open."
+  "latest_commit": "6d6cbc8f38b74405869904e18294da707839926e",
+  "notes": "CGI CI 49630696232 passed, including 46 recorded-footage assertions and compositor/tracking suites. A real photographed matte sphere yielded a plausible directional estimate; a clipped photo was rejected. Added an active shutter check using the moving recorded plate; CI 49631665713 is pending. Probe-free lighting and production-shot acceptance remain open."
 }
