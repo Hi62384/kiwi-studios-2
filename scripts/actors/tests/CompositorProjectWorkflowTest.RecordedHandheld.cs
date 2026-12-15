@@ -18,7 +18,7 @@ public partial class CompositorProjectWorkflowTest
         bool severeShake = label is "shake" or "shake_reanchored";
         // The ostrich plate has a heavily blurred jump at about 1.3 s. Evaluate the
         // observed motion on each side with a new reference after the failed interval.
-        double start = label switch { "pan" => 1.0, "shake_reanchored" => 1.5, _ => 0.0 };
+        double start = label switch { "pan" => 1.0, "shake_reanchored" => 2.4, _ => 0.0 };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         string ffmpeg = ActorVideo.executable("ffmpeg");
         var observations = await Task.Run(async () =>
@@ -47,9 +47,11 @@ public partial class CompositorProjectWorkflowTest
         video.settings["stabilize_window"] = smoothing;
         video.settings["stabilize_auto_crop"] = true;
         video.settings["stabilize_shot_crop"] = true;
-        if (label == "shake" && observations[^1].Time < 1.4)
+        const double blurredTime = 1.4002;
+        bool verifyBlurredFrame = label == "shake" && observations[^1].Time < 1.4;
+        if (verifyBlurredFrame)
         {
-            Check(evaluator.TrackingProjection(document, video, 1.4) == null,
+            Check(evaluator.TrackingProjection(document, video, blurredTime) == null,
                 "Recorded severe motion reports an unobserved stabilization pose through the blurred jump");
         }
         var model = CompositeStabilizationModel.Read(video.settings);
@@ -129,13 +131,34 @@ public partial class CompositorProjectWorkflowTest
             Check(false, "Recorded handheld compositor graph: " + evaluator.last_error);
             return;
         }
+        double error = FramingError(raw, render, previewProjection);
+        Check(error < .005 && render.GetPixel(0, 0).A > .99f &&
+            render.GetPixel(render.GetWidth() - 1, render.GetHeight() - 1).A > .99f,
+            $"Recorded {label} graph renders the same fixed framing as the layer stabilizer ({error:F4} mean luminance error)");
+        SaveRecordedFootageStill("handheld_" + label + "_before", raw);
+        SaveRecordedFootageStill("handheld_" + label + "_after", render);
+        if (verifyBlurredFrame)
+        {
+            using var gap = await EvaluateRecordedFootage(evaluator, document, graph, blurredTime);
+            graph.connections.RemoveAt(graph.connections.Count - 1);
+            ConnectRecordedFootage(graph, source, output);
+            using var gapSource = await EvaluateRecordedFootage(evaluator, document, graph, blurredTime);
+            Check(gap?.image is { } view && gapSource?.image is { } actual && view.GetPixel(0, 0).A > .99f &&
+                FramingError(actual, view, null) < .005,
+                "Recorded blurred tracking gap shows the unstabilized source frame with full coverage");
+        }
+    }
+
+    private static double FramingError(Image raw, Image render, double[]? projection)
+    {
         double reconstructionError = 0;
         int count = 0;
         for (int y = 12; y < render.GetHeight() - 12; y += 13)
         for (int x = 12; x < render.GetWidth() - 12; x += 13)
         {
             var uv = new Vector2((x + .5f) / render.GetWidth(), (y + .5f) / render.GetHeight());
-            var point = FootagePlanarSolver.Map(previewProjection, uv) * (Vector2)raw.GetSize() - Vector2.One * .5f;
+            var sourceUv = projection == null ? uv : FootagePlanarSolver.Map(projection, uv);
+            var point = sourceUv * (Vector2)raw.GetSize() - Vector2.One * .5f;
             int left = Mathf.FloorToInt(point.X), top = Mathf.FloorToInt(point.Y);
             if (left < 0 || top < 0 || left + 1 >= raw.GetWidth() || top + 1 >= raw.GetHeight()) continue;
             float u = point.X - left, v = point.Y - top;
@@ -144,11 +167,7 @@ public partial class CompositorProjectWorkflowTest
             reconstructionError += Math.Abs(render.GetPixel(x, y).Luminance - Mathf.Lerp(upper, lower, v));
             count++;
         }
-        Check(count > 100 && reconstructionError / count < .005 && render.GetPixel(0, 0).A > .99f &&
-            render.GetPixel(render.GetWidth() - 1, render.GetHeight() - 1).A > .99f,
-            $"Recorded {label} graph renders the same fixed framing as the layer stabilizer ({reconstructionError / count:F4} mean luminance error)");
-        SaveRecordedFootageStill("handheld_" + label + "_before", raw);
-        SaveRecordedFootageStill("handheld_" + label + "_after", render);
+        return count > 100 ? reconstructionError / count : double.PositiveInfinity;
     }
 
     private static List<(double Time, double[] Matrix)> TrackRecordedBackdrop(

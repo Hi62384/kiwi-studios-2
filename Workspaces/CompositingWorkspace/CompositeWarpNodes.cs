@@ -71,6 +71,7 @@ public partial class CompositingEvaluator
         var outputExtent = (Vector2)size;
         Func<Vector2, Vector2>? mapping = null;
         Image? mapImage = null;
+        bool missingStabilization = false;
         if (kind == CompositeWarpNodes.CornerPin)
         {
             var corners = new Vector2[4];
@@ -135,8 +136,11 @@ public partial class CompositingEvaluator
                 ? ShotProjection(track, at, fps, window, zoom, maximum, shot.Start, shot.End, strength, model)
                 : StabilizedProjection(track, at, fps, stabilize ? 2 : 1, window, zoom, autoCrop,
                     cropMaxZoom: maximum, shotStart: shot.Start, shotEnd: shot.End, strength: strength, model: model);
-            if (projection == null) return MissingWarpFrame();
-            mapping = center => FootagePlanarSolver.Map(projection, center / outputExtent) * (Vector2)sourceSize;
+            if (projection == null && !stabilize) return MissingWarpFrame();
+            missingStabilization = projection == null;
+            mapping = projection == null
+                ? center => center / outputExtent * (Vector2)sourceSize
+                : center => FootagePlanarSolver.Map(projection, center / outputExtent) * (Vector2)sourceSize;
         }
         else if (kind == CompositeWarpNodes.Mesh)
         {
@@ -252,6 +256,7 @@ public partial class CompositingEvaluator
         result.pixel_aspect_ratio = pixelAspect;
         result.coordinate_domain = "canvas";
         result.source_identity = kind + ":" + sampled.source_identity;
+        if (missingStabilization) result.InputInterpretation = "Showing source framing. No reliable stabilization pose at this frame.";
         return result;
 
         CompositeBuffer MissingWarpFrame()
