@@ -6,8 +6,8 @@
   "order": "1797217453651775326",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775326Z",
-  "updated_at": "2026-12-15T21:47:55.906Z",
+  "updated_at": "2026-12-15T21:55:15.287Z",
   "branch": "codex/footage-editing-repair",
-  "latest_commit": "10f48b302a51cfa1f46ce9f49637cb0172c8cb13",
-  "notes": "Pushed editable corrected-mask retracking, cut-aware graph stabilization, alpha-safe key expansion, bounded clean-plate frame borrowing, and lower-memory temporal denoise. Initial local core and recorded motion tracking passed; recorded chroma cleared the screen and retained fractional edges. Rerunning the corrected native fixture and integrated suites on the pushed revision."
+  "latest_commit": "6054a60d033344e1f9a7547b12d73c515996d71a",
+  "notes": "Compatibility editor (149 checks) and compositor core (271 checks) passed on real footage with pinned ONNX models. Visually reviewed the keyed hair composite and pedestrian removal. Clean-plate region error 143.49 to 1.56; temporal denoise 8.123 to 2.757; recorded editor process peaked at 650 MiB. Shot-locked planar stabilization now anchors to the first reliable sample after a cut. Final integration and Forward+ checks are running. Windows environment smoke previously emitted GL texture shutdown warnings after all assertions passed."
 }
