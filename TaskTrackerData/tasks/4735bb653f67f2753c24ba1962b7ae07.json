@@ -6,8 +6,8 @@
   "order": "1797217453651775326",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775326Z",
-  "updated_at": "2026-12-15T21:18:31.666Z",
+  "updated_at": "2026-12-15T21:47:55.906Z",
   "branch": "codex/footage-editing-repair",
-  "latest_commit": "69fb35a35c981c8ead66a360028ff72997c20d6d",
-  "notes": "Review queued footage requirements and finish remaining C# gaps in editable roto, tracking and repair. Validate on decoded real footage with bounded RAM; application export is out of scope."
+  "latest_commit": "10f48b302a51cfa1f46ce9f49637cb0172c8cb13",
+  "notes": "Pushed editable corrected-mask retracking, cut-aware graph stabilization, alpha-safe key expansion, bounded clean-plate frame borrowing, and lower-memory temporal denoise. Initial local core and recorded motion tracking passed; recorded chroma cleared the screen and retained fractional edges. Rerunning the corrected native fixture and integrated suites on the pushed revision."
 }
