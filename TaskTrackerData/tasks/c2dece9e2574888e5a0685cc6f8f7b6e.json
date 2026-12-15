@@ -4,10 +4,10 @@
   "name": "Weather and environmental systems",
   "description": "",
   "order": "1797217453651775316",
-  "status": "needs_testing",
+  "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775316Z",
-  "updated_at": "2026-12-14T03:18:00Z",
-  "branch": "dev/environment-weather-20261210",
+  "updated_at": "2026-12-15T19:31:28.546Z",
+  "branch": "codex/weather-transport",
   "latest_commit": "7393bb8b7f78989348d464ac3c69838bcc98a369",
-  "notes": "Exact-head environmental weather and timeline regressions passed (49053163752); merged via PR #12. Includes bounded local weather/shelter sampling for fluid and granular births. Manually test rain/snow, roof shelter, roads/terrain, puddles, wind and timeline seek/save; broad physical weather and hardware acceptance remain open."
+  "notes": "Implement physical precipitation transport and road puddle water coupling, then run focused low-memory tests."
 }
