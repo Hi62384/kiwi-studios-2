@@ -17,9 +17,11 @@ public partial class WorldTerrainOperations : RefCounted
     private readonly TerrainDataOperations _terrain=new();
     private static Variant Get(Settings values,string key,Variant fallback=default)=>values.TryGetValue(key,out var value)?value:fallback;
     private static Settings Failure(string error)=>new() {["error"]=error};
+    internal static bool Upright(Transform3D pose) =>
+        RigBindingGeometry.ValidTransform(pose) && pose.Basis.Y.Normalized().Dot(Vector3.Up) >= .999f;
     public Settings context(RefCounted session,string id,Resource source)
     {
-        var document=session.Get("document").As<Resource>();string terrainId=source.Get("terrain_id").AsString();var owner=_models.component(document,id);var ground=_models.component(document,terrainId);var terrain=_documents.terrain(document,terrainId);if(owner==null||ground==null||terrain==null)return Failure("Choose a terrain reference for this world first.");var pose=_models.world_transform(document,owner);var groundPose=_models.world_transform(document,ground);if(Math.Abs(pose.Basis.Determinant())<.00001||Math.Abs(groundPose.Basis.Determinant())<.00001)return Failure("A zero-sized world or terrain cannot be sampled.");if(pose.Basis.Y.Normalized().Dot(Vector3.Up)<.999||groundPose.Basis.Y.Normalized().Dot(Vector3.Up)<.999)return Failure("Road terrain fitting requires upright world and terrain groups.");terrain.Call("prepare");return new Settings {["error"]="",["terrain"]=terrain,["to_ground"]=groundPose.AffineInverse()*pose,["to_world"]=pose.AffineInverse()*groundPose};
+        var document=session.Get("document").As<Resource>();string terrainId=source.Get("terrain_id").AsString();var owner=_models.component(document,id);var ground=_models.component(document,terrainId);var terrain=_documents.terrain(document,terrainId);if(owner==null||ground==null||terrain==null)return Failure("Choose a terrain reference for this world first.");var pose=_models.world_transform(document,owner);var groundPose=_models.world_transform(document,ground);if(!RigBindingGeometry.ValidTransform(pose)||!RigBindingGeometry.ValidTransform(groundPose))return Failure("A singular or non-finite world or terrain cannot be sampled.");if(!Upright(pose)||!Upright(groundPose))return Failure("Road terrain fitting requires upright world and terrain groups.");terrain.Call("prepare");return new Settings {["error"]="",["terrain"]=terrain,["to_ground"]=groundPose.AffineInverse()*pose,["to_world"]=pose.AffineInverse()*groundPose};
     }
     public Settings sample(Settings info,Vector2 point)
     {

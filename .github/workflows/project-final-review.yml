@@ -3,6 +3,7 @@ on:
   push:
     branches: [dev/project-final-review-20261213]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

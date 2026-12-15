@@ -75,15 +75,24 @@ public partial class KiwiEnvironmentTerrain : Resource
         return hydrology == null || (water_key == hydrology_key() && water_delta.Length == resolution * resolution);
     }
 
-    public Settings height_snapshot()
+    // Native workers consume managed copies directly. The compatibility
+    // dictionary API remains available to serialized/script callers.
+    internal (int Resolution, float[] Base, float[] Edits, float[] Water) CaptureNativeHeights()
     {
         prepare();
+        return (resolution, (float[])_base.Clone(), (float[])edits.Clone(),
+            HasWater ? (float[])water_delta.Clone() : Array.Empty<float>());
+    }
+
+    public Settings height_snapshot()
+    {
+        var snapshot = CaptureNativeHeights();
         return new Settings
         {
-            ["resolution"] = resolution,
-            ["base"] = (float[])_base.Clone(),
-            ["edits"] = (float[])edits.Clone(),
-            ["water"] = HasWater ? (float[])water_delta.Clone() : Array.Empty<float>(),
+            ["resolution"] = snapshot.Resolution,
+            ["base"] = snapshot.Base,
+            ["edits"] = snapshot.Edits,
+            ["water"] = snapshot.Water,
         };
     }
 

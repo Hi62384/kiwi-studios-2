@@ -3,6 +3,7 @@ on:
   push:
     branches: [dev/fog-cloud-reliability, dev/overhaul-fog-mesh-obstacles-20261213, dev/fog-cloud-finalization-20261213]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

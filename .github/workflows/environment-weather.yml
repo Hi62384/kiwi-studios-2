@@ -3,10 +3,11 @@ on:
   push:
     branches: [dev/environment-weather-20261210]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: environment-weather-verification
+  group: environment-weather-verification-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compatibility-regressions:

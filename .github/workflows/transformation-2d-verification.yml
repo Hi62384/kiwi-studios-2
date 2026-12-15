@@ -17,6 +17,7 @@ on:
       - 'scripts/actors/core/**'
       - '.github/workflows/transformation-2d-verification.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

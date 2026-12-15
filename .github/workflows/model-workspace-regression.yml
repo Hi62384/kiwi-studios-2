@@ -3,10 +3,11 @@ on:
   push:
     branches: [dev/model-workspace-reliability, dev/overhaul-modeling-20261212]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: model-workspace-${{ github.ref }}
+  group: model-workspace-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: true
 jobs:
   modeling:

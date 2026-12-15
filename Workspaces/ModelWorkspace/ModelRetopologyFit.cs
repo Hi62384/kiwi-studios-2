@@ -24,12 +24,158 @@ internal static class ModelRetopologyFit
     {
         using var settings = Parameters(component);
         string id = settings.GetValueOrDefault(Reference, "").AsString();
-        return lookup.TryGetValue(id, out var reference) && reference != component && reference.Get("mesh").As<Resource>() != null &&
-            reference.Get("skin_mesh").As<Mesh>() == null && reference.Get("binding").As<Resource>() == null ? reference : null;
+        return lookup.TryGetValue(id, out var reference) && reference != component &&
+            CanReference(reference, lookup) ? reference : null;
+    }
+
+    internal static KiwiModelComponent? NativeReferenceRig(Resource reference, Dictionary<string, Resource> lookup)
+    {
+        if (reference is not KiwiModelComponent item || item.binding is not { } binding ||
+            binding.source_mesh is not ArrayMesh ||
+            !lookup.TryGetValue(item.skeleton_id, out var candidate) || candidate == reference ||
+            candidate is not KiwiModelComponent rig || !rig.is_skeleton) return null;
+        return rig;
+    }
+
+    internal static bool CanReference(Resource reference, Dictionary<string, Resource> lookup) =>
+        reference.Get("mesh").As<Resource>() != null &&
+        (reference.Get("skin_mesh").As<Mesh>() == null && reference.Get("binding").As<Resource>() == null ||
+         NativeReferenceRig(reference, lookup) != null);
+
+    // A static imported mesh with authored morphs is rendered from its
+    // original ArrayMesh only while that source still matches its topology.
+    // Modifier-driven references use the existing evaluated topology path.
+    internal static ArrayMesh? UnboundShapeSource(Resource reference)
+    {
+        if (reference is not KiwiModelComponent { binding: null, skin_mesh: null,
+                geometry_source: ArrayMesh source, mesh: { } mesh } item ||
+            source.GetBlendShapeCount() == 0 || Active(item)) return null;
+        foreach (var modifier in item.modifiers)
+            if (modifier.GetValueOrDefault("enabled", true).AsBool()) return null;
+        using var signature = new Godot.Collections.Array
+        {
+            mesh.vertices, mesh.faces, mesh.uv, mesh.materials, mesh.corner_colors
+        };
+        if (item.geometry_source_hash != GD.Hash(signature)) return null;
+        for (int i = 0; i < source.GetBlendShapeCount(); i++)
+            if (ModelBlendShapeValues.Read(item, source.GetBlendShapeName(i).ToString()) != 0) return source;
+        return null;
+    }
+
+    // Evaluate the authored native armature and stored shape defaults, without
+    // requiring a viewport skeleton or changing either source document.
+    internal static KiwiModelMesh? PosedReference(Resource reference, Dictionary<string, Resource> lookup,
+        out Transform3D world, out string error)
+    {
+        world = Transform3D.Identity;
+        error = "The live-fit reference has no valid authored shape source or native armature.";
+        if (reference is not KiwiModelComponent item) return null;
+        var binding = item.binding;
+        var rig = NativeReferenceRig(reference, lookup);
+        var source = binding == null ? UnboundShapeSource(reference) : binding.source_mesh as ArrayMesh;
+        if (source == null || binding != null && rig == null) return null;
+        world = ModelDocumentOperations.WorldTransform(lookup, rig ?? reference);
+        if (!RigBindingGeometry.ValidTransform(world))
+        {
+            error = "The live-fit reference transform is invalid."; return null;
+        }
+        // Check the source budget before expanding native arrays or validating
+        // weights. This bounds transient CPU geometry and blend-shape work.
+        long vertices = 0, triangles = 0;
+        int surfaces = source.GetSurfaceCount();
+        if (surfaces is < 1 or > 64 || rig != null && (rig.bones.Count is < 1 or > 1024) || source.GetBlendShapeCount() > 64)
+        {
+            error = "The posed live-fit reference exceeds the surface, bone or shape budget."; return null;
+        }
+        for (int s = 0; s < surfaces; s++)
+        {
+            int count = source.SurfaceGetArrayLen(s), indexCount = source.SurfaceGetArrayIndexLen(s);
+            int corners = indexCount > 0 ? indexCount : count;
+            if (source.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles ||
+                count < 3 || corners < 3 || corners % 3 != 0)
+            {
+                error = "The posed live-fit reference needs valid triangle surfaces."; return null;
+            }
+            vertices += count; triangles += corners / 3;
+            if (vertices > 50000 || triangles > 25000)
+            {
+                error = "The posed live-fit reference exceeds the 50,000-vertex or 25,000-face limit."; return null;
+            }
+        }
+        bool rigid = binding != null && binding.rigid_bone_id.Length > 0;
+        if (binding != null && rig != null)
+        {
+            string[] errors = binding.validate(rig);
+            if (errors.Length > 0) { error = "Invalid live-fit binding: " + errors[0]; return null; }
+            using var bones = rig.Get("bones").AsGodotArray();
+            var poses = KiwiRigMath.globals(bones, true);
+            foreach (var pose in poses)
+                if (!RigBindingGeometry.ValidTransform(pose))
+                { error = "The live-fit reference contains an invalid bone pose."; return null; }
+
+            if (rigid)
+            {
+                int boneIndex = -1;
+                for (int i = 0; i < bones.Count; i++)
+                    if (bones[i].AsGodotDictionary().GetValueOrDefault("id", "").AsString() == binding.rigid_bone_id)
+                    { boneIndex = i; break; }
+                if (boneIndex < 0 || !RigBindingGeometry.ValidTransform(binding.attachment_offset))
+                { error = "The rigid live-fit attachment is invalid."; return null; }
+                // The viewport's rigid mesh is in attachment-local space,
+                // unlike a soft binding whose output vertices are in rig space.
+                world *= poses[boneIndex] * binding.attachment_offset;
+                if (!RigBindingGeometry.ValidTransform(world))
+                { error = "The rigid live-fit transform is invalid."; return null; }
+            }
+        }
+
+        var weights = new float[source.GetBlendShapeCount()];
+        for (int i = 0; i < weights.Length; i++)
+            weights[i] = (float)ModelBlendShapeValues.Read(reference, source.GetBlendShapeName(i).ToString());
+        var points = new List<Vector3>((int)vertices);
+        var faces = new List<int[]>((int)triangles);
+        var uv = new List<Vector2[]>((int)triangles);
+        using var geometry = new RigBindingGeometry();
+        for (int s = 0; s < surfaces; s++)
+        {
+            using var arrays = source.SurfaceGetArrays(s);
+            var indices = arrays[(int)Mesh.ArrayType.Index].VariantType == Variant.Type.Nil
+                ? Array.Empty<int>() : arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+            var deformed = binding == null || rigid
+                ? RigBindingGeometry.BlendPoints(source, s, weights)
+                : geometry.deformed_points(binding, rig!, s, null, weights);
+            if (deformed.Length != source.SurfaceGetArrayLen(s))
+            { error = "Cannot evaluate the posed reference vertices."; return null; }
+            foreach (var point in deformed)
+                if (!point.IsFinite()) { error = "The posed reference contains nonfinite vertices."; return null; }
+            int start = points.Count;
+            points.AddRange(deformed);
+            int count = indices.Length > 0 ? indices.Length : deformed.Length;
+            for (int i = 0; i < count; i += 3)
+            {
+                int a = indices.Length > 0 ? indices[i] : i;
+                int b = indices.Length > 0 ? indices[i+1] : i+1;
+                int c = indices.Length > 0 ? indices[i+2] : i+2;
+                if ((uint)a >= (uint)deformed.Length || (uint)b >= (uint)deformed.Length ||
+                    (uint)c >= (uint)deformed.Length)
+                { error = "The posed reference contains invalid triangle indices."; return null; }
+                var edgeA = deformed[b] - deformed[a];
+                var edgeB = deformed[c] - deformed[a];
+                if (a == b || b == c || c == a || edgeA.Cross(edgeB).LengthSquared() == 0) continue;
+                faces.Add(new[] { start+a, start+b, start+c });
+                uv.Add(new[] { Vector2.Zero, Vector2.Right, Vector2.Down });
+            }
+        }
+        if (faces.Count == 0) { error = "The posed reference has no usable triangles."; return null; }
+        var mesh = new KiwiModelMesh { vertices = points.ToArray(), materials = new int[faces.Count] };
+        foreach (var face in faces) mesh.faces.Add(face);
+        foreach (var corners in uv) mesh.uv.Add(corners);
+        error = "";
+        return mesh;
     }
 
     internal static string Apply(Resource component, Dictionary<string, Resource> lookup, KiwiModelMesh mesh,
-        Resource reference, KiwiModelMesh source)
+        Resource reference, KiwiModelMesh source, Transform3D? referenceWorld = null)
     {
         if(mesh.vertices.Length is <1 or >4096||mesh.faces.Count>8192)
             return "Live retopology fit requires 1–4,096 vertices and at most 8,192 faces. Simplify the fitted mesh.";
@@ -46,7 +192,7 @@ internal static class ModelRetopologyFit
         strength=Mathf.Clamp(strength,0,1);if(strength<=0)return "";
         maxAngle=Mathf.Clamp(maxAngle,0,90);float minimumAlignment=Mathf.Cos(Mathf.DegToRad(maxAngle));
         var ownerPose = ModelDocumentOperations.WorldTransform(lookup, component);
-        var referencePose = ModelDocumentOperations.WorldTransform(lookup, reference);
+        var referencePose = referenceWorld ?? ModelDocumentOperations.WorldTransform(lookup, reference);
         static bool Invertible(Basis basis)
         {
             if (!basis.IsFinite()) return false;

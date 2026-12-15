@@ -3,6 +3,7 @@ on:
   push:
     branches: [dev/destruction-reliability, dev/destruction-completion]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

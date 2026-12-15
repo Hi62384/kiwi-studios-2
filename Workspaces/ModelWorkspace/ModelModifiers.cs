@@ -304,9 +304,16 @@ public partial class ModelModifiers : RefCounted
             {
                 var reference = ModelRetopologyFit.FindReference(component, lookup);
                 if (reference == null)
-                    fit.SetMeta("boolean_error", "The live retopology reference is missing or no longer an unbound mesh. Choose a new reference or disable live fitting.");
+                    fit.SetMeta("boolean_error", "The live retopology reference is missing or no longer a supported reference surface. Choose a new reference or disable live fitting.");
                 else if (remaining-- <= 0)
                     fit.SetMeta("boolean_error", "The model modifier dependency chain exceeds 16 operations.");
+                else if (reference.Get("binding").As<KiwiRigBinding>() != null ||
+                    ModelRetopologyFit.UnboundShapeSource(reference) != null)
+                {
+                    using var posed = ModelRetopologyFit.PosedReference(reference,lookup,out var world,out var error);
+                    if (posed != null) error = ModelRetopologyFit.Apply(component,lookup,fit,reference,posed,world);
+                    if (error.Length > 0) fit.SetMeta("boolean_error",error);
+                }
                 else
                 {
                     using var target = Evaluate(reference, lookup, int.MaxValue, parents, ref remaining);
@@ -496,13 +503,24 @@ public partial class ModelModifiers : RefCounted
             ModelDocumentOperations.WorldTransform(lookup, reference), referenceMesh.Get("vertices"),
             referenceMesh.Get("faces"), referenceMesh.Get("uv"), referenceMesh.Get("materials"),
             referenceMesh.Get("smooth"), referenceMesh.Get("hard_edges"), referenceMesh.Get("corner_normals"), referenceMesh.Get("corner_colors"), reference.Get("modifiers"),
+            reference.Get("geometry_source"), reference.Get("geometry_source_hash"), reference.Get("parameters"),
             Value(fitSettings, ModelRetopologyFit.Distance, .25f), Value(fitSettings, ModelRetopologyFit.Offset, 0f),
             Value(fitSettings, ModelRetopologyFit.Strength, 1f), Value(fitSettings, ModelRetopologyFit.Direction, 0),
             Value(fitSettings, ModelRetopologyFit.Angle, 90f)
         };
         entries.Add(fit);
         --remaining;
-        AppendDependencies(reference, lookup, entries, visited, ref remaining);
+        if (ModelRetopologyFit.NativeReferenceRig(reference, lookup) is { } rig &&
+            reference.Get("binding").As<KiwiRigBinding>() is { } binding)
+        {
+            using var posed = new Godot.Collections.Array
+            {
+                binding.signature(), binding.revision, rig.Get("bones"),
+                ModelDocumentOperations.WorldTransform(lookup,rig), reference.Get("parameters")
+            };
+            entries.Add(posed);
+        }
+        else AppendDependencies(reference, lookup, entries, visited, ref remaining);
     }
     public Resource apply(Resource mesh,Settings settings)
     {

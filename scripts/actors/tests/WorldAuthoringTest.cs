@@ -309,7 +309,33 @@ public partial class WorldAuthoringTest : Node
         direct = KiwiWorldTerrain.sample(KiwiWorldTerrain.context(session, world.id, source), Vector2.Zero);
         Check(!fresh.valid(session) && Math.Abs(moved.sample(Vector2.Zero)["height"].AsDouble() - (direct["height"].AsDouble() - .03)) < .0001,
             "World-relative height transforms follow the group position");
-        Check(moved.sample(new Vector2(10000, 10000)).Count == 0, "Out-of-bounds height queries return a missing surface");
+        Check(moved.sample(new Vector2(10000, 10000)).Count == 0 &&
+            moved.sample(new Vector2(float.NaN, 0)).Count == 0,
+            "Out-of-bounds and non-finite height queries return a missing surface");
+        Check(moved.water_at_uv(new Vector2(-1, 0)).Count == 0, "Out-of-bounds water coordinates return no water");
+        var ground = session.document.component(id)!;
+        var savedGround = ground.transform;
+        var savedWorld = world.transform;
+        var tilt = new Transform3D(new Basis(Vector3.Right, .3f), Vector3.Zero);
+        ground.transform = tilt * savedGround;
+        world.transform = tilt * savedWorld;
+        Check(!moved.valid(session) && KiwiWorldTerrainField.capture(session, world.id, source)["error"].AsString().Length > 0,
+            "A common tilt invalidates an otherwise unchanged relative terrain transform");
+        ground.transform = savedGround;
+        world.transform = savedWorld;
+
+        using var cache = new Settings();
+        using var smallA = new WorldTerrainField { heights = new float[16] };
+        using var smallB = new WorldTerrainField { native_base = new float[16] };
+        using var large = new WorldTerrainField { native_base = new float[40] };
+        smallA.heights[0] = 7;
+        WorldTerrainFieldOperations.StoreCached(cache, 1, smallA, 96);
+        WorldTerrainFieldOperations.StoreCached(cache, 2, smallB, 96);
+        Check(cache.Count == 1 && cache.ContainsKey(2) && WorldTerrainFieldOperations.CacheBytes(cache) == 64 &&
+            smallA.heights[0] == 7, "Byte-budget eviction preserves a worker's older immutable field");
+        WorldTerrainFieldOperations.StoreCached(cache, 3, large, 96);
+        Check(!cache.ContainsKey(3) && WorldTerrainFieldOperations.CacheBytes(cache) == 64,
+            "A field larger than the entire cache budget is returned uncached");
     }
 
     private async Task MeshOverrides()

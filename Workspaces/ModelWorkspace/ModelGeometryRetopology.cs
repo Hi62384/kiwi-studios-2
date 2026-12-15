@@ -126,6 +126,102 @@ public partial class ModelGeometryOperations
 
     private readonly record struct QuadCandidate(int First, int Second, int[] Corners, Vector2[] Coordinates, float Cost);
 
+    // Greedy quality ordering alone can strand two triangles on opposite
+    // sides of an attractive pair. Improve cardinality with short alternating
+    // paths, retaining all original material, seam, normal and shape filters.
+    // The graph has at most three incident candidates per triangular face.
+    private static Dictionary<int, QuadCandidate> MatchQuadCandidates(int faceCount, List<QuadCandidate> candidates,
+        out HashSet<int> used)
+    {
+        var ordered = candidates.OrderBy(c => c.Cost).ThenBy(c => c.First).ThenBy(c => c.Second).ToArray();
+        var match = new int[faceCount];
+        Array.Fill(match, -1);
+        var offsets = new int[faceCount + 1];
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            var edge = ordered[i];
+            offsets[edge.First + 1]++;
+            offsets[edge.Second + 1]++;
+            if (match[edge.First] < 0 && match[edge.Second] < 0)
+                match[edge.First] = match[edge.Second] = i;
+        }
+        for (int i = 1; i < offsets.Length; i++) offsets[i] += offsets[i - 1];
+        // Compact adjacency arrays avoid allocating one List for every face.
+        var write = (int[])offsets.Clone();
+        var incident = new int[ordered.Length * 2];
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            var edge = ordered[i];
+            incident[write[edge.First]++] = i;
+            incident[write[edge.Second]++] = i;
+        }
+        const int maxDepth = 5;
+        var pathVertices = new int[maxDepth * 2 + 1];
+        var pathEdges = new int[maxDepth];
+        long budget = Math.Min(2_000_000L, Math.Max(512L, ordered.LongLength * 48));
+
+        bool Search(int face, int depth, int limit, ref int remaining)
+        {
+            for (int slot = offsets[face]; slot < offsets[face + 1] && remaining > 0; slot++)
+            {
+                remaining--;
+                int index = incident[slot];
+                if (match[face] == index) continue;
+                var edge = ordered[index];
+                int other = edge.First == face ? edge.Second : edge.First;
+                int pathLength = depth * 2 + 1;
+                if (Array.IndexOf(pathVertices, other, 0, pathLength) >= 0) continue;
+                pathEdges[depth] = index;
+                if (match[other] < 0)
+                {
+                    // Every prior matched edge along this simple path is
+                    // replaced by two adjacent unmatched edges. No face can
+                    // occur twice and the number of pairs increases by one.
+                    for (int p = 0; p <= depth; p++)
+                    {
+                        int chosenIndex = pathEdges[p];
+                        var chosenEdge = ordered[chosenIndex];
+                        match[chosenEdge.First] = match[chosenEdge.Second] = chosenIndex;
+                    }
+                    return true;
+                }
+                if (depth + 1 >= limit) continue;
+                var paired = ordered[match[other]];
+                int mate = paired.First == other ? paired.Second : paired.First;
+                if (Array.IndexOf(pathVertices, mate, 0, pathLength) >= 0) continue;
+                pathVertices[pathLength] = other;
+                pathVertices[pathLength + 1] = mate;
+                if (Search(mate, depth + 1, limit, ref remaining)) return true;
+            }
+            return false;
+        }
+
+        // Repair the common three-edge trap first, then allow longer paths
+        // within a fixed per-root and global search budget. General odd-cycle
+        // matching remains approximate; this never sacrifices a valid pair.
+        foreach (int limit in new[] { 2, maxDepth })
+            for (int face = 0; face < faceCount && budget > 0; face++)
+            {
+                if (match[face] >= 0 || offsets[face] == offsets[face + 1]) continue;
+                pathVertices[0] = face;
+                int allowance = (int)Math.Min(128, budget), remaining = allowance;
+                Search(face, 0, limit, ref remaining);
+                budget -= allowance - remaining;
+            }
+
+        var chosen = new Dictionary<int, QuadCandidate>();
+        used = new HashSet<int>();
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            var edge = ordered[i];
+            if (match[edge.First] != i || match[edge.Second] != i) continue;
+            chosen.Add(edge.First, edge);
+            used.Add(edge.First);
+            used.Add(edge.Second);
+        }
+        return chosen;
+    }
+
     internal (Resource Mesh, int[] Selection)? JoinTrianglePairs(Resource mesh, int[]? selected, double maximumNormalAngleDegrees = 0)
     {
         double maximumAngle = double.IsFinite(maximumNormalAngleDegrees)
@@ -221,16 +317,7 @@ public partial class ModelGeometryOperations
         }
 
         if (candidates.Count == 0) return null;
-        var used = new HashSet<int>();
-        var chosen = new Dictionary<int, QuadCandidate>();
-        foreach (var candidate in candidates.OrderBy(candidate => candidate.Cost)
-                     .ThenBy(candidate => candidate.First).ThenBy(candidate => candidate.Second))
-        {
-            if (used.Contains(candidate.First) || used.Contains(candidate.Second)) continue;
-            chosen.Add(candidate.First, candidate);
-            used.Add(candidate.First);
-            used.Add(candidate.Second);
-        }
+        var chosen = MatchQuadCandidates(source.Faces.Length, candidates, out var used);
         var result = new Topology(source, true) { Smooth = source.Smooth };
         var selection = new List<int>();
         var outputPins = new List<byte>();

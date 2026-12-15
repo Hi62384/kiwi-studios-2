@@ -3,6 +3,7 @@ on:
   push:
     branches: [dev/vfx-completion-20261209, dev/vfx-graph-rendering-20261212, dev/overhaul-vfx-event-ranges-20261213]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
