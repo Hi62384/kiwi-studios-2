@@ -47,9 +47,9 @@ internal static class ModelBlendShapeValues
     {
         var result = new Settings();
         var binding = component.Get("binding").As<Resource>();
-        var mesh = component.Get("skin_mesh").As<ArrayMesh>()
-            ?? (binding != null ? binding.Get("source_mesh").As<ArrayMesh>() : null)
-            ?? component.Get("geometry_source").As<ArrayMesh>();
+        var mesh = (component.Get("skin_mesh").AsGodotObject() as ArrayMesh)
+            ?? (binding?.Get("source_mesh").AsGodotObject() as ArrayMesh)
+            ?? (component.Get("geometry_source").AsGodotObject() as ArrayMesh);
         if (mesh == null) return result;
         for (int index = 0; index < mesh.GetBlendShapeCount(); index++)
         {

@@ -1530,6 +1530,12 @@ public partial class CompositeGraphInspector : RefCounted
                 Number("Receiver depth bias (m)", "receiver_depth_bias", .05, 0, 1, .005);
                 Number("Receiver depth softness (m)", "receiver_depth_softness", .02, 0, 1, .005);
                 break;
+            case CompositeSurfaceNodes.Volumetric:
+                Number("Volume strength", "strength", 1, 0, 1, .01);
+                var fitVolume = _controls.check(parent, "Fit volume to plate", Value("fit_pass", false).AsBool());
+                fitVolume.Toggled += value => Set("fit_pass", value);
+                Note("Connect a Scene Volumetrics pass to restore its signed light and attenuation. A mask limits the effect.");
+                break;
             case "Scene Reflections":
                 LayerField("Choose a linked scene render", CompositeLayer.Kind.Cgi);
                 var receivers = new OptionButton();

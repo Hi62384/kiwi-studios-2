@@ -8,6 +8,62 @@ using GArray = Godot.Collections.Array;
 
 public partial class CompositorProjectWorkflowTest
 {
+    private async Task VerifyFrameRateIndependentExport(CompositingWorkspace workspace)
+    {
+        string ffmpeg = ActorVideo.executable("ffmpeg"), ffprobe = ActorVideo.executable("ffprobe");
+        if (ffmpeg.Length == 0 || ffprobe.Length == 0) return;
+        string prefix = "user://compositor_fps_" + ActorData.new_id();
+        string expectedPath = ProjectSettings.GlobalizePath(prefix + "_expected.png");
+        string sampledPath = ProjectSettings.GlobalizePath(prefix + "_sampled.png");
+        string clip = prefix + ".mp4";
+        string clipPath = ProjectSettings.GlobalizePath(clip);
+        Vector2I size = new(64, 32);
+        using var document = new CompositingDocument { canvas_size = size, duration = .2, frame_rate = 24 };
+        Add(document, CompositeLayer.Kind.Solid, "Background", new Color(.08f, .11f, .3f));
+        var fade = Add(document, CompositeLayer.Kind.Solid, "Animated foreground", new Color(.88f, .3f, .04f));
+        document.set_layer_key(fade.id, "opacity", 0, .1);
+        document.set_layer_key(fade.id, "opacity", .2, .83);
+        try
+        {
+            using (var witness = workspace.evaluator.evaluate(document, 1d / 6)!)
+            using (var raster = witness.image!)
+                new CompositeOutputColor(document, true).SavePng(witness, expectedPath);
+            using var expected = Image.LoadFromFile(expectedPath);
+            var target = expected.GetPixel(32, 16);
+            foreach (int rate in new[] { 24, 30, 60 })
+            {
+                var exporter = workspace.media_exporter;
+                bool started = exporter.StartQueuedRender(document, clip, "mp4", ffmpeg,
+                    new CompositeWorkspaceExporter.RenderRange(0, document.duration, rate, size.X, 14));
+                bool complete = started && await Finished(new Signal(exporter, CompositeWorkspaceExporter.SignalName.completed));
+                using var probe = new GArray();
+                int checkedFrames = !complete ? -1 : OS.Execute(ffprobe, new[]
+                {
+                    "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames",
+                    "-of", "csv=p=0", clipPath
+                }, probe);
+                int decoded = checkedFrames != 0 ? -1 : OS.Execute(ffmpeg, new[]
+                {
+                    "-nostdin", "-v", "error", "-threads", "1", "-i", clipPath,
+                    "-vf", $"select=eq(n\\,{rate / 6})", "-frames:v", "1", "-threads", "1", "-y", sampledPath
+                });
+                using var sampled = decoded == 0 ? Image.LoadFromFile(sampledPath) : null;
+                Color color = sampled?.GetPixel(32, 16) ?? default;
+                string count = string.Join("", probe).Trim();
+                int expectedCount = (rate + 4) / 5;
+                Check(sampled != null && count == expectedCount.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                    Math.Abs(color.R - target.R) + Math.Abs(color.G - target.G) + Math.Abs(color.B - target.B) < .1f,
+                    $"At {rate} FPS the encoded fade has {expectedCount} frames and matches the same scene time");
+            }
+        }
+        finally
+        {
+            File.Delete(clipPath);
+            File.Delete(expectedPath);
+            File.Delete(sampledPath);
+        }
+    }
+
     private async Task VerifyRecordedShot(CompositingWorkspace workspace)
     {
         string? footage = System.Environment.GetEnvironmentVariable("KIWI_MATTE_REAL_FOOTAGE");

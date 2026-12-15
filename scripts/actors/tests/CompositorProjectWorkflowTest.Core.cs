@@ -20,6 +20,11 @@ public partial class CompositorProjectWorkflowTest
             CompositeWorkspaceExporter.CountFrames(.1, .4, 30) == 9 &&
             CompositeWorkspaceExporter.CountFrames(0, 1d / 60, 60) == 1,
             "Half-open export ranges count only samples before the end, even at floating-point frame boundaries");
+        var waiting = new CompositeWorkspaceExporter.RenderFrameWait();
+        Check(!waiting.Expired("Waiting for plate A", 0) && !waiting.Expired("Waiting for plate B", 35) &&
+            !waiting.Expired("Waiting for plate A", 66) && waiting.Expired("Waiting for plate B", 75) &&
+            waiting.Expired("Waiting for a new pass", 180),
+            "A sequential media dependency can extend a frame render while repeated stalls and the overall deadline still terminate");
         VerifyRoto();
         VerifyMatteControls();
         VerifyTemporalReferenceAgreement();

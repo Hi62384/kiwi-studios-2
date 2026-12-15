@@ -9,6 +9,7 @@ public partial class CompositorProjectWorkflowTest : Node
 {
     [Export] public bool Core { get; set; }
     [Export] public bool RecordedShot { get; set; }
+    [Export] public bool ProductionShot { get; set; }
     private int _checks;
     private int _failures;
     public override void _Ready() => Callable.From(Run).CallDeferred();
@@ -32,11 +33,12 @@ public partial class CompositorProjectWorkflowTest : Node
         CompositingWorkspace? workspace = null;
         try
         {
-            if (RecordedShot)
+            if (RecordedShot || ProductionShot)
             {
                 workspace = new CompositingWorkspace();
                 AddChild(workspace);
-                await VerifyRecordedShot(workspace);
+                if (ProductionShot) await VerifyProductionShot(workspace);
+                else await VerifyRecordedShot(workspace);
             }
             else if (Core)
             {
@@ -59,6 +61,7 @@ public partial class CompositorProjectWorkflowTest : Node
                 }
                 await VerifySpriteSheet(workspace);
                 await VerifySynchronizedAudio(workspace);
+                await VerifyFrameRateIndependentExport(workspace);
                 if (DisplayServer.GetName() != "headless") await VerifyLinkedSceneAudio(workspace);
                 await VerifyHdrVideo(workspace, "PQ", "smpte2084");
                 await VerifyHdrVideo(workspace, "HLG", "arib-std-b67");

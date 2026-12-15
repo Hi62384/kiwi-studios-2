@@ -201,6 +201,8 @@ public partial class CompositeWorkspaceExporter : Node
                     double time = startTime + i / rate;
                     using (var buffer = await ReadFrame(evaluator, () => Evaluate(time), i, cancellation))
                     {
+                        using var frameImage = buffer.image!;
+                        using var frameValidity = buffer.validity;
                         if (atlas != null) atlas.Add(buffer, preview, i);
                         else if (format == "png" || format == "mp4" || matteOnly)
                         {
@@ -211,8 +213,8 @@ public partial class CompositeWorkspaceExporter : Node
                         }
                         else
                         {
-                            using var image = passGraph == null ? outputColor.PrepareExr(buffer) : (Image)buffer.image!.Duplicate();
-                            Error error = image.SaveExr(Frame(i), buffer.channel_layout == "depth");
+                            using var converted = passGraph == null ? outputColor.PrepareExr(buffer) : null;
+                            Error error = (converted ?? frameImage).SaveExr(Frame(i), buffer.channel_layout == "depth");
                             if (error != Error.Ok) throw new IOException("Could not write frame " + i + ": " + error);
                         }
                         if (i == 0 && metadata.Length > 0)
@@ -226,9 +228,9 @@ public partial class CompositeWorkspaceExporter : Node
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
             }
+            evaluator.clear_cache();
             if (format == "mp4")
             {
-                evaluator.clear_cache();
                 // Encode beside the destination; replace it only after a successful encode.
                 encodedFile = absolute + "." + Guid.NewGuid().ToString("N") + ".mp4";
                 var start = new ProcessStartInfo(encoder) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
@@ -346,6 +348,7 @@ public partial class CompositeWorkspaceExporter : Node
         int frame, CancellationToken cancellation)
     {
         var waiting = Stopwatch.StartNew();
+        var progress = new RenderFrameWait();
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -353,12 +356,26 @@ public partial class CompositeWorkspaceExporter : Node
             if (buffer?.image != null) return buffer;
             buffer?.Dispose();
             string error = evaluator.last_error;
-            double limit = error.StartsWith(CompositingEvaluator.WaitingForLearnedFlow, StringComparison.Ordinal) ? 120 : 40;
-            if (!CompositeSceneRenderHost.Pending(error) || waiting.Elapsed.TotalSeconds >= limit)
+            if (!CompositeSceneRenderHost.Pending(error) || progress.Expired(error, waiting.Elapsed.TotalSeconds))
                 throw new InvalidOperationException($"Render stopped at frame {frame}: " +
                     (error.Length > 0 ? error : "The selected output produced no image."));
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             evaluator.clear_cache();
+        }
+    }
+
+    internal sealed class RenderFrameWait
+    {
+        private readonly HashSet<string> _dependencies = new(StringComparer.Ordinal);
+        private double _lastProgress;
+
+        internal bool Expired(string pending, double elapsed)
+        {
+            // One export frame can wait for several media decodes and native passes in sequence.
+            // Repeated or alternating messages must not keep a stalled frame alive.
+            if (_dependencies.Add(pending)) _lastProgress = elapsed;
+            double stallLimit = pending.StartsWith(CompositingEvaluator.WaitingForLearnedFlow, StringComparison.Ordinal) ? 120 : 40;
+            return elapsed >= 180 || elapsed - _lastProgress >= stallLimit;
         }
     }
 
@@ -374,7 +391,7 @@ public partial class CompositeWorkspaceExporter : Node
             "motion_xy" => new[] { "Previous frame offset X (pixels)", "Previous frame offset Y (pixels)", "Unused", "Valid geometry" },
             CompositeObjectIds.Layout => new[] { "Actor ID low byte / 255", "Actor ID middle byte / 255", "Actor ID high byte / 255", "Valid geometry" },
             CompositeMaterialIds.Layout => new[] { "Material ID low byte / 255", "Material ID middle byte / 255", "Material ID high byte / 255", "Valid geometry" },
-            "volumetric_delta_rgb" => new[] { "Signed red radiance change", "Signed green radiance change", "Signed blue radiance change", "Affected pixel" },
+            CompositeSurfaceNodes.VolumetricLayout => new[] { "Signed red radiance change", "Signed green radiance change", "Signed blue radiance change", "Affected pixel" },
             "mask" => new[] { "Coverage", "Coverage", "Coverage", "Alpha" },
             "mask_coverage" => new[] { "Coverage", "Coverage", "Coverage", "Alpha" },
             "matte_grayscale" => new[] { "Linear coverage" },

@@ -111851,11 +111851,16 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BF — Video Export",
       "requirement_text": "Export a completed composition to video.\n\nVerify the actual composited output appears.",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        "Workspaces/CompositingWorkspace/CompositeWorkspaceExporter.cs",
+        "scripts/actors/tests/CompositorProjectWorkflowTest.ProductionShot.cs"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "The recorded-shot fixtures verify MP4 dimensions, half-open frame counts, and decoded image content. Longer user projects require acceptance testing."
       ]
     },
     {
@@ -111879,11 +111884,16 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BH — Frame-Rate Independence",
       "requirement_text": "Export at 24, 30, and 60 FPS.\n\nVerify equivalent scene-time content at corresponding timestamps.",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        "Workspaces/CompositingWorkspace/CompositeWorkspaceExporter.cs",
+        "scripts/actors/tests/CompositorProjectWorkflowTest.RecordedShot.cs"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "The test encodes an animated composition at 24, 30, and 60 FPS, confirms the frame counts, and compares decoded pixels at one-sixth of a second."
       ]
     },
     {
@@ -111903,11 +111913,15 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BJ — Save/Load",
       "requirement_text": "Save a composition containing layers, graph nodes, masks, render passes, grades, and keyframes.\n\nReopen it.\n\nVerify full editability.",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        "scripts/actors/tests/CompositorProjectWorkflowTest.RecordedShot.cs"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "The recorded shot reopens with its layer stack, branching graph, roto controls, linked scene, grade, and opacity keys. Other user project assets need manual coverage."
       ]
     },
     {
@@ -111963,11 +111977,17 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BN — Performance",
       "requirement_text": "Create a composition containing multiple 1080p video layers, CGI passes, masks, and color corrections.\n\nMeasure actual frame evaluation, caching, and memory use.",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        "Workspaces/CompositingWorkspace/CompositeOutputColor.cs",
+        "Workspaces/CompositingWorkspace/CompositeWorkspaceExporter.cs",
+        "scripts/actors/tests/CompositorProjectWorkflowTest.ProductionShot.cs"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "Two recordings prepared at 1920×1080, live CGI alpha and depth, a roto mask, and a selective exposure grade exercise measured cold evaluation, cache reuse, and process memory. This fixture covers a short timeline on the tested machine."
       ]
     },
     {
@@ -111975,11 +111995,17 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BO — Complex End-to-End CGI Shot",
       "requirement_text": "Create a realistic CGI shot containing:\n\n- Source Footage.\n- CGI Creature.\n- Creature Shadow.\n- Floor Reflection.\n- Foreground Roto Mask.\n- Smoke.\n- Color Correction.\n- Grain.\n- Motion Blur.\n\nVerify alignment, correct alpha, rendering, playback, and export.",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        "Workspaces/CompositingWorkspace/CompositeSurfaceNodes.cs",
+        "Workspaces/CompositingWorkspace/CompositeImageSequence.cs",
+        "scripts/actors/tests/CompositorProjectWorkflowTest.ProductionShot.cs"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "The Forward+ fixture uses an animated primitive creature and recorded footage to exercise the full pass graph, foreground cutout, timeline timing, and decoded video. Artistic realism requires human review."
       ]
     },
     {
@@ -111987,11 +112013,16 @@
       "source": "C:\\Users\\User1\\.codex\\attachments\\cb4905bc-b921-490c-aed2-2bc8724efec0\\Pasted text.txt",
       "section": "TEST BP — Regression",
       "requirement_text": "Run relevant existing tests for:\n\n- Image Workspace.\n- Image Layers.\n- Image Masks.\n- Image Rendering.\n- Image Repair.\n- Footage Manipulation.\n- Video Actors.\n- Motion Tracking.\n- Scene Reconstruction.\n- CGI Integration.\n- VFX Graph.\n- Particle/VFX Rendering.\n- Scene Workspace.\n- Shader Workspace.\n- Materials.\n- Timeline Animation.\n- Simulation Baking.\n- Video Export.\n- Resource Serialization.\n- Super Clipboard.\n\nDo not break existing Kiwi functionality.\n\n---",
-      "status": "not_audited",
-      "implementation_files": [],
-      "verification_evidence": [],
+      "status": "verified_limited",
+      "implementation_files": [
+        ".github/workflows/footage-compositing.yml",
+        "scripts/actors/tests/run_regressions.py"
+      ],
+      "verification_evidence": [
+        "docs/compositing_acceptance.md"
+      ],
       "limitations": [
-        "Await requirement-by-requirement implementation/acceptance reconciliation after the priority migration."
+        "The local Windows matrix runs the compositor and representative interoperability scenes. Additional platforms and manual acceptance are outside these results."
       ]
     },
     {

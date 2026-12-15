@@ -6,19 +6,22 @@ using Settings = Godot.Collections.Dictionary;
 internal static class CompositeSurfaceNodes
 {
     internal const string Shadow = "Shadow Attenuation", Reflection = "Reflection Composite";
-    internal const string Spill = "Light Spill";
-    internal static readonly string[] Names = [Shadow, Reflection, Spill];
-    internal static bool Contains(string kind) => kind is Shadow or Reflection or Spill;
+    internal const string Spill = "Light Spill", Volumetric = "Volumetric Composite";
+    internal const string VolumetricLayout = "volumetric_delta_rgb";
+    internal static readonly string[] Names = [Shadow, Reflection, Spill, Volumetric];
+    internal static bool Contains(string kind) => kind is Shadow or Reflection or Spill or Volumetric;
     internal static string[] Inputs(string kind) => kind switch
     {
         Shadow => ["image", "shadow", "shadow_mask", "mask"],
         Spill => ["image", "emission", "mask"],
+        Volumetric => ["image", "volume", "mask"],
         _ => ["image", "reflection", "mask", "distortion"]
     };
     internal static string[] Required(string kind) => kind switch
     {
         Shadow => ["image"],
         Spill => ["image", "emission"],
+        Volumetric => ["image", "volume"],
         _ => ["image", "reflection"]
     };
     internal static bool MaskPort(string port) => port is "shadow_mask" or "mask";
@@ -33,23 +36,37 @@ public partial class CompositingEvaluator
         if (plate?.image is not { } target || target.IsEmpty()) return null;
         bool shadow = kind == CompositeSurfaceNodes.Shadow;
         bool spill = kind == CompositeSurfaceNodes.Spill;
+        bool volumetric = kind == CompositeSurfaceNodes.Volumetric;
         bool useShadowMask = shadow && connected("shadow_mask");
         if (useShadowMask && connected("shadow"))
             return Fail("Connect either the shadow image or a shadow matte, then use the receiver mask to limit its coverage.");
         // Disabled passes must not schedule costly scene captures.
         float strength = Coverage(Value(settings, "strength", spill ? .35f : 1f).AsSingle());
         if (strength <= 0) return plate;
-        string effectPort = spill ? "emission" : !shadow ? "reflection" : useShadowMask ? "shadow_mask" : "shadow";
+        string effectPort = kind switch
+        {
+            CompositeSurfaceNodes.Shadow => useShadowMask ? "shadow_mask" : "shadow",
+            CompositeSurfaceNodes.Spill => "emission",
+            CompositeSurfaceNodes.Volumetric => "volume",
+            _ => "reflection"
+        };
         var effect = input(effectPort);
         if (effect?.image is not { } pass || pass.IsEmpty())
         {
             if (last_error.Length > 0) return null;
-            return Fail(spill ? "Light Spill needs an emission pass." : shadow ? "Shadow Attenuation needs a shadow pass or a shadow matte." :
-                "Reflection Composite needs a reflection pass.");
+            return Fail(kind switch
+            {
+                CompositeSurfaceNodes.Shadow => "Shadow Attenuation needs a shadow pass or a shadow matte.",
+                CompositeSurfaceNodes.Spill => "Light Spill needs an emission pass.",
+                CompositeSurfaceNodes.Volumetric => "Volumetric Composite needs a Scene Volumetrics pass.",
+                _ => "Reflection Composite needs a reflection pass."
+            });
         }
+        if (volumetric && (effect.channel_layout != CompositeSurfaceNodes.VolumetricLayout || effect.color_space != "linear_srgb"))
+            return Fail("Volumetric Composite needs a signed scene-linear Scene Volumetrics pass.");
 
         var receiver = input("mask");
-        var distortion = !shadow && !spill ? input("distortion") : null;
+        var distortion = kind == CompositeSurfaceNodes.Reflection ? input("distortion") : null;
         if (connected("mask") && receiver?.image is not { } ||
             !shadow && connected("distortion") && distortion?.image is not { }) return null;
         if (receiver?.image?.IsEmpty() == true || distortion?.image?.IsEmpty() == true)
@@ -139,7 +156,14 @@ public partial class CompositingEvaluator
                     color.Y += Math.Max(0, layer.Y) * tint.G * coverage * Mathf.Lerp(1, Coverage(color.Y), surface);
                     color.Z += Math.Max(0, layer.Z) * tint.B * coverage * Mathf.Lerp(1, Coverage(color.Z), surface);
                 }
-                else if (!spill) color = PlaceReflection(color, layer, tint, mix, blendOver);
+                else if (volumetric && color.W > 0)
+                {
+                    float weight = mix * Coverage(layer.W);
+                    color.X += weight * (float.IsFinite(layer.X) ? layer.X : 0);
+                    color.Y += weight * (float.IsFinite(layer.Y) ? layer.Y : 0);
+                    color.Z += weight * (float.IsFinite(layer.Z) ? layer.Z : 0);
+                }
+                else if (kind == CompositeSurfaceNodes.Reflection) color = PlaceReflection(color, layer, tint, mix, blendOver);
             }
             output[at] = color;
         }

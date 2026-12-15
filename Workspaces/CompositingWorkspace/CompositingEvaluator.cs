@@ -743,6 +743,7 @@ public partial class CompositingEvaluator : RefCounted
                 case "Scene Depth": result = SceneDepth(document, settings, time); break;
                 case "Occlusion Proxy Depth": result = SceneDepth(document, settings, time, proxiesOnly: true); break;
                 case CompositeSurfaceNodes.Shadow: case CompositeSurfaceNodes.Reflection: case CompositeSurfaceNodes.Spill:
+                case CompositeSurfaceNodes.Volumetric:
                     result = EvaluateSurface(kind, settings, Input, port => plan.Input(id, port) != null);
                     break;
                 case "Scene Shadows":

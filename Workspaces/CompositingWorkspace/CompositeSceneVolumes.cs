@@ -60,7 +60,7 @@ public partial class CompositingEvaluator
             CompositeSceneRenderHost.Pass.Volumetric, quality: SceneQuality(document));
         if (frame.Frame == null) return Fail(frame.Error);
         var result = Buffer((Image)frame.Frame.Duplicate(), time, "scene_volumetrics:" + path, document);
-        result.channel_layout = "volumetric_delta_rgb";
+        result.channel_layout = CompositeSurfaceNodes.VolumetricLayout;
         return result;
     }
 }

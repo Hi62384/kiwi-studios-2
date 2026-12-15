@@ -155,7 +155,9 @@ internal sealed class CompositeOutputColor
         bool srgbInput = buffer.color_space == "srgb";
         bool premultiplied = buffer.alpha_association == "premultiplied";
         bool maskInput = buffer.channel_layout == "mask" || buffer.channel_layout == "mask_coverage";
-        using var compressed = new MemoryStream();
+        using var file = new FileStream(path, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None);
+        WritePngHeader(file, width, height, matteOnly);
+        using (var compressed = new PngDataChunks(file))
         using (var zip = new ZLibStream(compressed, CompressionLevel.Fastest, true))
         {
             int max = _depth == 16 ? 65535 : 255;
@@ -196,7 +198,11 @@ internal sealed class CompositeOutputColor
                 zip.Write(row);
             }
         }
-        using var file = new FileStream(path, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None);
+        Chunk(file, "IEND"u8, ReadOnlySpan<byte>.Empty);
+    }
+
+    private void WritePngHeader(Stream file, int width, int height, bool matteOnly)
+    {
         file.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
         Span<byte> header = stackalloc byte[13];
         header.Clear();
@@ -214,8 +220,48 @@ internal sealed class CompositeOutputColor
         else if (_transfer == Transfer.Srgb) Chunk(file, "sRGB"u8, new byte[] { 0 });
         else if (HdrVideo) Chunk(file, "cICP"u8, new byte[] { 9, _transfer == Transfer.Rec2100Hlg ? (byte)18 : (byte)16, 0, 1 });
         else Chunk(file, "cICP"u8, new byte[] { 1, (byte)(_transfer == Transfer.Linear ? 8 : 1), 0, 1 });
-        Chunk(file, "IDAT"u8, compressed.GetBuffer().AsSpan(0, checked((int)compressed.Length)));
-        Chunk(file, "IEND"u8, ReadOnlySpan<byte>.Empty);
+    }
+
+    // PNG permits one zlib stream split across consecutive IDAT chunks.
+    private sealed class PngDataChunks(Stream output) : Stream
+    {
+        private readonly byte[] _bytes = new byte[64 * 1024];
+        private int _length;
+
+        public override void Write(ReadOnlySpan<byte> source)
+        {
+            while (!source.IsEmpty)
+            {
+                int count = Math.Min(_bytes.Length - _length, source.Length);
+                source[..count].CopyTo(_bytes.AsSpan(_length));
+                source = source[count..];
+                _length += count;
+                if (_length == _bytes.Length) Flush();
+            }
+        }
+
+        public override void Flush()
+        {
+            if (_length == 0) return;
+            Chunk(output, "IDAT"u8, _bytes.AsSpan(0, _length));
+            _length = 0;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Flush();
+            base.Dispose(disposing);
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     private static uint[] CreateCrcTable()

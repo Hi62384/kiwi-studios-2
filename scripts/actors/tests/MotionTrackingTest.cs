@@ -994,9 +994,9 @@ public partial class MotionTrackingTest : Node
                 PointAt(rightAnchor.Index).DistanceTo(new Vector3(3, 0, 0)) < .0001f,
                 "Undo restores the previous coordinate system after shot registration");
             workspace.document.cursor = .5;
-            async Task<ActorProjectResourceSaveDialog> MeshPicker()
+            async Task<ActorProjectResourceSaveDialog> MeshPicker(ulong timeoutMilliseconds = 50_000)
             {
-                ulong deadline = Time.GetTicksMsec() + 50_000;
+                ulong deadline = Time.GetTicksMsec() + timeoutMilliseconds;
                 while (Time.GetTicksMsec() < deadline)
                 {
                     var picker = workspace.GetChildren().OfType<ActorProjectResourceSaveDialog>().FirstOrDefault(dialog => dialog.Visible);
@@ -1277,7 +1277,8 @@ public partial class MotionTrackingTest : Node
             surfaceOutput.EmitSignal(OptionButton.SignalName.ItemSelected, 2);
             ((SpinBox)surfaceDialog.FindChild("DepthFusionSpacing", true, false)).Value = spacing;
             surfaceDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
-            (await MeshPicker())._resolve(fusedMeshPath);
+            // This path decodes the sweep and texture source separately before fusing the mesh.
+            (await MeshPicker(100_000))._resolve(fusedMeshPath);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             using var fusedMesh = ResourceLoader.Load<ArrayMesh>(fusedMeshPath, cacheMode: ResourceLoader.CacheMode.Ignore);
             using var surfaceArrays = fusedMesh.SurfaceGetArrays(0);
@@ -1330,7 +1331,7 @@ public partial class MotionTrackingTest : Node
                     "Saved atlas islands carry opaque, varied projected footage colors");
             }
 
-            await CheckAlignedDepthWorkflow(workspace, folder, written, MeshPicker);
+            await CheckAlignedDepthWorkflow(workspace, folder, written, () => MeshPicker());
             for (int i = 0; i < sparsePatch.Length; i++)
                 workspace.document.reconstructed_points.Add(new Godot.Collections.Dictionary
                     { ["position"] = sparsePatch[i], ["track_id"] = $"proxy-fixture-{i}" });

@@ -17,6 +17,7 @@ internal static class CompositeImageSequence
     private const string MotionSourceInterval = "baked_motion_source_interval";
     private const string MotionDomain = "baked_motion_domain";
     private const string MotionBakeRate = "baked_motion_frame_rate";
+    private const string VolumeDomain = "baked_volume_domain";
 
     internal readonly record struct BakeSource(string Path, long Modified, long Length)
     {
@@ -69,6 +70,17 @@ internal static class CompositeImageSequence
     internal static bool IsMotion(Settings settings) => !settings.GetValueOrDefault(DepthOutput, false).AsBool() &&
         settings.GetValueOrDefault("baked_layout", "").AsString() == "motion_xy";
 
+    internal static bool IsVolume(Settings settings) => !settings.GetValueOrDefault(DepthOutput, false).AsBool() &&
+        settings.GetValueOrDefault("baked_layout", "").AsString() == CompositeSurfaceNodes.VolumetricLayout;
+
+    internal static void ApplyVolume(CompositeBuffer buffer, Settings settings)
+    {
+        buffer.channel_layout = CompositeSurfaceNodes.VolumetricLayout;
+        buffer.color_space = "linear_srgb";
+        buffer.coordinate_domain = settings.GetValueOrDefault(VolumeDomain, "canvas").AsStringName();
+        buffer.alpha_association = settings.GetValueOrDefault("premultiplied", false).AsBool() ? "premultiplied" : "straight";
+    }
+
     internal static void ApplyMotion(CompositeBuffer buffer, Settings settings)
     {
         buffer.channel_layout = "motion_xy";
@@ -95,6 +107,7 @@ internal static class CompositeImageSequence
         settings.Remove(MotionSourceInterval);
         settings.Remove(MotionDomain);
         settings.Remove(MotionBakeRate);
+        settings.Remove(VolumeDomain);
         settings.Remove("baked_extent");
         settings.Remove("baked_layout");
         settings.Remove("bake_origin");
@@ -137,6 +150,8 @@ internal static class CompositeImageSequence
         }
         settings["baked_extent"] = new Vector2I(bake.Width, bake.Height);
         settings["baked_layout"] = bake.Layout;
+        if (bake.Layout == CompositeSurfaceNodes.VolumetricLayout)
+            settings[VolumeDomain] = bake.Motion.Domain ?? "canvas";
         if (bake.Layout == "depth")
         {
             settings[BakedDepthUnits] = bake.DepthUnits;
@@ -362,10 +377,11 @@ public partial class CompositingEvaluator
         }
 
         bool motionOutput = CompositeImageSequence.IsMotion(settings);
-        var profile = motionOutput ? CompositeInputColor.Profile.RawData :
+        bool volumeOutput = CompositeImageSequence.IsVolume(settings);
+        var profile = motionOutput || volumeOutput ? CompositeInputColor.Profile.RawData :
             CompositeInputColor.Still(CompositeInputColor.Read(Value(settings, CompositeInputColor.Property, 0)), path);
         bool premultiplied = !motionOutput && Value(settings, "premultiplied", false).AsBool();
-        bool keepDecoded = depthOutput || named && !premultiplied &&
+        bool keepDecoded = depthOutput || volumeOutput || named && !premultiplied &&
             profile is CompositeInputColor.Profile.LinearSrgb or CompositeInputColor.Profile.RawData;
         using var input = keepDecoded ? null : image;
         CompositeBuffer result;
@@ -398,6 +414,7 @@ public partial class CompositingEvaluator
         result.pixel_aspect_ratio = float.IsFinite(aspect) && aspect > 0 ? aspect : embeddedAspect;
         result.coordinate_domain = "source";
         if (motionOutput) CompositeImageSequence.ApplyMotion(result, settings);
+        if (volumeOutput) CompositeImageSequence.ApplyVolume(result, settings);
         var baked = Value(settings, "baked_extent", Vector2I.Zero).AsVector2I();
         if (baked.X > 0 && baked.Y > 0)
         {
@@ -421,15 +438,18 @@ public partial class CompositingEvaluator
 
     private CompositeBuffer MissingSequenceFrame(Resource document, Settings settings, double time)
     {
-        if (CompositeImageSequence.IsMotion(settings))
+        bool motionOutput = CompositeImageSequence.IsMotion(settings);
+        bool volumeOutput = CompositeImageSequence.IsVolume(settings);
+        if (motionOutput || volumeOutput)
         {
             var extent = Value(settings, "baked_extent", Vector2I.Zero).AsVector2I();
             if (extent.X <= 0 || extent.Y <= 0 || (long)extent.X * extent.Y > 16_777_216) extent = Canvas(document);
-            var motion = Buffer(Image.CreateEmpty(extent.X, extent.Y, false, Image.Format.Rgbaf), time, "missing motion frame", document);
-            CompositeImageSequence.ApplyMotion(motion, settings);
+            var missing = Buffer(Image.CreateEmpty(extent.X, extent.Y, false, Image.Format.Rgbaf), time, "missing render pass frame", document);
+            if (motionOutput) CompositeImageSequence.ApplyMotion(missing, settings);
+            else CompositeImageSequence.ApplyVolume(missing, settings);
             float aspect = Value(settings, "source_aspect", 1f).AsSingle();
-            motion.pixel_aspect_ratio = float.IsFinite(aspect) && aspect > 0 ? aspect : 1;
-            return motion;
+            missing.pixel_aspect_ratio = float.IsFinite(aspect) && aspect > 0 ? aspect : 1;
+            return missing;
         }
         if (!Value(settings, CompositeImageSequence.DepthOutput, false).AsBool())
             return Transparent(document, time);

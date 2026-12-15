@@ -71,7 +71,8 @@ public partial class CompositeWorkspaceExporter
                     evaluator.clear_cache();
                     using var result = await ReadFrame(evaluator,
                         () => evaluator.evaluate_node_output(document, graph, pass.NodeId, time), frame, cancellation);
-                    var image = result.image!;
+                    using var image = result.image!;
+                    using var validity = result.validity;
                     if (frame == 0 && passIndex == 0) extent = image.GetSize();
                     if (image.GetSize() != extent)
                         throw new InvalidOperationException($"{pass.Kind} at frame {frame + 1} has a different resolution from the first pass.");

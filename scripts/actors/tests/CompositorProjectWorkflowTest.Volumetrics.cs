@@ -43,11 +43,11 @@ public partial class CompositorProjectWorkflowTest
             using var graph = new CompositeGraph();
             var pass = new CompositeGraphNode { kind = "Scene Volumetrics", settings = new Settings { ["layer_id"] = layer.id } };
             graph.nodes.Add(pass);
-            async Task<CompositeBuffer?> Read(double time)
+            async Task<CompositeBuffer?> Read(double time, CompositeGraphNode? selected = null)
             {
                 for (int i = 0; i < 160; i++)
                 {
-                    var frame = workspace.evaluator.evaluate_node_output(composition, graph, pass.id, time);
+                    var frame = workspace.evaluator.evaluate_node_output(composition, graph, (selected ?? pass).id, time);
                     if (frame != null || !CompositeSceneRenderHost.Pending(workspace.evaluator.last_error)) return frame;
                     await Frame();
                 }
@@ -61,6 +61,32 @@ public partial class CompositorProjectWorkflowTest
                 center.A > .95f && center.G < -.05f && center.R > center.G + .05f && outside.A == 0,
                 $"Scene Volumetrics captures colored light and attenuation from the native fog ({center}) · {workspace.evaluator.last_error}");
             Check(clear?.image?.GetPixel(48, 32).A == 0, "The volumetric contribution clears when the fog clip ends");
+            var plate = new CompositeGraphNode { kind = "Solid Color", settings = new Settings { ["color"] = new Color(.65f, .65f, .65f, .7f) } };
+            var combine = new CompositeGraphNode
+            {
+                kind = CompositeSurfaceNodes.Volumetric, settings = new Settings { ["strength"] = .5 }
+            };
+            graph.nodes.Add(plate);
+            graph.nodes.Add(combine);
+            graph.connections.Add(new CompositeGraphConnection
+                { from_node = plate.id, from_port = "image", to_node = combine.id, to_port = "image" });
+            var volumeEdge = new CompositeGraphConnection
+                { from_node = pass.id, from_port = "image", to_node = combine.id, to_port = "volume" };
+            graph.connections.Add(volumeEdge);
+            using var unmodified = await Read(.25, plate);
+            using var composited = await Read(.25, combine);
+            var basePixel = unmodified?.image?.GetPixel(48, 32) ?? default;
+            var merged = composited?.image?.GetPixel(48, 32) ?? default;
+            Check(composited?.image != null && basePixel.A > .6f &&
+                Math.Abs(merged.G - (basePixel.G + center.G * .5f)) < .002f &&
+                Math.Abs(merged.R - (basePixel.R + center.R * .5f)) < .002f &&
+                Math.Abs(merged.A - basePixel.A) < .002f,
+                "Volumetric Composite applies the signed radiance without changing plate alpha");
+            volumeEdge.from_node = plate.id;
+            using var rejected = await Read(.25, combine);
+            Check(rejected == null && workspace.evaluator.last_error.Contains("signed scene-linear", StringComparison.Ordinal),
+                "An ordinary RGBA image is rejected on the volumetric contribution input");
+            volumeEdge.from_node = pass.id;
             string output = $"user://volumetric_pass_{ActorData.new_id()}";
             try
             {
@@ -76,6 +102,16 @@ public partial class CompositorProjectWorkflowTest
                 string metadata = Godot.FileAccess.GetFileAsString(output.PathJoin(composition.title + prefix + "frames.json"));
                 Check(saved && exr != null && Mathf.IsEqualApprox(exr.GetPixel(48, 32).G, center.G) &&
                     metadata.Contains("volumetric_delta_rgb", StringComparison.Ordinal), "The EXR retains signed fog attenuation and channel metadata");
+                var baked = new CompositeGraphNode { kind = CompositeImageSequence.Kind };
+                string pattern = output.PathJoin(composition.title + prefix + "######.exr");
+                Check(CompositeImageSequence.SetPattern(baked.settings, pattern, 0), "A baked volumetric EXR loads its pass metadata");
+                graph.nodes.Add(baked);
+                volumeEdge.from_node = baked.id;
+                using var replay = await Read(0, combine);
+                var replayColor = replay?.image?.GetPixel(48, 32) ?? default;
+                Check(replay?.image != null && Math.Abs(replayColor.G - merged.G) < .003f &&
+                    Math.Abs(replayColor.R - merged.R) < .003f && Math.Abs(replayColor.A - merged.A) < .003f,
+                    "The baked EXR recomposites with the same signed light and alpha as the live volume");
             }
             finally
             {

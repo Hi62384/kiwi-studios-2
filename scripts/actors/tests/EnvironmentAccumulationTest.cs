@@ -217,9 +217,9 @@ public partial class EnvironmentAccumulationTest : Node
             PresetsSeasonsAndWater();
             MovingWeatherAndTransport();
             PaintedWeatherRegions();
-            CelestialAndInheritedWeather();
+            await CelestialAndInheritedWeather();
             SeasonalProfilesAndVariableWeather();
-            CustomSkyAndPortableClimate();
+            await CustomSkyAndPortableClimate();
             FieldDiagnostics();
             DustAndHailImpacts();
             RegionalMixedWeatherAndCurves();
@@ -230,7 +230,15 @@ public partial class EnvironmentAccumulationTest : Node
         GetTree().Quit(_failures == 0 ? 0 : 1);
     }
 
-    private void CustomSkyAndPortableClimate()
+    private async System.Threading.Tasks.Task DrawSkyFrame()
+    {
+        // Godot 4.6.1 Compatibility queues raw sky pointers until the next draw.
+        // Give the renderer that draw before this fixture replaces or releases a sky.
+        if (DisplayServer.GetName() != "headless")
+            await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+    }
+
+    private async System.Threading.Tasks.Task CustomSkyAndPortableClimate()
     {
         using var shader=new Shader{Code="shader_type sky; uniform float kiwi_env_time=7.0; uniform float kiwi_env_cloud_coverage=0.25; uniform vec3 kiwi_env_sun_direction=vec3(0.0,1.0,0.0); uniform float untouched=0.2; void sky(){ COLOR=vec3(kiwi_env_cloud_coverage,abs(kiwi_env_sun_direction.y),fract(kiwi_env_time+untouched)); }"};
         using var original=new ShaderMaterial{Shader=shader};
@@ -241,6 +249,7 @@ public partial class EnvironmentAccumulationTest : Node
         using var climate=new EnvironmentClimate{weather=2,weather_intensity=1,cloud_coverage=.8,sky_control_mode=3,night_sky_enabled=true};
         using var state=climate.apply_environment(world,2,Vector3.Zero);
         var compatible=world.Sky?.SkyMaterial as ShaderMaterial;
+        await DrawSkyFrame();
         Check(compatible!=null&&compatible!=original&&compatible.Shader==shader&&
             Math.Abs(compatible.GetShaderParameter("kiwi_env_time").AsDouble()-2)<.001&&
             Math.Abs(compatible.GetShaderParameter("kiwi_env_cloud_coverage").AsDouble()-.8)<.001&&
@@ -256,6 +265,7 @@ public partial class EnvironmentAccumulationTest : Node
         Check(world.Sky==originalSky&&world.Sky.SkyMaterial==original,"Preserve mode restores the exact authored sky");
         climate.sky_control_mode=1;climate.sky_palette_enabled=true;climate.sky_zenith=Colors.Purple;
         using var dynamicState=climate.apply_environment(world,4,Vector3.Zero);
+        await DrawSkyFrame();
         Check(world.Sky!=originalSky&&EnvironmentCelestialSky.Procedural(world)!=null,"Dynamic mode explicitly substitutes a procedural sky");
         climate.sky_control_mode=0;
         using var automatic=climate.apply_environment(world,5,Vector3.Zero);
@@ -347,7 +357,7 @@ public partial class EnvironmentAccumulationTest : Node
         Check(climate.validate().Length>0,"Invalid procedural duration bounds are rejected");
     }
 
-    private void CelestialAndInheritedWeather()
+    private async System.Threading.Tasks.Task CelestialAndInheritedWeather()
     {
         using var climate = new EnvironmentClimate {time_mode=0,time_of_day=12,night_sky_enabled=true,
             star_twinkle=.8,star_seed=7,star_color_variation=.3,moon_brightness=2,
@@ -359,6 +369,7 @@ public partial class EnvironmentAccumulationTest : Node
             "Geographic north rotates automatic solar azimuth without changing elevation");
         climate.time_of_day=0;
         using var environment=climate.make_environment(2);
+        await DrawSkyFrame();
         using var options=new Settings();
         using var early=climate.apply_environment(environment,2,Vector3.Zero,options);
         using var later=climate.apply_environment(environment,5,Vector3.Zero,options);
