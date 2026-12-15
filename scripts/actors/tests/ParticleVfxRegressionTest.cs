@@ -1319,6 +1319,47 @@ public partial class ParticleVfxRegressionTest : Node
         Check(Amount(ParticleCueGraph.Compile(graph),1)==0, "Missing dynamic weights fail closed");
     }
 
+    private void VerifyLatestTimelineKeyframe()
+    {
+        using var actor = new ActorData();
+        using var track = new ActorAnimationTrack { path = ["properties", "grid"] };
+        using var first = new ActorKeyframe { id = "first", time = 1, value = new Vector2I(1, 0) };
+        using var middle = new ActorKeyframe { id = "middle", time = 2, value = new Vector2I(2, 0) };
+        using var highTie = new ActorKeyframe { id = "z", time = 3, value = new Vector2I(3, 0) };
+        using var lowTie = new ActorKeyframe { id = "a", time = 3, value = new Vector2I(-3, 0) };
+        track.keys.Add(first);
+        track.keys.Add(middle);
+        track.keys.Add(highTie);
+        track.keys.Add(lowTie);
+        actor.animation_tracks.Add(track);
+        using var source = new ActorClip { id = "source", duration = 4 };
+        using var effect = new ActorClip { duration = 4 };
+        var query = new ParticleCueGraph.SceneQuery(
+            new("", "any_keyframe", 0, true, PropertyPath: "properties/grid"), 0, 4, true);
+        int samples = 0;
+        Transform3D Pose(double time)
+        {
+            samples++;
+            return new Transform3D(Basis.Identity, new Vector3((float)time, 0, 0));
+        }
+
+        var forward = TimelineEditorOperations.TimelineCues(actor, source, effect, query, Pose);
+        Check(forward.Count == 1 && forward[0].Info?.Id == "source:z" &&
+            forward[0].Payload?.Read(0) == 3 && samples <= 2,
+            "Latest keyframe lookup preserves stable ties and skips superseded pose samples");
+        effect.playback_speed = -1;
+        effect.source_offset = 4;
+        samples = 0;
+        var reverse = TimelineEditorOperations.TimelineCues(actor, source, effect, query, Pose);
+        Check(reverse.Count == 1 && reverse[0].Info?.Id == "source:first" &&
+            reverse[0].Time == 3 && reverse[0].Point.X == 1 && samples == 1,
+            "Reverse playback chooses the latest effect-local key and samples its historical pose once");
+        var all = TimelineEditorOperations.TimelineCues(actor, source, effect, query with { LatestOnly = false }, Pose);
+        Check(all.Count == 4 && all[0].Info?.Id == "source:a" && all[1].Info?.Id == "source:z" &&
+            all[3].Info?.Id == "source:first",
+            "Full keyframe queries preserve chronological order and stable ties under reverse playback");
+    }
+
     private void VerifyEventPayloads()
     {
         var scalar = ParticleCueGraph.SceneEventPayload.From(.37);
@@ -2119,6 +2160,7 @@ public partial class ParticleVfxRegressionTest : Node
             VerifySeededEventNoise();
             VerifyWeightedEventChoice();
             VerifyEventPayloads();
+            VerifyLatestTimelineKeyframe();
             VerifyEventCurves();
             VerifyLinkedRandomStreams();
             VerifyEventTuples();
