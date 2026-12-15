@@ -82,7 +82,7 @@ jobs:
           # Published example footage from AdamSpannbauer/python_video_stab.
           shake="$RUNNER_TEMP/handheld-ostrich.mp4"
           curl -fL --retry 2 --max-time 60 --max-filesize 10000000 https://s3.amazonaws.com/python-vidstab/ostrich.mp4 -o "$shake"
-          echo "155597da801355e2f8807302f5830a0684eca40a1761a5debcdc02487a0ac67e  $shake" | sha256sum -c -
+          echo "155597da801355e2f8807302f5830a0684eca40a1761a5dedbec02487a0ac67e  $shake" | sha256sum -c -
           echo "KIWI_HANDHELD_SHAKE_FOOTAGE=$shake" >> "$GITHUB_ENV"
       - name: Obtain pinned pretrained vision models and recorded indoor footage
         shell: bash
