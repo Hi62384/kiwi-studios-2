@@ -6,8 +6,8 @@
   "order": "1797217453651775325",
   "status": "working_on",
   "created_at": "2026-12-14T03:04:13.651775325Z",
-  "updated_at": "2026-12-15T19:55:36.033Z",
+  "updated_at": "2026-12-15T20:01:02.784Z",
   "branch": "codex/cgi-image-lighting",
   "latest_commit": "2283ad5fa3d914c66433861322de8c13f812e6b5",
-  "notes": "Run 49631665713 passed all 47 recorded pixel assertions, including active shutter, but failed strict runtime checking on a Godot catalog handle error during scene reload. Reused one actor registry per render host. Verification run 49633137998 pending. Probe-free lighting and production-shot acceptance remain open."
+  "notes": "CI 49633137998 passed all seven suites, including 47 recorded-footage assertions with two CGI materials, moving-camera alignment, measured depth/occlusion, seeking and active shutter. Native shadow/reflection checks passed separately. At 1440x1080, scene cache was 68,428,800 bytes and software-renderer peak process RSS was 1,649,799,168 bytes. Matte-sphere matching estimates direction, tint and relative energy. Probe-free estimation and single-shot production acceptance with tracked insertion, matched lighting, shadow and reflection remain open. No application export."
 }
